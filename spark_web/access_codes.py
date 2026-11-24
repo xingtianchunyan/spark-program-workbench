@@ -40,7 +40,8 @@ def _protect_file(path: Path) -> None:
         return
     result = subprocess.run(
         ["icacls", str(path), "/inheritance:r", "/grant:r", f"{getpass.getuser()}:F"],
-        capture_output=True, text=True, creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
+        capture_output=True, text=True, errors="replace",
+        creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
     )
     if result.returncode != 0:
         raise PermissionError(result.stderr.strip() or result.stdout.strip() or "无法限制访问密钥文件权限")

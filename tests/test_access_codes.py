@@ -19,6 +19,7 @@ class AccessCodeTests(unittest.TestCase):
         self.store = Store(path=self.root / "fixture.db")
         self.secret = "fixture-secret"
         self.url = "https://review.trycloudflare.com"
+        self.real_protect_file = access_codes._protect_file
         self.protect = patch.object(access_codes, "_protect_file", lambda path: None)
         self.protect.start()
 
@@ -99,6 +100,27 @@ class AccessCodeTests(unittest.TestCase):
                 "http://unsafe.example", store=self.store,
                 secret=self.secret, root=self.root,
             )
+
+    def test_windows_permission_output_tolerates_local_code_page(self):
+        import subprocess
+        import sys
+        import threading
+        from types import SimpleNamespace
+
+        real_run = subprocess.run
+        thread_errors = []
+
+        def non_utf8_output(_args, **kwargs):
+            return real_run(
+                [sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes([0xd2]))"],
+                **kwargs,
+            )
+
+        with patch.object(access_codes, "os", SimpleNamespace(name="nt")), \
+             patch.object(access_codes.subprocess, "run", side_effect=non_utf8_output), \
+             patch.object(threading, "excepthook", lambda args: thread_errors.append(args)):
+            self.real_protect_file(self.root / "distribution.txt")
+        self.assertEqual(thread_errors, [])
 
     def test_permission_failure_removes_plaintext_distribution(self):
         with patch.object(access_codes, "_protect_file", side_effect=OSError("denied")):
