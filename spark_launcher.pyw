@@ -160,21 +160,9 @@ def read_tunnel_url(timeout: float = 150, since: float | None = None) -> str:
 
 
 def update_https_origin(url: str, env_path: Path | None = None) -> None:
-    """把 .env 的 SPARK_TEAM_HTTPS_ORIGIN 更新为当前隧道地址（登录白名单校验用）。"""
-    env_path = env_path or (ROOT / ".env")
-    key = "SPARK_TEAM_HTTPS_ORIGIN"
-    lines: list[str] = []
-    if env_path.exists():
-        lines = env_path.read_text(encoding="utf-8").splitlines()
-    new_line = f"{key}={url.rstrip('/')}"
-    replaced = False
-    for index, line in enumerate(lines):
-        if line.startswith(key + "="):
-            lines[index] = new_line
-            replaced = True
-    if not replaced:
-        lines.append(new_line)
-    env_path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    """Compatibility wrapper; the shared implementation lives in spark_web.config."""
+    from spark_web.config import update_https_origin as update
+    update(url, env_path=env_path)
 
 
 class LauncherApp:
@@ -263,10 +251,10 @@ class LauncherApp:
             if url:
                 update_https_origin(url)
                 messagebox.showinfo(
-                    "公网隧道已就绪",
+                    "公网隧道与访问密钥已就绪",
                     f"{note}\n成员访问地址（已自动写入 .env）：\n\n{url}\n\n"
-                    "地址在本次隧道关闭前有效；重启隧道后会变化，"
-                    "到时重新勾选启动并把新链接发群即可。",
+                    "四把一次性密钥已写入本机 current_access.txt，"
+                    "请分别私下发送对应成员的地址和密钥，不要群发整个文件。",
                     parent=self.root)
             else:
                 messagebox.showwarning(

@@ -75,14 +75,23 @@ SPARK_TEAM_MODE=0
 
 团队部署前，在同一主机使用私有 HTTPS 反向代理（工作台监听本机 `127.0.0.1`）。代理需保留浏览器的 Origin 并覆盖设置 `X-Forwarded-Proto: https`。将浏览器访问的网址（仅协议、域名和可选端口）填入 `SPARK_TEAM_HTTPS_ORIGIN`。不要把服务直接暴露在局域网 HTTP 或公网。
 
-团队模式只接受这四个 Talk 账号：`xingtianchunyan`、`zz_tovarishch`、`Hanssen`、`yixiu.ckbfans.bit`。用户名不区分大小写，可带一个 `@`。先核对委员会名单，再由 Talk 校验密码；首次成功登录默认取得审阅权限。无需手动填写白名单（旧 `SPARK_TEAM_ALLOWED_TALK_USERS` 已不生效）。
+团队登录不再使用 Talk 账号密码。快速隧道取得 HTTPS 域名后，启动器会更新 `SPARK_TEAM_HTTPS_ORIGIN`，并为 `xingtianchunyan`、`zz_tovarishch`、`Hanssen`、`yixiu.ckbfans.bit` 各生成一把不同的访问密钥。密钥默认 30 分钟有效、只能使用一次，新批次会使旧批次全部失效。数据库只保存 HMAC-SHA256 哈希，登录过程不会请求 Talk 校验密码。
+
+服务与隧道进程必须在 `.env` 中共享一个持久、随机的 `SPARK_SESSION_SECRET`。缺少该配置时，隧道和手动签发命令都会拒绝生成密钥，避免签发无法登录的密钥。此值不是成员登录密钥，不要使用 Talk 密码，也不要发送给成员。
 
 ```dotenv
 SPARK_TEAM_MODE=1
 SPARK_TEAM_HTTPS_ORIGIN=https://review.example.org
+SPARK_SESSION_SECRET=由管理员在本机生成的长随机值
 ```
 
-已明确绑定四个 Talk 账号之一的工作台用户保留原角色；其他账号不能通过旧的本地密码或旧会话进入。若论坛要求双因素验证，当前直登方式不支持，不应关闭论坛安全设置。
+管理员打开本机 `current_access.txt`，把域名和对应成员的密钥分别私下发送；不要把整个文件发到群里。该文件已排除 Git 并限制为当前 Windows 用户可访问。无需重建隧道时，可在项目根目录重新签发：
+
+```powershell
+python -m spark_web.access_codes --url https://review.example.org
+```
+
+已明确绑定四个 Talk 身份之一的工作台用户保留原角色；首次登录的其他成员默认取得审阅权限。旧本地密码、Talk 密码和旧 `SPARK_TEAM_ALLOWED_TALK_USERS` 均不能用于团队登录。
 
 如需为委员会成员配置额外角色，管理员可显式绑定对应的 Talk 用户名：
 
@@ -90,7 +99,7 @@ SPARK_TEAM_HTTPS_ORIGIN=https://review.example.org
 python -m spark_web.manage_users xingtianchunyan --role administrator --forum-username xingtianchunyan
 ```
 
-上述命令仍会要求输入一个本地密码以维护数据库兼容性；请使用独立随机密码，不要输入 Talk 密码。浏览器团队登录只验证 Talk 密码。新版不使用旧明文密码；如旧 `spark_task_data.json` 存有 `nervos_password`，可停服后删除该字段并保留其余数据。
+上述命令仍会要求输入一个本地密码以维护数据库兼容性；请使用独立随机密码，不要输入 Talk 密码。如旧 `spark_task_data.json` 存有 `nervos_password`，可停服后删除该字段并保留其余数据。
 
 草稿审阅不会发帖。正式发布由绑定论坛身份且有发帖角色的成员单独确认，输入的论坛密码只用于该次请求。如果论坛要求双因素验证，可从确认窗口打开原帖，在 Talk 网页手动发布。
 

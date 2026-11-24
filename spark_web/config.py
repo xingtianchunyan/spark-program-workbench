@@ -77,6 +77,22 @@ def setting_bool(name: str, default: bool = False) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def update_https_origin(url: str, env_path: Path | None = None) -> None:
+    """Persist the active trusted HTTPS entry without changing other local secrets."""
+    env_path = env_path or ENV_PATH
+    key = "SPARK_TEAM_HTTPS_ORIGIN"
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    new_line = f"{key}={url.rstrip('/')}"
+    replaced = False
+    for index, line in enumerate(lines):
+        if line.startswith(key + "="):
+            lines[index] = new_line
+            replaced = True
+    if not replaced:
+        lines.append(new_line)
+    env_path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+
+
 def load_workspace_config() -> dict:
     with WORKSPACE_CONFIG_PATH.open("r", encoding="utf-8") as handle:
         return json.load(handle)

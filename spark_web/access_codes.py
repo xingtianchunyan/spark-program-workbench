@@ -122,3 +122,30 @@ def consume(code: str, *, store: Store, secret: str) -> str | None:
         if cursor.rowcount != 1:
             return None
         return str(row["username"])
+
+
+def main(argv=None, *, store: Store | None = None, secret: str | None = None,
+         root: Path | None = None) -> int:
+    """Issue a local batch without exposing plaintext codes in console logs."""
+    import argparse
+    from . import config
+
+    parser = argparse.ArgumentParser(description="签发四把一次性成员访问密钥")
+    parser.add_argument("--url", required=True, help="当前 HTTPS 公网访问地址")
+    parser.add_argument("--ttl-minutes", type=int, default=30, help="有效分钟数，默认 30")
+    args = parser.parse_args(argv)
+    if secret is None and not config.setting("SPARK_SESSION_SECRET"):
+        print("请先在 .env 中配置持久化的 SPARK_SESSION_SECRET；未签发访问密钥。")
+        return 1
+    issued = issue_batch(
+        args.url, store=store or Store(),
+        secret=config.SESSION_SECRET if secret is None else secret,
+        root=config.ROOT if root is None else root,
+        ttl_minutes=args.ttl_minutes,
+    )
+    print(f"访问域名与四把一次性密钥已写入：{issued['path']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

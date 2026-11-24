@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""启动 Cloudflare 快速隧道：把本机 8765 端口暴露为公网 HTTPS 地址。
-
-用法：python tools/cloudflared_tunnel.py
-启动后公网地址打印在控制台，并写入项目根目录 tunnel.url 文件。
-注意：快速隧道地址每次重启都会变化，需要同步更新 .env 的 SPARK_TEAM_HTTPS_ORIGIN。
-"""
+"""启动 Cloudflare 快速隧道，并签发四把单次使用的成员访问密钥。"""
 from __future__ import annotations
 
 import re
@@ -14,6 +9,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from spark_web import access_codes, config, storage
+
 EXE = Path(__file__).resolve().parent / "cloudflared.exe"
 LOG = ROOT / "tunnel.log"
 URL_FILE = ROOT / "tunnel.url"
@@ -23,8 +23,11 @@ def main() -> int:
     if not EXE.exists():
         print(f"缺少 {EXE.name}，请先下载 cloudflared Windows 版放到 tools 目录。")
         return 1
+    if not config.setting("SPARK_SESSION_SECRET"):
+        print("请先在 .env 中配置持久化的 SPARK_SESSION_SECRET；隧道未启动。")
+        return 1
     LOG.unlink(missing_ok=True)
-    URL_FILE.unlink(missing_ok=True)  # 避免启动等待期间被旧地址误导
+    URL_FILE.unlink(missing_ok=True)
     process = subprocess.Popen(
         [str(EXE), "tunnel", "--url", "http://127.0.0.1:8765", "--no-autoupdate",
          "--logfile", str(LOG), "--loglevel", "info"],
@@ -42,12 +45,20 @@ def main() -> int:
         print("未能获取公网地址，详见 tunnel.log")
         process.terminate()
         return 1
+    try:
+        config.update_https_origin(url)
+        issued = access_codes.issue_batch(
+            url, store=storage.Store(), secret=config.SESSION_SECRET, root=ROOT,
+        )
+    except Exception as exc:
+        process.terminate()
+        print(f"隧道已停止：一次性访问密钥签发失败：{exc}")
+        return 1
     URL_FILE.write_text(url + "\n", encoding="utf-8")
     print(f"\n公网地址：{url}")
-    print("已写入 tunnel.url。提醒：")
-    print("1. 把 .env 中 SPARK_TEAM_HTTPS_ORIGIN 更新为该地址（不改则成员无法登录）")
-    print("2. 地址在隧道重启后会变化，需要重新更新并告知成员")
-    print("3. 关闭本窗口即停止隧道\n")
+    print(f"访问域名与四把一次性密钥已写入：{issued['path']}")
+    print("每把密钥默认 30 分钟内只能使用一次；请分别发给对应成员，不要群发整个文件。")
+    print("关闭本窗口即停止隧道。\n")
     try:
         return process.wait()
     except KeyboardInterrupt:

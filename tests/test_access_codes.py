@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +105,34 @@ class AccessCodeTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.issue()
         self.assertFalse((self.root / "current_access.txt").exists())
+
+    def test_cli_refuses_to_issue_without_persistent_shared_secret(self):
+        output = io.StringIO()
+        with patch("spark_web.config.setting", return_value=""), \
+             contextlib.redirect_stdout(output):
+            result = access_codes.main(
+                ["--url", self.url], store=self.store, root=self.root,
+            )
+        self.assertEqual(result, 1)
+        self.assertEqual(self.store.query("SELECT code_hash FROM access_codes"), [])
+        self.assertFalse((self.root / "current_access.txt").exists())
+        self.assertIn("SPARK_SESSION_SECRET", output.getvalue())
+
+    def test_cli_reports_path_without_printing_codes(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = access_codes.main(
+                ["--url", self.url], store=self.store,
+                secret=self.secret, root=self.root,
+            )
+        self.assertEqual(result, 0)
+        issued_codes = self.store.query("SELECT code_hash FROM access_codes")
+        self.assertEqual(len(issued_codes), 4)
+        self.assertIn(str(self.root / "current_access.txt"), output.getvalue())
+        distribution = (self.root / "current_access.txt").read_text(encoding="utf-8")
+        for line in distribution.splitlines():
+            if "：" in line and not line.startswith(("访问地址", "签发时间", "过期时间")):
+                self.assertNotIn(line.rsplit("：", 1)[-1], output.getvalue())
 
 
 if __name__ == "__main__":
