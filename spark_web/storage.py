@@ -62,6 +62,16 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
   FOREIGN KEY(username) REFERENCES users(username)
 );
+CREATE TABLE IF NOT EXISTS access_codes (
+  code_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_access_codes_batch ON access_codes(batch_id);
 CREATE TABLE IF NOT EXISTS review_drafts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   topic_id TEXT NOT NULL,

@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import datetime as dt
+import getpass
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import subprocess
+import urllib.parse
+from pathlib import Path
+
+from . import legacy
+from .storage import Store, utcnow
+
+
+ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+CODE_PATTERN = re.compile(r"^[A-Z2-9]{16}$")
+
+
+def normalize_code(code: str) -> str:
+    """Normalize user input without accepting characters outside the code alphabet."""
+    return "".join(character for character in code.strip().upper() if not character.isspace() and character != "-")
+
+
+def _new_code() -> str:
+    raw = "".join(secrets.choice(ALPHABET) for _ in range(16))
+    return "-".join(raw[index:index + 4] for index in range(0, 16, 4))
+
+
+def _code_hash(code: str, secret: str) -> str:
+    normalized = normalize_code(code)
+    return hmac.new(secret.encode("utf-8"), normalized.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def _protect_file(path: Path) -> None:
+    if os.name != "nt":
+        path.chmod(0o600)
+        return
+    result = subprocess.run(
+        ["icacls", str(path), "/inheritance:r", "/grant:r", f"{getpass.getuser()}:F"],
+        capture_output=True, text=True, creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
+    )
+    if result.returncode != 0:
+        raise PermissionError(result.stderr.strip() or result.stdout.strip() or "无法限制访问密钥文件权限")
+
+
+def issue_batch(url: str, *, store: Store, secret: str, root: Path,
+                ttl_minutes: int = 30) -> dict:
+    parsed = urllib.parse.urlsplit(url.strip())
+    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError("访问密钥只能绑定有效的 HTTPS 公网地址")
+    if ttl_minutes < 0 or ttl_minutes > 1440:
+        raise ValueError("访问密钥有效期须在 0–1440 分钟之间")
+    normalized_url = url.strip().rstrip("/")
+    created = dt.datetime.now(dt.timezone.utc)
+    expires = created + dt.timedelta(minutes=ttl_minutes)
+    created_at = created.isoformat()
+    expires_at = expires.isoformat()
+    batch_id = secrets.token_hex(16)
+    codes = {name: _new_code() for name in sorted(legacy.COMMITTEE_MEMBERS)}
+    with store.transaction() as conn:
+        conn.execute(
+            "UPDATE access_codes SET revoked_at=? WHERE used_at IS NULL AND revoked_at IS NULL",
+            (created_at,),
+        )
+        for username, code in codes.items():
+            conn.execute(
+                "INSERT INTO access_codes VALUES(?,?,?,?,?,NULL,NULL)",
+                (_code_hash(code, secret), username, batch_id, created_at, expires_at),
+            )
+    store.audit(
+        "local-admin", "access_codes_generated", batch_id,
+        {"usernames": sorted(codes), "expires_at": expires_at},
+    )
+
+    path = root / "current_access.txt"
+    lines = [
+        "Spark Program 工作台一次性访问密钥",
+        "",
+        f"访问地址：{normalized_url}",
+        f"签发时间（UTC）：{created_at}",
+        f"过期时间（UTC）：{expires_at}",
+        "",
+        "每把密钥仅限对应成员使用一次；新批次签发后，旧批次立即失效。",
+        "请勿把本文件整体转发给其他人，请分别发送对应成员的地址和密钥。",
+        "",
+    ]
+    lines.extend(f"{username}：{code}" for username, code in codes.items())
+    try:
+        path.touch(exist_ok=True)
+        _protect_file(path)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return {
+        "batch_id": batch_id, "codes": codes, "created_at": created_at,
+        "expires_at": expires_at, "path": path, "url": normalized_url,
+    }
+
+
+def consume(code: str, *, store: Store, secret: str) -> str | None:
+    normalized = normalize_code(code)
+    if not CODE_PATTERN.fullmatch(normalized) or not secret:
+        return None
+    code_hash = _code_hash(normalized, secret)
+    now = utcnow()
+    with store.transaction() as conn:
+        row = conn.execute(
+            "SELECT username,expires_at,used_at,revoked_at FROM access_codes WHERE code_hash=?",
+            (code_hash,),
+        ).fetchone()
+        if row is None or row["used_at"] or row["revoked_at"] or row["expires_at"] <= now:
+            return None
+        cursor = conn.execute(
+            """UPDATE access_codes SET used_at=?
+               WHERE code_hash=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?""",
+            (now, code_hash, now),
+        )
+        if cursor.rowcount != 1:
+            return None
+        return str(row["username"])

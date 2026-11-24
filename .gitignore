@@ -31,4 +31,5 @@ runtime_uploads/
 setup-asr.log
 pre_review_analysis_last.md
 tunnel.url
+current_access.txt
 tools/cloudflared.exe

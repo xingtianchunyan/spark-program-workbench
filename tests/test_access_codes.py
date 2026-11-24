@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import concurrent.futures
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from spark_web import access_codes, legacy
+from spark_web.storage import Store
+
+
+class AccessCodeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.store = Store(path=self.root / "fixture.db")
+        self.secret = "fixture-secret"
+        self.url = "https://review.trycloudflare.com"
+        self.protect = patch.object(access_codes, "_protect_file", lambda path: None)
+        self.protect.start()
+
+    def tearDown(self):
+        self.protect.stop()
+        self.tmp.cleanup()
+
+    def issue(self, ttl_minutes=30):
+        return access_codes.issue_batch(
+            self.url, store=self.store, secret=self.secret,
+            root=self.root, ttl_minutes=ttl_minutes,
+        )
+
+    def test_issue_batch_creates_four_unique_member_codes_and_hash_only(self):
+        issued = self.issue()
+        self.assertEqual(set(issued["codes"]), legacy.COMMITTEE_MEMBERS)
+        self.assertEqual(len(issued["codes"]), 4)
+        self.assertEqual(len(set(issued["codes"].values())), 4)
+        for code in issued["codes"].values():
+            self.assertRegex(code, r"^[A-Z2-9]{4}(?:-[A-Z2-9]{4}){3}$")
+        rows = self.store.query("SELECT * FROM access_codes")
+        self.assertEqual(len(rows), 4)
+        for code in issued["codes"].values():
+            self.assertNotIn(code, repr(rows))
+        distribution = (self.root / "current_access.txt").read_text(encoding="utf-8")
+        self.assertIn(self.url, distribution)
+        for name, code in issued["codes"].items():
+            self.assertIn(name, distribution)
+            self.assertIn(code, distribution)
+        self.assertEqual(issued["path"], self.root / "current_access.txt")
+
+    def test_consume_normalizes_code_and_allows_only_one_use(self):
+        issued = self.issue()
+        code = issued["codes"]["hanssen"]
+        normalized = " " + code.lower().replace("-", "") + " "
+        self.assertEqual(
+            access_codes.consume(normalized, store=self.store, secret=self.secret),
+            "hanssen",
+        )
+        self.assertIsNone(access_codes.consume(code, store=self.store, secret=self.secret))
+
+    def test_new_batch_revokes_all_previous_codes(self):
+        old = self.issue()
+        used = old["codes"]["hanssen"]
+        self.assertEqual(access_codes.consume(used, store=self.store, secret=self.secret), "hanssen")
+        new = self.issue()
+        for code in old["codes"].values():
+            self.assertIsNone(access_codes.consume(code, store=self.store, secret=self.secret))
+        self.assertEqual(
+            access_codes.consume(new["codes"]["hanssen"], store=self.store, secret=self.secret),
+            "hanssen",
+        )
+
+    def test_wrong_secret_empty_and_expired_codes_are_rejected(self):
+        issued = self.issue()
+        code = issued["codes"]["hanssen"]
+        self.assertIsNone(access_codes.consume(code, store=self.store, secret="wrong-secret"))
+        self.assertIsNone(access_codes.consume("", store=self.store, secret=self.secret))
+        expired = self.issue(ttl_minutes=0)
+        self.assertIsNone(access_codes.consume(
+            expired["codes"]["hanssen"], store=self.store, secret=self.secret,
+        ))
+
+    def test_concurrent_consumption_has_exactly_one_winner(self):
+        issued = self.issue()
+        code = issued["codes"]["hanssen"]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda _: access_codes.consume(code, store=self.store, secret=self.secret),
+                range(2),
+            ))
+        self.assertEqual(results.count("hanssen"), 1)
+        self.assertEqual(results.count(None), 1)
+
+    def test_non_https_origin_is_rejected(self):
+        with self.assertRaises(ValueError):
+            access_codes.issue_batch(
+                "http://unsafe.example", store=self.store,
+                secret=self.secret, root=self.root,
+            )
+
+    def test_permission_failure_removes_plaintext_distribution(self):
+        with patch.object(access_codes, "_protect_file", side_effect=OSError("denied")):
+            with self.assertRaises(OSError):
+                self.issue()
+        self.assertFalse((self.root / "current_access.txt").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
