@@ -12,13 +12,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import spark_web.server as server
+from spark_web import access_codes
 from spark_web.storage import Store
 
 
 class ReviewJourneyTests(unittest.TestCase):
     def test_invited_member_login_read_review_and_csrf(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = Store(path=Path(directory) / "fixture.db")
+            root = Path(directory)
+            store = Store(path=root / "fixture.db")
             draft_id = store.save_review_draft("123", "Alpha", "https://talk.nervos.org/t/alpha/123",
                                                "通过", "拟回复正文")
             with store.transaction() as db:
@@ -36,10 +38,13 @@ class ReviewJourneyTests(unittest.TestCase):
                        patch.object(server.project_tracking, "load", return_value={"projects": []}),
                        patch.object(server, "_topic_text_cached", return_value={"posts": [
                            {"post_number": 1, "username": "author", "text": "Alpha 项目提案内容"}]}),
-                       patch.object(server, "verify_talk_credentials",
-                                    side_effect=lambda name, pwd: pwd == "fixture-pass")]
+                       patch.object(access_codes, "_protect_file", lambda path: None)]
             for p in patches:
                 p.start()
+            codes = access_codes.issue_batch(
+                "https://review.trycloudflare.com", store=store,
+                secret=server.SESSION_SECRET, root=root,
+            )["codes"]
             web_server = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
             thread = threading.Thread(target=web_server.serve_forever, daemon=True)
             thread.start()
@@ -65,10 +70,11 @@ class ReviewJourneyTests(unittest.TestCase):
                 self.assertEqual(call("/api/login/auto", {})[0], 403)
                 self.assertEqual(call("/api/drafts?status=pending")[0], 401)
                 self.assertEqual(call("/api/drafts?status=pending", cookie="spark_session=old-fixture-token")[0], 401)
-                self.assertEqual(call("/api/login", {"username": "Hanssen", "password": "wrong"})[0], 403)
-                self.assertEqual(call("/api/login", {"username": "outsider", "password": "fixture-pass"})[0], 403)
-                status, login = call("/api/login", {"username": "@Hanssen", "password": "fixture-pass"})
+                self.assertEqual(call("/api/login", {"access_code": "wrong"})[0], 403)
+                self.assertEqual(call("/api/login", {"username": "Hanssen", "password": "fixture-pass"})[0], 403)
+                status, login = call("/api/login", {"access_code": codes["hanssen"]})
                 self.assertEqual(status, 200)
+                self.assertEqual(call("/api/login", {"access_code": codes["hanssen"]})[0], 403)
                 status, home = call("/api/workbench")
                 self.assertEqual(status, 200)
                 self.assertEqual((home["session"]["username"], home["session"]["role"]), ("hanssen", "viewer"))
@@ -104,7 +110,7 @@ class ReviewJourneyTests(unittest.TestCase):
                 with patch.object(server, "post_with_password", return_value={"id": 1, "post_number": 2}) as publish:
                     self.assertEqual(call("/api/forum/post", {**payload, "password": "fixture-pass"},
                                           login["csrf_token"])[0], 403)
-                    self.assertEqual(call("/api/login", {"username": "xingtianchunyan", "password": "fixture-pass"})[0], 200)
+                    self.assertEqual(call("/api/login", {"access_code": codes["xingtianchunyan"]})[0], 200)
                     csrf = call("/api/workbench")[1]["session"]["csrf_token"]
                     self.assertEqual(call("/api/forum/post", payload, csrf)[0], 400)
                     self.assertEqual(call("/api/forum/post", {**payload, "password": "fixture-pass",

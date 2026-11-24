@@ -19,10 +19,10 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, TEAM_MODE, load_workspace_config, load_env
-from . import chain
+from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env
+from . import access_codes, chain
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
-                    fetch_topic, normalized_posts, post_with_password, verify_talk_credentials)
+                    fetch_topic, normalized_posts, post_with_password)
 from . import legacy, project_tracking
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
@@ -155,7 +155,7 @@ _LOGIN_ATTEMPTS: dict[str, list[float]] = {}
 
 
 def _login_throttled(ip: str) -> bool:
-    """登录限流：每 IP 每分钟最多 8 次尝试（论坛密码校验会请求 Nervos Talk）。"""
+    """登录限流：每 IP 每分钟最多 8 次访问密钥尝试。"""
     now = time.monotonic()
     window = [t for t in _LOGIN_ATTEMPTS.get(ip, []) if now - t < 60]
     throttled = len(window) >= 8
@@ -167,14 +167,12 @@ def _login_throttled(ip: str) -> bool:
     return throttled
 
 
-def _resolve_login_user(uname: str, pwd: str) -> dict | None:
-    """Require both committee membership and fresh verification of that exact Talk identity."""
-    name = _committee_talk_name(uname)
-    if name not in legacy.COMMITTEE_MEMBERS or not pwd:
+def _resolve_login_user(code: str) -> dict | None:
+    """Consume a single-use code and retain only its explicitly bound workbench role."""
+    if not code.strip():
         return None
-    disabled = STORE.query("SELECT 1 FROM users WHERE enabled=0 AND (lower(username)=? OR lower(forum_username)=?)",
-                           (name, name))
-    if disabled or not verify_talk_credentials(name, pwd):
+    name = access_codes.consume(code, store=STORE, secret=SESSION_SECRET)
+    if name not in legacy.COMMITTEE_MEMBERS:
         return None
     return _ensure_talk_user(name)
 
@@ -938,7 +936,7 @@ class Handler(BaseHTTPRequestHandler):
         if (local_peer and re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", host, re.I)
                 and not self.headers.get("X-Forwarded-Proto") and origin in ("", f"http://{host}")):
             return False
-        raise PermissionError("请从本机地址或已配置的私有 HTTPS 入口访问，勿通过局域网 HTTP 输入密码")
+        raise PermissionError("请从本机地址或已配置的私有 HTTPS 入口访问，勿通过局域网 HTTP 输入访问密钥或 Talk 密码")
 
     def _login_response(self, username: str, secure: bool = False) -> None:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -1405,13 +1403,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(429, {"error": "尝试过于频繁，请一分钟后再试"})
                     return
                 data = self.body_json()
-                uname = str(data.get("username", "")).strip()
-                pwd = str(data.get("password", ""))
-                # 团队模式与 Nervos Talk 共用一套账号：成员直接用 Talk 用户名+密码登录，
-                # 首次登录自动开 viewer 账号；联络员预建的同名账号保留原角色并自动绑定。
-                user = _resolve_login_user(uname, pwd)
+                code = str(data.get("access_code", "")).strip()
+                # 密钥直接绑定委员会身份；Talk 密码只在成员主动正式发布时单独使用。
+                user = _resolve_login_user(code)
                 if not user:
-                    raise PermissionError("登录未通过：仅委员会的四个 Talk 账号可以登录。请核对 Talk 用户名和密码；若论坛要求额外验证，当前直登方式不支持。")
+                    raise PermissionError("登录未通过：访问密钥无效、已使用、已过期或已撤销。")
                 self._login_response(user["username"], secure=secure)
                 return
             session = self.require_auth()
