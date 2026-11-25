@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from spark_web import access_codes, config, storage
+from spark_web import access_codes, config, runtime_control, storage
 
 EXE = Path(__file__).resolve().parent / "cloudflared.exe"
 LOG = ROOT / "tunnel.log"
@@ -32,38 +32,45 @@ def main() -> int:
         [str(EXE), "tunnel", "--url", "http://127.0.0.1:8765", "--no-autoupdate",
          "--logfile", str(LOG), "--loglevel", "info"],
         cwd=str(ROOT))
-    print("隧道启动中，正在获取公网地址…")
-    url = ""
-    for _ in range(60):
-        time.sleep(2)
-        if LOG.exists():
-            match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", LOG.read_text(errors="replace"))
-            if match:
-                url = match.group(0)
-                break
-    if not url:
-        print("未能获取公网地址，详见 tunnel.log")
-        process.terminate()
-        return 1
+    runtime_control.write_pid("cloudflared", process.pid, ROOT)
     try:
-        config.update_https_origin(url)
-        issued = access_codes.issue_batch(
-            url, store=storage.Store(), secret=config.SESSION_SECRET, root=ROOT,
-        )
-    except Exception as exc:
+        print("隧道启动中，正在获取公网地址…")
+        url = ""
+        for _ in range(60):
+            time.sleep(2)
+            if LOG.exists():
+                match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", LOG.read_text(errors="replace"))
+                if match:
+                    url = match.group(0)
+                    break
+        if not url:
+            print("未能获取公网地址，详见 tunnel.log")
+            process.terminate()
+            return 1
+        try:
+            config.update_https_origin(url)
+            issued = access_codes.issue_batch(
+                url, store=storage.Store(), secret=config.SESSION_SECRET, root=ROOT,
+            )
+        except Exception as exc:
+            process.terminate()
+            print(f"隧道已停止：一次性访问密钥签发失败：{exc}")
+            return 1
+        URL_FILE.write_text(url + "\n", encoding="utf-8")
+        print(f"\n公网地址：{url}")
+        print(f"访问域名与四把一次性密钥已写入：{issued['path']}")
+        print("每把密钥默认 30 分钟内只能使用一次；请分别发给对应成员，不要群发整个文件。")
+        print("关闭本窗口即停止隧道。\n")
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            process.terminate()
+            return 0
+    except BaseException:
         process.terminate()
-        print(f"隧道已停止：一次性访问密钥签发失败：{exc}")
-        return 1
-    URL_FILE.write_text(url + "\n", encoding="utf-8")
-    print(f"\n公网地址：{url}")
-    print(f"访问域名与四把一次性密钥已写入：{issued['path']}")
-    print("每把密钥默认 30 分钟内只能使用一次；请分别发给对应成员，不要群发整个文件。")
-    print("关闭本窗口即停止隧道。\n")
-    try:
-        return process.wait()
-    except KeyboardInterrupt:
-        process.terminate()
-        return 0
+        raise
+    finally:
+        runtime_control.clear_pid("cloudflared", process.pid, ROOT)
 
 
 if __name__ == "__main__":

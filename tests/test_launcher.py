@@ -83,6 +83,7 @@ class TunnelAccessTests(unittest.TestCase):
             log = root / "tunnel.log"
             url = "https://review.trycloudflare.com"
             process = _FakeTunnelProcess()
+            process.pid = 1234
             distribution = root / "current_access.txt"
 
             def write_url_log(_seconds):
@@ -94,6 +95,8 @@ class TunnelAccessTests(unittest.TestCase):
                  patch.object(tunnel.subprocess, "Popen", return_value=process), \
                  patch.object(tunnel.time, "sleep", side_effect=write_url_log), \
                  patch.object(tunnel.config, "update_https_origin") as update_origin, \
+                 patch.object(tunnel.runtime_control, "write_pid") as write_pid, \
+                 patch.object(tunnel.runtime_control, "clear_pid") as clear_pid, \
                  patch.object(tunnel.access_codes, "issue_batch", return_value={
                      "path": distribution, "codes": {"hanssen": "SECRET-DO-NOT-PRINT"},
                  }) as issue:
@@ -102,6 +105,8 @@ class TunnelAccessTests(unittest.TestCase):
                     self.assertEqual(tunnel.main(), 0)
             update_origin.assert_called_once_with(url)
             issue.assert_called_once()
+            write_pid.assert_called_once_with("cloudflared", process.pid, root)
+            clear_pid.assert_called_once_with("cloudflared", process.pid, root)
             self.assertNotIn("SECRET-DO-NOT-PRINT", output.getvalue())
             self.assertIn(str(distribution), output.getvalue())
             self.assertEqual((root / "tunnel.url").read_text(encoding="utf-8").strip(), url)

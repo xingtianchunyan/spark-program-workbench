@@ -35,4 +35,6 @@ Create a Notion Personal Access Token, then run `Setup-Notion.bat`. The setup pr
 - Team mode admits only the four committee identities through four distinct access codes. Codes expire after 30 minutes by default, work once, are revoked by a new batch, and are stored only as HMAC-SHA256 hashes. Legacy local password hashes and Talk passwords are not used for browser login.
 - The server and tunnel must share a persistent random `SPARK_SESSION_SECRET` in `.env`. Code issuance is refused without it; this secret is never a member access code and must not be distributed.
 - `current_access.txt` is the only plaintext distribution file. It is restricted to the current local user, excluded from Git, and must not be uploaded or forwarded as a whole.
+- The local launcher displays the same domain and four codes only after validating a fresh, matching bundle. Its copy button puts exactly those five lines on the local clipboard; codes are never written to launcher or tunnel logs. Use the launcher only in a private Windows session.
+- Full restart uses project paths, the service listener and identity-checked PID files. It must not terminate unrelated Python processes, Cloudflare tunnels or a different program occupying the port.
 - Do not expose the development server directly to a LAN or the Internet. Team deployment requires TLS plus an authenticated private proxy.
