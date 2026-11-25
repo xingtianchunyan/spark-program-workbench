@@ -107,5 +107,145 @@ class TunnelAccessTests(unittest.TestCase):
             self.assertEqual((root / "tunnel.url").read_text(encoding="utf-8").strip(), url)
 
 
+class _FakeProcess:
+    def __init__(self, pid):
+        self.pid = pid
+
+
+class LauncherAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.path = self.root / "current_access.txt"
+        self.url = "https://new.trycloudflare.com"
+        self.codes = {
+            "hanssen": "AAAA-AAAA-AAAA-AAAA",
+            "xingtianchunyan": "BBBB-BBBB-BBBB-BBBB",
+            "yixiu.ckbfans.bit": "CCCC-CCCC-CCCC-CCCC",
+            "zz_tovarishch": "DDDD-DDDD-DDDD-DDDD",
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_bundle(self, *, url=None, expires=None, codes=None):
+        import datetime as dt
+        expires = expires or (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=30)).isoformat()
+        codes = self.codes if codes is None else codes
+        self.path.write_text(
+            "Spark Program 工作台一次性访问密钥\n"
+            f"访问地址：{url or self.url}\n"
+            f"过期时间（UTC）：{expires}\n"
+            + "".join(f"{name}：{code}\n" for name, code in codes.items()),
+            encoding="utf-8",
+        )
+
+    def test_read_access_bundle_returns_exact_five_sorted_lines(self):
+        self.write_bundle()
+        lines = launcher.read_access_bundle(self.path, self.url)
+        self.assertEqual(lines[0], f"域名：{self.url}")
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(lines[1], "hanssen：AAAA-AAAA-AAAA-AAAA")
+        self.assertEqual(lines[-1], "zz_tovarishch：DDDD-DDDD-DDDD-DDDD")
+
+    def test_rejects_stale_wrong_url_incomplete_duplicate_and_expired(self):
+        import datetime as dt
+        self.write_bundle()
+        with self.assertRaises(ValueError):
+            launcher.read_access_bundle(self.path, "https://wrong.trycloudflare.com")
+        with self.assertRaises(ValueError):
+            launcher.read_access_bundle(self.path, self.url, since=self.path.stat().st_mtime + 60)
+        self.write_bundle(expires=dt.datetime.now(dt.timezone.utc).isoformat())
+        with self.assertRaises(ValueError):
+            launcher.read_access_bundle(self.path, self.url)
+        incomplete = dict(self.codes)
+        incomplete.pop("hanssen")
+        self.write_bundle(codes=incomplete)
+        with self.assertRaises(ValueError):
+            launcher.read_access_bundle(self.path, self.url)
+        duplicate = dict(self.codes)
+        duplicate["hanssen"] = duplicate["zz_tovarishch"]
+        self.write_bundle(codes=duplicate)
+        with self.assertRaises(ValueError):
+            launcher.read_access_bundle(self.path, self.url)
+
+    def test_restart_stops_old_instances_before_starting_new_ones(self):
+        events = []
+        service = _FakeProcess(321)
+        tunnel_process = _FakeProcess(654)
+        lines = [f"域名：{self.url}"]
+        with patch.object(launcher, "ROOT", self.root), \
+             patch.object(launcher.runtime_control, "stop_existing",
+                          side_effect=lambda root: events.append("stop") or []), \
+             patch.object(launcher, "port_in_use", return_value=False), \
+             patch.object(launcher, "start_team_server",
+                          side_effect=lambda open_page: events.append("service") or service), \
+             patch.object(launcher, "start_tunnel",
+                          side_effect=lambda: events.append("tunnel") or tunnel_process), \
+             patch.object(launcher, "read_tunnel_url",
+                          side_effect=lambda **kwargs: events.append("url") or self.url), \
+             patch.object(launcher, "wait_for_access_bundle", return_value=lines), \
+             patch.object(launcher.runtime_control, "write_pid"):
+            self.assertEqual(launcher.restart_workflow("team", False, True), lines)
+        self.assertEqual(events, ["stop", "service", "tunnel", "url"])
+
+    def test_restart_without_tunnel_removes_stale_distribution(self):
+        self.path.write_text("old-secret", encoding="utf-8")
+        with patch.object(launcher, "ROOT", self.root), \
+             patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
+             patch.object(launcher, "port_in_use", return_value=False), \
+             patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+             patch.object(launcher, "start_tunnel") as start, \
+             patch.object(launcher.runtime_control, "write_pid"):
+            self.assertEqual(launcher.restart_workflow("team", False, False), [])
+        start.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_restart_does_not_start_service_when_unrelated_port_remains(self):
+        with patch.object(launcher, "ROOT", self.root), \
+             patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
+             patch.object(launcher, "port_in_use", return_value=True), \
+             patch.object(launcher, "start_team_server") as start:
+            with self.assertRaises(RuntimeError):
+                launcher.restart_workflow("team", False, True)
+        start.assert_not_called()
+
+    def test_tunnel_failure_stops_only_tunnel_processes(self):
+        with patch.object(launcher, "ROOT", self.root), \
+             patch.object(launcher.runtime_control, "stop_existing", return_value=[]) as stop, \
+             patch.object(launcher, "port_in_use", return_value=False), \
+             patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+             patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)), \
+             patch.object(launcher, "read_tunnel_url", side_effect=RuntimeError("no url")), \
+             patch.object(launcher.runtime_control, "write_pid"):
+            with self.assertRaises(RuntimeError):
+                launcher.restart_workflow("team", False, True)
+        self.assertEqual(stop.call_args_list[1].kwargs["roles"], {"tunnel", "cloudflared"})
+
+    def test_copy_access_copies_exactly_five_lines_without_exposing_status(self):
+        class FakeRoot:
+            def clipboard_clear(self):
+                self.clipboard = ""
+
+            def clipboard_append(self, value):
+                self.clipboard += value
+
+            def update(self):
+                pass
+
+        class FakeLabel:
+            def config(self, **kwargs):
+                self.kwargs = kwargs
+
+        app = launcher.LauncherApp.__new__(launcher.LauncherApp)
+        app.access_lines = [f"域名：{self.url}", *[f"{n}：{c}" for n, c in sorted(self.codes.items())]]
+        app.root = FakeRoot()
+        app.status = FakeLabel()
+        app.copy_access()
+        self.assertEqual(app.root.clipboard, "\n".join(app.access_lines))
+        self.assertEqual(len(app.root.clipboard.splitlines()), 5)
+        self.assertNotIn(app.root.clipboard, str(app.status.kwargs))
+
+
 if __name__ == "__main__":
     unittest.main()

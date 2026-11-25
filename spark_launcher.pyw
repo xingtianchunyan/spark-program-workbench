@@ -1,22 +1,19 @@
 # -*- coding: utf-8 -*-
-"""Spark Program Workbench 一键启动器。
+"""Spark Program Workbench 一键完全重启启动器。
 
-整合三种入口，按勾选组合执行、互不影响：
-- 团队服务模式：局域网常驻服务（单独控制台窗口，关窗即停止）
-- 本机快速模式：仅本机，浏览器全关后自动退出（复用 Launch-Web.pyw）
-- 可选：启动前先做 Notion 首次配置（令牌写入 .env）
-- 可选：启动后自动打开本机页面
-
-GUI 模块仅在直接运行时创建，支持无头导入测试启动函数。
+只清理当前项目的服务和隧道，并在本地显示本次域名与四把成员密钥。
+GUI 模块仅在直接运行时创建，核心流程支持无头测试。
 """
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import io
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import tkinter as tk
 from pathlib import Path
@@ -25,6 +22,11 @@ from tkinter import messagebox, simpledialog, ttk
 
 ROOT = Path(__file__).resolve().parent
 PORT = 8765
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from spark_web import legacy, runtime_control
+
+ACCESS_ENTRY = re.compile(r"^([A-Za-z0-9_.]+)：([A-Z2-9]{4}(?:-[A-Z2-9]{4}){3})$", re.M)
 
 
 def lan_ipv4_addresses() -> list[str]:
@@ -82,7 +84,6 @@ def run_notion_setup(parent: tk.Misc | None = None) -> bool:
 
 
 def start_team_server(open_page: bool, console: bool = True) -> subprocess.Popen:
-    """团队服务模式：python -m spark_web.server（常驻、读取 .env 的 SPARK_HOST/TEAM_MODE）。"""
     args = [sys.executable, "-m", "spark_web.server"]
     if not open_page:
         args.append("--no-browser")
@@ -91,7 +92,6 @@ def start_team_server(open_page: bool, console: bool = True) -> subprocess.Popen
 
 
 def start_local_server(open_page: bool, console: bool = True) -> subprocess.Popen:
-    """本机快速模式：复用 Launch-Web.pyw（--auto-shutdown + 日志 + 出错弹窗）。"""
     flags = subprocess.CREATE_NEW_CONSOLE if console else 0
     env = dict(os.environ)
     env.setdefault("PYTHONUTF8", "1")
@@ -102,18 +102,13 @@ def start_local_server(open_page: bool, console: bool = True) -> subprocess.Pope
 
 
 def start_tunnel(console: bool = True) -> subprocess.Popen:
-    """公网隧道：tools/cloudflared_tunnel.py（独立控制台窗口，关窗即停止）。"""
     flags = subprocess.CREATE_NEW_CONSOLE if console else 0
     return subprocess.Popen([sys.executable, str(ROOT / "tools" / "cloudflared_tunnel.py")],
                             cwd=str(ROOT), creationflags=flags)
 
 
 def existing_tunnel_url(max_age: float = 7200) -> str:
-    """若 tunnel.url 中的地址是最近生成的且当前仍可达，返回该地址；否则返回空串。
-
-    不依赖 tasklist 等子进程捕获（pythonw 下 stdout 可能为 None），
-    用「文件新鲜度 + 实际探测」判断隧道是否存活。
-    """
+    """兼容旧调用；完全重启流程不会复用该地址。"""
     import urllib.request
     url_file = ROOT / "tunnel.url"
     try:
@@ -129,10 +124,7 @@ def existing_tunnel_url(max_age: float = 7200) -> str:
 
 
 def read_tunnel_url(timeout: float = 150, since: float | None = None) -> str:
-    """从 tunnel.url / tunnel.log 轮询读取本次快速隧道的公网地址。
-
-    since：只接受该时间戳之后修改过的文件内容，避免读到上一次运行遗留的地址。
-    """
+    """读取本次快速隧道的公网地址，不接受启动前遗留的文件。"""
     url_file = ROOT / "tunnel.url"
     log_file = ROOT / "tunnel.log"
     deadline = time.monotonic() + timeout
@@ -165,19 +157,87 @@ def update_https_origin(url: str, env_path: Path | None = None) -> None:
     update(url, env_path=env_path)
 
 
+def read_access_bundle(path: Path, url: str, since: float | None = None) -> list[str]:
+    """读取并严格校验本次四成员访问文件，异常不包含密钥内容。"""
+    try:
+        if since is not None and path.stat().st_mtime < since:
+            raise ValueError("访问文件不是本次启动生成的")
+        text = path.read_text(encoding="utf-8")
+        address = re.search(r"^访问地址：(\S+)$", text, re.M)
+        expiry = re.search(r"^过期时间（UTC）：(.+)$", text, re.M)
+        if not address or address.group(1).rstrip("/") != url.rstrip("/") or not expiry:
+            raise ValueError("访问文件的域名或有效期缺失")
+        expires_at = dt.datetime.fromisoformat(expiry.group(1).strip())
+        if expires_at.tzinfo is None or expires_at <= dt.datetime.now(dt.timezone.utc):
+            raise ValueError("访问密钥已过期")
+        entries = ACCESS_ENTRY.findall(text)
+        names = [name.casefold() for name, _ in entries]
+        codes = [code for _, code in entries]
+        if len(entries) != 4 or set(names) != set(legacy.COMMITTEE_MEMBERS) or len(set(codes)) != 4:
+            raise ValueError("访问文件必须包含四位预期成员的不同密钥")
+        return [f"域名：{url.rstrip('/')}"] + [
+            f"{name}：{code}"
+            for name, code in sorted(entries, key=lambda item: item[0].casefold())
+        ]
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("无法读取本次访问文件") from exc
+
+
+def wait_for_access_bundle(url: str, since: float, timeout: float = 150) -> list[str]:
+    deadline = time.monotonic() + timeout
+    path = ROOT / "current_access.txt"
+    while time.monotonic() < deadline:
+        try:
+            return read_access_bundle(path, url, since=since)
+        except ValueError:
+            time.sleep(1)
+    raise RuntimeError("隧道已取得地址，但本次四把访问密钥未就绪")
+
+
+def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[str]:
+    """完全重启当前项目；返回本次五条访问信息，未启用隧道时返回空列表。"""
+    runtime_control.stop_existing(ROOT)
+    for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
+        (ROOT / name).unlink(missing_ok=True)
+    if port_in_use():
+        raise RuntimeError(f"端口 {PORT} 仍被其他程序占用；未启动新服务，也未强制结束该程序。")
+    if mode == "team":
+        service = start_team_server(open_page=open_page)
+    elif mode == "local":
+        service = start_local_server(open_page=open_page)
+    else:
+        raise ValueError("未知服务启动模式")
+    runtime_control.write_pid("service", service.pid, ROOT)
+    if not tunnel_enabled:
+        return []
+
+    started_at = time.time()
+    try:
+        tunnel_process = start_tunnel()
+        runtime_control.write_pid("tunnel", tunnel_process.pid, ROOT)
+        url = read_tunnel_url(timeout=150, since=started_at)
+        if not url:
+            raise RuntimeError("未能获取新公网地址，请查看 tunnel.log。")
+        return wait_for_access_bundle(url, started_at, timeout=150)
+    except Exception:
+        runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})
+        raise
+
+
 class LauncherApp:
     def __init__(self) -> None:
         os.environ.setdefault("PYTHONUTF8", "1")
         self.root = tk.Tk()
-        self.root.title("Spark Program Workbench 一键启动")
+        self.root.title("Spark Program Workbench · 一键完全重启")
         self.root.resizable(False, False)
+        self.access_lines: list[str] = []
         frame = ttk.Frame(self.root, padding=16)
         frame.grid(sticky="nsew")
 
         ttk.Label(frame, text="服务器模式（二选一）", font=("", 10, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w")
         self.mode = tk.StringVar(value="team")
-        ttk.Radiobutton(frame, text="团队服务（推荐）：局域网可访问，常驻运行，\n        关闭其控制台窗口即停止",
+        ttk.Radiobutton(frame, text="团队服务（推荐）：常驻运行，由本启动器自动管理旧实例",
                         value="team", variable=self.mode
                         ).grid(row=1, column=0, columnspan=2, sticky="w")
         ttk.Radiobutton(frame, text="本机快速：仅本机使用，浏览器全部关闭后自动退出",
@@ -192,86 +252,82 @@ class LauncherApp:
         ttk.Checkbutton(frame, text="启动前先配置 Notion（仅首次需要，约 1 分钟）",
                         variable=self.notion_first).grid(row=4, column=0, columnspan=2,
                                                          sticky="w")
-        self.tunnel = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame, text="启动公网隧道（远程成员访问，地址每次启动会变，已自动写入 .env）",
-                        variable=self.tunnel).grid(row=5, column=0, columnspan=2,
-                                                   sticky="w")
+        self.tunnel = tk.BooleanVar(value=True)
+        ttk.Checkbutton(frame, text="启动新公网隧道（每次完全重启都会更换域名和四把密钥）",
+                        variable=self.tunnel).grid(row=5, column=0, columnspan=2, sticky="w")
 
-        addrs = lan_ipv4_addresses()
-        hint = "本机访问：http://127.0.0.1:8765/"
-        if addrs:
-            hint += "　成员访问：" + "　".join(f"http://{a}:8765/" for a in addrs)
-        ttk.Label(frame, text=hint, foreground="#666", wraplength=440).grid(
+        ttk.Label(frame, text="本机访问：http://127.0.0.1:8765/", foreground="#666").grid(
             row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        self.status = ttk.Label(frame, text="", foreground="#2a7")
-        self.status.grid(row=7, column=0, columnspan=2, sticky="w")
+        self.status = ttk.Label(frame, text="点击“完全重启”会自动关闭当前项目的旧服务和旧隧道。",
+                                foreground="#2a7", wraplength=600)
+        self.status.grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 8))
 
-        self.launch_btn = ttk.Button(frame, text="启动", command=self.launch)
-        self.launch_btn.grid(row=8, column=0, sticky="e", padx=(0, 8), pady=(14, 0))
-        ttk.Button(frame, text="退出", command=self.root.destroy).grid(
-            row=8, column=1, sticky="w", pady=(14, 0))
+        self.access_text = tk.Text(frame, width=76, height=7, wrap="none", state="disabled")
+        self.access_text.grid(row=8, column=0, columnspan=2, sticky="ew")
+        self.copy_btn = ttk.Button(frame, text="复制全部五条信息", command=self.copy_access,
+                                   state="disabled")
+        self.copy_btn.grid(row=9, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self._show_access_lines([])
+
+        self.launch_btn = ttk.Button(frame, text="完全重启", command=self.launch)
+        self.launch_btn.grid(row=10, column=0, sticky="e", padx=(0, 8), pady=(14, 0))
+        ttk.Button(frame, text="关闭启动器（保持服务运行）", command=self.root.destroy).grid(
+            row=10, column=1, sticky="w", pady=(14, 0))
+
+    def _show_access_lines(self, lines: list[str]) -> None:
+        self.access_lines = lines
+        self.access_text.config(state="normal")
+        self.access_text.delete("1.0", "end")
+        self.access_text.insert("1.0", "\n".join(lines) if lines else
+                                "完全重启并启用公网隧道后，这里会显示一个域名和四把成员密钥。")
+        self.access_text.config(state="disabled")
+        self.copy_btn.config(state="normal" if lines else "disabled")
+
+    def copy_access(self) -> None:
+        if not self.access_lines:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append("\n".join(self.access_lines))
+        self.root.update()
+        self.status.config(text="已复制五条信息。请分别私下发送对应成员的域名和密钥，不要群发全部密钥。")
 
     def launch(self) -> None:
-        if self.notion_first.get():
-            if not run_notion_setup(parent=self.root):
-                return  # 用户取消或配置失败：不启动服务
-        if port_in_use():
-            messagebox.showwarning(
-                "Spark Program Workbench",
-                f"端口 {PORT} 已被占用，服务可能已在运行。\n"
-                "请直接在浏览器访问，或先关闭旧的控制台窗口再试。",
-                parent=self.root)
+        if self.notion_first.get() and not run_notion_setup(parent=self.root):
             return
-        open_page = self.open_page.get()
-        if self.mode.get() == "team":
-            start_team_server(open_page=open_page)
-        else:
-            # 本机快速模式由 Launch-Web.pyw 自身在启动 0.8 秒后打开页面
-            start_local_server(open_page=True)
-        if not self.tunnel.get():
-            self.root.destroy()
-            return
-        self._start_tunnel_flow()
-
-    def _start_tunnel_flow(self) -> None:
-        self.status.config(text="正在获取公网隧道地址，请稍候…")
         self.launch_btn.config(state="disabled")
-        self.root.update()
+        self.copy_btn.config(state="disabled")
+        self.status.config(text="正在关闭旧服务和旧隧道，然后完全重启；请稍候…")
+        self._show_access_lines([])
+        options = (self.mode.get(), self.open_page.get(), self.tunnel.get())
+        threading.Thread(target=self._restart_worker, args=options, daemon=True).start()
+
+    def _restart_worker(self, mode: str, open_page: bool, tunnel_enabled: bool) -> None:
         try:
-            started_at = time.time()
-            url = existing_tunnel_url()
-            if url:
-                note = "检测到隧道已在运行，沿用现有地址："
-            else:
-                for name in ("tunnel.url", "tunnel.log"):
-                    (ROOT / name).unlink(missing_ok=True)
-                start_tunnel()
-                url = read_tunnel_url(timeout=150, since=started_at)
-                note = ""
-            if url:
-                update_https_origin(url)
-                messagebox.showinfo(
-                    "公网隧道与访问密钥已就绪",
-                    f"{note}\n成员访问地址（已自动写入 .env）：\n\n{url}\n\n"
-                    "四把一次性密钥已写入本机 current_access.txt，"
-                    "请分别私下发送对应成员的地址和密钥，不要群发整个文件。",
-                    parent=self.root)
-            else:
-                messagebox.showwarning(
-                    "公网隧道",
-                    "未能获取公网地址，详见项目目录 tunnel.log。",
-                    parent=self.root)
-        except Exception:
-            import traceback
-            with (ROOT / "launcher.log").open("a", encoding="utf-8") as handle:
-                handle.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
-                handle.write(traceback.format_exc())
-            messagebox.showerror(
-                "公网隧道",
-                "启动隧道时发生错误，详情已写入项目目录 launcher.log。",
-                parent=self.root)
-        finally:
-            self.root.destroy()
+            lines = restart_workflow(mode, open_page, tunnel_enabled)
+            self.root.after(0, self._restart_succeeded, lines, tunnel_enabled)
+        except Exception as exc:
+            try:
+                with (ROOT / "launcher.log").open("a", encoding="utf-8") as handle:
+                    import traceback
+                    handle.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+                    handle.write(traceback.format_exc())
+            except OSError:
+                pass
+            self.root.after(0, self._restart_failed, str(exc))
+
+    def _restart_succeeded(self, lines: list[str], tunnel_enabled: bool) -> None:
+        self.launch_btn.config(state="normal")
+        self._show_access_lines(lines)
+        if tunnel_enabled and lines:
+            self.status.config(text="完全重启成功。以下为本次新域名和新密钥；密钥默认 30 分钟内单次使用。")
+        else:
+            self.status.config(text="服务已完全重启；本次未启用公网隧道。")
+
+    def _restart_failed(self, message: str) -> None:
+        self.launch_btn.config(state="normal")
+        self._show_access_lines([])
+        self.status.config(text="完全重启失败；未展示任何旧密钥。")
+        messagebox.showerror("完全重启", message, parent=self.root)
 
     def run(self) -> None:
         self.root.mainloop()
