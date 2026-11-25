@@ -63,6 +63,19 @@ class RuntimeControlTests(unittest.TestCase):
         runtime_control.clear_pid("service", 123, self.root)
         self.assertFalse(path.exists())
 
+    def test_empty_listener_result_is_not_a_restart_failure(self):
+        import subprocess
+        empty = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="")
+        with patch.object(runtime_control.subprocess, "run", return_value=empty):
+            self.assertEqual(runtime_control.listening_pids(), set())
+
+    def test_listener_query_error_with_details_still_fails(self):
+        import subprocess
+        failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="access denied")
+        with patch.object(runtime_control.subprocess, "run", return_value=failed):
+            with self.assertRaises(RuntimeError):
+                runtime_control.listening_pids()
+
     def test_stop_only_kills_root_of_matching_process_tree(self):
         with patch.object(runtime_control, "find_project_processes",
                           side_effect=[[self.tunnel, self.cloudflared], []]), \

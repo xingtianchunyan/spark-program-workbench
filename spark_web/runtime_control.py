@@ -27,13 +27,14 @@ def _normalized(value: str | Path) -> str:
     return os.path.normcase(str(value)).replace("\\", "/").strip().strip('"')
 
 
-def _run_json(command: str) -> object:
+def _run_json(command: str, allow_empty_failure: bool = False) -> object:
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         creationflags=NO_WINDOW,
     )
-    if result.returncode != 0:
+    empty_failure = allow_empty_failure and not result.stdout.strip() and not result.stderr.strip()
+    if result.returncode != 0 and not empty_failure:
         raise RuntimeError(result.stderr.strip() or "无法读取 Windows 进程状态")
     output = result.stdout.strip()
     return json.loads(output) if output else []
@@ -68,7 +69,8 @@ def listening_pids(port: int = PORT) -> set[int]:
         "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); "
         f"Get-NetTCPConnection -State Listen -LocalPort {int(port)} "
         "-ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess "
-        "| ConvertTo-Json -Compress"
+        "| ConvertTo-Json -Compress",
+        allow_empty_failure=True,
     )
     if data is None:
         return set()
