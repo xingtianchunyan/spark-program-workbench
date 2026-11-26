@@ -88,7 +88,8 @@ CREATE TABLE IF NOT EXISTS review_draft_comments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   draft_id INTEGER NOT NULL REFERENCES review_drafts(id),
   start_offset INTEGER, end_offset INTEGER,
-  quote TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL, created_at TEXT NOT NULL
+  quote TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL, created_at TEXT NOT NULL,
+  updated_by TEXT, updated_at TEXT, deleted_by TEXT, deleted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS review_draft_comments_draft ON review_draft_comments(draft_id);
 CREATE TABLE IF NOT EXISTS review_draft_reviews (
@@ -198,6 +199,10 @@ class Store:
             conn.execute("BEGIN IMMEDIATE")
             if "edited_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}:
                 conn.execute("ALTER TABLE review_drafts ADD COLUMN edited_at TEXT")
+            comment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_draft_comments)")}
+            for column in ("updated_by", "updated_at", "deleted_by", "deleted_at"):
+                if column not in comment_columns:
+                    conn.execute(f"ALTER TABLE review_draft_comments ADD COLUMN {column} TEXT")
             conn.execute("""INSERT OR IGNORE INTO review_draft_reviews
                 (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
                 SELECT id,COALESCE(NULLIF(TRIM(reviewed_by),''),'legacy'),'reviewed',NULL,NULL,
@@ -359,7 +364,7 @@ class Store:
                          (content, utcnow(), draft_id))
             for comment in document["comments"]:
                 start, end = comment["start_offset"], comment["end_offset"]
-                if start is not None:
+                if start is not None and not comment.get("deleted_at"):
                     start, end = _review_anchor(before, content, start, end, prefix, suffix)
                     conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
                                  (start, end, comment["id"]))
@@ -379,6 +384,38 @@ class Store:
                 (draft_id,start_offset,end_offset,quote,body,author,created_at) VALUES(?,?,?,?,?,?,?)""",
                          (draft_id, start, end, text[start:end], body.strip(), author, utcnow()))
             return self._review_document(conn, draft_id, author)
+
+    def _editable_comment(self, conn, draft_id: int, comment_id: int,
+                          revision: str, actor: str) -> tuple[dict, dict]:
+        document = self._review_document(conn, draft_id, actor)
+        self._check_review_version(document, revision)
+        comment = next((item for item in document["comments"] if item["id"] == comment_id), None)
+        if comment is None:
+            raise KeyError("批注不存在")
+        if comment["deleted_at"]:
+            raise ReviewConflict("批注已删除，不能再次修改。")
+        if comment["author"] != actor:
+            raise PermissionError("只能修改或删除自己添加的批注")
+        return document, comment
+
+    def update_review_comment(self, draft_id: int, comment_id: int, revision: str,
+                              body: str, actor: str) -> dict:
+        if not body.strip() or len(body) > 4000:
+            raise ValueError("批注须为 1–4,000 字符")
+        with self.transaction() as conn:
+            self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            conn.execute("""UPDATE review_draft_comments
+                SET body=?,updated_by=?,updated_at=? WHERE id=?""",
+                (body.strip(), actor, utcnow(), comment_id))
+            return self._review_document(conn, draft_id, actor)
+
+    def delete_review_comment(self, draft_id: int, comment_id: int,
+                              revision: str, actor: str) -> dict:
+        with self.transaction() as conn:
+            self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            conn.execute("""UPDATE review_draft_comments
+                SET deleted_by=?,deleted_at=? WHERE id=?""", (actor, utcnow(), comment_id))
+            return self._review_document(conn, draft_id, actor)
 
     def mark_review_draft(self, draft_id: int, reviewer: str, note: str = "",
                           revision: str | None = None, decision: str = "reviewed",

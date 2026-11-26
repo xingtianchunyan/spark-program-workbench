@@ -135,6 +135,48 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertNotEqual(regenerated, reviewed_id)
         self.assertEqual(self.store.review_document(reviewed_id)["draft_content"], "待审")
 
+    def test_comment_audit_columns_exist(self):
+        columns = {row["name"] for row in self.store.query("PRAGMA table_info(review_draft_comments)")}
+        self.assertTrue({"updated_by", "updated_at", "deleted_by", "deleted_at"} <= columns)
+
+    def test_comment_edit_delete_audit_and_permissions(self):
+        draft_id = self.store.save_review_draft("123", "例", "url", "模板", "原稿")
+        document = self.store.review_document(draft_id, "hanssen")
+        annotated = self.store.comment_on_review_draft(
+            draft_id, document["revision"], 0, 2, "第一版", "hanssen")
+        comment_id = annotated["comments"][0]["id"]
+        with self.assertRaises(PermissionError):
+            self.store.update_review_comment(
+                draft_id, comment_id, annotated["revision"], "越权", "zz_tovarishch")
+        with self.assertRaises(PermissionError):
+            self.store.delete_review_comment(
+                draft_id, comment_id, annotated["revision"], "zz_tovarishch")
+        updated = self.store.update_review_comment(
+            draft_id, comment_id, annotated["revision"], "第二版", "hanssen")
+        self.assertEqual(updated["comments"][0]["body"], "第二版")
+        self.assertEqual(updated["comments"][0]["updated_by"], "hanssen")
+        self.assertIsNotNone(updated["comments"][0]["updated_at"])
+        deleted = self.store.delete_review_comment(
+            draft_id, comment_id, updated["revision"], "hanssen")
+        self.assertEqual(deleted["comments"][0]["deleted_by"], "hanssen")
+        self.assertIsNotNone(deleted["comments"][0]["deleted_at"])
+        self.assertEqual(deleted["comments"][0]["body"], "第二版")
+        with self.assertRaises(ReviewConflict):
+            self.store.delete_review_comment(
+                draft_id, comment_id, deleted["revision"], "hanssen")
+
+    def test_reviewed_author_must_reopen_before_editing_comment(self):
+        draft_id = self.store.save_review_draft("123", "例", "url", "模板", "原稿")
+        document = self.store.review_document(draft_id, "hanssen")
+        annotated = self.store.comment_on_review_draft(
+            draft_id, document["revision"], 0, 2, "批注", "hanssen")
+        comment_id = annotated["comments"][0]["id"]
+        reviewed = self.store.mark_review_draft(
+            draft_id, "hanssen", revision=annotated["revision"])
+        with self.assertRaises(ReviewConflict):
+            self.store.update_review_comment(
+                draft_id, comment_id, reviewed["revision"], "不能改", "hanssen")
+
 
 class ReviewMigrationTests(unittest.TestCase):
     def test_legacy_global_review_migrates_only_to_original_reviewer(self):
