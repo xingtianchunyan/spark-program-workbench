@@ -1,0 +1,41 @@
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReviewFrontendContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "spark_web/static/index.html").read_text(encoding="utf-8")
+        cls.javascript = (ROOT / "spark_web/static/app.js").read_text(encoding="utf-8")
+        cls.css = (ROOT / "spark_web/static/style.css").read_text(encoding="utf-8")
+        cls.config = (ROOT / "spark_web/config.py").read_text(encoding="utf-8")
+
+    def test_empty_queue_and_dual_list_framework_exist(self):
+        for element_id in ("reviewPendingTab", "reviewReviewedTab", "reviewEmpty",
+                           "reviewApprove", "reviewPeers"):
+            self.assertIn(f'id="{element_id}"', self.html)
+        self.assertNotIn("if(!v.drafts.length)return toast", self.javascript)
+        self.assertIn("refreshReviewQueues", self.javascript)
+        self.assertIn('reviewQueueMode="pending"', self.javascript)
+
+    def test_decision_reopen_and_comment_mutation_routes_are_wired(self):
+        for route in ("/api/drafts/approve", "/api/drafts/endorse", "/api/drafts/reopen",
+                      "/api/drafts/comment/update", "/api/drafts/comment/delete"):
+            self.assertIn(route, self.javascript)
+        self.assertIn("reviewEditingCommentId", self.javascript)
+        self.assertIn("deleted_by", self.javascript)
+        self.assertIn("updated_by", self.javascript)
+
+    def test_reviewed_documents_are_read_only_and_version_is_updated(self):
+        self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
+        self.assertIn('CLIENT_BUILD="2.11.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.11.0"', self.config)
+        self.assertIn(".review-queue-tabs", self.css)
+        self.assertIn(".review-peers", self.css)
+
+
+if __name__ == "__main__":
+    unittest.main()
