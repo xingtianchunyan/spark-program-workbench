@@ -1294,20 +1294,22 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, _forum_settings_payload())
             return
         if path == "/api/drafts":
-            if not self._session():
+            session = self._session()
+            if not session:
                 self.json(401, {"error": "请先登录"})
                 return
             query = urllib.parse.parse_qs(parsed.query)
             status = (query.get("status") or [None])[0]
-            self.json(200, {"drafts": STORE.review_drafts(status or None)})
+            self.json(200, {"drafts": STORE.review_drafts(status or None, session["username"])})
             return
         if path == "/api/drafts/item":
-            if not self._session():
+            session = self._session()
+            if not session:
                 self.json(401, {"error": "请先登录"})
                 return
             query = urllib.parse.parse_qs(parsed.query)
             try:
-                draft = STORE.review_document(int((query.get("id") or ["0"])[0]))
+                draft = STORE.review_document(int((query.get("id") or ["0"])[0]), session["username"])
             except ValueError:
                 self.json(400, {"error": "无效的草稿编号"})
                 return
@@ -1753,36 +1755,70 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "review_draft_saved", topic_id, {"draft_id": draft_id})
                 self.json(200, {"ok": True, "id": draft_id})
                 return
-            if path in {"/api/drafts/edit", "/api/drafts/comment"}:
+            if path in {"/api/drafts/edit", "/api/drafts/comment", "/api/drafts/comment/update",
+                        "/api/drafts/comment/delete"}:
                 # A signed-in committee reviewer can edit and annotate drafts, not publish.
                 data = self.body_json()
                 draft_id, revision = data.get("id"), data.get("revision")
                 if type(draft_id) is not int or not isinstance(revision, str):
                     raise ValueError("缺少有效的草稿编号或版本")
+                details = {}
                 if path == "/api/drafts/edit":
                     content = data.get("content")
                     if not isinstance(content, str):
                         raise ValueError("草稿正文必须为文本")
-                    result = STORE.edit_review_draft(draft_id, revision, content)
+                    result = STORE.edit_review_draft(draft_id, revision, content, actor=session["username"])
                     action = "review_draft_edited"
-                else:
+                elif path == "/api/drafts/comment":
                     start, end, body = data.get("start"), data.get("end"), data.get("body")
                     if type(start) is not int or type(end) is not int or not isinstance(body, str):
                         raise ValueError("请选中正文并填写批注")
                     result = STORE.comment_on_review_draft(draft_id, revision, start, end, body, session["username"])
                     action = "review_draft_commented"
-                STORE.audit(session["username"], action, str(draft_id), {})
+                else:
+                    comment_id = data.get("comment_id")
+                    if type(comment_id) is not int:
+                        raise ValueError("缺少有效的批注编号")
+                    details = {"comment_id": comment_id}
+                    if path == "/api/drafts/comment/update":
+                        body = data.get("body")
+                        if not isinstance(body, str):
+                            raise ValueError("批注内容必须为文本")
+                        result = STORE.update_review_comment(
+                            draft_id, comment_id, revision, body, session["username"])
+                        action = "review_comment_updated"
+                    else:
+                        result = STORE.delete_review_comment(
+                            draft_id, comment_id, revision, session["username"])
+                        action = "review_comment_deleted"
+                STORE.audit(session["username"], action, str(draft_id), details)
                 self.json(200, result)
                 return
-            if path == "/api/drafts/reviewed":
-                # 委员会成员（viewer）也可标记已阅
+            if path in {"/api/drafts/reviewed", "/api/drafts/approve", "/api/drafts/endorse",
+                        "/api/drafts/reopen"}:
+                # 委员会成员（viewer）也可完成本人审阅，不影响其他成员。
                 data = self.body_json()
-                draft_id = int(data.get("id"))
-                if not STORE.review_draft(draft_id):
-                    raise ValueError("草稿不存在")
-                STORE.mark_review_draft(draft_id, session["username"], revision=data.get("revision"))
-                STORE.audit(session["username"], "review_draft_reviewed", str(draft_id), {})
-                self.json(200, {"ok": True})
+                draft_id = data.get("id")
+                if type(draft_id) is not int:
+                    raise ValueError("缺少有效的草稿编号")
+                if path == "/api/drafts/reopen":
+                    result = STORE.reopen_review_draft(draft_id, session["username"])
+                    action, details = "review_draft_reopened", {}
+                else:
+                    revision = data.get("revision")
+                    if not isinstance(revision, str):
+                        raise ValueError("缺少有效的草稿版本")
+                    decision = {"reviewed": "reviewed", "approve": "approved", "endorse": "endorsed"}[
+                        path.rsplit("/", 1)[1]]
+                    target = str(data.get("target_username") or "").strip() or None
+                    result = STORE.mark_review_draft(
+                        draft_id, session["username"], revision=revision,
+                        decision=decision, target_username=target)
+                    action = {"reviewed": "review_draft_reviewed", "approved": "review_draft_approved",
+                              "endorsed": "review_draft_endorsed"}[decision]
+                    details = {"decision": decision, "target_username": target}
+                STORE.audit(session["username"], action, str(draft_id), details)
+                self.json(200, result)
                 return
             if path == "/api/transcribe/install":
                 global _asr_installing, _diarization_installing
