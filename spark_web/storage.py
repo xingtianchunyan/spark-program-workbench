@@ -91,6 +91,17 @@ CREATE TABLE IF NOT EXISTS review_draft_comments (
   quote TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL, created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS review_draft_comments_draft ON review_draft_comments(draft_id);
+CREATE TABLE IF NOT EXISTS review_draft_reviews (
+  draft_id INTEGER NOT NULL REFERENCES review_drafts(id) ON DELETE CASCADE,
+  username TEXT NOT NULL,
+  decision TEXT,
+  target_username TEXT,
+  pending_since TEXT,
+  reviewed_at TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(draft_id, username)
+);
+CREATE INDEX IF NOT EXISTS review_draft_reviews_draft ON review_draft_reviews(draft_id);
 """
 
 
@@ -129,6 +140,45 @@ def checksum(value: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+REVIEW_DECISIONS = {"reviewed", "approved", "endorsed"}
+REVIEW_WINDOW = dt.timedelta(days=7)
+
+
+def _review_time(value: str) -> dt.datetime:
+    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def _review_view(row, reviews, username: str, now: str | None = None) -> dict:
+    own = next((dict(review) for review in reviews if review["username"] == username), None)
+    pending_since = (own or {}).get("pending_since") or row["created_at"]
+    due_at = (_review_time(pending_since) + REVIEW_WINDOW).isoformat()
+    if own and own.get("decision"):
+        my_review = {key: own.get(key) for key in ("decision", "target_username", "reviewed_at")}
+        my_review["automatic"] = False
+        viewer_status = "reviewed"
+    elif _review_time(due_at) <= _review_time(now or utcnow()):
+        my_review = {"decision": "expired", "target_username": None,
+                     "reviewed_at": due_at, "automatic": True}
+        viewer_status = "reviewed"
+    else:
+        my_review = None
+        viewer_status = "pending"
+    other_reviews = sorted(
+        ({key: review[key] for key in ("username", "decision", "target_username", "reviewed_at")}
+         for review in map(dict, reviews)
+         if review["username"] != username and review["decision"]),
+        key=lambda review: (review["reviewed_at"] or "", review["username"]),
+    )
+    return {**dict(row), "status": viewer_status, "viewer_status": viewer_status,
+            "my_review": my_review, "other_reviews": other_reviews,
+            "reviewed_at": my_review["reviewed_at"] if my_review else None,
+            "reviewed_by": username if my_review else None,
+            "pending_since": pending_since, "review_due_at": due_at}
+
+
 class Store:
     def __init__(self, path: Path = DB_PATH):
         self.path = path
@@ -148,6 +198,11 @@ class Store:
             conn.execute("BEGIN IMMEDIATE")
             if "edited_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}:
                 conn.execute("ALTER TABLE review_drafts ADD COLUMN edited_at TEXT")
+            conn.execute("""INSERT OR IGNORE INTO review_draft_reviews
+                (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
+                SELECT id,COALESCE(NULLIF(TRIM(reviewed_by),''),'legacy'),'reviewed',NULL,NULL,
+                       COALESCE(reviewed_at,created_at),COALESCE(reviewed_at,created_at)
+                FROM review_drafts WHERE status='reviewed'""")
             conn.commit()
         finally:
             conn.close()
@@ -226,6 +281,8 @@ class Store:
             existing = conn.execute("""SELECT d.id FROM review_drafts d
                 WHERE d.topic_id=? AND d.template=? AND d.status='pending' AND d.edited_at IS NULL
                 AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
+                AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
+                                WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
                 ORDER BY d.id DESC LIMIT 1""", (topic_id, template)).fetchone()
             if existing:
                 conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
@@ -238,47 +295,56 @@ class Store:
                 (topic_id, title, source_url, template, content, analysis, utcnow()))
             return int(cursor.lastrowid)
 
-    def review_drafts(self, status: str | None = None) -> list[dict]:
-        sql = "SELECT id,topic_id,title,source_url,template,status,created_at,reviewed_at,reviewed_by FROM review_drafts"
-        if status:
-            sql += " WHERE status=?"
-            return self.query(sql + " ORDER BY created_at", (status,))
-        return self.query(sql + " ORDER BY created_at")
+    def review_drafts(self, status: str | None = None, username: str = "local-admin") -> list[dict]:
+        if status not in {None, "pending", "reviewed"}:
+            raise ValueError("无效的审阅队列状态")
+        rows = self.query("""SELECT id,topic_id,title,source_url,template,status,created_at,reviewed_at,reviewed_by
+            FROM review_drafts ORDER BY created_at""")
+        reviews = self.query("SELECT * FROM review_draft_reviews ORDER BY reviewed_at,username")
+        grouped = {}
+        for review in reviews:
+            grouped.setdefault(review["draft_id"], []).append(review)
+        documents = [_review_view(row, grouped.get(row["id"], []), username) for row in rows]
+        return [document for document in documents if status is None or document["viewer_status"] == status]
 
     def review_draft(self, draft_id: int) -> dict | None:
         rows = self.query("SELECT * FROM review_drafts WHERE id=?", (draft_id,))
         return rows[0] if rows else None
 
     @staticmethod
-    def _review_document(conn, draft_id: int) -> dict:
+    def _review_document(conn, draft_id: int, username: str = "local-admin") -> dict:
         row = conn.execute("SELECT * FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
         if row is None:
             raise KeyError("草稿不存在")
+        reviews = conn.execute("SELECT * FROM review_draft_reviews WHERE draft_id=? ORDER BY reviewed_at,username",
+                               (draft_id,)).fetchall()
         comments = conn.execute("SELECT * FROM review_draft_comments WHERE draft_id=? ORDER BY id", (draft_id,))
-        return {**dict(row), "draft_content": review_text(row["draft_content"]), "revision": _review_revision(row),
+        return {**_review_view(row, reviews, username),
+                "draft_content": review_text(row["draft_content"]), "revision": _review_revision(row),
                 "comments": [dict(comment) for comment in comments]}
 
-    def review_document(self, draft_id: int) -> dict:
+    def review_document(self, draft_id: int, username: str = "local-admin") -> dict:
         conn = self._connect()
         try:
             conn.execute("BEGIN")
-            return self._review_document(conn, draft_id)
+            return self._review_document(conn, draft_id, username)
         finally:
             conn.close()
 
     @staticmethod
     def _check_review_version(document: dict, revision: str | None) -> None:
-        if document["status"] != "pending":
-            raise ReviewConflict("此草稿已被标记已阅，不能再修改或重复标记。")
-        if revision != document["revision"]:
+        if document["viewer_status"] != "pending":
+            raise ReviewConflict("你已完成此草稿的审阅；请先退回自己的待审队列，再修改或重复标记。")
+        if revision is not None and revision != document["revision"]:
             raise ReviewConflict("草稿已被其他成员更新。请先保留本地改动，再关闭重开查看最新版。")
 
-    def edit_review_draft(self, draft_id: int, revision: str, content: str) -> dict:
+    def edit_review_draft(self, draft_id: int, revision: str, content: str,
+                          actor: str = "local-admin") -> dict:
         content = review_text(content)
         if not content.strip() or len(content) > 100_000:
             raise ValueError("草稿正文须为 1–100,000 字符")
         with self.transaction() as conn:
-            document = self._review_document(conn, draft_id)
+            document = self._review_document(conn, draft_id, actor)
             self._check_review_version(document, revision)
             before = document["draft_content"]
             if content == before:
@@ -297,14 +363,14 @@ class Store:
                     start, end = _review_anchor(before, content, start, end, prefix, suffix)
                     conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
                                  (start, end, comment["id"]))
-            return self._review_document(conn, draft_id)
+            return self._review_document(conn, draft_id, actor)
 
     def comment_on_review_draft(self, draft_id: int, revision: str, start: int, end: int,
                                 body: str, author: str) -> dict:
         if not body.strip() or len(body) > 4000:
             raise ValueError("批注须为 1–4,000 字符")
         with self.transaction() as conn:
-            document = self._review_document(conn, draft_id)
+            document = self._review_document(conn, draft_id, author)
             self._check_review_version(document, revision)
             text = document["draft_content"]
             if not 0 <= start < end <= len(text) or end - start > 4000 or not text[start:end].strip():
@@ -312,22 +378,53 @@ class Store:
             conn.execute("""INSERT INTO review_draft_comments
                 (draft_id,start_offset,end_offset,quote,body,author,created_at) VALUES(?,?,?,?,?,?,?)""",
                          (draft_id, start, end, text[start:end], body.strip(), author, utcnow()))
-            return self._review_document(conn, draft_id)
+            return self._review_document(conn, draft_id, author)
 
-    def mark_review_draft(self, draft_id: int, reviewer: str, note: str = "", revision: str | None = None) -> None:
+    def mark_review_draft(self, draft_id: int, reviewer: str, note: str = "",
+                          revision: str | None = None, decision: str = "reviewed",
+                          target_username: str | None = None) -> dict:
+        reviewer = reviewer.strip() or note.strip()
+        if not reviewer:
+            raise ValueError("缺少审阅人")
+        if decision not in REVIEW_DECISIONS:
+            raise ValueError("无效的审阅决定")
+        if decision != "endorsed" and target_username is not None:
+            raise ValueError("只有附议可以指定其他审阅人")
         with self.transaction() as conn:
-            if revision is not None:
-                self._check_review_version(self._review_document(conn, draft_id), revision)
-            conn.execute("""UPDATE review_drafts SET status='reviewed', reviewed_at=?, reviewed_by=?
-                         WHERE id=?""", (utcnow(), reviewer or note or "", draft_id))
+            document = self._review_document(conn, draft_id, reviewer)
+            self._check_review_version(document, revision)
+            if decision == "endorsed":
+                if not target_username or target_username == reviewer:
+                    raise ValueError("附议对象必须是另一位已审阅成员")
+                if not any(review["username"] == target_username for review in document["other_reviews"]):
+                    raise ValueError("附议对象不存在或尚未完成审阅")
+            now = utcnow()
+            conn.execute("""INSERT INTO review_draft_reviews
+                (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
+                VALUES(?,?,?,?,NULL,?,?)
+                ON CONFLICT(draft_id,username) DO UPDATE SET
+                decision=excluded.decision,target_username=excluded.target_username,
+                pending_since=NULL,reviewed_at=excluded.reviewed_at,updated_at=excluded.updated_at""",
+                (draft_id, reviewer, decision, target_username, now, now))
+            return self._review_document(conn, draft_id, reviewer)
 
-    def reopen_review_draft(self, draft_id: int) -> None:
+    def reopen_review_draft(self, draft_id: int, reviewer: str = "local-admin") -> dict:
+        if not reviewer.strip():
+            raise ValueError("缺少审阅人")
         with self.transaction() as conn:
-            conn.execute("""UPDATE review_drafts SET status='pending', reviewed_at=NULL, reviewed_by=NULL
-                         WHERE id=?""", (draft_id,))
+            self._review_document(conn, draft_id, reviewer)
+            now = utcnow()
+            conn.execute("""INSERT INTO review_draft_reviews
+                (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
+                VALUES(?, ?, NULL, NULL, ?, NULL, ?)
+                ON CONFLICT(draft_id,username) DO UPDATE SET
+                decision=NULL,target_username=NULL,pending_since=excluded.pending_since,
+                reviewed_at=NULL,updated_at=excluded.updated_at""", (draft_id, reviewer, now, now))
+            return self._review_document(conn, draft_id, reviewer)
 
     def delete_review_draft(self, draft_id: int) -> None:
         with self.transaction() as conn:
+            conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_draft_comments WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_drafts WHERE id=?", (draft_id,))
 
