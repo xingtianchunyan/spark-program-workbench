@@ -26,7 +26,7 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
 from . import legacy, meeting_drafts, project_tracking, review_import
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
-from .storage import ReviewConflict, Store, utcnow
+from .storage import PhraseConflict, ReviewConflict, Store, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
 
@@ -1293,6 +1293,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.json(200, _forum_settings_payload())
             return
+        if path == "/api/review-phrases":
+            session = self._session()
+            if not session:
+                self.json(401, {"error": "请先登录"})
+                return
+            self.json(200, {"notes": STORE.review_phrases(session["username"]),
+                            "share_all": STORE.review_phrase_share_all(session["username"])})
+            return
         if path == "/api/drafts":
             session = self._session()
             if not session:
@@ -1778,6 +1786,50 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "forum_settings_updated", "",
                             {"talk_username": legacy.forum_binding()})
                 self.json(200, {"ok": True, **_forum_settings_payload()})
+                return
+            if path in {"/api/review-phrases", "/api/review-phrases/update",
+                        "/api/review-phrases/share", "/api/review-phrases/share-all",
+                        "/api/review-phrases/delete"}:
+                data = self.body_json()
+                details = {}
+                if path == "/api/review-phrases":
+                    result = STORE.create_review_phrase(
+                        session["username"], data.get("title"), data.get("content"))
+                    action, target = "review_phrase_note_created", str(result["id"])
+                elif path == "/api/review-phrases/share-all":
+                    enabled = data.get("share_all")
+                    if type(enabled) is not bool:
+                        raise ValueError("缺少有效的便签库公开开关")
+                    result = {"ok": True, "share_all": STORE.set_review_phrase_share_all(
+                        session["username"], enabled)}
+                    action, target = "review_phrase_share_all_changed", session["username"]
+                    details = {"share_all": enabled}
+                else:
+                    note_id, revision = data.get("id"), data.get("revision")
+                    if type(note_id) is not int:
+                        raise ValueError("缺少有效的句式便签编号")
+                    if path == "/api/review-phrases/delete":
+                        STORE.delete_review_phrase(note_id, session["username"])
+                        result = {"ok": True, "id": note_id}
+                        action = "review_phrase_note_deleted"
+                    else:
+                        if type(revision) is not int:
+                            raise ValueError("缺少有效的句式便签版本")
+                        if path == "/api/review-phrases/update":
+                            result = STORE.update_review_phrase(
+                                note_id, revision, data.get("title"), data.get("content"), session["username"])
+                            action = "review_phrase_note_updated"
+                        else:
+                            shared = data.get("shared")
+                            if type(shared) is not bool:
+                                raise ValueError("缺少有效的单张便签公开开关")
+                            result = STORE.set_review_phrase_shared(
+                                note_id, revision, shared, session["username"])
+                            action = "review_phrase_note_shared"
+                            details = {"shared": shared}
+                    target = str(note_id)
+                STORE.audit(session["username"], action, target, details)
+                self.json(200, result)
                 return
             if path == "/api/drafts/parse":
                 if session["role"] == "viewer":
@@ -2296,7 +2348,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json(502, {"error": f"链上数据访问失败: {exc}"})
         except PermissionError as exc:
             self.json(403, {"error": str(exc)})
-        except ReviewConflict as exc:
+        except (PhraseConflict, ReviewConflict) as exc:
             self.json(409, {"error": str(exc)})
         except (ValueError, WorkflowInputError) as exc:
             self.json(400, {"error": str(exc)})
