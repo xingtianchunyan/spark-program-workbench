@@ -235,6 +235,16 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
         raise
 
 
+def shutdown_workflow(root: Path = ROOT) -> list[int]:
+    """停止当前项目的全部服务与隧道；仅在成功后清理本次运行缓存。"""
+    stopped = runtime_control.stop_existing(root)
+    for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
+        (root / name).unlink(missing_ok=True)
+    for role in ("service", "tunnel", "cloudflared"):
+        (root / ".runtime" / f"{role}.pid").unlink(missing_ok=True)
+    return stopped
+
+
 class LauncherApp:
     def __init__(self) -> None:
         os.environ.setdefault("PYTHONUTF8", "1")
@@ -285,8 +295,10 @@ class LauncherApp:
 
         self.launch_btn = ttk.Button(frame, text="完全重启", command=self.launch)
         self.launch_btn.grid(row=10, column=0, sticky="e", padx=(0, 8), pady=(14, 0))
-        ttk.Button(frame, text="关闭启动器（保持服务运行）", command=self.root.destroy).grid(
-            row=10, column=1, sticky="w", pady=(14, 0))
+        self.shutdown_btn = ttk.Button(frame, text="完全关闭并退出", command=self.shutdown)
+        self.shutdown_btn.grid(row=10, column=1, sticky="w", padx=(0, 8), pady=(14, 0))
+        self.keep_running_btn = ttk.Button(frame, text="关闭启动器（保持服务运行）", command=self.root.destroy)
+        self.keep_running_btn.grid(row=10, column=2, sticky="w", pady=(14, 0))
 
     def _show_access_lines(self, lines: list[str]) -> None:
         self.access_lines = lines
@@ -305,40 +317,74 @@ class LauncherApp:
         self.root.update()
         self.status.config(text="已复制五条信息。请分别私下发送对应成员的域名和密钥，不要群发全部密钥。")
 
+    def _log_exception(self) -> None:
+        try:
+            with (ROOT / "launcher.log").open("a", encoding="utf-8") as handle:
+                import traceback
+                handle.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+                handle.write(traceback.format_exc())
+        except OSError:
+            pass
+
     def launch(self) -> None:
         if self.notion_first.get() and not run_notion_setup(parent=self.root):
             return
         self.launch_btn.config(state="disabled")
+        self.shutdown_btn.config(state="disabled")
         self.copy_btn.config(state="disabled")
         self.status.config(text="正在关闭旧服务和旧隧道，然后完全重启；请稍候…")
         self._show_access_lines([])
         options = (self.mode.get(), self.open_page.get(), self.tunnel.get())
         threading.Thread(target=self._restart_worker, args=options, daemon=True).start()
 
+    def shutdown(self) -> None:
+        if not messagebox.askyesno("完全关闭并退出",
+                                   "将停止当前项目的服务和公网隧道，并清除本次访问信息。是否继续？",
+                                   parent=self.root):
+            return
+        self.launch_btn.config(state="disabled")
+        self.shutdown_btn.config(state="disabled")
+        self.keep_running_btn.config(state="disabled")
+        self.copy_btn.config(state="disabled")
+        self._show_access_lines([])
+        self.status.config(text="正在完全关闭当前项目的服务和隧道；请稍候…")
+        threading.Thread(target=self._shutdown_worker, daemon=True).start()
+
+    def _shutdown_worker(self) -> None:
+        try:
+            shutdown_workflow()
+            self.root.after(0, self.root.destroy)
+        except Exception as exc:
+            self._log_exception()
+            self.root.after(0, self._shutdown_failed, str(exc))
+
+    def _shutdown_failed(self, message: str) -> None:
+        self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
+        self.keep_running_btn.config(state="normal")
+        self.status.config(text="完全关闭失败；请查看错误后重试，访问信息已从面板隐藏。")
+        messagebox.showerror("完全关闭并退出", message, parent=self.root)
+
     def _restart_worker(self, mode: str, open_page: bool, tunnel_enabled: bool) -> None:
         try:
             lines = restart_workflow(mode, open_page, tunnel_enabled)
             self.root.after(0, self._restart_succeeded, lines, tunnel_enabled)
         except Exception as exc:
-            try:
-                with (ROOT / "launcher.log").open("a", encoding="utf-8") as handle:
-                    import traceback
-                    handle.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
-                    handle.write(traceback.format_exc())
-            except OSError:
-                pass
+            self._log_exception()
             self.root.after(0, self._restart_failed, str(exc))
 
     def _restart_succeeded(self, lines: list[str], tunnel_enabled: bool) -> None:
         self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
         self._show_access_lines(lines)
         if tunnel_enabled and lines:
-            self.status.config(text="完全重启成功。以下为本次新域名和新密钥；密钥默认 30 分钟内单次使用。")
+            self.status.config(text="完全重启成功。以下为本次新域名和新密钥；密钥在当前隧道周期内单次使用，最长 5 天。")
         else:
             self.status.config(text="服务已完全重启；本次未启用公网隧道。")
 
     def _restart_failed(self, message: str) -> None:
         self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
         self._show_access_lines([])
         self.status.config(text="完全重启失败；未展示任何旧密钥。")
         messagebox.showerror("完全重启", message, parent=self.root)

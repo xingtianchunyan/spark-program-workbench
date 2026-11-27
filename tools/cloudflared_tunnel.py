@@ -30,6 +30,7 @@ def main() -> int:
     URL_FILE.unlink(missing_ok=True)
     process = subprocess.Popen(
         [str(EXE), "tunnel", "--url", "http://127.0.0.1:8765", "--no-autoupdate",
+         "--edge-ip-version", "4", "--protocol", "http2",
          "--logfile", str(LOG), "--loglevel", "info"],
         cwd=str(ROOT))
     runtime_control.write_pid("cloudflared", process.pid, ROOT)
@@ -59,7 +60,7 @@ def main() -> int:
         URL_FILE.write_text(url + "\n", encoding="utf-8")
         print(f"\n公网地址：{url}")
         print(f"访问域名与四把一次性密钥已写入：{issued['path']}")
-        print("每把密钥默认 30 分钟内只能使用一次；请分别发给对应成员，不要群发整个文件。")
+        print("每把密钥在当前隧道周期内只能使用一次，最长 5 天；请分别发给对应成员，不要群发整个文件。")
         print("关闭本窗口即停止隧道。\n")
         try:
             return process.wait()

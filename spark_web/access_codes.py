@@ -48,14 +48,15 @@ def _protect_file(path: Path) -> None:
 
 
 def issue_batch(url: str, *, store: Store, secret: str, root: Path,
-                ttl_minutes: int = 30) -> dict:
+                ttl_minutes: int = 5 * 24 * 60) -> dict:
     parsed = urllib.parse.urlsplit(url.strip())
     if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
         raise ValueError("访问密钥只能绑定有效的 HTTPS 公网地址")
-    if ttl_minutes < 0 or ttl_minutes > 1440:
-        raise ValueError("访问密钥有效期须在 0–1440 分钟之间")
+    if ttl_minutes < 0 or ttl_minutes > 7200:
+        raise ValueError("访问密钥有效期须在 0–7200 分钟之间")
     normalized_url = url.strip().rstrip("/")
     created = dt.datetime.now(dt.timezone.utc)
+    # 密钥仅在本轮隧道中使用，最长 5 天；新批次签发时撤销所有未使用旧密钥。
     expires = created + dt.timedelta(minutes=ttl_minutes)
     created_at = created.isoformat()
     expires_at = expires.isoformat()
@@ -84,7 +85,7 @@ def issue_batch(url: str, *, store: Store, secret: str, root: Path,
         f"签发时间（UTC）：{created_at}",
         f"过期时间（UTC）：{expires_at}",
         "",
-        "每把密钥仅限对应成员使用一次；新批次签发后，旧批次立即失效。",
+        "每把密钥在当前隧道周期内仅限对应成员使用一次，最长 5 天；新批次签发后，旧批次立即失效。",
         "请勿把本文件整体转发给其他人，请分别发送对应成员的地址和密钥。",
         "",
     ]
@@ -133,7 +134,8 @@ def main(argv=None, *, store: Store | None = None, secret: str | None = None,
 
     parser = argparse.ArgumentParser(description="签发四把一次性成员访问密钥")
     parser.add_argument("--url", required=True, help="当前 HTTPS 公网访问地址")
-    parser.add_argument("--ttl-minutes", type=int, default=30, help="有效分钟数，默认 30")
+    parser.add_argument("--ttl-minutes", type=int, default=5 * 24 * 60,
+                        help="可选的限时分钟数；默认与上限均为 7200 分钟（5 天）")
     args = parser.parse_args(argv)
     if secret is None and not config.setting("SPARK_SESSION_SECRET"):
         print("请先在 .env 中配置持久化的 SPARK_SESSION_SECRET；未签发访问密钥。")

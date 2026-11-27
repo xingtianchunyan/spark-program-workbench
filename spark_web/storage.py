@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS review_drafts (
   template TEXT NOT NULL DEFAULT '',
   draft_content TEXT NOT NULL,
   analysis TEXT NOT NULL DEFAULT '',
+  basis_json TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'pending',
   created_at TEXT NOT NULL,
   reviewed_at TEXT, reviewed_by TEXT
@@ -173,11 +174,19 @@ def _review_view(row, reviews, username: str, now: str | None = None) -> dict:
          if review["username"] != username and review["decision"]),
         key=lambda review: (review["reviewed_at"] or "", review["username"]),
     )
-    return {**dict(row), "status": viewer_status, "viewer_status": viewer_status,
+    try:
+        basis = json.loads(row["basis_json"] if "basis_json" in row.keys() else "{}")
+    except (TypeError, ValueError):
+        basis = {}
+    if not isinstance(basis, dict):
+        basis = {}
+    document = dict(row)
+    document.pop("basis_json", None)
+    return {**document, "status": viewer_status, "viewer_status": viewer_status,
             "my_review": my_review, "other_reviews": other_reviews,
             "reviewed_at": my_review["reviewed_at"] if my_review else None,
             "reviewed_by": username if my_review else None,
-            "pending_since": pending_since, "review_due_at": due_at}
+            "pending_since": pending_since, "review_due_at": due_at, "basis": basis}
 
 
 class Store:
@@ -197,8 +206,11 @@ class Store:
         try:
             conn.executescript(SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
-            if "edited_at" not in {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}:
+            draft_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}
+            if "edited_at" not in draft_columns:
                 conn.execute("ALTER TABLE review_drafts ADD COLUMN edited_at TEXT")
+            if "basis_json" not in draft_columns:
+                conn.execute("ALTER TABLE review_drafts ADD COLUMN basis_json TEXT NOT NULL DEFAULT '{}'")
             comment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_draft_comments)")}
             for column in ("updated_by", "updated_at", "deleted_by", "deleted_at"):
                 if column not in comment_columns:
@@ -278,26 +290,48 @@ class Store:
         finally:
             conn.close()
 
+    def review_regeneration_guard(self, topic_id: str, template: str) -> dict:
+        """Describe whether generation replaces an untouched draft or creates a protected duplicate."""
+        existing = self.query(
+            "SELECT id FROM review_drafts WHERE topic_id=? AND template=?", (topic_id, template))
+        if not existing:
+            return {"selected": True, "requires_confirmation": False, "warnings": []}
+        replaceable = self.query("""SELECT d.id FROM review_drafts d
+            WHERE d.topic_id=? AND d.template=? AND d.status='pending' AND d.edited_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
+            AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
+                            WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
+            ORDER BY d.id DESC LIMIT 1""", (topic_id, template))
+        if replaceable:
+            return {"selected": True, "requires_confirmation": False,
+                    "warnings": ["将替换同 Topic 与模板下未修改、未批注、未审阅的待审稿"]}
+        return {"selected": False, "requires_confirmation": True,
+                "warnings": ["已有同 Topic 与模板的人工修改、批注或审阅记录；确认后新建草稿并保留原稿"]}
+
     def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
-                          content: str, analysis: str = "") -> int:
-        """Regeneration may replace untouched drafts, never a committee edit or annotation."""
+                          content: str, analysis: str = "", basis: dict | None = None,
+                          replace_untouched: bool = True) -> int:
+        """AI regeneration may replace untouched drafts; manual saves can always insert."""
         content = review_text(content)
+        basis_json = json.dumps(basis or {}, ensure_ascii=False, sort_keys=True)
         with self.transaction() as conn:
-            existing = conn.execute("""SELECT d.id FROM review_drafts d
-                WHERE d.topic_id=? AND d.template=? AND d.status='pending' AND d.edited_at IS NULL
-                AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
-                AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
-                                WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
-                ORDER BY d.id DESC LIMIT 1""", (topic_id, template)).fetchone()
+            existing = None
+            if replace_untouched:
+                existing = conn.execute("""SELECT d.id FROM review_drafts d
+                    WHERE d.topic_id=? AND d.template=? AND d.status='pending' AND d.edited_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
+                    AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
+                                    WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
+                    ORDER BY d.id DESC LIMIT 1""", (topic_id, template)).fetchone()
             if existing:
                 conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
-                             analysis=?, created_at=? WHERE id=?""",
-                             (title, source_url, content, analysis, utcnow(), existing["id"]))
+                             analysis=?, basis_json=?, created_at=? WHERE id=?""",
+                             (title, source_url, content, analysis, basis_json, utcnow(), existing["id"]))
                 return int(existing["id"])
             cursor = conn.execute("""INSERT INTO review_drafts
-                (topic_id, title, source_url, template, draft_content, analysis, status, created_at)
-                VALUES (?,?,?,?,?,?,'pending',?)""",
-                (topic_id, title, source_url, template, content, analysis, utcnow()))
+                (topic_id, title, source_url, template, draft_content, analysis, basis_json, status, created_at)
+                VALUES (?,?,?,?,?,?,?,'pending',?)""",
+                (topic_id, title, source_url, template, content, analysis, basis_json, utcnow()))
             return int(cursor.lastrowid)
 
     def review_drafts(self, status: str | None = None, username: str = "local-admin") -> list[dict]:

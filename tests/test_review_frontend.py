@@ -36,6 +36,24 @@ class ReviewFrontendContractTests(unittest.TestCase):
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
 
+    def test_review_header_stacks_proposal_information_above_controls(self):
+        self.assertRegex(
+            self.css,
+            r"\.review-header\{[^}]*flex-direction:column;align-items:stretch",
+        )
+
+    def test_review_queue_reuses_the_shared_topbar_and_standard_view(self):
+        review_view = '<section class="view" id="view-review">'
+        self.assertIn(review_view, self.html)
+        self.assertLess(self.html.index("<main>"), self.html.index(review_view))
+        self.assertLess(self.html.index(review_view), self.html.index("</main>"))
+        self.assertNotIn('id="reviewOverlay"', self.html)
+        self.assertNotIn("#reviewOverlay", self.javascript)
+        self.assertNotIn("#reviewOverlay", self.css)
+        self.assertIn('review:["COMMITTEE REVIEW","审阅队列"]', self.javascript)
+        self.assertIn("switchView('review')", self.javascript)
+        self.assertIn("!$('#view-review').classList.contains('active')", self.javascript)
+
 
 if __name__ == "__main__":
     unittest.main()

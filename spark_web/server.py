@@ -23,7 +23,7 @@ from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN
 from . import access_codes, chain
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
-from . import legacy, project_tracking
+from . import legacy, meeting_drafts, project_tracking, review_import
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
 from .storage import ReviewConflict, Store, utcnow
@@ -210,7 +210,7 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "") -> int | N
     title = str((plan.get("post") or {}).get("title") or "")
     url = str((plan.get("post") or {}).get("full_url") or f"https://talk.nervos.org/t/{topic_id}")
     return STORE.save_review_draft(topic_id, title, url, str(plan.get("template_name") or ""),
-                                   content, analysis or "")
+                                   content, analysis or "", basis=plan.get("draft_basis"))
 
 
 ASR_VENV = ROOT / "asr_venv"
@@ -1565,54 +1565,94 @@ class Handler(BaseHTTPRequestHandler):
                 meeting_id = path.split("/")[3]
                 self.json(200, legacy.update_meeting(meeting_id, self.body_json()))
                 return
+            if path == "/api/ai/meeting-drafts/plan":
+                data = self.body_json()
+                meeting_id = str(data.get("meeting_id") or "")
+                meeting = next((item for item in legacy.load_data().get("meetings", [])
+                                if str(item.get("id")) == meeting_id), None)
+                if not meeting:
+                    raise KeyError("会议不存在")
+                result = meeting_drafts.plan_meeting_drafts(
+                    meeting, templates=legacy.merged_templates(),
+                    topic_loader=legacy.fetch_topic,
+                    post_matcher=legacy.find_post_by_project_name,
+                    draft_guard=STORE.review_regeneration_guard)
+                STORE.audit(session["username"], "ai_meeting_draft_planned", meeting_id,
+                            {"total": result["total"], "ready": result["ready"],
+                             "skipped": result["skipped"], "blocked": result["blocked"]})
+                self.json(200, result)
+                return
             if path == "/api/ai/draft":
                 data = self.body_json()
-                plan = legacy.ai_draft_plan(data)
-                env = load_env()
-                provider = plan["provider"]
-                api_key = env.get("SPARK_KIMI_API_KEY") if provider == "kimi" else env.get("SPARK_AI_API_KEY")
-                tracker = tracker_module()
-                long_running = plan["is_pre_review"] or "超时" in plan["template_name"] or "[zz]" in plan["template_name"]
-                timeout = 300 if long_running else 120
-                if plan["is_pre_review"]:
-                    # 两阶段预审：阶段一分析（落盘备查）→ 阶段二按模板格式化
-                    analysis, error = tracker.call_ai_api(provider, api_key, plan["stages"][0]["prompt"],
-                                                          plan["model"], timeout=timeout)
+                try:
+                    plan = legacy.ai_draft_plan(data)
+                    env = load_env()
+                    provider = plan["provider"]
+                    api_key = env.get("SPARK_KIMI_API_KEY") if provider == "kimi" else env.get("SPARK_AI_API_KEY")
+                    tracker = tracker_module()
+                    long_running = plan["is_pre_review"] or "超时" in plan["template_name"] or "[zz]" in plan["template_name"]
+                    timeout = 300 if long_running else 120
+
+                    def audit_details(**extra):
+                        return {"template": plan["template_name"], "provider": provider,
+                                "model": plan["model"], "meeting_id": str(data.get("meeting_id") or ""),
+                                "resolution_index": plan.get("resolution_index"), **extra}
+
+                    if plan["is_pre_review"]:
+                        # 两阶段预审：阶段一分析（落盘备查）→ 阶段二按模板格式化
+                        analysis, error = tracker.call_ai_api(provider, api_key, plan["stages"][0]["prompt"],
+                                                              plan["model"], timeout=timeout)
+                        if error:
+                            raise RuntimeError(error)
+                        analysis = analysis or ""
+                        try:
+                            (ROOT / "pre_review_analysis_last.md").write_text(analysis, encoding="utf-8")
+                        except Exception:
+                            pass
+                        stage2 = legacy.pre_review_format_prompt(
+                            plan["template_name"], plan["template_text"], analysis, plan["post"],
+                            tone_knowledge=legacy.load_data().get("reply_tone_knowledge", ""),
+                            supplement_content=str(data.get("supplement") or "").strip())
+                        content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)
+                        if error or not content:
+                            # 保底：阶段二失败时返回分析报告，便于人工使用，不作为最终草稿入队
+                            STORE.audit(session["username"], "ai_draft_generated",
+                                        str(data.get("topic_url") or ""), audit_details(fallback="analysis"))
+                            self.json(200, {"content": analysis, "prompt": plan["stages"][0]["prompt"],
+                                            "analysis": analysis, "analysis_only": True})
+                            return
+                        if not content.strip():
+                            raise RuntimeError("AI 返回空草稿")
+                        draft_id = _cache_review_draft(plan, content, analysis)
+                        if not draft_id:
+                            raise RuntimeError("草稿未进入审阅队列")
+                        STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
+                                    audit_details(draft_id=draft_id))
+                        self.json(200, {"content": content, "prompt": stage2, "analysis": analysis,
+                                        "draft_id": draft_id, "draft_basis": plan.get("draft_basis")})
+                        return
+                    content, error = tracker.call_ai_api(provider, api_key, plan["stages"][0]["prompt"],
+                                                         plan["model"], timeout=timeout)
                     if error:
                         raise RuntimeError(error)
-                    analysis = analysis or ""
-                    try:
-                        (ROOT / "pre_review_analysis_last.md").write_text(analysis, encoding="utf-8")
-                    except Exception:
-                        pass
-                    stage2 = legacy.pre_review_format_prompt(
-                        plan["template_name"], plan["template_text"], analysis, plan["post"],
-                        tone_knowledge=legacy.load_data().get("reply_tone_knowledge", ""),
-                        supplement_content=str(data.get("supplement") or "").strip())
-                    content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)
-                    if error or not content:
-                        # 保底：阶段二失败时返回分析报告，便于人工使用
-                        STORE.audit(session["username"], "ai_draft_generated",
-                                    str(data.get("topic_url") or ""),
-                                    {"template": data.get("template"), "provider": provider,
-                                     "model": plan["model"], "fallback": "analysis"})
-                        self.json(200, {"content": analysis, "prompt": plan["stages"][0]["prompt"],
-                                        "analysis": analysis, "analysis_only": True})
-                        return
+                    if not content or not content.strip():
+                        raise RuntimeError("AI 返回空草稿")
+                    draft_id = _cache_review_draft(plan, content)
+                    if not draft_id:
+                        raise RuntimeError("草稿未进入审阅队列")
                     STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
-                                {"template": data.get("template"), "provider": provider, "model": plan["model"]})
-                    _cache_review_draft(plan, content, analysis)
-                    self.json(200, {"content": content, "prompt": stage2, "analysis": analysis})
+                                audit_details(draft_id=draft_id))
+                    self.json(200, {"content": content, "prompt": plan["stages"][0]["prompt"],
+                                    "draft_id": draft_id, "draft_basis": plan.get("draft_basis")})
                     return
-                content, error = tracker.call_ai_api(provider, api_key, plan["stages"][0]["prompt"],
-                                                     plan["model"], timeout=timeout)
-                if error:
-                    raise RuntimeError(error)
-                STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
-                            {"template": data.get("template"), "provider": provider, "model": plan["model"]})
-                _cache_review_draft(plan, content)
-                self.json(200, {"content": content, "prompt": plan["stages"][0]["prompt"]})
-                return
+                except Exception as exc:
+                    if data.get("meeting_id"):
+                        STORE.audit(session["username"], "ai_draft_failed", str(data.get("topic_url") or ""),
+                                    {"meeting_id": str(data.get("meeting_id") or ""),
+                                     "resolution_index": data.get("resolution_index"),
+                                     "template": str(data.get("template") or ""),
+                                     "error_type": type(exc).__name__})
+                    raise
             if path == "/api/ai/translate":
                 data = self.body_json()
                 text = str(data.get("text") or "").strip()
@@ -1739,6 +1779,31 @@ class Handler(BaseHTTPRequestHandler):
                             {"talk_username": legacy.forum_binding()})
                 self.json(200, {"ok": True, **_forum_settings_payload()})
                 return
+            if path == "/api/drafts/parse":
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能解析草稿")
+                data = self.body_json()
+                text = data.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("请输入需要解析的草稿文本")
+                if len(text) > 200_000:
+                    raise ValueError("草稿文本不能超过 200000 个字符")
+                meeting_id = str(data.get("meeting_id") or "").strip()
+                resolutions = []
+                if meeting_id:
+                    meetings = legacy.load_data().get("meetings", [])
+                    meeting = next(
+                        (item for item in meetings
+                         if str(item.get("id")) == meeting_id), None)
+                    if meeting is None:
+                        raise ValueError("所选会议不存在，请刷新页面后重试")
+                    resolutions = meeting.get("resolutions") or []
+                items = review_import.parse_review_drafts(text, resolutions)
+                valid = sum(1 for item in items if not item["error"])
+                STORE.audit(session["username"], "review_drafts_parsed", "",
+                            {"total": len(items), "valid": valid})
+                self.json(200, {"items": items, "total": len(items), "valid": valid})
+                return
             if path == "/api/drafts":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能保存草稿")
@@ -1751,7 +1816,8 @@ class Handler(BaseHTTPRequestHandler):
                 draft_id = STORE.save_review_draft(
                     topic_id, str(data.get("title") or ""),
                     topic_url or f"https://talk.nervos.org/t/{topic_id}",
-                    str(data.get("template") or ""), content, str(data.get("analysis") or ""))
+                    str(data.get("template") or ""), content, str(data.get("analysis") or ""),
+                    replace_untouched=False)
                 STORE.audit(session["username"], "review_draft_saved", topic_id, {"draft_id": draft_id})
                 self.json(200, {"ok": True, "id": draft_id})
                 return
@@ -2278,19 +2344,20 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Spark Program browser workbench")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--host", choices=("127.0.0.1", "localhost"), default=HOST)
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--runtime-file", type=Path)
     parser.add_argument("--auto-shutdown", action="store_true")
     args = parser.parse_args()
     try:
-        server = ThreadingHTTPServer((HOST, args.port), Handler)
+        server = ThreadingHTTPServer((args.host, args.port), Handler)
     except OSError as exc:
         if exc.errno not in {errno.EADDRINUSE, 10048}:
             raise
         print(f"Port {args.port} is already in use; selecting a free local port.", flush=True)
-        server = ThreadingHTTPServer((HOST, 0), Handler)
+        server = ThreadingHTTPServer((args.host, 0), Handler)
     actual_port = int(server.server_address[1])
-    url = f"http://{DISPLAY_HOST}:{actual_port}/"
+    url = f"http://{args.host}:{actual_port}/"
     runtime_path = args.runtime_file.resolve() if args.runtime_file else None
     if runtime_path:
         temp = runtime_path.with_suffix(runtime_path.suffix + ".tmp")

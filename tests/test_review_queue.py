@@ -40,6 +40,17 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(self.store.review_draft(first)["draft_content"], "v2")
 
+    def test_manual_save_always_inserts_without_replacing_existing_content(self):
+        first = self.store.save_review_draft(
+            "10338", "First", "url", "预审", "original", replace_untouched=False)
+        second = self.store.save_review_draft(
+            "10338", "Second", "url", "预审", "new manual draft", replace_untouched=False)
+
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.store.review_document(first)["draft_content"], "original")
+        self.assertEqual(self.store.review_document(second)["draft_content"], "new manual draft")
+        self.assertEqual(len(self.store.review_drafts("pending")), 2)
+
     def test_review_state_is_independent_per_member(self):
         draft_id = self.draft()
         self.store.mark_review_draft(draft_id, "hanssen", decision="approved")
@@ -135,6 +146,51 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertNotEqual(regenerated, reviewed_id)
         self.assertEqual(self.store.review_document(reviewed_id)["draft_content"], "待审")
 
+    def test_basis_round_trip_and_untouched_replacement(self):
+        basis = {"meeting_date": "2026-11-27", "resolution": {"project": "Alpha", "decision": "通过"},
+                 "current_tags": ["Pending"], "match_reason": "唯一主帖"}
+        draft_id = self.store.save_review_draft("123", "例", "url", "模板", "初稿",
+                                                "separate analysis", basis=basis)
+        document = self.store.review_document(draft_id)
+        self.assertEqual(document["basis"], basis)
+        self.assertEqual(document["analysis"], "separate analysis")
+        updated_basis = {**basis, "current_tags": ["Approved"]}
+        replaced = self.store.save_review_draft("123", "例", "url", "模板", "新稿",
+                                                "new analysis", basis=updated_basis)
+        self.assertEqual(replaced, draft_id)
+        self.assertEqual(self.store.review_document(draft_id)["basis"], updated_basis)
+        self.assertEqual(self.store.review_document(draft_id)["analysis"], "new analysis")
+
+    def test_regeneration_guard_defaults_for_new_and_untouched_drafts(self):
+        new_guard = self.store.review_regeneration_guard("123", "模板")
+        self.assertTrue(new_guard["selected"])
+        self.assertFalse(new_guard["requires_confirmation"])
+        draft_id = self.store.save_review_draft("123", "例", "url", "模板", "原稿")
+        guard = self.store.review_regeneration_guard("123", "模板")
+        self.assertTrue(guard["selected"])
+        self.assertFalse(guard["requires_confirmation"])
+        self.assertTrue(any("替换" in warning for warning in guard["warnings"]))
+
+    def test_regeneration_guard_protects_edited_annotated_and_reviewed_drafts(self):
+        edited_id = self.store.save_review_draft("123", "例", "url", "模板", "人工稿")
+        document = self.store.review_document(edited_id, "hanssen")
+        self.store.edit_review_draft(edited_id, document["revision"], "人工修改", actor="hanssen")
+        guard = self.store.review_regeneration_guard("123", "模板")
+        self.assertFalse(guard["selected"])
+        self.assertTrue(guard["requires_confirmation"])
+        fresh = self.store.save_review_draft("123", "例", "url", "模板", "新稿")
+        self.assertNotEqual(fresh, edited_id)
+        self.assertEqual(self.store.review_document(edited_id)["draft_content"], "人工修改")
+
+        annotated_id = self.store.save_review_draft("456", "批注稿", "url", "模板", "原稿")
+        annotated = self.store.review_document(annotated_id, "hanssen")
+        self.store.comment_on_review_draft(annotated_id, annotated["revision"], 0, 1, "保留", "hanssen")
+        self.assertTrue(self.store.review_regeneration_guard("456", "模板")["requires_confirmation"])
+
+        reviewed_id = self.store.save_review_draft("789", "已审稿", "url", "模板", "原稿")
+        self.store.mark_review_draft(reviewed_id, "hanssen", decision="approved")
+        self.assertTrue(self.store.review_regeneration_guard("789", "模板")["requires_confirmation"])
+
     def test_comment_audit_columns_exist(self):
         columns = {row["name"] for row in self.store.query("PRAGMA table_info(review_draft_comments)")}
         self.assertTrue({"updated_by", "updated_at", "deleted_by", "deleted_at"} <= columns)
@@ -226,6 +282,20 @@ class CacheReviewDraftTests(unittest.TestCase):
                 self.assertEqual(draft["draft_content"], "draft content")
                 self.assertEqual(draft["analysis"], "analysis")
                 self.assertIsNone(server._cache_review_draft(plan, "   "))
+
+    def test_cache_review_draft_preserves_basis_separately_from_analysis(self):
+        basis = {"meeting_id": "m1", "resolution_index": 2,
+                 "resolution": {"project": "Alpha"}, "current_tags": ["Pending"]}
+        plan = {"topic_id": "10338", "template_name": "简洁决议通知",
+                "post": {"title": "Alpha", "full_url": "https://talk.nervos.org/t/alpha/10338"},
+                "draft_basis": basis}
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(path=Path(tmp) / "t.db")
+            with patch.object(server, "STORE", store):
+                draft_id = server._cache_review_draft(plan, "正文", "内部分析")
+                document = store.review_document(draft_id)
+                self.assertEqual(document["basis"], basis)
+                self.assertEqual(document["analysis"], "内部分析")
 
     def test_topic_text_cached_uses_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

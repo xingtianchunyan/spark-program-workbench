@@ -92,7 +92,7 @@ class TunnelAccessTests(unittest.TestCase):
             with patch.object(tunnel, "ROOT", root), \
                  patch.object(tunnel, "LOG", log), \
                  patch.object(tunnel, "URL_FILE", root / "tunnel.url"), \
-                 patch.object(tunnel.subprocess, "Popen", return_value=process), \
+                 patch.object(tunnel.subprocess, "Popen", return_value=process) as popen, \
                  patch.object(tunnel.time, "sleep", side_effect=write_url_log), \
                  patch.object(tunnel.config, "update_https_origin") as update_origin, \
                  patch.object(tunnel.runtime_control, "write_pid") as write_pid, \
@@ -103,6 +103,11 @@ class TunnelAccessTests(unittest.TestCase):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(tunnel.main(), 0)
+            command = popen.call_args.args[0]
+            self.assertIn("--edge-ip-version", command)
+            self.assertEqual(command[command.index("--edge-ip-version") + 1], "4")
+            self.assertIn("--protocol", command)
+            self.assertEqual(command[command.index("--protocol") + 1], "http2")
             update_origin.assert_called_once_with(url)
             issue.assert_called_once()
             write_pid.assert_called_once_with("cloudflared", process.pid, root)
@@ -253,6 +258,71 @@ class LauncherAccessTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 launcher.restart_workflow("team", False, True)
         self.assertEqual(stop.call_args_list[1].kwargs["roles"], {"tunnel", "cloudflared"})
+
+    def test_shutdown_stops_current_project_before_clearing_runtime_access(self):
+        events = []
+        paths = [self.root / name for name in ("tunnel.url", "tunnel.log", "current_access.txt")]
+        paths += [self.root / ".runtime" / f"{role}.pid" for role in ("service", "tunnel", "cloudflared")]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("runtime-only", encoding="utf-8")
+
+        def stop(root):
+            events.append("stop")
+            self.assertEqual(root, self.root)
+            self.assertTrue(all(path.exists() for path in paths))
+            return [12, 13]
+
+        with patch.object(launcher.runtime_control, "stop_existing", side_effect=stop):
+            self.assertEqual(launcher.shutdown_workflow(self.root), [12, 13])
+        self.assertEqual(events, ["stop"])
+        self.assertTrue(all(not path.exists() for path in paths))
+
+    def test_shutdown_failure_preserves_access_and_runtime_records(self):
+        paths = [self.root / name for name in ("tunnel.url", "tunnel.log", "current_access.txt")]
+        paths += [self.root / ".runtime" / f"{role}.pid" for role in ("service", "tunnel", "cloudflared")]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("runtime-only", encoding="utf-8")
+        with patch.object(launcher.runtime_control, "stop_existing", side_effect=RuntimeError("busy")):
+            with self.assertRaisesRegex(RuntimeError, "busy"):
+                launcher.shutdown_workflow(self.root)
+        self.assertTrue(all(path.exists() for path in paths))
+
+    def test_launcher_has_distinct_complete_shutdown_and_keep_running_actions(self):
+        widgets = [(launcher.tk, name) for name in ("Tk", "StringVar", "BooleanVar", "Text")] + [
+            (launcher.ttk, name)
+            for name in ("Frame", "Label", "Radiobutton", "Checkbutton", "Button")
+        ]
+        patches = [patch.object(owner, name) for owner, name in widgets]
+        patches.append(patch.object(launcher, "restore_access_lines", return_value=[]))
+        for item in patches:
+            item.start()
+        try:
+            app = launcher.LauncherApp()
+            labels = [call.kwargs.get("text") for call in launcher.ttk.Button.call_args_list]
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        self.assertTrue(hasattr(app, "shutdown_btn"))
+        self.assertTrue(hasattr(app, "keep_running_btn"))
+        self.assertIn("完全关闭并退出", labels)
+        self.assertIn("关闭启动器（保持服务运行）", labels)
+
+    def test_restart_success_describes_tunnel_lifetime_instead_of_thirty_minutes(self):
+        class FakeLabel:
+            def config(self, **kwargs):
+                self.kwargs = kwargs
+
+        app = launcher.LauncherApp.__new__(launcher.LauncherApp)
+        app.launch_btn = FakeLabel()
+        app.shutdown_btn = FakeLabel()
+        app.status = FakeLabel()
+        app._show_access_lines = lambda lines: None
+        app._restart_succeeded([f"域名：{self.url}"], True)
+        self.assertIn("当前隧道周期", app.status.kwargs["text"])
+        self.assertIn("最长 5 天", app.status.kwargs["text"])
+        self.assertNotIn("30 分钟", app.status.kwargs["text"])
 
     def test_copy_access_copies_exactly_five_lines_without_exposing_status(self):
         class FakeRoot:

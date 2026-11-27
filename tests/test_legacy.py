@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from spark_web import legacy
+from spark_web import legacy, meeting_drafts
 
 
 class _Response:
@@ -87,6 +87,90 @@ class TemplateEditTests(unittest.TestCase):
                 legacy.save_template("内置", "", "", "覆盖")
             with self.assertRaisesRegex(ValueError, "不能为空"):
                 legacy.save_template("无内容", "", "", " ")
+
+class MeetingResolutionPromptTests(unittest.TestCase):
+    def setUp(self):
+        self.meeting = {"id": "m1", "date": "2026-11-27", "title": "委员会会议", "resolutions": [
+            {"project": "Alpha", "decision": "通过", "round": "R1", "budget": "500",
+             "note": "ALPHA_ONLY_REASON", "main_post_url": "https://talk.nervos.org/t/alpha/101"},
+            {"project": "Beta", "decision": "拒绝", "round": "", "budget": "",
+             "note": "BETA_PRIVATE_POSITION", "main_post_url": "https://talk.nervos.org/t/beta/202"},
+        ]}
+        self.tracker = SimpleNamespace(
+            TEMPLATES={"Approved (通过通知)": {"desc": "通过", "template": "Decision: [本次决议]"}},
+            PHRASING_SECTION_MAP={}, PHRASING_DEFAULT_SECTIONS=[],
+            ZZ_SECTION_MAP={}, ZZ_DEFAULT_SECTIONS=[],
+            retrieve_knowledge_context=lambda *args, **kwargs: "",
+            route_phrasing_sections=lambda *args, **kwargs: "",
+        )
+
+    def draft_plan(self, **changes):
+        payload = {"template": "Approved (通过通知)",
+                   "topic_url": "https://talk.nervos.org/t/alpha/101", "meeting_id": "m1",
+                   "resolution_index": 0, "match_reason": "测试：唯一主帖", **changes}
+        if payload.get("resolution_index") is None:
+            payload.pop("resolution_index", None)
+            payload.pop("resolution_fingerprint", None)
+        elif "resolution_fingerprint" not in payload:
+            payload["resolution_fingerprint"] = meeting_drafts.resolution_fingerprint(
+                "m1", 0, self.meeting["resolutions"][0])
+        data = {"meetings": [self.meeting], "characters": [], "reply_tone_knowledge": ""}
+        with patch.object(legacy, "load_data", return_value=data), \
+             patch.object(legacy, "ai_settings", return_value={"provider": "kimi", "model": "test"}), \
+             patch.object(legacy, "topic_text", return_value={"id": "101"}), \
+             patch.object(legacy, "fetch_topic", return_value={"id": 101, "tags": ["Pending"]}), \
+             patch.object(legacy, "parse_post_from_topic", return_value={
+                 "title": "Alpha", "author": "alice", "full_url": "https://talk.nervos.org/t/alpha/101",
+                 "content": "existing facts", "budget_amount": 500}), \
+             patch.object(legacy, "tracker_module", return_value=self.tracker), \
+             patch.object(legacy, "get_ckb_usd_rate", return_value=(None, None)):
+            return legacy.ai_draft_plan(payload)
+
+    def test_batch_prompt_contains_only_selected_resolution_and_basis(self):
+        plan = self.draft_plan()
+        prompt = plan["stages"][0]["prompt"]
+        self.assertIn("ALPHA_ONLY_REASON", prompt)
+        self.assertNotIn("BETA_PRIVATE_POSITION", prompt)
+        self.assertEqual(plan["resolution_index"], 0)
+        self.assertEqual(plan["draft_basis"]["resolution"]["note"], "ALPHA_ONLY_REASON")
+        self.assertEqual(plan["draft_basis"]["current_tags"], ["Pending"])
+        self.assertEqual(plan["draft_basis"]["match_reason"], "测试：唯一主帖")
+
+    def test_stale_fingerprint_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "指纹"):
+            self.draft_plan(resolution_fingerprint="stale")
+
+    def test_manual_meeting_link_requires_one_unique_topic_resolution(self):
+        plan = self.draft_plan(resolution_index=None, resolution_fingerprint=None)
+        self.assertEqual(plan["resolution_index"], 0)
+        self.meeting["resolutions"].append(dict(self.meeting["resolutions"][1],
+                                                main_post_url="https://talk.nervos.org/t/alpha-copy/101"))
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            self.draft_plan(resolution_index=None, resolution_fingerprint=None)
+
+    def test_concise_template_is_always_available(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(legacy, "DATA_PATH", Path(directory) / "missing.json"), \
+             patch.object(legacy, "tracker_module", return_value=SimpleNamespace(TEMPLATES={})):
+            templates = legacy.merged_templates()
+        self.assertIn("简洁决议通知", templates)
+        self.assertIn("Decision: [本次决议]", templates["简洁决议通知"]["template"])
+
+    def test_standard_prompt_forbids_free_form_committee_opinions(self):
+        with patch.object(legacy, "get_ckb_usd_rate", return_value=(None, None)):
+            prompt = legacy._standard_prompt(
+                self.tracker, "Approved (通过通知)", "desc", "template",
+                {"title": "Alpha", "author": "alice"}, resolution_info="决议: 通过")
+        self.assertIn("只能忠实压缩、整理和格式化已有委员会意见", prompt)
+        self.assertIn("最多三条", prompt)
+        self.assertNotIn("针对帖子内容，补充具体的评审意见或反馈", prompt)
+
+    def test_pre_review_final_prompt_is_concise_and_does_not_add_opinions(self):
+        prompt = legacy.pre_review_format_prompt("预审反馈", "template", "analysis", {"title": "Alpha"})
+        self.assertIn("不超过 350 英文单词", prompt)
+        self.assertIn("不得新增分析报告之外的意见", prompt)
+        self.assertIn("不要输出内部分析过程", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

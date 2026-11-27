@@ -51,6 +51,44 @@ class AccessCodeTests(unittest.TestCase):
             self.assertIn(code, distribution)
         self.assertEqual(issued["path"], self.root / "current_access.txt")
 
+    def test_default_codes_expire_exactly_five_days_after_issue(self):
+        import datetime as dt
+
+        issued = access_codes.issue_batch(
+            self.url, store=self.store, secret=self.secret, root=self.root,
+        )
+        created = dt.datetime.fromisoformat(issued["created_at"])
+        expires = dt.datetime.fromisoformat(issued["expires_at"])
+        self.assertEqual(expires - created, dt.timedelta(days=5))
+        with patch.object(access_codes, "utcnow", return_value=issued["expires_at"]):
+            self.assertIsNone(access_codes.consume(
+                issued["codes"]["hanssen"], store=self.store, secret=self.secret,
+            ))
+        distribution = (self.root / "current_access.txt").read_text(encoding="utf-8")
+        self.assertIn("当前隧道周期", distribution)
+        self.assertIn("最长 5 天", distribution)
+
+    def test_default_codes_work_just_before_expiry_and_remain_single_use(self):
+        import datetime as dt
+
+        issued = access_codes.issue_batch(
+            self.url, store=self.store, secret=self.secret, root=self.root,
+        )
+        created = dt.datetime.fromisoformat(issued["created_at"])
+        just_before_expiry = (created + dt.timedelta(days=4, hours=23)).isoformat()
+        with patch.object(access_codes, "utcnow", return_value=just_before_expiry):
+            self.assertEqual(
+                access_codes.consume(issued["codes"]["hanssen"], store=self.store, secret=self.secret),
+                "hanssen",
+            )
+        self.assertIsNone(access_codes.consume(
+            issued["codes"]["hanssen"], store=self.store, secret=self.secret,
+        ))
+
+    def test_custom_ttl_cannot_exceed_five_days(self):
+        with self.assertRaisesRegex(ValueError, "0–7200"):
+            self.issue(ttl_minutes=7201)
+
     def test_consume_normalizes_code_and_allows_only_one_use(self):
         issued = self.issue()
         code = issued["codes"]["hanssen"]

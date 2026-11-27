@@ -11,6 +11,7 @@ from typing import Any
 
 from .config import CACHE_PATH, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import clean_html, fetch_topic, fetch_topic_posts
+from . import meeting_drafts
 
 
 _LOCK = threading.RLock()
@@ -295,6 +296,20 @@ def merged_templates() -> dict:
             merged[name] = {"desc": info.get("desc", ""), "template": info.get("template", "")}
     except Exception:
         pass
+    merged.setdefault(meeting_drafts.SIMPLE_TEMPLATE, {
+        "desc": "只整理单项委员会决议、已有理由和必要下一步的简短通知",
+        "template": """Hi [申请人],
+
+The Spark Committee has reviewed [项目名称]. Decision: [本次决议].
+
+[委员会意见：最多三条，仅使用决议备注中的信息；无补充意见时删除本节]
+
+[下一步：仅填写决议或备注中明确要求的动作；无明确要求时删除本节]
+
+Best regards,
+Xingtian Chunyan
+Spark Program Liaison""",
+    })
     for name, custom in (data.get("templates") or {}).items():
         text = custom.get("template", "") if isinstance(custom, dict) else str(custom)
         if name in merged:
@@ -452,8 +467,51 @@ def ai_draft_plan(payload: dict) -> dict:
 
     character_id = str(payload.get("character") or "")
     character = next((x for x in data.get("characters", []) if str(x.get("id")) == character_id and x.get("enabled")), None)
-    meeting = next((x for x in data.get("meetings", []) if str(x.get("id")) == str(payload.get("meeting_id") or "")), None)
-    resolution_info, meeting_date = format_resolution_info(meeting)
+    meeting_id = str(payload.get("meeting_id") or "")
+    meeting = next((x for x in data.get("meetings", []) if str(x.get("id")) == meeting_id), None)
+    if meeting_id and not meeting:
+        raise KeyError("会议不存在")
+    resolution = None
+    resolution_index = None
+    draft_basis = None
+    if meeting:
+        batch_fields = ("resolution_index", "resolution_fingerprint")
+        if any(key in payload for key in batch_fields):
+            if not all(key in payload for key in batch_fields):
+                raise ValueError("批量起草必须同时提供决议索引和指纹")
+            try:
+                resolution_index = int(payload["resolution_index"])
+            except (TypeError, ValueError):
+                raise ValueError("决议索引无效，请重新读取匹配清单") from None
+            resolution = meeting_drafts.validated_resolution(
+                meeting, meeting_id, resolution_index,
+                str(payload["resolution_fingerprint"]), topic["id"])
+            if not resolution.get("main_post_url"):
+                matched_url = find_post_by_project_name(str(resolution.get("project") or ""))
+                try:
+                    matched_id = topic_id_from_url(matched_url)
+                except ValueError:
+                    matched_id = ""
+                if matched_id != topic["id"]:
+                    raise ValueError("决议关联主帖与当前帖子不一致")
+            match_reason = str(payload.get("match_reason") or "会议匹配清单确认")[:1000]
+        else:
+            resolution_index, resolution = meeting_drafts.unique_resolution_for_topic(meeting, topic["id"])
+            match_reason = "单帖按 Topic 唯一匹配会议决议"
+        resolution_info, meeting_date = format_resolution_info(dict(meeting, resolutions=[resolution]))
+        draft_basis = {
+            "meeting_id": meeting_id,
+            "meeting_date": meeting_date,
+            "meeting_title": str(meeting.get("title") or ""),
+            "resolution_index": resolution_index,
+            "resolution": dict(resolution),
+            "current_tags": meeting_drafts.topic_tags(topic_full),
+            "match_reason": match_reason,
+        }
+    else:
+        if any(key in payload for key in ("resolution_index", "resolution_fingerprint")):
+            raise ValueError("单项决议参数必须关联有效会议")
+        resolution_info, meeting_date = "", ""
     tone_knowledge = data.get("reply_tone_knowledge", "")
     supplement_content = str(payload.get("supplement") or "").strip()
 
@@ -477,6 +535,8 @@ def ai_draft_plan(payload: dict) -> dict:
         "meeting_date": meeting_date,
         "is_pre_review": "预审" in template_name,
         "topic_id": topic["id"],
+        "resolution_index": resolution_index,
+        "draft_basis": draft_basis,
     }
 
 
@@ -514,16 +574,15 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 ## 输出要求
 1. 严格按模板的章节与顺序输出：**1. Format & Completeness → 2. Funding Standards → 3. Content Logic → Suggestions**，保持模板中的小标题文字不变
 2. 使用标准 Markdown：**加粗**章节标题、`-` 列表逐条列意见、编号列表列建议（Nervos Talk 支持 Markdown 渲染）
-3. Format & Completeness：每条意见注明模板章节号（如 §6 To-Do List），并引用分析报告中对应的具体缺失/敷衍说明；已包含且充实的章节不要逐条罗列，可用一句话带过
-4. Funding Standards：给出项目类型判断、金额与档位的比对结论；如超标给出建议档位与金额；如金额合规但预算明细缺失，指出需要补充明细
-5. Content Logic：先用 1-2 条亮点肯定提案，再逐条列出逻辑疑虑（每条带证据）
-6. Suggestions：编号列表，每条都是可立即执行的动作，与分析报告的发现一一对应，按优先级排序
-7. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
-8. 以联络员个人口吻撰写（如 "Before we move to committee review..." / "as the program liaison, not a committee decision"），先肯定价值再指出问题，专业、礼貌、有建设性
-9. 全英文输出（专有名词、章节名保留模板原文），不要使用中文
-10. 每条意见 1-2 句话，整篇不超过 600 英文单词，保持申请人可读
+3. 每个必需章节只保留申请人必须处理的关键发现；已包含且充实的章节用一句话带过，不重复背景或逐项复述帖子
+4. Funding Standards 与 Content Logic 中的金额、档位、技术判断和证据必须能在分析报告中找到；不得新增分析报告之外的意见、承诺、日期或后续安排
+5. Suggestions 只保留与分析报告关键发现直接对应、可立即执行的动作，按优先级排序
+6. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
+7. 以联络员个人口吻撰写，专业、礼貌、有建设性；无需为了完整而保留重复寒暄或亮点复述
+8. 全英文输出（专有名词、章节名保留模板原文），不要使用中文
+9. 每条意见不超过 1 句，整篇不超过 350 英文单词；只压缩和格式化已有分析，不扩写
 
-请直接输出最终回复正文（Markdown），不要输出分析过程，不要任何额外解释。"""
+请直接输出最终回复正文（Markdown），不要输出内部分析过程，不要任何额外解释。"""
 
 
 def _pre_review_analysis_prompt(template_name: str, template_desc: str, template_text: str,
@@ -682,7 +741,7 @@ def _standard_prompt(tracker, template_name: str, template_desc: str, template_t
 
 ## 背景
 你是 Spark Program 委员会联络员（行天春彦）。
-你需要根据申请人的提案帖子内容，使用指定的回复模板，起草一份专业、礼貌、有针对性的回复。
+请使用指定模板，把当前项目的已有事实和单项委员会决议整理成一份简洁、专业、礼貌的对外回复。
 {extra_context}
 ## 模板信息
 - **模板名称**: {template_name}
@@ -705,20 +764,21 @@ def _standard_prompt(tracker, template_name: str, template_desc: str, template_t
 ```
 
 ## 任务要求
-请根据以上帖子内容，使用【{template_name}】模板，生成一份完整的回复。
+请使用【{template_name}】模板，生成一份简洁的回复正文。
 
 要求:
-1. 保留模板的整体结构和语气
+1. 保留模板必需的章节、占位字段、签名和语言要求，不保留重复寒暄、背景复述或同义反复
 2. 将模板中的占位符（如[项目名称]、[申请人]等）替换为帖子中的实际信息
-3. 针对帖子内容，补充具体的评审意见或反馈
-4. 保持英文为主（委员会对外沟通语言），必要时可夹杂中文
-5. 回复应当专业、礼貌、有建设性
-6. 如果帖子内容不足以填充某些占位符，请保留占位符并用【】标注，方便手动补充
-7. 严格遵循【回复措辞知识库】中的语气、立场和口吻要求
-8. 如果存在【委员会最新决议】，请确保回复与决议结论一致
-9. 如果存在【补充内容】，请确保回复充分参考并体现补充内容中的要求
-10. 如果存在【委员会措辞 Skill】，请根据决议类型（通过/待定/拒绝/关闭/完成）选择对应的措辞模板，并复用措辞片段库中的具体措辞
-11. 如果存在【CKB/USD 实时汇率】且模板为 Approved 类型，必须在回复中计算并填入 CKB 总额（格式: $金额 * 百分比 @CKB价格 = CKB总额）
+3. 只能忠实压缩、整理和格式化已有委员会意见，不得补充决议中没有的承诺、金额、比例、日期、技术判断、验收结论或后续安排
+4. 【委员会最新决议】及其备注是委员会立场、理由和下一步的唯一来源；主帖只用于核对申请人、项目名称和已有事实，不得从中推导新的委员会结论
+5. 常规回复采用“短结论＋最多三条已有委员会意见＋必要下一步”；无补充意见或无明确下一步时删除相应可选内容，不编造补齐
+6. 保持英文为主（委员会对外沟通语言），必要时可夹杂中文；专业、礼貌、有建设性
+7. 信息不足以填充占位符时，用【】醒目标注，方便人工补充；若不存在委员会决议，不得虚构委员会结论
+8. 严格遵循【回复措辞知识库】中的语气、立场和口吻要求；知识库只提供已有事实与措辞，不能成为新增委员会意见的来源
+9. 如果存在【委员会最新决议】，回复必须与当前项目的决议结论、轮次、预算和备注一致，不得引用其他项目
+10. 【补充内容】只用于明确表达和人工补充，不得推翻决议或新增委员会立场
+11. 如果存在【委员会措辞 Skill】，根据当前决议类型选择对应措辞，但不得借措辞片段增加实质意见
+12. 如果存在【CKB/USD 实时汇率】且模板为 Approved 类型，按决议已有预算和模板要求计算 CKB 总额（格式: $金额 * 百分比 @CKB价格 = CKB总额），不得改变预算
 
 请直接输出回复正文，不需要额外解释。"""
 

@@ -1,0 +1,205 @@
+"""Deterministic meeting-to-draft planning; no AI, database writes or publishing."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+from typing import Callable
+
+
+SIMPLE_TEMPLATE = "简洁决议通知"
+DECISION_TEMPLATES = {
+    "通过": "Approved (通过通知)",
+    "待定": "Pending (打回待完善)",
+    "拒绝": "Rejection (拒绝通知)",
+    "关闭": "关停通知",
+}
+NO_REPLY = re.compile(r"本次无需回复|暂不回复|无需回复|no\s+reply\s+needed", re.I)
+FOLLOW_UP = re.compile(r"简单催促|催更|提醒更新|催促|进度提醒|weekly\s+reminder|remind", re.I)
+FINAL_REMINDER = re.compile(r"最后通牒|最后期限|最终期限|deadline", re.I)
+PRESSURE_REMINDER = re.compile(r"升级施压|压力提醒|加强催促|升级提醒", re.I)
+FULL_COMPLETION = re.compile(r"完整结项报告|结项报告", re.I)
+PRE_REVIEW = re.compile(r"预审反馈|联络员预审", re.I)
+
+
+def _topic_id(value: str) -> str:
+    text = str(value or "").strip()
+    if text.isdigit():
+        return text
+    match = re.fullmatch(
+        r"https?://talk\.nervos\.org/t/(?:[^/?#]+/)?(\d+)(?:[/?#].*)?",
+        text, re.IGNORECASE)
+    return match.group(1) if match else ""
+
+
+def resolution_fingerprint(meeting_id: str, index: int, resolution: dict) -> str:
+    payload = {"meeting_id": str(meeting_id), "index": index, "resolution": resolution}
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                     separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def validated_resolution(meeting: dict, meeting_id: str, index: int,
+                         fingerprint: str, topic_id: str = "") -> dict:
+    if not meeting_id or str(meeting.get("id")) != str(meeting_id):
+        raise ValueError("会议不一致，请重新读取匹配清单")
+    resolutions = meeting.get("resolutions") or []
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(resolutions):
+        raise ValueError("决议索引无效，请重新读取匹配清单")
+    resolution = resolutions[index]
+    expected = resolution_fingerprint(meeting_id, index, resolution)
+    if not fingerprint or not hmac.compare_digest(str(fingerprint), expected):
+        raise ValueError("决议指纹已变化，请重新读取匹配清单")
+    linked_id = _topic_id(resolution.get("main_post_url") or "")
+    if topic_id and linked_id and linked_id != str(topic_id):
+        raise ValueError("决议关联主帖与当前帖子不一致")
+    return resolution
+
+
+def unique_resolution_for_topic(meeting: dict, topic_id: str) -> tuple[int, dict]:
+    matches = [(index, resolution) for index, resolution in enumerate(meeting.get("resolutions") or [])
+               if _topic_id(resolution.get("main_post_url") or "") == str(topic_id)]
+    if len(matches) != 1:
+        raise ValueError("无法唯一匹配当前 Topic 的会议决议，请回到匹配清单核对")
+    return matches[0]
+
+
+def topic_tags(topic: dict) -> list[str]:
+    result = []
+    for value in topic.get("tags") or []:
+        if isinstance(value, str):
+            name = value.strip()
+        elif isinstance(value, dict):
+            name = str(value.get("name") or value.get("slug") or "").strip()
+        else:
+            name = ""
+        if name:
+            result.append(name)
+    return result
+
+
+def _template_choice(resolution: dict) -> tuple[str, str, str]:
+    decision = str(resolution.get("decision") or "").strip()
+    note = str(resolution.get("note") or "").strip()
+    if NO_REPLY.search(note):
+        return "skip", "", "备注明确说明本次无需回复"
+    if not decision:
+        return "blocked", "", "决议缺失，无法安全起草"
+    if FOLLOW_UP.search(note) or PRESSURE_REMINDER.search(note) or FINAL_REMINDER.search(note):
+        if FINAL_REMINDER.search(note):
+            return "generate", "周报互动-最后通牒", "备注明确包含最后期限或最后通牒"
+        if PRESSURE_REMINDER.search(note):
+            return "generate", "周报互动-压力提醒", "备注明确要求升级提醒强度"
+        return "generate", "周报互动-轻柔提醒", "简单催促默认采用轻柔提醒"
+    if decision in DECISION_TEMPLATES:
+        return "generate", DECISION_TEMPLATES[decision], f"决议“{decision}”对应目标标签通知模板"
+    if decision == "完成":
+        if FULL_COMPLETION.search(note):
+            return "generate", "结项报告模板", "备注明确要求完整结项报告"
+        return "generate", SIMPLE_TEMPLATE, "普通完成确认采用简洁决议通知"
+    if decision in {"预审", "反馈"} and PRE_REVIEW.search(note):
+        return "generate", "预审反馈", "备注明确要求联络员预审反馈且无正式委员会结论"
+    return "generate", SIMPLE_TEMPLATE, "无合适专用模板，采用简洁决议通知"
+
+
+def _new_item(meeting: dict, index: int, resolution: dict) -> dict:
+    return {
+        "resolution_index": index,
+        "resolution_fingerprint": resolution_fingerprint(str(meeting.get("id") or ""), index, resolution),
+        "project": str(resolution.get("project") or ""),
+        "decision": str(resolution.get("decision") or ""),
+        "round": str(resolution.get("round") or ""),
+        "budget": str(resolution.get("budget") or ""),
+        "note": str(resolution.get("note") or ""),
+        "main_post_url": str(resolution.get("main_post_url") or ""),
+        "topic_id": "", "title": "", "current_tags": [],
+        "template": "", "match_reason": "",
+        "action": "blocked", "selected": False, "requires_confirmation": False,
+        "warnings": [], "status": "blocked", "error": "",
+    }
+
+
+def plan_meeting_drafts(meeting: dict, *, templates: dict,
+                        topic_loader: Callable[[str], dict],
+                        post_matcher: Callable[[str], str],
+                        draft_guard: Callable[[str, str], dict] | None = None) -> dict:
+    items = []
+    for index, resolution in enumerate(meeting.get("resolutions") or []):
+        item = _new_item(meeting, index, resolution)
+        action, template, reason = _template_choice(resolution)
+        item.update(action=action, template=template, match_reason=reason,
+                    status={"generate": "pending", "skip": "skipped"}.get(action, "blocked"))
+        if action == "skip":
+            items.append(item)
+            continue
+        if action == "blocked":
+            item["error"] = reason
+            items.append(item)
+            continue
+        if template not in templates:
+            item["warnings"].append(f"模板“{template}”不可用，回退为“{SIMPLE_TEMPLATE}”")
+            template = SIMPLE_TEMPLATE
+            item["template"] = template
+        if template not in templates:
+            item["action"] = "blocked"
+            item["status"] = "blocked"
+            item["error"] = "所需模板及简洁决议通知模板均不可用"
+            items.append(item)
+            continue
+
+        url = item["main_post_url"]
+        matched_by_name = False
+        if not url:
+            try:
+                url = str(post_matcher(item["project"]) or "")
+            except Exception:
+                url = ""
+            matched_by_name = True
+        topic_id = _topic_id(url)
+        if not topic_id:
+            item["action"] = "blocked"
+            item["status"] = "blocked"
+            item["error"] = ("未找到项目名对应的唯一主帖" if matched_by_name and not url
+                             else "主帖 URL 无效，必须为 Nervos Talk Topic 链接")
+            items.append(item)
+            continue
+        item["main_post_url"] = url
+        item["topic_id"] = topic_id
+        if matched_by_name:
+            item["match_reason"] += "；通过项目名唯一匹配主帖"
+        try:
+            topic = topic_loader(topic_id)
+        except Exception as exc:
+            item["action"] = "blocked"
+            item["status"] = "blocked"
+            item["error"] = f"无法读取主帖：{type(exc).__name__}"
+            items.append(item)
+            continue
+        item["title"] = str(topic.get("title") or item["project"])
+        item["current_tags"] = topic_tags(topic)
+        if "tags" not in topic:
+            item["warnings"].append("主帖未返回当前标签；已保留空标签快照")
+        item["selected"] = True
+        if draft_guard:
+            try:
+                guard = draft_guard(topic_id, template)
+                item["selected"] = bool(guard.get("selected", True))
+                item["requires_confirmation"] = bool(guard.get("requires_confirmation", False))
+                item["warnings"].extend(str(value) for value in guard.get("warnings") or [])
+            except Exception as exc:
+                item["action"] = "blocked"
+                item["status"] = "blocked"
+                item["selected"] = False
+                item["error"] = f"无法检查已有草稿：{type(exc).__name__}"
+        items.append(item)
+    return {
+        "meeting_id": str(meeting.get("id") or ""),
+        "meeting_date": str(meeting.get("date") or ""),
+        "meeting_title": str(meeting.get("title") or ""),
+        "items": items,
+        "total": len(items),
+        "ready": sum(item["action"] == "generate" for item in items),
+        "skipped": sum(item["action"] == "skip" for item in items),
+        "blocked": sum(item["action"] == "blocked" for item in items),
+    }

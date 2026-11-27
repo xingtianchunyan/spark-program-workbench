@@ -75,7 +75,7 @@ SPARK_TEAM_MODE=0
 
 团队部署前，在同一主机使用私有 HTTPS 反向代理（工作台监听本机 `127.0.0.1`）。代理需保留浏览器的 Origin 并覆盖设置 `X-Forwarded-Proto: https`。将浏览器访问的网址（仅协议、域名和可选端口）填入 `SPARK_TEAM_HTTPS_ORIGIN`。不要把服务直接暴露在局域网 HTTP 或公网。
 
-团队登录不再使用 Talk 账号密码。快速隧道取得 HTTPS 域名后，启动器会更新 `SPARK_TEAM_HTTPS_ORIGIN`，并为 `xingtianchunyan`、`zz_tovarishch`、`Hanssen`、`yixiu.ckbfans.bit` 各生成一把不同的访问密钥。密钥默认 30 分钟有效、只能使用一次，新批次会使旧批次全部失效。数据库只保存 HMAC-SHA256 哈希，登录过程不会请求 Talk 校验密码。
+团队登录不再使用 Talk 账号密码。快速隧道取得 HTTPS 域名后，启动器会更新 `SPARK_TEAM_HTTPS_ORIGIN`，并为 `xingtianchunyan`、`zz_tovarishch`、`Hanssen`、`yixiu.ckbfans.bit` 各生成一把不同的访问密钥。密钥在当前隧道周期内有效、最长 5 天、只能使用一次，新批次会使旧批次全部失效。数据库只保存 HMAC-SHA256 哈希，登录过程不会请求 Talk 校验密码。
 
 服务与隧道进程必须在 `.env` 中共享一个持久、随机的 `SPARK_SESSION_SECRET`。缺少该配置时，隧道和手动签发命令都会拒绝生成密钥，避免签发无法登录的密钥。此值不是成员登录密钥，不要使用 Talk 密码，也不要发送给成员。
 
