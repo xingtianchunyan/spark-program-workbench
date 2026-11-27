@@ -194,6 +194,17 @@ def wait_for_access_bundle(url: str, since: float, timeout: float = 150) -> list
     raise RuntimeError("隧道已取得地址，但本次四把访问密钥未就绪")
 
 
+def restore_access_lines(root: Path = ROOT) -> list[str]:
+    """恢复最近签发的五条信息；文件缺失、过期或域名不匹配时不展示。"""
+    try:
+        url = (root / "tunnel.url").read_text(encoding="utf-8", errors="replace").strip()
+        if not re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com", url):
+            return []
+        return read_access_bundle(root / "current_access.txt", url)
+    except (OSError, UnicodeError, ValueError):
+        return []
+
+
 def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[str]:
     """完全重启当前项目；返回本次五条访问信息，未启用隧道时返回空列表。"""
     runtime_control.stop_existing(ROOT)
@@ -267,7 +278,10 @@ class LauncherApp:
         self.copy_btn = ttk.Button(frame, text="复制全部五条信息", command=self.copy_access,
                                    state="disabled")
         self.copy_btn.grid(row=9, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self._show_access_lines([])
+        restored_lines = restore_access_lines()
+        self._show_access_lines(restored_lines)
+        if restored_lines:
+            self.status.config(text="已恢复最近签发的域名和四把密钥；单次密钥使用后即失效。")
 
         self.launch_btn = ttk.Button(frame, text="完全重启", command=self.launch)
         self.launch_btn.grid(row=10, column=0, sticky="e", padx=(0, 8), pady=(14, 0))

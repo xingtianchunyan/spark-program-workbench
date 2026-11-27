@@ -145,6 +145,33 @@ class LauncherAccessTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def test_restore_access_lines_reads_matching_tunnel_url(self):
+        self.write_bundle()
+        (self.root / "tunnel.url").write_text(self.url + "\n", encoding="utf-8")
+        restore = getattr(launcher, "restore_access_lines", None)
+        self.assertIsNotNone(restore, "重新打开启动器时应恢复最近签发的访问信息")
+        lines = restore(self.root)
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(lines[0], f"域名：{self.url}")
+
+    def test_reopening_launcher_restores_saved_access_and_copy_button(self):
+        lines = [f"域名：{self.url}", *[f"{name}：{code}" for name, code in self.codes.items()]]
+        widgets = [(launcher.tk, name) for name in ("Tk", "StringVar", "BooleanVar", "Text")] + [
+            (launcher.ttk, name)
+            for name in ("Frame", "Label", "Radiobutton", "Checkbutton", "Button")
+        ]
+        patches = [patch.object(owner, name) for owner, name in widgets]
+        patches.append(patch.object(launcher, "restore_access_lines", return_value=lines, create=True))
+        for item in patches:
+            item.start()
+        try:
+            app = launcher.LauncherApp()
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        self.assertEqual(app.access_lines, lines)
+        self.assertEqual(app.copy_btn.config.call_args.kwargs["state"], "normal")
+
     def test_read_access_bundle_returns_exact_five_sorted_lines(self):
         self.write_bundle()
         lines = launcher.read_access_bundle(self.path, self.url)
