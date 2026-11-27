@@ -104,10 +104,31 @@ CREATE TABLE IF NOT EXISTS review_draft_reviews (
   PRIMARY KEY(draft_id, username)
 );
 CREATE INDEX IF NOT EXISTS review_draft_reviews_draft ON review_draft_reviews(draft_id);
+CREATE TABLE IF NOT EXISTS review_phrase_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_username TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS review_phrase_notes_owner ON review_phrase_notes(owner_username);
+CREATE TABLE IF NOT EXISTS review_phrase_settings (
+  username TEXT PRIMARY KEY,
+  share_all INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
 """
 
 
 class ReviewConflict(Exception):
+    pass
+
+
+class PhraseConflict(Exception):
     pass
 
 
@@ -498,6 +519,123 @@ class Store:
             conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_draft_comments WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_drafts WHERE id=?", (draft_id,))
+
+    @staticmethod
+    def _phrase_dict(row) -> dict:
+        value = dict(row)
+        value["shared"] = bool(value["shared"])
+        value["owner_share_all"] = bool(value.pop("owner_share_all", 0))
+        value["share_scope"] = "shared" if value["shared"] else (
+            "share_all" if value["owner_share_all"] else "private")
+        return value
+
+    @staticmethod
+    def _phrase_row(conn, note_id: int):
+        row = conn.execute("""SELECT n.*,COALESCE(s.share_all,0) AS owner_share_all
+            FROM review_phrase_notes n
+            LEFT JOIN review_phrase_settings s ON s.username=n.owner_username
+            WHERE n.id=?""", (note_id,)).fetchone()
+        if row is None:
+            raise KeyError("句式便签不存在")
+        return row
+
+    @staticmethod
+    def _phrase_can_edit(row, username: str) -> bool:
+        return row["owner_username"] == username or bool(row["shared"] or row["owner_share_all"])
+
+    @staticmethod
+    def _check_phrase_revision(row, revision: int) -> None:
+        if int(row["revision"]) != revision:
+            raise PhraseConflict("句式便签已被其他成员更新。请先保留本地改动，再刷新查看最新版。")
+
+    @staticmethod
+    def _phrase_input(title: str | None, content: str) -> tuple[str, str]:
+        if title is not None and not isinstance(title, str):
+            raise ValueError("句式标题必须为文本")
+        if not isinstance(content, str):
+            raise ValueError("句式正文必须为文本")
+        title = (title or "").strip()
+        content = review_text(content).strip()
+        if len(title) > 200:
+            raise ValueError("句式标题不能超过 200 个字符")
+        if not content or len(content) > 10000:
+            raise ValueError("句式正文须为 1–10,000 字符")
+        return title, content
+
+    def create_review_phrase(self, owner: str, title: str | None, content: str) -> dict:
+        owner = owner.strip()
+        if not owner:
+            raise ValueError("缺少便签所有者")
+        title, content = self._phrase_input(title, content)
+        now = utcnow()
+        with self.transaction() as conn:
+            cursor = conn.execute("""INSERT INTO review_phrase_notes
+                (owner_username,title,content,shared,revision,updated_by,created_at,updated_at)
+                VALUES(?,?,?,0,1,?,?,?)""", (owner, title, content, owner, now, now))
+            return self._phrase_dict(self._phrase_row(conn, int(cursor.lastrowid)))
+
+    def review_phrases(self, username: str) -> list[dict]:
+        username = username.strip()
+        if not username:
+            raise ValueError("缺少当前用户")
+        rows = self.query("""SELECT n.*,COALESCE(s.share_all,0) AS owner_share_all
+            FROM review_phrase_notes n
+            LEFT JOIN review_phrase_settings s ON s.username=n.owner_username
+            WHERE n.owner_username=? OR n.shared=1 OR COALESCE(s.share_all,0)=1
+            ORDER BY n.updated_at DESC,n.id DESC""", (username,))
+        return [self._phrase_dict(row) for row in rows]
+
+    def review_phrase_share_all(self, username: str) -> bool:
+        rows = self.query("SELECT share_all FROM review_phrase_settings WHERE username=?", (username,))
+        return bool(rows and rows[0]["share_all"])
+
+    def update_review_phrase(self, note_id: int, revision: int, title: str | None,
+                             content: str, actor: str) -> dict:
+        title, content = self._phrase_input(title, content)
+        with self.transaction() as conn:
+            row = self._phrase_row(conn, note_id)
+            if not self._phrase_can_edit(row, actor):
+                raise PermissionError("不能修改其他成员的私有句式便签")
+            self._check_phrase_revision(row, revision)
+            if row["title"] == title and row["content"] == content:
+                return self._phrase_dict(row)
+            conn.execute("""UPDATE review_phrase_notes
+                SET title=?,content=?,revision=revision+1,updated_by=?,updated_at=?
+                WHERE id=? AND revision=?""",
+                (title, content, actor, utcnow(), note_id, revision))
+            return self._phrase_dict(self._phrase_row(conn, note_id))
+
+    def set_review_phrase_shared(self, note_id: int, revision: int,
+                                 shared: bool, actor: str) -> dict:
+        with self.transaction() as conn:
+            row = self._phrase_row(conn, note_id)
+            if row["owner_username"] != actor:
+                raise PermissionError("只有所有者能修改句式便签的公开状态")
+            self._check_phrase_revision(row, revision)
+            if bool(row["shared"]) != bool(shared):
+                conn.execute("""UPDATE review_phrase_notes
+                    SET shared=?,revision=revision+1,updated_by=?,updated_at=?
+                    WHERE id=? AND revision=?""",
+                    (int(bool(shared)), actor, utcnow(), note_id, revision))
+            return self._phrase_dict(self._phrase_row(conn, note_id))
+
+    def set_review_phrase_share_all(self, username: str, enabled: bool) -> bool:
+        username = username.strip()
+        if not username:
+            raise ValueError("缺少当前用户")
+        with self.transaction() as conn:
+            conn.execute("""INSERT INTO review_phrase_settings(username,share_all,updated_at)
+                VALUES(?,?,?)
+                ON CONFLICT(username) DO UPDATE SET share_all=excluded.share_all,updated_at=excluded.updated_at""",
+                (username, int(bool(enabled)), utcnow()))
+        return bool(enabled)
+
+    def delete_review_phrase(self, note_id: int, actor: str) -> None:
+        with self.transaction() as conn:
+            row = self._phrase_row(conn, note_id)
+            if row["owner_username"] != actor:
+                raise PermissionError("只有所有者能删除句式便签")
+            conn.execute("DELETE FROM review_phrase_notes WHERE id=?", (note_id,))
 
     def audit(self, actor: str, action: str, target: str, details: Any) -> None:
         with self.transaction() as conn:
