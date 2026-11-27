@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-BUILD_VERSION = "2.11.1"
+BUILD_VERSION = "2.12.0"
 ENV_PATH = ROOT / ".env"
 WORKSPACE_CONFIG_PATH = ROOT / "notion_workspace.json"
 DATA_PATH = ROOT / "spark_task_data.json"

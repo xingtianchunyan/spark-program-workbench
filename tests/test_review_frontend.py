@@ -31,8 +31,8 @@ class ReviewFrontendContractTests(unittest.TestCase):
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.11.1"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.11.1"', self.config)
+        self.assertIn('CLIENT_BUILD="2.12.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.12.0"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
 
@@ -66,6 +66,23 @@ class ReviewFrontendContractTests(unittest.TestCase):
         self.assertIn('review:["COMMITTEE REVIEW","审阅队列"]', self.javascript)
         self.assertIn("switchView('review')", self.javascript)
         self.assertIn("!$('#view-review').classList.contains('active')", self.javascript)
+
+    def test_review_phrase_notes_use_an_isolated_floating_module(self):
+        for element_id in ("reviewPhrases", "phraseLayer", "phraseToolbar", "phraseNew",
+                           "phraseRefresh", "phraseShareAll", "phraseCards", "phraseStatus"):
+            self.assertIn(f'id="{element_id}"', self.html)
+        self.assertIn('<script src="/static/review_phrases.js"></script>', self.html)
+        phrases_js = (ROOT / "spark_web/static/review_phrases.js").read_text(encoding="utf-8")
+        for route in ("/api/review-phrases", "/api/review-phrases/update",
+                      "/api/review-phrases/share", "/api/review-phrases/share-all",
+                      "/api/review-phrases/delete"):
+            self.assertIn(route, phrases_js)
+        self.assertIn("setRangeText", phrases_js)
+        self.assertIn("localStorage", phrases_js)
+        self.assertIn("pointerdown", phrases_js)
+        self.assertNotIn("persistReviewEdit", phrases_js)
+        self.assertIn("window.reviewPhraseHost", self.javascript)
+        self.assertIn(".phrase-card", self.css)
 
 
 if __name__ == "__main__":

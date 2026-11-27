@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.11.1";
+const CLIENT_BUILD="2.12.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
@@ -358,6 +358,7 @@ let reviewFullText='',lastReviewDraft=null,reviewMode='draft',proposalRequested=
 const reviewEditor=()=>$('#reviewDraft');
 const reviewDirty=()=>!!reviewDocument&&reviewEditor().value!==reviewDocument.draft_content;
 const reviewStatus=text=>{$('#reviewEditStatus').textContent=text};
+window.reviewPhraseHost={api,esc,fmtDate,toast,reviewEditor,username:()=>state.session?.username||'local-admin'};
 function reviewControls(){
   const active=!!reviewDocument&&!reviewBusy;
   const editable=active&&reviewQueueMode==='pending'&&reviewDocument.viewer_status==='pending';
