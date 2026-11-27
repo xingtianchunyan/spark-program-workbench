@@ -54,7 +54,7 @@ class ReviewJourneyTests(unittest.TestCase):
                 return urllib.request.build_opener(
                     urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-            def call(opener, path, data=None, csrf=None, cookie=None):
+            def call(opener, path, data=None, csrf=None, cookie=None, method=None):
                 headers = {"Content-Type": "application/json"}
                 if csrf:
                     headers["X-CSRF-Token"] = csrf
@@ -62,7 +62,7 @@ class ReviewJourneyTests(unittest.TestCase):
                     headers["Cookie"] = cookie
                 request = urllib.request.Request(
                     base + path, data=json.dumps(data).encode() if data is not None else None,
-                    headers=headers, method="POST" if data is not None else "GET")
+                    headers=headers, method=method or ("POST" if data is not None else "GET"))
                 try:
                     with opener.open(request, timeout=5) as response:
                         return response.status, json.load(response)
@@ -151,6 +151,10 @@ class ReviewJourneyTests(unittest.TestCase):
                 self.assertEqual(len(call(zz, "/api/drafts?status=reviewed")[1]["drafts"]), 1)
                 self.assertEqual(call(hanssen, "/api/drafts/reopen", {"id": draft_id}, hanssen_csrf)[0], 200)
                 self.assertEqual(call(zz, "/api/drafts?status=pending")[1]["drafts"], [])
+                self.assertEqual(call(
+                    hanssen, f"/api/drafts/{draft_id}", csrf=hanssen_csrf, method="DELETE")[0], 403)
+                self.assertEqual(len(call(hanssen, "/api/drafts?status=pending")[1]["drafts"]), 1)
+                self.assertEqual(len(call(zz, "/api/drafts?status=reviewed")[1]["drafts"]), 1)
 
                 payload = {"topic_id": "123", "raw": "test-only", "confirmation": "正式发布"}
                 with patch.object(server, "post_with_password", return_value={"id": 1, "post_number": 2}) as publish:
@@ -158,12 +162,25 @@ class ReviewJourneyTests(unittest.TestCase):
                                           hanssen_csrf)[0], 403)
                     self.assertEqual(call(hanssen, "/api/login",
                                           {"access_code": codes["xingtianchunyan"]})[0], 200)
-                    operator_csrf = call(hanssen, "/api/workbench")[1]["session"]["csrf_token"]
+                    operator_home = call(hanssen, "/api/workbench")[1]
+                    operator_csrf = operator_home["session"]["csrf_token"]
                     self.assertEqual(call(hanssen, "/api/forum/post", payload, operator_csrf)[0], 400)
                     self.assertEqual(call(hanssen, "/api/forum/post",
                         {**payload, "password": "fixture-pass", "username": "other-user"},
                         operator_csrf)[0], 200)
                     publish.assert_called_once_with("123", "test-only", "xingtianchunyan", "fixture-pass")
+                    status, deleted_draft = call(
+                        hanssen, f"/api/drafts/{draft_id}", csrf=operator_csrf, method="DELETE")
+                    self.assertEqual((status, deleted_draft), (200, {"ok": True}))
+                    self.assertEqual(call(hanssen, "/api/drafts?status=pending")[1]["drafts"], [])
+                    self.assertEqual(call(zz, "/api/drafts?status=reviewed")[1]["drafts"], [])
+                    self.assertIsNone(store.review_draft(draft_id))
+                    self.assertEqual(store.query("SELECT * FROM review_draft_reviews"), [])
+                    self.assertEqual(store.query("SELECT * FROM review_draft_comments"), [])
+                    event = store.audit_events(1)[0]
+                    self.assertEqual(
+                        (event["actor"], event["action"], event["target"]),
+                        (operator_home["session"]["username"], "review_draft_deleted", str(draft_id)))
             finally:
                 web_server.shutdown()
                 web_server.server_close()

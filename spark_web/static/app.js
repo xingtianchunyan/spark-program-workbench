@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.11.0";
+const CLIENT_BUILD="2.11.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
@@ -371,6 +371,9 @@ function reviewControls(){
   $('#reviewCommentAdd').disabled=!editable||reviewEditor().selectionStart===reviewEditor().selectionEnd;
   $('#reviewPrev').disabled=reviewBusy||reviewIndex<=0;
   $('#reviewNext').disabled=reviewBusy||reviewIndex>=reviewList.length-1;
+  const canDelete=!!reviewDocument&&state.session?.role!=='viewer';
+  $('#reviewDelete').hidden=!canDelete;
+  $('#reviewDelete').disabled=!canDelete||reviewBusy;
 }
 function reviewDecisionText(review){
   if(!review)return '';
@@ -783,6 +786,22 @@ function stepReview(delta){
   const next=reviewIndex+delta;
   if(next>=0&&next<reviewList.length&&mayLeaveReview()){reviewIndex=next;showReviewItem()}
 }
+async function deleteReviewDraft(){
+  if(!reviewDocument||reviewBusy||state.session?.role==='viewer')return;
+  const draft=reviewDocument;
+  const warning=`确定永久删除草稿「${draft.title||'(无标题)'}」？\n\n将从所有成员的待审和已审阅队列中移除，并删除全部批注和审阅记录。此操作不可恢复。${reviewDirty()?'\n\n当前未保存的修改不会保存。':''}`;
+  if(!confirm(warning))return;
+  reviewBusy=true;reviewControls();
+  try{
+    await api(`/api/drafts/${draft.id}`,{method:'DELETE'});
+    await refreshReviewQueues();
+    reviewList=reviewQueues[reviewQueueMode];
+    reviewIndex=Math.max(0,Math.min(reviewIndex,reviewList.length-1));
+    await showReviewItem();
+    toast('草稿已从所有成员队列中删除');
+  }catch(e){reviewStatus(`删除或队列刷新失败：${e.message}`)}
+  finally{reviewBusy=false;reviewControls()}
+}
 function closeReview(){
   if(!mayLeaveReview())return;
   reviewDocument=null;reviewTicket++;switchView('draft');
@@ -792,6 +811,7 @@ $('#reviewPrev').onclick=()=>stepReview(-1);
 $('#reviewNext').onclick=()=>stepReview(1);
 $('#reviewMark').onclick=markReviewed;
 $('#reviewApprove').onclick=approveReview;
+$('#reviewDelete').onclick=deleteReviewDraft;
 $$('[data-review-queue]').forEach(button=>button.onclick=()=>selectReviewQueue(button.dataset.reviewQueue));
 $('#reviewClose').onclick=closeReview;
 window.addEventListener('beforeunload',e=>{if(reviewDirty()||reviewBusy){e.preventDefault();e.returnValue=''}});
