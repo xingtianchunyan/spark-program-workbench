@@ -252,7 +252,9 @@
       setStatus(`共 ${notes.length} 张便签`);
       render();
     } catch (e2) {
-      setStatus(String(e2.error || e2.message || e2));
+      const msg = String(e2.error || e2.message || e2);
+      setStatus(msg);
+      host.toast(`常用句式加载失败：${msg}`, true);
     } finally { globalBusy = false; }
   }
 
@@ -278,7 +280,9 @@
       const ta = card && card.querySelector('.phrase-content');
       if (ta) { ta.focus(); ta.select(); }
     } catch (e2) {
-      setStatus(String(e2.error || e2.message || e2));
+      const msg = String(e2.error || e2.message || e2);
+      setStatus(msg);
+      host.toast(`新建句式失败：${msg}`, true);
     } finally { globalBusy = false; }
   };
 
