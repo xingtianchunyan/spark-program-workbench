@@ -166,6 +166,61 @@ class AccessCodeTests(unittest.TestCase):
                 self.issue()
         self.assertFalse((self.root / "current_access.txt").exists())
 
+    def test_refresh_member_revokes_only_that_member_and_updates_file(self):
+        issued = self.issue()
+        hanssen_old = issued["codes"]["hanssen"]
+        zz_old = issued["codes"]["zz_tovarishch"]
+        result = access_codes.refresh_member(
+            "hanssen", self.url, store=self.store, secret=self.secret, root=self.root,
+        )
+        new_code = result["code"]
+        self.assertRegex(new_code, r"^[A-Z2-9]{4}(?:-[A-Z2-9]{4}){3}$")
+        self.assertNotEqual(new_code, hanssen_old)
+        self.assertIsNone(access_codes.consume(hanssen_old, store=self.store, secret=self.secret))
+        self.assertEqual(
+            access_codes.consume(new_code, store=self.store, secret=self.secret), "hanssen",
+        )
+        self.assertEqual(
+            access_codes.consume(zz_old, store=self.store, secret=self.secret), "zz_tovarishch",
+        )
+        text = (self.root / "current_access.txt").read_text(encoding="utf-8")
+        self.assertIn(f"hanssen：{new_code}", text)
+        self.assertIn(f"zz_tovarishch：{zz_old}", text)
+        self.assertNotIn(hanssen_old, text)
+        self.assertIn(self.url, text)
+
+    def test_refresh_member_does_not_reactivate_used_codes(self):
+        issued = self.issue()
+        used = issued["codes"]["zz_tovarishch"]
+        self.assertEqual(access_codes.consume(used, store=self.store, secret=self.secret),
+                         "zz_tovarishch")
+        access_codes.refresh_member(
+            "hanssen", self.url, store=self.store, secret=self.secret, root=self.root,
+        )
+        self.assertIsNone(access_codes.consume(used, store=self.store, secret=self.secret))
+        self.assertIsNone(access_codes.consume(
+            issued["codes"]["zz_tovarishch"], store=self.store, secret=self.secret,
+        ))
+
+    def test_refresh_member_rejects_unknown_member_bad_url_and_stale_file(self):
+        self.issue()
+        with self.assertRaises(ValueError):
+            access_codes.refresh_member(
+                "nobody", self.url, store=self.store, secret=self.secret, root=self.root,
+            )
+        with self.assertRaises(ValueError):
+            access_codes.refresh_member(
+                "hanssen", "http://unsafe.example", store=self.store,
+                secret=self.secret, root=self.root,
+            )
+        with self.assertRaises(ValueError):
+            access_codes.refresh_member(
+                "hanssen", "https://other.trycloudflare.com", store=self.store,
+                secret=self.secret, root=self.root,
+            )
+        rows = self.store.query("SELECT revoked_at FROM access_codes")
+        self.assertTrue(all(row["revoked_at"] is None for row in rows))
+
     def test_cli_refuses_to_issue_without_persistent_shared_secret(self):
         output = io.StringIO()
         with patch("spark_web.config.setting", return_value=""), \

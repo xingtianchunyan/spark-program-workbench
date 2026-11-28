@@ -349,5 +349,56 @@ class LauncherAccessTests(unittest.TestCase):
         self.assertNotIn(app.root.clipboard, str(app.status.kwargs))
 
 
+class RefreshMemberButtonTests(unittest.TestCase):
+    def _app(self):
+        app = launcher.LauncherApp.__new__(launcher.LauncherApp)
+        app.access_lines = ["域名：https://review.trycloudflare.com",
+                            "hanssen：AAAA-AAAA-AAAA-AAAA",
+                            "zz_tovarishch：BBBB-BBBB-BBBB-BBBB"]
+        app.shown = []
+        app._show_access_lines = app.shown.append
+        app._log_exception = lambda: None
+
+        class FakeLabel:
+            def config(self, **kwargs):
+                self.kwargs = kwargs
+
+        app.status = FakeLabel()
+        app.root = None
+        return app
+
+    def test_refresh_code_replaces_only_that_members_line(self):
+        app = self._app()
+        with patch.object(launcher.messagebox, "askyesno", return_value=True), \
+             patch("spark_web.access_codes.refresh_member",
+                   return_value={"code": "CCCC-CCCC-CCCC-CCCC"}) as refresh, \
+             patch("spark_web.storage.Store"):
+            launcher.LauncherApp.refresh_code(app, "hanssen")
+        self.assertEqual(refresh.call_args.args[0], "hanssen")
+        self.assertEqual(refresh.call_args.args[1], "https://review.trycloudflare.com")
+        self.assertEqual(app.shown[-1], ["域名：https://review.trycloudflare.com",
+                                         "hanssen：CCCC-CCCC-CCCC-CCCC",
+                                         "zz_tovarishch：BBBB-BBBB-BBBB-BBBB"])
+        self.assertIn("其他成员无需更换", app.status.kwargs["text"])
+
+    def test_refresh_code_cancel_keeps_existing_lines(self):
+        app = self._app()
+        with patch.object(launcher.messagebox, "askyesno", return_value=False), \
+             patch("spark_web.access_codes.refresh_member") as refresh:
+            launcher.LauncherApp.refresh_code(app, "hanssen")
+        refresh.assert_not_called()
+        self.assertEqual(app.shown, [])
+
+    def test_refresh_code_failure_keeps_existing_lines(self):
+        app = self._app()
+        with patch.object(launcher.messagebox, "askyesno", return_value=True), \
+             patch.object(launcher.messagebox, "showerror") as error, \
+             patch("spark_web.access_codes.refresh_member", side_effect=ValueError("域名不一致")), \
+             patch("spark_web.storage.Store"):
+            launcher.LauncherApp.refresh_code(app, "hanssen")
+        self.assertEqual(app.shown, [])
+        error.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

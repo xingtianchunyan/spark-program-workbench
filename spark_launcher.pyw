@@ -288,17 +288,27 @@ class LauncherApp:
         self.copy_btn = ttk.Button(frame, text="复制全部五条信息", command=self.copy_access,
                                    state="disabled")
         self.copy_btn.grid(row=9, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.refresh_buttons: list[ttk.Button] = []
+        refresh_frame = ttk.Frame(frame)
+        refresh_frame.grid(row=10, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Label(refresh_frame, text="单独刷新（域名与其他成员不变）：",
+                  foreground="#666").pack(side="left")
+        for name in sorted(legacy.COMMITTEE_MEMBERS):
+            button = ttk.Button(refresh_frame, text=name, state="disabled",
+                                command=lambda member=name: self.refresh_code(member))
+            button.pack(side="left", padx=(6, 0))
+            self.refresh_buttons.append(button)
         restored_lines = restore_access_lines()
         self._show_access_lines(restored_lines)
         if restored_lines:
             self.status.config(text="已恢复最近签发的域名和四把密钥；单次密钥使用后即失效。")
 
         self.launch_btn = ttk.Button(frame, text="完全重启", command=self.launch)
-        self.launch_btn.grid(row=10, column=0, sticky="e", padx=(0, 8), pady=(14, 0))
+        self.launch_btn.grid(row=11, column=0, sticky="e", padx=(0, 8), pady=(14, 0))
         self.shutdown_btn = ttk.Button(frame, text="完全关闭并退出", command=self.shutdown)
-        self.shutdown_btn.grid(row=10, column=1, sticky="w", padx=(0, 8), pady=(14, 0))
+        self.shutdown_btn.grid(row=11, column=1, sticky="w", padx=(0, 8), pady=(14, 0))
         self.keep_running_btn = ttk.Button(frame, text="关闭启动器（保持服务运行）", command=self.root.destroy)
-        self.keep_running_btn.grid(row=10, column=2, sticky="w", pady=(14, 0))
+        self.keep_running_btn.grid(row=11, column=2, sticky="w", pady=(14, 0))
 
     def _show_access_lines(self, lines: list[str]) -> None:
         self.access_lines = lines
@@ -308,6 +318,35 @@ class LauncherApp:
                                 "完全重启并启用公网隧道后，这里会显示一个域名和四把成员密钥。")
         self.access_text.config(state="disabled")
         self.copy_btn.config(state="normal" if lines else "disabled")
+        for button in self.refresh_buttons:
+            button.config(state="normal" if lines else "disabled")
+
+    def refresh_code(self, member: str) -> None:
+        """只刷新指定成员的密钥，保留当前隧道域名和其他成员密钥。"""
+        if not self.access_lines:
+            return
+        url = self.access_lines[0].split("：", 1)[-1].strip()
+        if not messagebox.askyesno(
+                "单独刷新密钥",
+                f"将为 {member} 签发一把新密钥，并使其旧密钥立即失效。\n"
+                "当前域名和其他成员的密钥保持不变。是否继续？", parent=self.root):
+            return
+        try:
+            from spark_web import access_codes, config
+            from spark_web.storage import Store
+            result = access_codes.refresh_member(
+                member, url, store=Store(), secret=config.SESSION_SECRET, root=ROOT)
+        except Exception as exc:
+            self._log_exception()
+            messagebox.showerror("单独刷新密钥", str(exc), parent=self.root)
+            return
+        lines = list(self.access_lines)
+        prefix = f"{member}："
+        lines = [f"{prefix}{result['code']}" if line.startswith(prefix) else line
+                 for line in lines]
+        self._show_access_lines(lines)
+        self.status.config(
+            text=f"已为 {member} 刷新密钥；请把域名和新密钥单独发给本人，其他成员无需更换。")
 
     def copy_access(self) -> None:
         if not self.access_lines:

@@ -103,6 +103,56 @@ def issue_batch(url: str, *, store: Store, secret: str, root: Path,
     }
 
 
+def refresh_member(username: str, url: str, *, store: Store, secret: str, root: Path,
+                   ttl_minutes: int = 5 * 24 * 60) -> dict:
+    """只刷新单个成员的密钥：域名、其他成员的未用密钥和已用记录全部保持不变。"""
+    if username not in legacy.COMMITTEE_MEMBERS:
+        raise ValueError("未知委员会成员，无法单独刷新密钥")
+    parsed = urllib.parse.urlsplit(url.strip())
+    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError("访问密钥只能绑定有效的 HTTPS 公网地址")
+    if ttl_minutes < 0 or ttl_minutes > 7200:
+        raise ValueError("访问密钥有效期须在 0–7200 分钟之间")
+    normalized_url = url.strip().rstrip("/")
+    path = root / "current_access.txt"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError("未找到当前访问文件，请先完全重启生成域名和密钥") from exc
+    address = re.search(r"^访问地址：(\S+)$", text, re.M)
+    if not address or address.group(1).rstrip("/") != normalized_url:
+        raise ValueError("访问文件与当前隧道域名不一致，请先完全重启")
+
+    created = dt.datetime.now(dt.timezone.utc)
+    expires = created + dt.timedelta(minutes=ttl_minutes)
+    created_at, expires_at = created.isoformat(), expires.isoformat()
+    batch_id = secrets.token_hex(16)
+    code = _new_code()
+    with store.transaction() as conn:
+        conn.execute(
+            """UPDATE access_codes SET revoked_at=?
+               WHERE username=? AND used_at IS NULL AND revoked_at IS NULL""",
+            (created_at, username),
+        )
+        conn.execute(
+            "INSERT INTO access_codes VALUES(?,?,?,?,?,NULL,NULL)",
+            (_code_hash(code, secret), username, batch_id, created_at, expires_at),
+        )
+    store.audit("local-admin", "access_code_refreshed", username,
+                {"batch_id": batch_id, "expires_at": expires_at})
+
+    line_pattern = re.compile(rf"^{re.escape(username)}：[A-Z2-9]{{4}}(?:-[A-Z2-9]{{4}}){{3}}$", re.M)
+    new_line = f"{username}：{code}"
+    if line_pattern.search(text):
+        text = line_pattern.sub(new_line, text, count=1)
+    else:
+        text = text.rstrip("\n") + "\n" + new_line + "\n"
+    path.write_text(text, encoding="utf-8")
+    return {"username": username, "code": code, "batch_id": batch_id,
+            "created_at": created_at, "expires_at": expires_at,
+            "path": path, "url": normalized_url}
+
+
 def consume(code: str, *, store: Store, secret: str) -> str | None:
     normalized = normalize_code(code)
     if not CODE_PATTERN.fullmatch(normalized) or not secret:
