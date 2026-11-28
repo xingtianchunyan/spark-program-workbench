@@ -300,14 +300,20 @@ class LauncherAccessTests(unittest.TestCase):
             item.start()
         try:
             app = launcher.LauncherApp()
-            labels = [call.kwargs.get("text") for call in launcher.ttk.Button.call_args_list]
+            button_calls = list(launcher.ttk.Button.call_args_list)
+            labels = [call.kwargs.get("text") for call in button_calls]
         finally:
             for item in reversed(patches):
                 item.stop()
         self.assertTrue(hasattr(app, "shutdown_btn"))
         self.assertTrue(hasattr(app, "keep_running_btn"))
         self.assertIn("完全关闭并退出", labels)
-        self.assertIn("关闭启动器（保持服务运行）", labels)
+        self.assertIn("后台运行", labels)
+        parents = {call.kwargs.get("text"): call.args[0]
+                   for call in button_calls
+                   if call.kwargs.get("text") in ("完全重启", "完全关闭并退出", "后台运行")}
+        self.assertEqual(len(parents), 3)
+        self.assertEqual(len({id(parent) for parent in parents.values()}), 1)
 
     def test_restart_success_describes_tunnel_lifetime_instead_of_thirty_minutes(self):
         class FakeLabel:

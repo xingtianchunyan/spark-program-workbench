@@ -290,7 +290,7 @@ class LauncherApp:
         self.copy_btn.grid(row=9, column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.refresh_buttons: list[ttk.Button] = []
         refresh_frame = ttk.Frame(frame)
-        refresh_frame.grid(row=10, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        refresh_frame.grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Label(refresh_frame, text="单独刷新（域名与其他成员不变）：",
                   foreground="#666").pack(side="left")
         for name in sorted(legacy.COMMITTEE_MEMBERS):
@@ -303,12 +303,14 @@ class LauncherApp:
         if restored_lines:
             self.status.config(text="已恢复最近签发的域名和四把密钥；单次密钥使用后即失效。")
 
-        self.launch_btn = ttk.Button(frame, text="完全重启", command=self.launch)
-        self.launch_btn.grid(row=11, column=0, sticky="e", padx=(0, 8), pady=(14, 0))
-        self.shutdown_btn = ttk.Button(frame, text="完全关闭并退出", command=self.shutdown)
-        self.shutdown_btn.grid(row=11, column=1, sticky="w", padx=(0, 8), pady=(14, 0))
-        self.keep_running_btn = ttk.Button(frame, text="关闭启动器（保持服务运行）", command=self.root.destroy)
-        self.keep_running_btn.grid(row=11, column=2, sticky="w", pady=(14, 0))
+        action_frame = ttk.Frame(frame)
+        action_frame.grid(row=11, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        self.launch_btn = ttk.Button(action_frame, text="完全重启", command=self.launch)
+        self.launch_btn.pack(side="left", padx=(0, 8))
+        self.shutdown_btn = ttk.Button(action_frame, text="完全关闭并退出", command=self.shutdown)
+        self.shutdown_btn.pack(side="left", padx=(0, 8))
+        self.keep_running_btn = ttk.Button(action_frame, text="后台运行", command=self.root.destroy)
+        self.keep_running_btn.pack(side="left")
 
     def _show_access_lines(self, lines: list[str]) -> None:
         self.access_lines = lines
