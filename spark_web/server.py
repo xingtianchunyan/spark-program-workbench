@@ -2409,7 +2409,9 @@ def main() -> None:
         print(f"Port {args.port} is already in use; selecting a free local port.", flush=True)
         server = ThreadingHTTPServer((args.host, 0), Handler)
     actual_port = int(server.server_address[1])
-    url = f"http://{args.host}:{actual_port}/"
+    # 绑定 0.0.0.0 仅为监听局域网；本机浏览器和运行文件一律使用回环地址。
+    display_host = "127.0.0.1" if args.host in {"0.0.0.0", "::", ""} else args.host
+    url = f"http://{display_host}:{actual_port}/"
     runtime_path = args.runtime_file.resolve() if args.runtime_file else None
     if runtime_path:
         temp = runtime_path.with_suffix(runtime_path.suffix + ".tmp")
