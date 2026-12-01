@@ -54,6 +54,9 @@ class _FakeTunnelProcess:
     def __init__(self):
         self.terminated = False
 
+    def poll(self):
+        return 1 if self.terminated else None
+
     def wait(self):
         return 0
 
@@ -404,6 +407,86 @@ class RefreshMemberButtonTests(unittest.TestCase):
             launcher.LauncherApp.refresh_code(app, "hanssen")
         self.assertEqual(app.shown, [])
         error.assert_called_once()
+
+
+class QuickTunnelRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.patches = [patch.object(tunnel, "LOG", root / "tunnel.log"),
+                        patch.object(tunnel, "URL_FILE", root / "tunnel.url"),
+                        patch.object(tunnel.runtime_control, "write_pid"),
+                        patch.object(tunnel.runtime_control, "clear_pid")]
+        for item in self.patches:
+            item.start()
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.tmp.cleanup()
+
+    class FakeProcess:
+        def __init__(self, behavior):
+            self.behavior = behavior
+            self.pid = 4321
+            self.terminated = False
+
+        def poll(self):
+            return 1 if self.behavior == "fail" else None
+
+        def terminate(self):
+            self.terminated = True
+
+    def _popen(self, behaviors, calls):
+        def factory(_args, cwd=None):
+            behavior = behaviors[min(len(calls), len(behaviors) - 1)]
+            process = self.FakeProcess(behavior)
+            calls.append(process)
+            if behavior == "fail":
+                tunnel.LOG.write_text("quick tunnel provisioning failed with status 429\n",
+                                      encoding="utf-8")
+            else:
+                tunnel.LOG.write_text("https://abc-def.trycloudflare.com\n", encoding="utf-8")
+            return process
+        return factory
+
+    def test_429_failure_retries_with_backoff_then_succeeds(self):
+        calls, sleeps = [], []
+        process, url = tunnel.launch_quick_tunnel(
+            popen=self._popen(["fail", "ok"], calls), sleep=sleeps.append)
+        self.assertEqual(url, "https://abc-def.trycloudflare.com")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0].terminated)
+        self.assertFalse(calls[1].terminated)
+        self.assertEqual(sleeps, [15])
+
+    def test_persistent_429_raises_clear_rate_limit_error(self):
+        calls, sleeps = [], []
+        with self.assertRaisesRegex(RuntimeError, "429"):
+            tunnel.launch_quick_tunnel(
+                popen=self._popen(["fail"], calls), sleep=sleeps.append, attempts=2)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(process.terminated for process in calls))
+        self.assertEqual(sleeps, [15])
+
+    def test_slow_success_waits_for_url_without_retry(self):
+        calls, sleeps = [], []
+
+        def slow_popen(_args, cwd=None):
+            process = self.FakeProcess("ok")
+            calls.append(process)
+            tunnel.LOG.write_text("", encoding="utf-8")
+            return process
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if seconds == 2:
+                tunnel.LOG.write_text("https://slow-one.trycloudflare.com\n", encoding="utf-8")
+
+        process, url = tunnel.launch_quick_tunnel(popen=slow_popen, sleep=fake_sleep)
+        self.assertEqual(url, "https://slow-one.trycloudflare.com")
+        self.assertEqual(len(calls), 1)
+        self.assertIn(2, sleeps)
 
 
 if __name__ == "__main__":

@@ -226,9 +226,9 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
     try:
         tunnel_process = start_tunnel()
         runtime_control.write_pid("tunnel", tunnel_process.pid, ROOT)
-        url = read_tunnel_url(timeout=150, since=started_at)
+        url = read_tunnel_url(timeout=480, since=started_at)
         if not url:
-            raise RuntimeError("未能获取新公网地址，请查看 tunnel.log。")
+            raise RuntimeError("未能获取新公网地址（已自动重试多次）。若是 429 限流，请稍后重试；详见 tunnel.log。")
         return wait_for_access_bundle(url, started_at, timeout=150)
     except Exception:
         runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})

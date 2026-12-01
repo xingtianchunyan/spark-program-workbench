@@ -17,6 +17,57 @@ from spark_web import access_codes, config, runtime_control, storage
 EXE = Path(__file__).resolve().parent / "cloudflared.exe"
 LOG = ROOT / "tunnel.log"
 URL_FILE = ROOT / "tunnel.url"
+URL_PATTERN = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+BACKOFF_SECONDS = (15, 45, 90)
+
+
+def launch_quick_tunnel(*, popen=None, sleep=None,
+                        attempts: int = 4, per_attempt_seconds: float = 60,
+                        on_status=lambda text: None):
+    """启动快速隧道并等待公网地址；失败（含 429 限流）时按退避自动重试。"""
+    popen = subprocess.Popen if popen is None else popen
+    sleep = time.sleep if sleep is None else sleep
+    saw_rate_limit = False
+    process = None
+    try:
+        for attempt in range(1, attempts + 1):
+            LOG.unlink(missing_ok=True)
+            process = popen(
+                [str(EXE), "tunnel", "--url", "http://127.0.0.1:8765", "--no-autoupdate",
+                 "--edge-ip-version", "4", "--protocol", "http2",
+                 "--logfile", str(LOG), "--loglevel", "info"],
+                cwd=str(ROOT))
+            runtime_control.write_pid("cloudflared", process.pid, ROOT)
+            on_status(f"隧道启动中，正在获取公网地址（第 {attempt}/{attempts} 次）…")
+            deadline = time.monotonic() + per_attempt_seconds
+            url = ""
+            while time.monotonic() < deadline:
+                text = LOG.read_text(errors="replace") if LOG.exists() else ""
+                match = URL_PATTERN.search(text)
+                if match:
+                    url = match.group(0)
+                    break
+                if "429" in text:
+                    saw_rate_limit = True
+                if process.poll() is not None:
+                    break  # cloudflared 已退出（例如 429 限流），立即进入重试而非干等
+                sleep(2)
+            if url:
+                return process, url
+            process.terminate()
+            runtime_control.clear_pid("cloudflared", process.pid, ROOT)
+            process = None
+            if attempt < attempts:
+                wait = BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)]
+                on_status(f"本次未拿到公网地址，{wait} 秒后自动重试…")
+                sleep(wait)
+    except BaseException:
+        if process is not None:
+            process.terminate()
+            runtime_control.clear_pid("cloudflared", process.pid, ROOT)
+        raise
+    detail = "；trycloudflare 返回 429 限流（通常是短时间内新建隧道过多），已自动重试仍未成功，请稍后再试" if saw_rate_limit else "，详见 tunnel.log"
+    raise RuntimeError(f"未能获取公网地址{detail}")
 
 
 def main() -> int:
@@ -28,26 +79,12 @@ def main() -> int:
         return 1
     LOG.unlink(missing_ok=True)
     URL_FILE.unlink(missing_ok=True)
-    process = subprocess.Popen(
-        [str(EXE), "tunnel", "--url", "http://127.0.0.1:8765", "--no-autoupdate",
-         "--edge-ip-version", "4", "--protocol", "http2",
-         "--logfile", str(LOG), "--loglevel", "info"],
-        cwd=str(ROOT))
-    runtime_control.write_pid("cloudflared", process.pid, ROOT)
     try:
-        print("隧道启动中，正在获取公网地址…")
-        url = ""
-        for _ in range(60):
-            time.sleep(2)
-            if LOG.exists():
-                match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", LOG.read_text(errors="replace"))
-                if match:
-                    url = match.group(0)
-                    break
-        if not url:
-            print("未能获取公网地址，详见 tunnel.log")
-            process.terminate()
-            return 1
+        process, url = launch_quick_tunnel(on_status=print)
+    except RuntimeError as exc:
+        print(str(exc))
+        return 1
+    try:
         try:
             config.update_https_origin(url)
             issued = access_codes.issue_batch(
