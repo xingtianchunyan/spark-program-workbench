@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.12.0";
+const CLIENT_BUILD="2.13.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
@@ -353,7 +353,7 @@ load().then(loadNotionPreview).catch(e=>toast(e.message,true));
 function updateReviewBadge(n){const nb=$('#reviewNavBadge');if(nb){nb.hidden=!n;nb.textContent=n>99?'99+':String(n)}}
 async function loadReviewBadge(){try{const v=await api('/api/drafts?status=pending');updateReviewBadge((v.drafts||[]).length)}catch(e){}}
 let reviewList=[],reviewIndex=0,reviewDocument=null,reviewTicket=0,reviewBusy=false,reviewSelection=null,reviewEditingCommentId=null;
-let reviewQueueMode="pending",reviewQueues={pending:[],reviewed:[]};
+let reviewQueueMode="pending",reviewQueues={pending:[],reviewed:[]},reviewWeek="";
 let reviewFullText='',lastReviewDraft=null,reviewMode='draft',proposalRequested=false;
 const reviewEditor=()=>$('#reviewDraft');
 const reviewDirty=()=>!!reviewDocument&&reviewEditor().value!==reviewDocument.draft_content;
@@ -383,17 +383,79 @@ function reviewDecisionText(review){
   if(review.decision==='expired')return '超期自动已阅';
   return '完成审阅';
 }
+function reviewWeekKey(iso){
+  const parsed=new Date(iso);
+  if(Number.isNaN(parsed.getTime()))return '';
+  const monday=new Date(parsed.getFullYear(),parsed.getMonth(),parsed.getDate());
+  monday.setDate(monday.getDate()-((monday.getDay()+6)%7));
+  const thursday=new Date(monday.getFullYear(),monday.getMonth(),monday.getDate()+3);
+  const first=new Date(thursday.getFullYear(),0,4);
+  first.setDate(first.getDate()-((first.getDay()+6)%7)+3);
+  const week=1+Math.round((thursday-first)/604800000);
+  return `${thursday.getFullYear()}-W${String(week).padStart(2,'0')}`;
+}
+function reviewWeekMonday(key){
+  const match=/^(\d{4})-W(\d{2})$/.exec(key||'');
+  if(!match)return null;
+  const monday=new Date(Number(match[1]),0,4);
+  monday.setDate(monday.getDate()-((monday.getDay()+6)%7)+(Number(match[2])-1)*7);
+  return monday;
+}
+function reviewWeeks(){
+  const weeks=new Set([reviewWeekKey(new Date().toISOString())]);
+  for(const queue of Object.values(reviewQueues))for(const draft of queue){
+    const key=reviewWeekKey(draft.created_at);if(key)weeks.add(key);
+  }
+  return [...weeks].filter(Boolean).sort().reverse();
+}
+function reviewWeekCount(mode){
+  return (reviewQueues[mode]||[]).filter(d=>reviewWeekKey(d.created_at)===reviewWeek).length;
+}
+function renderReviewWeekBar(weeks){
+  const current=reviewWeekKey(new Date().toISOString()),select=$('#reviewWeek');
+  select.replaceChildren();
+  for(const week of weeks){
+    const option=document.createElement('option');
+    option.value=week;option.textContent=week===current?`${week}（本周）`:week;
+    select.append(option);
+  }
+  select.value=reviewWeek;
+  const index=weeks.indexOf(reviewWeek);
+  $('#reviewWeekPrev').disabled=index<0||index>=weeks.length-1;
+  $('#reviewWeekNext').disabled=index<=0;
+  const monday=reviewWeekMonday(reviewWeek);
+  let info='';
+  if(monday){
+    const sunday=new Date(monday);sunday.setDate(sunday.getDate()+6);
+    info=`${monday.getMonth()+1}月${monday.getDate()}日 – ${sunday.getMonth()+1}月${sunday.getDate()}日`;
+    const otherPending=reviewQueues.pending.length-reviewWeekCount('pending');
+    if(otherPending>0)info+=` · 其他周另有 ${otherPending} 份待审`;
+  }
+  $('#reviewWeekInfo').textContent=info;
+}
+function applyReviewWeekFilter(){
+  const weeks=reviewWeeks();
+  if(!reviewWeek||!weeks.includes(reviewWeek))reviewWeek=weeks[0]||'';
+  reviewList=(reviewQueues[reviewQueueMode]||[]).filter(d=>reviewWeekKey(d.created_at)===reviewWeek);
+  $('#reviewPendingTab').textContent=`待审（${reviewWeekCount('pending')}）`;
+  $('#reviewReviewedTab').textContent=`已审阅（${reviewWeekCount('reviewed')}）`;
+  renderReviewWeekBar(weeks);
+  return reviewList;
+}
+function stepReviewWeek(delta){
+  const weeks=reviewWeeks(),index=weeks.indexOf(reviewWeek),next=index+delta;
+  if(next<0||next>=weeks.length||!mayLeaveReview())return;
+  reviewWeek=weeks[next];applyReviewWeekFilter();reviewIndex=0;showReviewItem();
+}
 async function refreshReviewQueues(){
   const [pending,reviewed]=await Promise.all([api('/api/drafts?status=pending'),api('/api/drafts?status=reviewed')]);
   reviewQueues={pending:pending.drafts||[],reviewed:reviewed.drafts||[]};
-  reviewList=reviewQueues[reviewQueueMode];
-  $('#reviewPendingTab').textContent=`待审（${reviewQueues.pending.length}）`;
-  $('#reviewReviewedTab').textContent=`已审阅（${reviewQueues.reviewed.length}）`;
+  applyReviewWeekFilter();
   updateReviewBadge(reviewQueues.pending.length);
 }
 async function selectReviewQueue(mode,index=0){
   if(!mayLeaveReview())return;
-  reviewQueueMode=mode;reviewList=reviewQueues[mode]||[];reviewIndex=index;
+  reviewQueueMode=mode;applyReviewWeekFilter();reviewIndex=index;
   $$('[data-review-queue]').forEach(button=>button.classList.toggle('active',button.dataset.reviewQueue===mode));
   await showReviewItem();
 }
@@ -515,9 +577,9 @@ async function showReviewItem(){
   renderReviewBasis(null);renderReviewComments();renderReviewPeers(null);reviewControls();
   if(!reviewList.length){
     reviewIndex=0;$('#reviewCounter').textContent='0 / 0';
-    $('#reviewTitle').textContent=reviewQueueMode==='pending'?'暂无待审草稿':'暂无已审阅草稿';
+    $('#reviewTitle').textContent=reviewQueueMode==='pending'?'该周暂无待审草稿':'该周暂无已审阅草稿';
     $('#reviewOpenOriginal').removeAttribute('href');$('#reviewPanes').hidden=true;$('#reviewEmpty').hidden=false;
-    $('#reviewEmpty strong').textContent=reviewQueueMode==='pending'?'当前没有待审草稿':'当前没有已审阅草稿';
+    $('#reviewEmpty strong').textContent=(reviewQueueMode==='pending'?'该周没有待审草稿':'该周没有已审阅草稿')+'，可切换上一周查看';
     reviewStatus('');reviewControls();return;
   }
   $('#reviewPanes').hidden=false;$('#reviewEmpty').hidden=true;
@@ -772,7 +834,7 @@ async function completeReviewAction(path,payload={}){
     const body=path==='/api/drafts/reopen'?{id:d.id}:{id:d.id,revision:d.revision,...payload};
     await api(path,{method:'POST',body:JSON.stringify(body)});
     await refreshReviewQueues();
-    reviewList=reviewQueues[reviewQueueMode];
+    applyReviewWeekFilter();
     reviewIndex=Math.max(0,Math.min(reviewIndex,reviewList.length-1));
     await showReviewItem();
   }catch(e){reviewStatus(e.message)}
@@ -796,7 +858,7 @@ async function deleteReviewDraft(){
   try{
     await api(`/api/drafts/${draft.id}`,{method:'DELETE'});
     await refreshReviewQueues();
-    reviewList=reviewQueues[reviewQueueMode];
+    applyReviewWeekFilter();
     reviewIndex=Math.max(0,Math.min(reviewIndex,reviewList.length-1));
     await showReviewItem();
     toast('草稿已从所有成员队列中删除');
@@ -809,6 +871,12 @@ function closeReview(){
 }
 $('#openReviewQueue')&&($('#openReviewQueue').onclick=openReviewQueue);$('#openReviewQueue2')&&($('#openReviewQueue2').onclick=openReviewQueue);
 $('#reviewPrev').onclick=()=>stepReview(-1);
+$('#reviewWeekPrev').onclick=()=>stepReviewWeek(1);
+$('#reviewWeekNext').onclick=()=>stepReviewWeek(-1);
+$('#reviewWeek').onchange=event=>{
+  if(!mayLeaveReview()){event.target.value=reviewWeek;return}
+  reviewWeek=event.target.value;applyReviewWeekFilter();reviewIndex=0;showReviewItem();
+};
 $('#reviewNext').onclick=()=>stepReview(1);
 $('#reviewMark').onclick=markReviewed;
 $('#reviewApprove').onclick=approveReview;

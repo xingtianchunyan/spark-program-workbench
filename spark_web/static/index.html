@@ -40,6 +40,13 @@
     <button id="reviewReviewedTab" data-review-queue="reviewed">已审阅（0）</button>
     <span class="muted">每位成员独立审阅；待审满 7 天后自动归入本人的已审阅列表。</span>
   </div>
+  <div class="review-week-bar">
+    <span class="muted">按周查看</span>
+    <button id="reviewWeekPrev" type="button">← 上一周</button>
+    <select id="reviewWeek" aria-label="选择要查看的周"></select>
+    <button id="reviewWeekNext" type="button">下一周 →</button>
+    <span id="reviewWeekInfo" class="muted"></span>
+  </div>
   <div class="review-header">
     <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewTitle"></span><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a></div>
     <div class="review-actions">

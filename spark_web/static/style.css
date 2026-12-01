@@ -190,3 +190,8 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 .phrase-empty{pointer-events:auto;position:absolute;top:170px;left:252px;color:var(--muted);font-size:13px;background:var(--panel);border:1px dashed var(--line);border-radius:12px;padding:18px 22px}
 @media(max-width:1000px){.phrase-toolbar,.phrase-empty{left:96px}}
 @media(max-width:620px){.phrase-toolbar{left:12px;right:auto;max-width:calc(100vw - 24px);top:auto;bottom:12px}.phrase-empty{left:12px}.phrase-card{width:calc(100vw - 24px)}}
+
+.review-week-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.review-week-bar select{width:auto;min-width:160px;padding:7px 10px}
+.review-week-bar button{padding:7px 10px}
+.review-week-bar .muted{font-size:12px}

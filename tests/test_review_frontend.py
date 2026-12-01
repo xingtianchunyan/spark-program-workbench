@@ -31,11 +31,10 @@ class ReviewFrontendContractTests(unittest.TestCase):
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.12.0"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.12.0"', self.config)
+        self.assertIn('CLIENT_BUILD="2.13.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.13.0"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
-
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):
         self.assertIn('<button id="reviewDelete" class="danger">删除草稿</button>', self.html)
         self.assertIn("async function deleteReviewDraft()", self.javascript)
@@ -83,6 +82,42 @@ class ReviewFrontendContractTests(unittest.TestCase):
         self.assertNotIn("persistReviewEdit", phrases_js)
         self.assertIn("window.reviewPhraseHost", self.javascript)
         self.assertIn(".phrase-card", self.css)
+
+    def test_review_queues_support_iso_week_navigation(self):
+        for element_id in ("reviewWeek", "reviewWeekPrev", "reviewWeekNext", "reviewWeekInfo"):
+            self.assertIn(f'id="{element_id}"', self.html)
+        self.assertIn("function reviewWeekKey(", self.javascript)
+        self.assertIn("function reviewWeeks(", self.javascript)
+        self.assertIn("applyReviewWeekFilter", self.javascript)
+        filter_body = self.javascript[self.javascript.index("function applyReviewWeekFilter("):
+                                      self.javascript.index("function stepReviewWeek(")]
+        self.assertIn("reviewPendingTab", filter_body)
+        self.assertIn("reviewReviewedTab", filter_body)
+        self.assertIn(".review-week-bar", self.css)
+
+    def test_iso_week_key_matches_calendar_examples(self):
+        import subprocess
+        import tempfile
+        start = self.javascript.index("function reviewWeekKey(")
+        end = self.javascript.index("\nfunction ", start + 10)
+        source = self.javascript[start:end]
+        script = source + """
+const cases=[['2026-12-02T10:00:00','2026-W49'],['2026-11-30T09:00:00','2026-W49'],
+ ['2026-12-07T09:00:00','2026-W50'],['2025-12-29T09:00:00','2026-W01'],
+ ['2026-01-01T09:00:00','2026-W01'],['2027-01-01T09:00:00','2026-W53']];
+for(const [input,expected] of cases){
+  const actual=reviewWeekKey(input);
+  if(actual!==expected){console.error(input,actual,expected);process.exit(1)}
+}
+console.log('WEEK_OK');"""
+        result = None
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp) / "week_check.js"
+            script_path.write_text(script, encoding="utf-8")
+            result = subprocess.run(f'node "{script_path}"', shell=True,
+                                    capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WEEK_OK", result.stdout)
 
 
 if __name__ == "__main__":
