@@ -302,8 +302,9 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
             if not url:
                 raise RuntimeError("未能获取新公网地址（已自动重试多次）。若是 429 限流，请稍后重试；详见 tunnel.log。")
             lines = wait_for_access_bundle(url, started_at, timeout=150)
-            keepalive = start_keepalive()
-            runtime_control.write_pid("keepalive", keepalive.pid, ROOT)
+            # 保活脚本在单例检查后自行记录真实子进程 PID。
+            # 这里若记录 Popen 的 Python 外层 PID，子进程会误判已有实例并退出。
+            start_keepalive()
         except Exception:
             runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})
             raise

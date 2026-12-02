@@ -230,7 +230,9 @@ class LauncherAccessTests(unittest.TestCase):
             self.assertEqual(launcher.restart_workflow("team", False, True), lines)
         self.assertEqual(events, ["stop", "service", "tunnel", "url"])
         keepalive.assert_called_once_with()
-        write_pid.assert_any_call("keepalive", 999, self.root)
+        self.assertFalse(any(call.args and call.args[0] == "keepalive"
+                             for call in write_pid.call_args_list),
+                         "保活子进程必须自行记录真实 PID，不能记录 Python 外层进程 PID")
 
     def test_restart_without_tunnel_removes_stale_distribution(self):
         self.path.write_text("old-secret", encoding="utf-8")
