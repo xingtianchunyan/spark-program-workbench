@@ -520,6 +520,102 @@ class RestartStateTests(unittest.TestCase):
                 app.root.after.assert_not_called()
 
 
+class PublicAutoLoginTests(unittest.TestCase):
+    def setUp(self):
+        self.url = "https://new.trycloudflare.com"
+        self.lines = [
+            f"域名：{self.url}",
+            "hanssen：AAAA-AAAA-AAAA-AAAA",
+            "xingtianchunyan：BBBB-BBBB-BBBB-BBBB",
+            "yixiu.ckbfans.bit：CCCC-CCCC-CCCC-CCCC",
+            "zz_tovarishch：DDDD-DDDD-DDDD-DDDD",
+        ]
+
+    def test_public_login_url_contains_only_selected_members_fragment_code(self):
+        import urllib.parse
+        link = launcher.public_login_url(self.url, self.lines)
+        parsed = urllib.parse.urlparse(link)
+        self.assertEqual(parsed.scheme, "https")
+        self.assertEqual(parsed.netloc, "new.trycloudflare.com")
+        self.assertEqual(parsed.query, "")
+        self.assertEqual(urllib.parse.parse_qs(parsed.fragment)["access_code"],
+                         ["BBBB-BBBB-BBBB-BBBB"])
+        for code in ("AAAA-AAAA-AAAA-AAAA", "CCCC-CCCC-CCCC-CCCC", "DDDD-DDDD-DDDD-DDDD"):
+            self.assertNotIn(code, link)
+
+    def test_tunnel_browser_opens_public_only_after_keepalive(self):
+        events = []
+        service = _FakeProcess(321)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(launcher, "ROOT", root), \
+                 patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
+                 patch.object(launcher, "port_in_use", return_value=False), \
+                 patch.object(launcher, "start_team_server",
+                              side_effect=lambda open_page: events.append(("service", open_page)) or service), \
+                 patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)), \
+                 patch.object(launcher, "read_tunnel_url", return_value=self.url), \
+                 patch.object(launcher, "wait_for_access_bundle", return_value=self.lines), \
+                 patch.object(launcher, "start_keepalive",
+                              side_effect=lambda: events.append("keepalive") or _FakeProcess(999)), \
+                 patch.object(launcher, "open_public_workbench",
+                              side_effect=lambda url, lines: events.append("browser") or True) as open_public, \
+                 patch.object(launcher.runtime_control, "write_pid"), \
+                 patch.object(launcher, "write_restart_state"):
+                self.assertEqual(launcher.restart_workflow("team", True, True), self.lines)
+        self.assertEqual(events[0], ("service", False))
+        self.assertEqual(events[-2:], ["keepalive", "browser"])
+        open_public.assert_called_once_with(self.url, self.lines)
+
+    def test_no_browser_or_no_tunnel_preserves_existing_behavior(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            common = [patch.object(launcher, "ROOT", root),
+                      patch.object(launcher.runtime_control, "stop_existing", return_value=[]),
+                      patch.object(launcher, "port_in_use", return_value=False),
+                      patch.object(launcher.runtime_control, "write_pid"),
+                      patch.object(launcher, "write_restart_state")]
+            for item in common:
+                item.start()
+            try:
+                with patch.object(launcher, "open_public_workbench") as open_public:
+                    with patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)) as start:
+                        self.assertEqual(launcher.restart_workflow("team", True, False), [])
+                    start.assert_called_once_with(open_page=True)
+                    open_public.assert_not_called()
+
+                    with patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+                         patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)), \
+                         patch.object(launcher, "read_tunnel_url", return_value=self.url), \
+                         patch.object(launcher, "wait_for_access_bundle", return_value=self.lines), \
+                         patch.object(launcher, "start_keepalive", return_value=_FakeProcess(999)):
+                        self.assertEqual(launcher.restart_workflow("team", False, True), self.lines)
+                    open_public.assert_not_called()
+            finally:
+                for item in reversed(common):
+                    item.stop()
+
+    def test_browser_failure_does_not_fail_restart_or_record_secret(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(launcher, "ROOT", root), \
+                 patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
+                 patch.object(launcher, "port_in_use", return_value=False), \
+                 patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+                 patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)), \
+                 patch.object(launcher, "read_tunnel_url", return_value=self.url), \
+                 patch.object(launcher, "wait_for_access_bundle", return_value=self.lines), \
+                 patch.object(launcher, "start_keepalive", return_value=_FakeProcess(999)), \
+                 patch.object(launcher, "open_public_workbench",
+                              side_effect=RuntimeError("BBBB-BBBB-BBBB-BBBB")), \
+                 patch.object(launcher.runtime_control, "write_pid"), \
+                 patch.object(launcher, "write_restart_state") as write_state:
+                self.assertEqual(launcher.restart_workflow("team", True, True), self.lines)
+            self.assertEqual(write_state.call_args_list[-1],
+                             unittest.mock.call("ready", root=root))
+            self.assertNotIn("BBBB-BBBB-BBBB-BBBB", (root / "launcher.log").read_text(encoding="utf-8"))
+
+
 class QuickTunnelRetryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

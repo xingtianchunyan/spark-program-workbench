@@ -213,6 +213,22 @@ def restore_access_lines(root: Path = ROOT) -> list[str]:
         return []
 
 
+def public_login_url(url: str, lines: list[str], member: str = "xingtianchunyan") -> str:
+    """只把指定成员的一次性密钥放入 fragment；不会进入 HTTP 请求路径。"""
+    import urllib.parse
+    prefix = f"{member}："
+    code = next((line[len(prefix):].strip() for line in lines
+                 if line.startswith(prefix)), "")
+    if not re.fullmatch(r"[A-Z2-9]{4}(?:-[A-Z2-9]{4}){3}", code):
+        raise ValueError(f"本次访问信息缺少 {member} 的有效密钥")
+    return url.rstrip("/") + "/#" + urllib.parse.urlencode({"access_code": code})
+
+
+def open_public_workbench(url: str, lines: list[str]) -> bool:
+    import webbrowser
+    return webbrowser.open(public_login_url(url, lines))
+
+
 def restart_state_path(root: Path = ROOT) -> Path:
     return root / ".runtime" / "launcher-restart.json"
 
@@ -266,10 +282,11 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
             (ROOT / name).unlink(missing_ok=True)
         if port_in_use():
             raise RuntimeError(f"端口 {PORT} 仍被其他程序占用；未启动新服务，也未强制结束该程序。")
+        service_open_page = open_page and not tunnel_enabled
         if mode == "team":
-            service = start_team_server(open_page=open_page)
+            service = start_team_server(open_page=service_open_page)
         elif mode == "local":
-            service = start_local_server(open_page=open_page)
+            service = start_local_server(open_page=service_open_page)
         else:
             raise ValueError("未知服务启动模式")
         runtime_control.write_pid("service", service.pid, ROOT)
@@ -290,6 +307,18 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
         except Exception:
             runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})
             raise
+        if open_page:
+            try:
+                if not open_public_workbench(url, lines):
+                    raise RuntimeError("浏览器未接受打开请求")
+            except Exception:
+                # 浏览器错误不得泄漏包含密钥的链接，也不影响已成功的服务和隧道。
+                try:
+                    with (ROOT / "launcher.log").open("a", encoding="utf-8") as handle:
+                        handle.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
+                                     "公网页面自动打开失败；请在启动器复制域名后手动打开。\n")
+                except OSError:
+                    pass
         write_restart_state("ready", root=ROOT)
         return lines
     except Exception as exc:
@@ -329,7 +358,7 @@ class LauncherApp:
                         ).grid(row=2, column=0, columnspan=2, sticky="w")
 
         self.open_page = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frame, text="启动后自动打开本机页面（http://127.0.0.1:8765）",
+        ttk.Checkbutton(frame, text="启动后自动打开工作台（启用隧道时使用公网地址并自动登录）",
                         variable=self.open_page).grid(row=3, column=0, columnspan=2,
                                                       sticky="w", pady=(10, 0))
         self.notion_first = tk.BooleanVar(value=False)
