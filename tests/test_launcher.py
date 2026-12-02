@@ -225,9 +225,12 @@ class LauncherAccessTests(unittest.TestCase):
              patch.object(launcher, "read_tunnel_url",
                           side_effect=lambda **kwargs: events.append("url") or self.url), \
              patch.object(launcher, "wait_for_access_bundle", return_value=lines), \
-             patch.object(launcher.runtime_control, "write_pid"):
+             patch.object(launcher, "start_keepalive", return_value=_FakeProcess(999)) as keepalive, \
+             patch.object(launcher.runtime_control, "write_pid") as write_pid:
             self.assertEqual(launcher.restart_workflow("team", False, True), lines)
         self.assertEqual(events, ["stop", "service", "tunnel", "url"])
+        keepalive.assert_called_once_with()
+        write_pid.assert_any_call("keepalive", 999, self.root)
 
     def test_restart_without_tunnel_removes_stale_distribution(self):
         self.path.write_text("old-secret", encoding="utf-8")

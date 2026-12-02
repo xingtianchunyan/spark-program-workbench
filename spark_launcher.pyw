@@ -107,6 +107,13 @@ def start_tunnel(console: bool = True) -> subprocess.Popen:
                             cwd=str(ROOT), creationflags=flags)
 
 
+def start_keepalive() -> subprocess.Popen:
+    """后台启动隧道保活进程（无独立控制台窗口）。"""
+    flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return subprocess.Popen([sys.executable, str(ROOT / "tools" / "tunnel_keepalive.py")],
+                            cwd=str(ROOT), creationflags=flags)
+
+
 def existing_tunnel_url(max_age: float = 7200) -> str:
     """兼容旧调用；完全重启流程不会复用该地址。"""
     import urllib.request
@@ -229,7 +236,10 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
         url = read_tunnel_url(timeout=480, since=started_at)
         if not url:
             raise RuntimeError("未能获取新公网地址（已自动重试多次）。若是 429 限流，请稍后重试；详见 tunnel.log。")
-        return wait_for_access_bundle(url, started_at, timeout=150)
+        lines = wait_for_access_bundle(url, started_at, timeout=150)
+        keepalive = start_keepalive()
+        runtime_control.write_pid("keepalive", keepalive.pid, ROOT)
+        return lines
     except Exception:
         runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})
         raise
@@ -240,7 +250,7 @@ def shutdown_workflow(root: Path = ROOT) -> list[int]:
     stopped = runtime_control.stop_existing(root)
     for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
         (root / name).unlink(missing_ok=True)
-    for role in ("service", "tunnel", "cloudflared"):
+    for role in ("service", "tunnel", "cloudflared", "keepalive"):
         (root / ".runtime" / f"{role}.pid").unlink(missing_ok=True)
     return stopped
 

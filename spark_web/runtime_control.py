@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = 8765
-ROLES = {"service", "tunnel", "cloudflared"}
+ROLES = {"service", "tunnel", "cloudflared", "keepalive"}
 NO_WINDOW = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -101,6 +101,8 @@ def _identity_roles(process: ProcessInfo, root: Path, listeners: set[int],
         roles.add("service")
     if _normalized(root / "tools" / "cloudflared_tunnel.py") in command:
         roles.add("tunnel")
+    if _normalized(root / "tools" / "tunnel_keepalive.py") in command:
+        roles.add("keepalive")
     cloudflared = _normalized(root / "tools" / "cloudflared.exe")
     if executable == cloudflared or (not executable and cloudflared in command):
         roles.add("cloudflared")
