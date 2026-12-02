@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import tempfile
 import unittest
 import urllib.error
@@ -15,12 +16,54 @@ loader.exec_module(keepalive)
 
 
 class ProbeTests(unittest.TestCase):
-    def test_probe_accepts_http_error_pages_but_not_network_failures(self):
-        request = urllib.request.Request("https://example.trycloudflare.com")
-        http_error = urllib.error.HTTPError(
-            request.full_url, 401, "unauthorized", hdrs=None, fp=None)
-        with patch.object(keepalive.urllib.request, "urlopen", side_effect=http_error):
-            self.assertTrue(keepalive.probe("https://example.trycloudflare.com"))
+    class Response:
+        def __init__(self, body, status=200):
+            self.body = body
+            self.status = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self.body
+
+    def test_probe_loads_workbench_and_authentication_api(self):
+        calls = []
+
+        def opener(url, timeout):
+            calls.append(url)
+            if url.endswith("/api/workbench"):
+                body = io.BytesIO('{"error":"请先登录"}'.encode("utf-8"))
+                raise urllib.error.HTTPError(url, 401, "unauthorized", None, body)
+            return self.Response(b"<title>Spark Program Workbench</title>")
+
+        self.assertTrue(keepalive.probe("https://example.trycloudflare.com", opener=opener))
+        self.assertEqual(calls, [
+            "https://example.trycloudflare.com/",
+            "https://example.trycloudflare.com/api/workbench",
+        ])
+
+    def test_probe_rejects_wrong_page_or_unexpected_api_status(self):
+        with patch.object(keepalive.urllib.request, "urlopen",
+                          return_value=self.Response(b"not the workbench")):
+            self.assertFalse(keepalive.probe("https://example.trycloudflare.com"))
+
+        def wrong_api(url, timeout):
+            if url.endswith("/api/workbench"):
+                return self.Response(b'{"error":"not authorized"}', status=401)
+            return self.Response(b"<title>Spark Program Workbench</title>")
+
+        self.assertFalse(keepalive.probe("https://example.trycloudflare.com", opener=wrong_api))
+
+        def api_200(url, timeout):
+            return self.Response(b"<title>Spark Program Workbench</title>")
+
+        self.assertFalse(keepalive.probe("https://example.trycloudflare.com", opener=api_200))
+
+    def test_probe_rejects_network_failures(self):
         with patch.object(keepalive.urllib.request, "urlopen",
                           side_effect=urllib.error.URLError("down")):
             self.assertFalse(keepalive.probe("https://example.trycloudflare.com"))

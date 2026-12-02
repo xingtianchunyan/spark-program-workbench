@@ -55,14 +55,27 @@ def current_url(path: Path | None = None) -> str:
     return url if url.startswith("https://") else ""
 
 
-def probe(url: str, *, opener=None, timeout: int = REQUEST_TIMEOUT) -> bool:
-    """通过公网域名请求本机页面；2xx/3xx/401/403 均视为隧道存活。"""
-    opener = urllib.request.urlopen if opener is None else opener
+def _response(opener, url: str, timeout: int) -> tuple[int, str]:
     try:
         with opener(url, timeout=timeout) as response:
-            return response.status < 500
+            return response.status, response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        return exc.code < 500
+        return exc.code, exc.read().decode("utf-8", errors="replace")
+
+
+def probe(url: str, *, opener=None, timeout: int = REQUEST_TIMEOUT) -> bool:
+    """通过公网域名执行真实页面和认证 API 请求，不产生业务写操作。"""
+    opener = urllib.request.urlopen if opener is None else opener
+    base = url.rstrip("/")
+    try:
+        status, body = _response(opener, base + "/", timeout)
+        if status != 200 or "<title>Spark Program Workbench</title>" not in body:
+            return False
+        status, body = _response(opener, base + "/api/workbench", timeout)
+        if status != 401:
+            return False
+        payload = json.loads(body)
+        return "登录" in str(payload.get("error") or "")
     except Exception:
         return False
 
