@@ -412,6 +412,114 @@ class RefreshMemberButtonTests(unittest.TestCase):
         error.assert_called_once()
 
 
+class RestartStateTests(unittest.TestCase):
+    def test_atomic_state_and_live_owner(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher.write_restart_state("restarting", root=root, owner_pid=123)
+            state = launcher.read_restart_state(root)
+            self.assertEqual(state["state"], "restarting")
+            self.assertEqual(state["owner_pid"], 123)
+            self.assertFalse((root / ".runtime" / "launcher-restart.tmp").exists())
+            with patch.object(launcher.runtime_control, "list_processes",
+                              return_value=[SimpleNamespace(pid=123)]):
+                self.assertTrue(launcher.restart_in_progress(root))
+            with patch.object(launcher.runtime_control, "list_processes", return_value=[]):
+                self.assertFalse(launcher.restart_in_progress(root))
+
+    def test_closed_ui_worker_still_finishes_without_tk_callback(self):
+        app = launcher.LauncherApp.__new__(launcher.LauncherApp)
+        app.ui_alive = False
+        app.root = unittest.mock.MagicMock()
+        with patch.object(launcher, "restart_workflow", return_value=[]):
+            app._restart_worker("team", False, False)
+        app.root.after.assert_not_called()
+
+    def test_launch_uses_non_daemon_thread_and_records_restarting(self):
+        app = launcher.LauncherApp.__new__(launcher.LauncherApp)
+        app.notion_first = unittest.mock.MagicMock()
+        app.notion_first.get.return_value = False
+        app.launch_btn = unittest.mock.MagicMock()
+        app.shutdown_btn = unittest.mock.MagicMock()
+        app.copy_btn = unittest.mock.MagicMock()
+        app.status = unittest.mock.MagicMock()
+        app._show_access_lines = unittest.mock.MagicMock()
+        app.mode = unittest.mock.MagicMock()
+        app.mode.get.return_value = "team"
+        app.open_page = unittest.mock.MagicMock()
+        app.open_page.get.return_value = True
+        app.tunnel = unittest.mock.MagicMock()
+        app.tunnel.get.return_value = True
+        with patch.object(launcher, "write_restart_state") as write_state, \
+             patch.object(launcher.threading, "Thread") as thread_type:
+            app.launch()
+        write_state.assert_called_once_with("restarting")
+        self.assertFalse(thread_type.call_args.kwargs["daemon"])
+        thread_type.return_value.start.assert_called_once_with()
+
+    def test_workflow_records_ready_and_failed_states(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(launcher, "ROOT", root), \
+                 patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
+                 patch.object(launcher, "port_in_use", return_value=False), \
+                 patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+                 patch.object(launcher.runtime_control, "write_pid"), \
+                 patch.object(launcher, "write_restart_state") as write_state:
+                self.assertEqual(launcher.restart_workflow("team", False, False), [])
+            self.assertEqual(write_state.call_args_list[0],
+                             unittest.mock.call("restarting", root=root))
+            self.assertEqual(write_state.call_args_list[-1],
+                             unittest.mock.call("ready", root=root))
+
+            with patch.object(launcher, "ROOT", root), \
+                 patch.object(launcher, "port_in_use", return_value=True), \
+                 patch.object(launcher, "write_restart_state") as write_state:
+                with self.assertRaisesRegex(RuntimeError, "仍被其他程序占用"):
+                    launcher.restart_workflow("team", False, False)
+            self.assertEqual(write_state.call_args_list[-1].args[:2], ("failed", root))
+            self.assertIn("仍被其他程序占用", write_state.call_args_list[-1].kwargs["error"])
+
+    def _polling_app(self):
+        app = launcher.LauncherApp.__new__(launcher.LauncherApp)
+        app.ui_alive = True
+        app.launch_btn = unittest.mock.MagicMock()
+        app.shutdown_btn = unittest.mock.MagicMock()
+        app.status = unittest.mock.MagicMock()
+        app.root = unittest.mock.MagicMock()
+        app._show_access_lines = unittest.mock.MagicMock()
+        return app
+
+    def test_new_launcher_waits_then_recovers_same_access_lines(self):
+        app = self._polling_app()
+        lines = ["域名：https://new.trycloudflare.com"]
+        with patch.object(launcher, "restore_access_lines", side_effect=[[], lines]), \
+             patch.object(launcher, "read_restart_state",
+                          return_value={"state": "restarting", "owner_pid": 123}), \
+             patch.object(launcher, "restart_owner_alive", return_value=True):
+            app._poll_restart()
+            app.root.after.assert_called_once_with(2000, app._poll_restart)
+            app.launch_btn.config.assert_called_with(state="disabled")
+            app.shutdown_btn.config.assert_called_with(state="disabled")
+            app._poll_restart()
+        app._show_access_lines.assert_called_once_with(lines)
+
+    def test_polling_failure_or_dead_owner_allows_retry_without_old_secrets(self):
+        for state in ({"state": "failed", "owner_pid": 123},
+                      {"state": "restarting", "owner_pid": 123}):
+            with self.subTest(state=state):
+                app = self._polling_app()
+                with patch.object(launcher, "restore_access_lines", return_value=[]), \
+                     patch.object(launcher, "read_restart_state", return_value=state), \
+                     patch.object(launcher, "restart_owner_alive", return_value=False):
+                    app._poll_restart()
+                app.launch_btn.config.assert_called_with(state="normal")
+                app.shutdown_btn.config.assert_called_with(state="normal")
+                app._show_access_lines.assert_not_called()
+                app.root.after.assert_not_called()
+
+
 class QuickTunnelRetryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

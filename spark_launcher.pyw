@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import io
+import json
 import os
 import re
 import subprocess
@@ -212,36 +213,87 @@ def restore_access_lines(root: Path = ROOT) -> list[str]:
         return []
 
 
+def restart_state_path(root: Path = ROOT) -> Path:
+    return root / ".runtime" / "launcher-restart.json"
+
+
+def write_restart_state(state: str, root: Path = ROOT, *,
+                        owner_pid: int | None = None, error: str = "") -> None:
+    """原子记录重启进度；访问域名和密钥仍只保存在既有专用文件中。"""
+    if state not in {"restarting", "ready", "failed"}:
+        raise ValueError("无效的启动器重启状态")
+    path = restart_state_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "state": state,
+        "owner_pid": int(owner_pid or os.getpid()),
+        "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "error": str(error)[:1000],
+    }
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def read_restart_state(root: Path = ROOT) -> dict:
+    try:
+        value = json.loads(restart_state_path(root).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) and value.get("state") in {
+        "restarting", "ready", "failed"} else {}
+
+
+def restart_owner_alive(state: dict) -> bool:
+    try:
+        pid = int(state.get("owner_pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    return pid > 0 and any(process.pid == pid for process in runtime_control.list_processes())
+
+
+def restart_in_progress(root: Path = ROOT) -> bool:
+    state = read_restart_state(root)
+    return state.get("state") == "restarting" and restart_owner_alive(state)
+
+
 def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[str]:
     """完全重启当前项目；返回本次五条访问信息，未启用隧道时返回空列表。"""
-    runtime_control.stop_existing(ROOT)
-    for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
-        (ROOT / name).unlink(missing_ok=True)
-    if port_in_use():
-        raise RuntimeError(f"端口 {PORT} 仍被其他程序占用；未启动新服务，也未强制结束该程序。")
-    if mode == "team":
-        service = start_team_server(open_page=open_page)
-    elif mode == "local":
-        service = start_local_server(open_page=open_page)
-    else:
-        raise ValueError("未知服务启动模式")
-    runtime_control.write_pid("service", service.pid, ROOT)
-    if not tunnel_enabled:
-        return []
-
-    started_at = time.time()
+    write_restart_state("restarting", root=ROOT)
     try:
-        tunnel_process = start_tunnel()
-        runtime_control.write_pid("tunnel", tunnel_process.pid, ROOT)
-        url = read_tunnel_url(timeout=480, since=started_at)
-        if not url:
-            raise RuntimeError("未能获取新公网地址（已自动重试多次）。若是 429 限流，请稍后重试；详见 tunnel.log。")
-        lines = wait_for_access_bundle(url, started_at, timeout=150)
-        keepalive = start_keepalive()
-        runtime_control.write_pid("keepalive", keepalive.pid, ROOT)
+        runtime_control.stop_existing(ROOT)
+        for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
+            (ROOT / name).unlink(missing_ok=True)
+        if port_in_use():
+            raise RuntimeError(f"端口 {PORT} 仍被其他程序占用；未启动新服务，也未强制结束该程序。")
+        if mode == "team":
+            service = start_team_server(open_page=open_page)
+        elif mode == "local":
+            service = start_local_server(open_page=open_page)
+        else:
+            raise ValueError("未知服务启动模式")
+        runtime_control.write_pid("service", service.pid, ROOT)
+        if not tunnel_enabled:
+            write_restart_state("ready", root=ROOT)
+            return []
+
+        started_at = time.time()
+        try:
+            tunnel_process = start_tunnel()
+            runtime_control.write_pid("tunnel", tunnel_process.pid, ROOT)
+            url = read_tunnel_url(timeout=480, since=started_at)
+            if not url:
+                raise RuntimeError("未能获取新公网地址（已自动重试多次）。若是 429 限流，请稍后重试；详见 tunnel.log。")
+            lines = wait_for_access_bundle(url, started_at, timeout=150)
+            keepalive = start_keepalive()
+            runtime_control.write_pid("keepalive", keepalive.pid, ROOT)
+        except Exception:
+            runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})
+            raise
+        write_restart_state("ready", root=ROOT)
         return lines
-    except Exception:
-        runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})
+    except Exception as exc:
+        write_restart_state("failed", ROOT, error=str(exc))
         raise
 
 
@@ -252,6 +304,7 @@ def shutdown_workflow(root: Path = ROOT) -> list[int]:
         (root / name).unlink(missing_ok=True)
     for role in ("service", "tunnel", "cloudflared", "keepalive"):
         (root / ".runtime" / f"{role}.pid").unlink(missing_ok=True)
+    restart_state_path(root).unlink(missing_ok=True)
     return stopped
 
 
@@ -313,14 +366,55 @@ class LauncherApp:
         if restored_lines:
             self.status.config(text="已恢复最近签发的域名和四把密钥；单次密钥使用后即失效。")
 
+        self.ui_alive = True
+        self.root.protocol("WM_DELETE_WINDOW", self.keep_running)
         action_frame = ttk.Frame(frame)
         action_frame.grid(row=11, column=0, columnspan=2, sticky="w", pady=(14, 0))
         self.launch_btn = ttk.Button(action_frame, text="完全重启", command=self.launch)
         self.launch_btn.pack(side="left", padx=(0, 8))
         self.shutdown_btn = ttk.Button(action_frame, text="完全关闭并退出", command=self.shutdown)
         self.shutdown_btn.pack(side="left", padx=(0, 8))
-        self.keep_running_btn = ttk.Button(action_frame, text="后台运行", command=self.root.destroy)
+        self.keep_running_btn = ttk.Button(action_frame, text="后台运行", command=self.keep_running)
         self.keep_running_btn.pack(side="left")
+        if not restored_lines:
+            self._poll_restart()
+
+    def _poll_restart(self) -> None:
+        """恢复另一个启动器正在完成的同一次重启，绝不并发执行第二次。"""
+        if not self.ui_alive:
+            return
+        lines = restore_access_lines()
+        if lines:
+            self._restart_succeeded(lines, True)
+            return
+        state = read_restart_state()
+        if state.get("state") == "restarting" and restart_owner_alive(state):
+            self.launch_btn.config(state="disabled")
+            self.shutdown_btn.config(state="disabled")
+            self.status.config(text="另一个启动器正在完全重启；等待本次域名和密钥就绪…")
+            self.root.after(2000, self._poll_restart)
+            return
+        self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
+        if state.get("state") == "failed":
+            self.status.config(text="上次完全重启失败；请重新执行完全重启。")
+        elif state.get("state") == "restarting":
+            self.status.config(text="上次重启被中断；请重新执行完全重启。")
+        elif state.get("state") == "ready":
+            self.status.config(text="上次重启未留下有效访问信息；请重新执行完全重启。")
+
+    def keep_running(self) -> None:
+        """只关闭窗口；非守护重启线程会继续到本次流程结束。"""
+        self.ui_alive = False
+        self.root.destroy()
+
+    def _dispatch(self, callback, *args) -> None:
+        if not self.ui_alive:
+            return
+        try:
+            self.root.after(0, callback, *args)
+        except tk.TclError:
+            pass
 
     def _show_access_lines(self, lines: list[str]) -> None:
         self.access_lines = lines
@@ -386,7 +480,8 @@ class LauncherApp:
         self.status.config(text="正在关闭旧服务和旧隧道，然后完全重启；请稍候…")
         self._show_access_lines([])
         options = (self.mode.get(), self.open_page.get(), self.tunnel.get())
-        threading.Thread(target=self._restart_worker, args=options, daemon=True).start()
+        write_restart_state("restarting")
+        threading.Thread(target=self._restart_worker, args=options, daemon=False).start()
 
     def shutdown(self) -> None:
         if not messagebox.askyesno("完全关闭并退出",
@@ -404,10 +499,10 @@ class LauncherApp:
     def _shutdown_worker(self) -> None:
         try:
             shutdown_workflow()
-            self.root.after(0, self.root.destroy)
+            self._dispatch(self.root.destroy)
         except Exception as exc:
             self._log_exception()
-            self.root.after(0, self._shutdown_failed, str(exc))
+            self._dispatch(self._shutdown_failed, str(exc))
 
     def _shutdown_failed(self, message: str) -> None:
         self.launch_btn.config(state="normal")
@@ -419,10 +514,10 @@ class LauncherApp:
     def _restart_worker(self, mode: str, open_page: bool, tunnel_enabled: bool) -> None:
         try:
             lines = restart_workflow(mode, open_page, tunnel_enabled)
-            self.root.after(0, self._restart_succeeded, lines, tunnel_enabled)
+            self._dispatch(self._restart_succeeded, lines, tunnel_enabled)
         except Exception as exc:
             self._log_exception()
-            self.root.after(0, self._restart_failed, str(exc))
+            self._dispatch(self._restart_failed, str(exc))
 
     def _restart_succeeded(self, lines: list[str], tunnel_enabled: bool) -> None:
         self.launch_btn.config(state="normal")
