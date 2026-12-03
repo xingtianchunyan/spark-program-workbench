@@ -154,6 +154,34 @@ def reply_history(topic: dict, members: set[str]) -> dict:
             "opening_key": opening_key}
 
 
+def check_opening_history(history: dict, stages: list[dict]) -> dict:
+    """Corroborate public replies by floor number with the project's cached stages."""
+    committee_posts = set(history["committee_posts"])
+    stage_statuses: dict[int, set[str]] = {}
+    tag_only = False
+    for stage in stages:
+        if not isinstance(stage, dict):
+            continue
+        status = stage.get("status")
+        if status not in ("Pending", "In-Progress", "Rejection", "Completion", "Closure"):
+            continue
+        floor = stage.get("post_number")
+        if floor is None and stage.get("summary") == "当前 Talk 分类标签":
+            tag_only = True
+        elif type(floor) is int and floor > 1:
+            stage_statuses.setdefault(floor, set()).add(status)
+
+    matched = [{"post_number": floor, "statuses": sorted(stage_statuses[floor])}
+               for floor in sorted(stage_statuses.keys() & committee_posts)]
+    unconfirmed = sorted(stage_statuses.keys() - committee_posts)
+    history = {**history, "tracking_check": {
+        "matched": matched, "unconfirmed": unconfirmed, "tag_only": tag_only,
+    }}
+    if unconfirmed or (tag_only and history["opening_key"] == "first"):
+        history["opening_key"] = "neutral"
+    return history
+
+
 def opening_text(structure: dict, history: dict, author: str) -> str:
     language = structure["opening"]
     if structure["kind"] == "report" or language == "off":

@@ -53,6 +53,31 @@ class OpeningTests(unittest.TestCase):
         value["post_stream"]["stream"] = [100, 200]
         self.assertEqual(self.get_history(value)["opening_key"], "neutral")
 
+    def test_tracking_counts_one_floor_once_even_when_two_stages_exist(self):
+        history = self.get_history(topic(post(3, "alice", "New evidence."), post(2, "Hanssen", "Please clarify.")))
+        result = drafts.check_opening_history(history, [
+            {"status": "Submitted", "post_number": 1},
+            {"status": "Pending", "post_number": 2},
+            {"status": "Rejection", "post_number": 2},
+        ])
+        self.assertEqual(result["committee_replies"], 1)
+        self.assertEqual(result["opening_key"], "reply")
+        self.assertEqual(result["tracking_check"]["matched"],
+                         [{"post_number": 2, "statuses": ["Pending", "Rejection"]}])
+
+    def test_tracking_disagreement_or_classification_alone_cannot_prove_first_reply(self):
+        history = self.get_history(topic())
+        tracking = [{"status": "Pending", "post_number": None, "summary": "当前 Talk 分类标签"}]
+        tag_only = drafts.check_opening_history(history, tracking)
+        self.assertEqual(tag_only["committee_replies"], 0)
+        self.assertEqual(tag_only["opening_key"], "neutral")
+        self.assertTrue(tag_only["tracking_check"]["tag_only"])
+        pending = {"status": "Pending", "post_number": 12}
+        mismatch = drafts.check_opening_history(history, tracking + [pending, pending])
+        self.assertEqual(mismatch["tracking_check"]["unconfirmed"], [12])
+        self.assertEqual(mismatch["opening_key"], "neutral")
+        self.assertEqual(history["opening_key"], "first")
+
     def test_reports_and_manual_opening_can_preserve_full_body(self):
         history = self.get_history(topic())
         report = drafts.defaults("结项报告模板")

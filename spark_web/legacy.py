@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import CACHE_PATH, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import clean_html, fetch_topic, fetch_topic_posts
-from . import draft_templates, meeting_drafts
+from . import draft_templates, meeting_drafts, project_tracking
 
 
 _LOCK = threading.RLock()
@@ -470,7 +470,9 @@ def ai_draft_plan(payload: dict) -> dict:
     topic_id = topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
     topic_full = fetch_topic(topic_id)
     post = parse_post_from_topic(topic_full)
-    post["full_url"] = post.get("full_url") or f"https://talk.nervos.org/t/{topic_id}"
+    slug = str(topic_full.get("slug") or "")
+    topic_path = f"{urllib.parse.quote(slug, safe='')}/{topic_id}" if slug else topic_id
+    post["full_url"] = post.get("full_url") or f"https://talk.nervos.org/t/{topic_path}"
 
     character_id = str(payload.get("character") or "")
     character = next((x for x in data.get("characters", []) if str(x.get("id")) == character_id and x.get("enabled")), None)
@@ -531,6 +533,7 @@ def ai_draft_plan(payload: dict) -> dict:
     notes = f"{(resolution or {}).get('note', '')}\n{supplement_content}"
     sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes)
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
+    history = draft_templates.check_opening_history(history, project_tracking.stage_history(topic_id))
     opening = draft_templates.opening_text(structure, history, post.get("author") or "")
     context = {"kind": kind, "history": history, "opening": opening, "knowledge_mode": mode,
                "sources": [{key: item[key] for key in ("file", "heading")} for item in sources]}

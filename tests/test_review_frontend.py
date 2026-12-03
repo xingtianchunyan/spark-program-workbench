@@ -31,8 +31,8 @@ class ReviewFrontendContractTests(unittest.TestCase):
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.14.0"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.14.0"', self.config)
+        self.assertIn('CLIENT_BUILD="2.14.1"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.14.1"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):

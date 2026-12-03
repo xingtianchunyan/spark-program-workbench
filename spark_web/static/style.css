@@ -155,6 +155,10 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 .meeting-draft-actions{align-items:center;flex-wrap:wrap}
 #reviewBasis{flex:none;margin:0 0 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
 #reviewBasis summary{cursor:pointer;padding:7px 9px;color:var(--muted);font-size:12px}
+.review-opening-check{flex:none;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px}
+.review-opening-heading,.review-opening-evidence{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
+.review-opening-heading span,.review-opening-evidence span{color:var(--muted)}
+.review-opening-evidence{margin-top:3px}
 .review-basis{max-height:180px;overflow:auto;padding:0 10px 10px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);font-size:12px;line-height:1.6}
 #manualDraftDialog{width:min(980px,calc(100vw - 30px));max-height:90vh;overflow:auto}
 #manualDraftDialog[open]{display:block}

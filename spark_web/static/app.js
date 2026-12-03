@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.14.0";
+const CLIENT_BUILD="2.14.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
@@ -654,7 +654,58 @@ function renderReviewComments(){
     list.append(row);
   }
 }
+function renderReviewOpening(value){
+  const box=$('#reviewOpeningCheck'),status=$('#reviewOpeningStatus'),evidence=$('#reviewOpeningEvidence');
+  const context=value?.basis?.draft_context,history=context?.history;
+  evidence.replaceChildren();status.textContent='';
+  box.hidden=!context?.opening||!history;
+  if(box.hidden)return;
+
+  const labels={
+    first:'首次回复',
+    follow_up:'跟进 · 未发现申请人的新回复',
+    reply:'跟进 · 申请人已回复',
+    neutral:'中性开场 · 需核对历史'
+  };
+  status.textContent=labels[history.opening_key]||'按生成时的公开回复判断';
+
+  const topic=String(value.topic_id||'');
+  const sourceSlug=/^https:\/\/talk\.nervos\.org\/t\/([\w%-]+)\/(\d+)(?=\/|[#?]|$)/i.exec(value.source_url||'');
+  const slug=sourceSlug?.[2]===topic?sourceSlug[1]:'topic';
+  const seen=new Set();
+  function addFloor(label,floor){
+    if(!/^\d+$/.test(topic)||!Number.isSafeInteger(floor)||floor<2||seen.has(floor))return;
+    seen.add(floor);
+    const link=document.createElement('a');
+    link.href='https://talk.nervos.org/t/'+slug+'/'+topic+'/'+floor;
+    link.target='_blank';link.rel='noopener noreferrer';link.textContent=label+' #'+floor;
+    evidence.append(link);
+  }
+  const tracking=history.tracking_check;
+  const committeeFloor=history.committee_posts?.at(-1);
+  const verifiedStage=tracking?.matched?.at(-1);
+  const verifiedStatus=tracking?.matched?.find(item=>item.post_number===committeeFloor);
+  addFloor(verifiedStatus?'委员会回复 · '+verifiedStatus.statuses.join(' / '):'委员会回复',committeeFloor);
+  addFloor('申请人回复',history.applicant_reply);
+  addFloor('联络员预审',history.liaison_posts?.at(-1));
+  if(verifiedStage)addFloor('阶段历史 · '+verifiedStage.statuses.join(' / '),verifiedStage.post_number);
+
+  let note='';
+  if(tracking?.unconfirmed?.length){
+    note='阶段历史楼层待核对 '+tracking.unconfirmed.map(floor=>'#'+floor).join('、');
+  }else if(!history.history_complete){
+    note='本次抓到的 Talk 回复可能不完整';
+  }else if(tracking?.tag_only&&history.opening_key==='neutral'){
+    note='阶段历史仅有分类标签，缺少对应的公开回复';
+  }else if(history.opening_key==='first'){
+    note='生成时可见的楼层中没有委员会回复';
+  }
+  if(note){
+    const detail=document.createElement('span');detail.textContent=note;evidence.append(detail);
+  }
+}
 function renderReviewBasis(value){
+  renderReviewOpening(value);
   const box=$('#reviewBasis'),basisContent=$('#reviewBasisContent'),basis=value?.basis;
   if(!basis||!Object.keys(basis).length){box.hidden=true;box.open=false;basisContent.textContent='';return}
   const resolution=basis.resolution||{},tags=Array.isArray(basis.current_tags)?basis.current_tags:[];

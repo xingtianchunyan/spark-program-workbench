@@ -196,6 +196,32 @@ class MeetingDraftApiTests(unittest.TestCase):
                 saved = self.store.review_document(result["draft_id"])
                 self.assertEqual(saved["basis"]["draft_context"], result["draft_context"])
 
+    def test_tracking_evidence_is_scoped_to_topic_and_stored_with_generated_draft(self):
+        actual_topic = {
+            "id": 101, "title": "Alpha", "post_stream": {"posts": [
+                {"post_number": 1, "username": "alice", "cooked": "Proposal"},
+                {"post_number": 2, "username": "Hanssen", "cooked": "Pending; please clarify"},
+                {"post_number": 3, "username": "alice", "cooked": "Reply"},
+            ]},
+        }
+        tracking = {
+            "projects": [
+                {"topic_id": "202", "stages": [{"post_number": 99, "status": "Pending"}]},
+                {"topic_id": "101", "stages": [{"post_number": 2, "status": "Pending"}]},
+            ],
+        }
+        with patch.object(server.legacy, "fetch_topic", return_value=actual_topic), \
+             patch.object(server.project_tracking, "load", return_value=tracking):
+            status, result = self.call("/api/ai/draft", {"template": "Pending (打回待完善)", "topic_id": "101"})
+        self.assertEqual(status, 200, result)
+        status, saved = self.call(f"/api/drafts/item?id={result['draft_id']}&proposal=0")
+        self.assertEqual(status, 200, saved)
+        history = saved["basis"]["draft_context"]["history"]
+        self.assertEqual(history["tracking_check"]["matched"], [{"post_number": 2, "statuses": ["Pending"]}])
+        self.assertEqual(history["tracking_check"]["unconfirmed"], [])
+        self.assertEqual(history["applicant_reply"], 3)
+        self.assertIn("Thank you for your reply.", saved["draft_content"])
+
     def test_pre_review_routes_knowledge_only_into_analysis_stage(self):
         from spark_web import legacy
         self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Hi @alice, Thank you.\n**Format**"}
