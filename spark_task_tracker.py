@@ -220,7 +220,6 @@ Please revise and reply in this thread. Looking forward to the updated version!"
     "Pending (打回待完善)": {
         "desc": "提案有潜力但需修改，给出具体修改方向",
         "template": """Hi @[申请人],
-Thank you for submitting the [项目名称] proposal.
 After thorough discussion, the committee has decided to place your proposal in **Pending** status.
 This is not a rejection, but an invitation to revise.
 
@@ -257,7 +256,6 @@ Congratulations and looking forward to the collaboration!"""
     "Rejection (拒绝通知)": {
         "desc": "经过多轮评审后决定拒绝，需说明原因",
         "template": """Hi @[申请人],
-Thank you for taking the time to revise the proposal based on our earlier feedback.
 The committee has completed its review and, after careful discussion, regrets to reject the [项目名称] at this time.
 
 We want to be transparent about the reasoning behind this decision:
@@ -921,14 +919,13 @@ PRE_REVIEW_TEMPLATE_MARKERS = [
     "Deliverables", "Project Overview", "CKB Alignment", "Team Profile",
 ]
 
-# 在线获取失败时的兜底资助标准（2026-06 规则，与知识库一致）
-FALLBACK_FUNDING_RULES = """资助档位标准（Spark Program 2026-06 规则）:
-1. 纯技术项目: up to $1,000 — 开发工具、npm 包、CLI 等纯代码交付
-2. 纯社区项目: up to $1,000 — 社区营销、种子用户测试、社区运营活动
-3. 技术+社区综合: up to $2,000 — 需同时包含技术交付与社区活动两部分，并提供详细论证
-4. 特殊/高难度: up to $5,000 — 需全体委员会成员一致同意
-验证方式要求: 必须可通过非代码审查的方式低成本、可复现地验证（如 docker compose up、npm install && npm test、录屏、链上交易哈希）。
-语言要求（2026-06 起）: 中英文均可，论坛已接入 AI 智能翻译，不再强制双语版本——预审时不得再以"缺少中文/双语版本"为由提出意见。"""
+# 资助规则缺失时采用公开更新口径。
+FALLBACK_FUNDING_RULES = """Spark Program 现行资助口径：
+所有项目的公开申请上限为 2,000 USD，常规资助约 1,000 USD。单类提案也可申请超过 1,000 USD，
+申请人应说明结构复杂度、常规预算为何不足及增加开支的具体用途。超过常规金额须论证，超过总上限才是超标。
+列出预算明细，并单列工时计价供委员会核对。验证应低成本、可复现。
+在 Nervos Talk 的 Spark Program 子区提交，原标签和双语要求已取消。
+来源：https://talk.nervos.org/t/spark-program-mini-grant-initiative/8752/4"""
 
 # 兜底提案模板部分清单（对应主帖下"提案模板：各章节内容详细说明"回复的标准章节）
 FALLBACK_TEMPLATE_SECTIONS = """提案模板要求的标准章节（在线获取失败时的兜底清单）:

@@ -1,0 +1,592 @@
+# -*- coding: utf-8 -*-
+"""Spark Program Workbench 一键完全重启启动器。
+
+只清理当前项目的服务和隧道，并在本地显示本次域名与四把成员密钥。
+GUI 模块仅在直接运行时创建，核心流程支持无头测试。
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import messagebox, simpledialog, ttk
+
+
+ROOT = Path(__file__).resolve().parent
+PORT = 8765
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from spark_web import legacy, runtime_control
+
+ACCESS_ENTRY = re.compile(r"^([A-Za-z0-9_.]+)：([A-Z2-9]{4}(?:-[A-Z2-9]{4}){3})$", re.M)
+
+
+def lan_ipv4_addresses() -> list[str]:
+    import socket
+    addresses: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = str(info[4][0])
+            if not ip.startswith("127.") and ip not in addresses:
+                addresses.append(ip)
+    except OSError:
+        pass
+    return addresses
+
+
+def port_in_use(port: int = PORT) -> bool:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.4)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def run_notion_setup(parent: tk.Misc | None = None) -> bool:
+    """运行 Notion 首次配置并返回是否成功。"""
+    token = simpledialog.askstring(
+        "Spark Program Workbench · Notion 设置",
+        "请粘贴已启用 Notion API 的 Personal Access Token：",
+        show="*",
+        parent=parent,
+    )
+    if not token or not token.strip():
+        return False
+    os.chdir(ROOT)
+    sys.path.insert(0, str(ROOT))
+    from spark_web import setup
+
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        result = setup.cli(token)
+    if result == 0:
+        try:
+            setup.LOG_PATH.unlink()
+        except FileNotFoundError:
+            pass
+        messagebox.showinfo("Spark Program Workbench",
+                            "Notion 连接验证成功，密钥已安全写入 .env。", parent=parent)
+        return True
+    details = output.getvalue().strip()
+    if setup.LOG_PATH.exists():
+        details = setup.LOG_PATH.read_text(encoding="utf-8", errors="replace").strip()
+    messagebox.showerror("Spark Program Workbench",
+                         "Notion 设置失败。\n\n" + details[-3000:], parent=parent)
+    return False
+
+
+def start_team_server(open_page: bool, console: bool = True) -> subprocess.Popen:
+    args = [sys.executable, "-m", "spark_web.server", "--runtime-file",
+            str(runtime_control.team_runtime_path(ROOT))]
+    if not open_page:
+        args.append("--no-browser")
+    flags = subprocess.CREATE_NEW_CONSOLE if console else 0
+    env = dict(os.environ, SPARK_TEAM_MODE="1")
+    return subprocess.Popen(args, cwd=str(ROOT), creationflags=flags, env=env)
+
+
+def start_local_server(open_page: bool, console: bool = True) -> subprocess.Popen:
+    flags = subprocess.CREATE_NEW_CONSOLE if console else 0
+    env = dict(os.environ, SPARK_TEAM_MODE="0")
+    env.setdefault("PYTHONUTF8", "1")
+    args = [sys.executable, str(ROOT / "Launch-Web.pyw")]
+    if not open_page:
+        args.append("--no-browser")
+    return subprocess.Popen(args, cwd=str(ROOT), creationflags=flags, env=env)
+
+
+def start_tunnel(console: bool = True) -> subprocess.Popen:
+    flags = subprocess.CREATE_NEW_CONSOLE if console else 0
+    return subprocess.Popen([sys.executable, str(ROOT / "tools" / "cloudflared_tunnel.py")],
+                            cwd=str(ROOT), creationflags=flags)
+
+
+def start_keepalive() -> subprocess.Popen:
+    """后台启动隧道保活进程（无独立控制台窗口）。"""
+    flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return subprocess.Popen([sys.executable, str(ROOT / "tools" / "tunnel_keepalive.py")],
+                            cwd=str(ROOT), creationflags=flags)
+
+
+def existing_tunnel_url(max_age: float = 7200) -> str:
+    """兼容旧调用；完全重启流程不会复用该地址。"""
+    import urllib.request
+    url_file = ROOT / "tunnel.url"
+    try:
+        if time.time() - url_file.stat().st_mtime > max_age:
+            return ""
+        url = url_file.read_text(encoding="utf-8", errors="replace").strip()
+        if not url.startswith("https://"):
+            return ""
+        with urllib.request.urlopen(url, timeout=6) as response:
+            return url if response.status < 500 else ""
+    except (OSError, ValueError, urllib.error.URLError):
+        return ""
+
+
+def read_tunnel_url(timeout: float = 150, since: float | None = None) -> str:
+    """读取本次快速隧道的公网地址，不接受启动前遗留的文件。"""
+    url_file = ROOT / "tunnel.url"
+    log_file = ROOT / "tunnel.log"
+    deadline = time.monotonic() + timeout
+    pattern = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
+    def _fresh(path: Path) -> bool:
+        if since is None:
+            return path.exists()
+        try:
+            return path.stat().st_mtime >= since
+        except OSError:
+            return False
+
+    while time.monotonic() < deadline:
+        if _fresh(url_file):
+            url = url_file.read_text(encoding="utf-8", errors="replace").strip()
+            if url:
+                return url
+        if _fresh(log_file):
+            match = pattern.search(log_file.read_text(encoding="utf-8", errors="replace"))
+            if match:
+                return match.group(0)
+        time.sleep(2)
+    return ""
+
+
+def update_https_origin(url: str, env_path: Path | None = None) -> None:
+    """Compatibility wrapper; the shared implementation lives in spark_web.config."""
+    from spark_web.config import update_https_origin as update
+    update(url, env_path=env_path)
+
+
+def read_access_bundle(path: Path, url: str, since: float | None = None) -> list[str]:
+    """读取并严格校验本次四成员访问文件，异常不包含密钥内容。"""
+    try:
+        if since is not None and path.stat().st_mtime < since:
+            raise ValueError("访问文件不是本次启动生成的")
+        text = path.read_text(encoding="utf-8")
+        address = re.search(r"^访问地址：(\S+)$", text, re.M)
+        expiry = re.search(r"^过期时间（UTC）：(.+)$", text, re.M)
+        if not address or address.group(1).rstrip("/") != url.rstrip("/") or not expiry:
+            raise ValueError("访问文件的域名或有效期缺失")
+        expires_at = dt.datetime.fromisoformat(expiry.group(1).strip())
+        if expires_at.tzinfo is None or expires_at <= dt.datetime.now(dt.timezone.utc):
+            raise ValueError("访问密钥已过期")
+        entries = ACCESS_ENTRY.findall(text)
+        names = [name.casefold() for name, _ in entries]
+        codes = [code for _, code in entries]
+        if len(entries) != 4 or set(names) != set(legacy.COMMITTEE_MEMBERS) or len(set(codes)) != 4:
+            raise ValueError("访问文件必须包含四位预期成员的不同密钥")
+        return [f"域名：{url.rstrip('/')}"] + [
+            f"{name}：{code}"
+            for name, code in sorted(entries, key=lambda item: item[0].casefold())
+        ]
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("无法读取本次访问文件") from exc
+
+
+def wait_for_access_bundle(url: str, since: float, timeout: float = 150) -> list[str]:
+    deadline = time.monotonic() + timeout
+    path = ROOT / "current_access.txt"
+    while time.monotonic() < deadline:
+        try:
+            return read_access_bundle(path, url, since=since)
+        except ValueError:
+            time.sleep(1)
+    raise RuntimeError("隧道已取得地址，但本次四把访问密钥未就绪")
+
+
+def restore_access_lines(root: Path = ROOT) -> list[str]:
+    """恢复最近签发的五条信息；文件缺失、过期或域名不匹配时不展示。"""
+    try:
+        url = (root / "tunnel.url").read_text(encoding="utf-8", errors="replace").strip()
+        if not re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com", url):
+            return []
+        return read_access_bundle(root / "current_access.txt", url)
+    except (OSError, UnicodeError, ValueError):
+        return []
+
+
+def public_login_url(url: str, lines: list[str], member: str = "xingtianchunyan") -> str:
+    """只把指定成员的一次性密钥放入 fragment；不会进入 HTTP 请求路径。"""
+    import urllib.parse
+    prefix = f"{member}："
+    code = next((line[len(prefix):].strip() for line in lines
+                 if line.startswith(prefix)), "")
+    if not re.fullmatch(r"[A-Z2-9]{4}(?:-[A-Z2-9]{4}){3}", code):
+        raise ValueError(f"本次访问信息缺少 {member} 的有效密钥")
+    return url.rstrip("/") + "/#" + urllib.parse.urlencode({"access_code": code})
+
+
+def open_public_workbench(url: str, lines: list[str]) -> bool:
+    import webbrowser
+    return webbrowser.open(public_login_url(url, lines))
+
+
+def restart_state_path(root: Path = ROOT) -> Path:
+    return root / ".runtime" / "launcher-restart.json"
+
+
+def write_restart_state(state: str, root: Path = ROOT, *,
+                        owner_pid: int | None = None, error: str = "") -> None:
+    """原子记录重启进度；访问域名和密钥仍只保存在既有专用文件中。"""
+    if state not in {"restarting", "ready", "failed"}:
+        raise ValueError("无效的启动器重启状态")
+    path = restart_state_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "state": state,
+        "owner_pid": int(owner_pid or os.getpid()),
+        "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "error": str(error)[:1000],
+    }
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def read_restart_state(root: Path = ROOT) -> dict:
+    try:
+        value = json.loads(restart_state_path(root).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) and value.get("state") in {
+        "restarting", "ready", "failed"} else {}
+
+
+def restart_owner_alive(state: dict) -> bool:
+    try:
+        pid = int(state.get("owner_pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    return pid > 0 and any(process.pid == pid for process in runtime_control.list_processes())
+
+
+def restart_in_progress(root: Path = ROOT) -> bool:
+    state = read_restart_state(root)
+    return state.get("state") == "restarting" and restart_owner_alive(state)
+
+
+def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[str]:
+    """完全重启当前项目；返回本次五条访问信息，未启用隧道时返回空列表。"""
+    if mode not in {"team", "local"}:
+        raise ValueError("未知服务启动模式")
+    if tunnel_enabled and mode != "team":
+        raise ValueError("公网隧道需要启用团队服务。")
+    write_restart_state("restarting", root=ROOT)
+    try:
+        runtime_control.stop_existing(ROOT)
+        for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
+            (ROOT / name).unlink(missing_ok=True)
+        runtime_control.team_runtime_path(ROOT).unlink(missing_ok=True)
+        if port_in_use():
+            raise RuntimeError(f"端口 {PORT} 仍被其他程序占用；未启动新服务，也未强制结束该程序。")
+        service_open_page = open_page and not tunnel_enabled
+        if mode == "team":
+            service = start_team_server(open_page=service_open_page)
+        else:
+            service = start_local_server(open_page=service_open_page)
+        runtime_control.write_pid("service", service.pid, ROOT)
+        if not tunnel_enabled:
+            write_restart_state("ready", root=ROOT)
+            return []
+
+        started_at = time.time()
+        try:
+            tunnel_process = start_tunnel()
+            runtime_control.write_pid("tunnel", tunnel_process.pid, ROOT)
+            url = read_tunnel_url(timeout=480, since=started_at)
+            if not url:
+                raise RuntimeError("未能获取新公网地址（已自动重试多次）。若是 429 限流，请稍后重试；详见 tunnel.log。")
+            lines = wait_for_access_bundle(url, started_at, timeout=150)
+            # 保活脚本在单例检查后自行记录真实子进程 PID。
+            # 这里若记录 Popen 的 Python 外层 PID，子进程会误判已有实例并退出。
+            start_keepalive()
+        except Exception:
+            runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})
+            raise
+        if open_page:
+            try:
+                if not open_public_workbench(url, lines):
+                    raise RuntimeError("浏览器未接受打开请求")
+            except Exception:
+                # 浏览器错误不得泄漏包含密钥的链接，也不影响已成功的服务和隧道。
+                try:
+                    with (ROOT / "launcher.log").open("a", encoding="utf-8") as handle:
+                        handle.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
+                                     "公网页面自动打开失败；请在启动器复制域名后手动打开。\n")
+                except OSError:
+                    pass
+        write_restart_state("ready", root=ROOT)
+        return lines
+    except Exception as exc:
+        write_restart_state("failed", ROOT, error=str(exc))
+        raise
+
+
+def shutdown_workflow(root: Path = ROOT) -> list[int]:
+    """停止当前项目的全部服务与隧道；仅在成功后清理本次运行缓存。"""
+    stopped = runtime_control.stop_existing(root)
+    for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
+        (root / name).unlink(missing_ok=True)
+    for role in ("service", "tunnel", "cloudflared", "keepalive"):
+        (root / ".runtime" / f"{role}.pid").unlink(missing_ok=True)
+    runtime_control.team_runtime_path(root).unlink(missing_ok=True)
+    restart_state_path(root).unlink(missing_ok=True)
+    return stopped
+
+
+class LauncherApp:
+    def __init__(self) -> None:
+        os.environ.setdefault("PYTHONUTF8", "1")
+        self.root = tk.Tk()
+        self.root.title("Spark Program Workbench · 一键完全重启")
+        self.root.resizable(False, False)
+        self.access_lines: list[str] = []
+        frame = ttk.Frame(self.root, padding=16)
+        frame.grid(sticky="nsew")
+
+        ttk.Label(frame, text="服务器模式（二选一）", font=("", 10, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        self.mode = tk.StringVar(value="team")
+        ttk.Radiobutton(frame, text="团队服务（推荐）：常驻运行，由本启动器自动管理旧实例",
+                        value="team", variable=self.mode
+                        ).grid(row=1, column=0, columnspan=2, sticky="w")
+        ttk.Radiobutton(frame, text="本机快速：仅本机使用，浏览器全部关闭后自动退出",
+                        value="local", variable=self.mode
+                        ).grid(row=2, column=0, columnspan=2, sticky="w")
+
+        self.open_page = tk.BooleanVar(value=True)
+        ttk.Checkbutton(frame, text="启动后自动打开工作台（启用隧道时使用公网地址并自动登录）",
+                        variable=self.open_page).grid(row=3, column=0, columnspan=2,
+                                                      sticky="w", pady=(10, 0))
+        self.notion_first = tk.BooleanVar(value=False)
+        ttk.Checkbutton(frame, text="启动前先配置 Notion（仅首次需要，约 1 分钟）",
+                        variable=self.notion_first).grid(row=4, column=0, columnspan=2,
+                                                         sticky="w")
+        self.tunnel = tk.BooleanVar(value=True)
+        self.tunnel_check = ttk.Checkbutton(frame, text="启动新公网隧道（仅团队服务，每次生成新域名和密钥）",
+                                            variable=self.tunnel)
+        self.tunnel_check.grid(row=5, column=0, columnspan=2, sticky="w")
+        self.mode.trace_add("write", self._update_tunnel_option)
+
+        ttk.Label(frame, text="本机访问：http://127.0.0.1:8765/", foreground="#666").grid(
+            row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.status = ttk.Label(frame, text="点击“完全重启”会自动关闭当前项目的旧服务和旧隧道。",
+                                foreground="#2a7", wraplength=600)
+        self.status.grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 8))
+
+        self.access_text = tk.Text(frame, width=76, height=7, wrap="none", state="disabled")
+        self.access_text.grid(row=8, column=0, columnspan=2, sticky="ew")
+        self.copy_btn = ttk.Button(frame, text="复制全部五条信息", command=self.copy_access,
+                                   state="disabled")
+        self.copy_btn.grid(row=9, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.refresh_buttons: list[ttk.Button] = []
+        refresh_frame = ttk.Frame(frame)
+        refresh_frame.grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(refresh_frame, text="单独刷新（域名与其他成员不变）：",
+                  foreground="#666").pack(side="left")
+        for name in sorted(legacy.COMMITTEE_MEMBERS):
+            button = ttk.Button(refresh_frame, text=name, state="disabled",
+                                command=lambda member=name: self.refresh_code(member))
+            button.pack(side="left", padx=(6, 0))
+            self.refresh_buttons.append(button)
+        restored_lines = restore_access_lines()
+        self._show_access_lines(restored_lines)
+        if restored_lines:
+            self.status.config(text="已恢复最近签发的域名和四把密钥；单次密钥使用后即失效。")
+
+        self.ui_alive = True
+        self.root.protocol("WM_DELETE_WINDOW", self.keep_running)
+        action_frame = ttk.Frame(frame)
+        action_frame.grid(row=11, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        self.launch_btn = ttk.Button(action_frame, text="完全重启", command=self.launch)
+        self.launch_btn.pack(side="left", padx=(0, 8))
+        self.shutdown_btn = ttk.Button(action_frame, text="完全关闭并退出", command=self.shutdown)
+        self.shutdown_btn.pack(side="left", padx=(0, 8))
+        self.keep_running_btn = ttk.Button(action_frame, text="后台运行", command=self.keep_running)
+        self.keep_running_btn.pack(side="left")
+        if not restored_lines:
+            self._poll_restart()
+
+    def _poll_restart(self) -> None:
+        """恢复另一个启动器正在完成的同一次重启，绝不并发执行第二次。"""
+        if not self.ui_alive:
+            return
+        lines = restore_access_lines()
+        if lines:
+            self._restart_succeeded(lines, True)
+            return
+        state = read_restart_state()
+        if state.get("state") == "restarting" and restart_owner_alive(state):
+            self.launch_btn.config(state="disabled")
+            self.shutdown_btn.config(state="disabled")
+            self.status.config(text="另一个启动器正在完全重启；等待本次域名和密钥就绪…")
+            self.root.after(2000, self._poll_restart)
+            return
+        self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
+        if state.get("state") == "failed":
+            self.status.config(text="上次完全重启失败；请重新执行完全重启。")
+        elif state.get("state") == "restarting":
+            self.status.config(text="上次重启被中断；请重新执行完全重启。")
+        elif state.get("state") == "ready":
+            self.status.config(text="上次重启未留下有效访问信息；请重新执行完全重启。")
+
+    def keep_running(self) -> None:
+        """只关闭窗口；非守护重启线程会继续到本次流程结束。"""
+        self.ui_alive = False
+        self.root.destroy()
+
+    def _dispatch(self, callback, *args) -> None:
+        if not self.ui_alive:
+            return
+        try:
+            self.root.after(0, callback, *args)
+        except tk.TclError:
+            pass
+
+    def _show_access_lines(self, lines: list[str]) -> None:
+        self.access_lines = lines
+        self.access_text.config(state="normal")
+        self.access_text.delete("1.0", "end")
+        self.access_text.insert("1.0", "\n".join(lines) if lines else
+                                "完全重启并启用公网隧道后，这里会显示一个域名和四把成员密钥。")
+        self.access_text.config(state="disabled")
+        self.copy_btn.config(state="normal" if lines else "disabled")
+        for button in self.refresh_buttons:
+            button.config(state="normal" if lines else "disabled")
+
+    def refresh_code(self, member: str) -> None:
+        """只刷新指定成员的密钥，保留当前隧道域名和其他成员密钥。"""
+        if not self.access_lines:
+            return
+        url = self.access_lines[0].split("：", 1)[-1].strip()
+        if not messagebox.askyesno(
+                "单独刷新密钥",
+                f"将为 {member} 签发一把新密钥，并使其旧密钥立即失效。\n"
+                "当前域名和其他成员的密钥保持不变。是否继续？", parent=self.root):
+            return
+        try:
+            from spark_web import access_codes, config
+            from spark_web.storage import Store
+            result = access_codes.refresh_member(
+                member, url, store=Store(), secret=config.SESSION_SECRET, root=ROOT)
+        except Exception as exc:
+            self._log_exception()
+            messagebox.showerror("单独刷新密钥", str(exc), parent=self.root)
+            return
+        lines = list(self.access_lines)
+        prefix = f"{member}："
+        lines = [f"{prefix}{result['code']}" if line.startswith(prefix) else line
+                 for line in lines]
+        self._show_access_lines(lines)
+        self.status.config(
+            text=f"已为 {member} 刷新密钥；请把域名和新密钥单独发给本人，其他成员无需更换。")
+
+    def copy_access(self) -> None:
+        if not self.access_lines:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append("\n".join(self.access_lines))
+        self.root.update()
+        self.status.config(text="已复制五条信息。请分别私下发送对应成员的域名和密钥，不要群发全部密钥。")
+
+    def _log_exception(self) -> None:
+        try:
+            with (ROOT / "launcher.log").open("a", encoding="utf-8") as handle:
+                import traceback
+                handle.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+                handle.write(traceback.format_exc())
+        except OSError:
+            pass
+
+    def _update_tunnel_option(self, *_args: str) -> None:
+        if self.mode.get() == "team":
+            self.tunnel_check.config(state="normal")
+        else:
+            self.tunnel.set(False)
+            self.tunnel_check.config(state="disabled")
+
+    def launch(self) -> None:
+        if self.notion_first.get() and not run_notion_setup(parent=self.root):
+            return
+        self.launch_btn.config(state="disabled")
+        self.shutdown_btn.config(state="disabled")
+        self.copy_btn.config(state="disabled")
+        self.status.config(text="正在关闭旧服务和旧隧道，然后完全重启；请稍候…")
+        self._show_access_lines([])
+        mode = self.mode.get()
+        options = (mode, self.open_page.get(), mode == "team" and self.tunnel.get())
+        write_restart_state("restarting")
+        threading.Thread(target=self._restart_worker, args=options, daemon=False).start()
+
+    def shutdown(self) -> None:
+        if not messagebox.askyesno("完全关闭并退出",
+                                   "将停止当前项目的服务和公网隧道，并清除本次访问信息。是否继续？",
+                                   parent=self.root):
+            return
+        self.launch_btn.config(state="disabled")
+        self.shutdown_btn.config(state="disabled")
+        self.keep_running_btn.config(state="disabled")
+        self.copy_btn.config(state="disabled")
+        self._show_access_lines([])
+        self.status.config(text="正在完全关闭当前项目的服务和隧道；请稍候…")
+        threading.Thread(target=self._shutdown_worker, daemon=True).start()
+
+    def _shutdown_worker(self) -> None:
+        try:
+            shutdown_workflow()
+            self._dispatch(self.root.destroy)
+        except Exception as exc:
+            self._log_exception()
+            self._dispatch(self._shutdown_failed, str(exc))
+
+    def _shutdown_failed(self, message: str) -> None:
+        self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
+        self.keep_running_btn.config(state="normal")
+        self.status.config(text="完全关闭失败；请查看错误后重试，访问信息已从面板隐藏。")
+        messagebox.showerror("完全关闭并退出", message, parent=self.root)
+
+    def _restart_worker(self, mode: str, open_page: bool, tunnel_enabled: bool) -> None:
+        try:
+            lines = restart_workflow(mode, open_page, tunnel_enabled)
+            self._dispatch(self._restart_succeeded, lines, tunnel_enabled)
+        except Exception as exc:
+            self._log_exception()
+            self._dispatch(self._restart_failed, str(exc))
+
+    def _restart_succeeded(self, lines: list[str], tunnel_enabled: bool) -> None:
+        self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
+        self._show_access_lines(lines)
+        if tunnel_enabled and lines:
+            self.status.config(text="完全重启成功。以下为本次新域名和新密钥；密钥在当前隧道周期内单次使用，最长 5 天。")
+        else:
+            self.status.config(text="服务已完全重启；本次未启用公网隧道。")
+
+    def _restart_failed(self, message: str) -> None:
+        self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
+        self._show_access_lines([])
+        self.status.config(text="完全重启失败；未展示任何旧密钥。")
+        messagebox.showerror("完全重启", message, parent=self.root)
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+def main() -> None:
+    LauncherApp().run()
+
+
+if __name__ == "__main__":
+    main()

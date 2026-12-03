@@ -47,6 +47,17 @@ def load() -> dict:
     return {"updated_at": None, "projects": [], "import_errors": []}
 
 
+def stage_history(topic_id: str) -> list[dict]:
+    projects = load().get("projects")
+    if not isinstance(projects, list):
+        return []
+    for project in projects:
+        if isinstance(project, dict) and str(project.get("topic_id")) == str(topic_id):
+            stages = project.get("stages")
+            return stages if isinstance(stages, list) else []
+    return []
+
+
 def save(value: dict) -> None:
     temp = PROJECT_TRACKING_PATH.with_suffix(".json.tmp")
     temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")

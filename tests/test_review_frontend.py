@@ -1,0 +1,124 @@
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReviewFrontendContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "spark_web/static/index.html").read_text(encoding="utf-8")
+        cls.javascript = (ROOT / "spark_web/static/app.js").read_text(encoding="utf-8")
+        cls.css = (ROOT / "spark_web/static/style.css").read_text(encoding="utf-8")
+        cls.config = (ROOT / "spark_web/config.py").read_text(encoding="utf-8")
+
+    def test_empty_queue_and_dual_list_framework_exist(self):
+        for element_id in ("reviewPendingTab", "reviewReviewedTab", "reviewEmpty",
+                           "reviewApprove", "reviewPeers"):
+            self.assertIn(f'id="{element_id}"', self.html)
+        self.assertNotIn("if(!v.drafts.length)return toast", self.javascript)
+        self.assertIn("refreshReviewQueues", self.javascript)
+        self.assertIn('reviewQueueMode="pending"', self.javascript)
+
+    def test_decision_reopen_and_comment_mutation_routes_are_wired(self):
+        for route in ("/api/drafts/approve", "/api/drafts/endorse", "/api/drafts/reopen",
+                      "/api/drafts/comment/update", "/api/drafts/comment/delete"):
+            self.assertIn(route, self.javascript)
+        self.assertIn("reviewEditingCommentId", self.javascript)
+        self.assertIn("deleted_by", self.javascript)
+        self.assertIn("updated_by", self.javascript)
+
+    def test_reviewed_documents_are_read_only_and_version_is_updated(self):
+        self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
+        self.assertIn('CLIENT_BUILD="2.14.2"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.14.2"', self.config)
+        self.assertIn(".review-queue-tabs", self.css)
+        self.assertIn(".review-peers", self.css)
+    def test_global_delete_control_is_operator_only_and_does_not_autosave(self):
+        self.assertIn('<button id="reviewDelete" class="danger">删除草稿</button>', self.html)
+        self.assertIn("async function deleteReviewDraft()", self.javascript)
+        self.assertIn("await api(`/api/drafts/${draft.id}`,{method:'DELETE'})", self.javascript)
+        self.assertIn("$('#reviewDelete').onclick=deleteReviewDraft", self.javascript)
+        self.assertIn("$('#reviewDelete').hidden=!canDelete", self.javascript)
+        self.assertIn("$('#reviewDelete').disabled=!canDelete||reviewBusy", self.javascript)
+        self.assertIn("state.session?.role==='viewer'", self.javascript)
+        self.assertIn("从所有成员的待审和已审阅队列中移除", self.javascript)
+        start = self.javascript.index("async function deleteReviewDraft()")
+        end = self.javascript.index("$('#reviewDelete').onclick=deleteReviewDraft", start)
+        self.assertNotIn("persistReviewEdit()", self.javascript[start:end])
+
+    def test_review_header_stacks_proposal_information_above_controls(self):
+        self.assertRegex(
+            self.css,
+            r"\.review-header\{[^}]*flex-direction:column;align-items:stretch",
+        )
+
+    def test_review_queue_reuses_the_shared_topbar_and_standard_view(self):
+        review_view = '<section class="view" id="view-review">'
+        self.assertIn(review_view, self.html)
+        self.assertLess(self.html.index("<main>"), self.html.index(review_view))
+        self.assertLess(self.html.index(review_view), self.html.index("</main>"))
+        self.assertNotIn('id="reviewOverlay"', self.html)
+        self.assertNotIn("#reviewOverlay", self.javascript)
+        self.assertNotIn("#reviewOverlay", self.css)
+        self.assertIn('review:["COMMITTEE REVIEW","审阅队列"]', self.javascript)
+        self.assertIn("switchView('review')", self.javascript)
+        self.assertIn("!$('#view-review').classList.contains('active')", self.javascript)
+
+    def test_review_phrase_notes_use_an_isolated_floating_module(self):
+        for element_id in ("reviewPhrases", "phraseLayer", "phraseToolbar", "phraseNew",
+                           "phraseRefresh", "phraseShareAll", "phraseCards", "phraseStatus"):
+            self.assertIn(f'id="{element_id}"', self.html)
+        self.assertIn('<script src="/static/review_phrases.js"></script>', self.html)
+        phrases_js = (ROOT / "spark_web/static/review_phrases.js").read_text(encoding="utf-8")
+        for route in ("/api/review-phrases", "/api/review-phrases/update",
+                      "/api/review-phrases/share", "/api/review-phrases/share-all",
+                      "/api/review-phrases/delete"):
+            self.assertIn(route, phrases_js)
+        self.assertIn("setRangeText", phrases_js)
+        self.assertIn("localStorage", phrases_js)
+        self.assertIn("pointerdown", phrases_js)
+        self.assertNotIn("persistReviewEdit", phrases_js)
+        self.assertIn("window.reviewPhraseHost", self.javascript)
+        self.assertIn(".phrase-card", self.css)
+
+    def test_review_queues_support_iso_week_navigation(self):
+        for element_id in ("reviewWeek", "reviewWeekPrev", "reviewWeekNext", "reviewWeekInfo"):
+            self.assertIn(f'id="{element_id}"', self.html)
+        self.assertIn("function reviewWeekKey(", self.javascript)
+        self.assertIn("function reviewWeeks(", self.javascript)
+        self.assertIn("applyReviewWeekFilter", self.javascript)
+        filter_body = self.javascript[self.javascript.index("function applyReviewWeekFilter("):
+                                      self.javascript.index("function stepReviewWeek(")]
+        self.assertIn("reviewPendingTab", filter_body)
+        self.assertIn("reviewReviewedTab", filter_body)
+        self.assertIn(".review-week-bar", self.css)
+
+    def test_iso_week_key_matches_calendar_examples(self):
+        import subprocess
+        import tempfile
+        start = self.javascript.index("function reviewWeekKey(")
+        end = self.javascript.index("\nfunction ", start + 10)
+        source = self.javascript[start:end]
+        script = source + """
+const cases=[['2026-12-02T10:00:00','2026-W49'],['2026-11-30T09:00:00','2026-W49'],
+ ['2026-12-07T09:00:00','2026-W50'],['2025-12-29T09:00:00','2026-W01'],
+ ['2026-01-01T09:00:00','2026-W01'],['2027-01-01T09:00:00','2026-W53']];
+for(const [input,expected] of cases){
+  const actual=reviewWeekKey(input);
+  if(actual!==expected){console.error(input,actual,expected);process.exit(1)}
+}
+console.log('WEEK_OK');"""
+        result = None
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp) / "week_check.js"
+            script_path.write_text(script, encoding="utf-8")
+            result = subprocess.run(f'node "{script_path}"', shell=True,
+                                    capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WEEK_OK", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@
 
 主要入口：
 
-- `Launch-Web.vbs`：启动浏览器完整版。
-- `Setup-Notion.bat`：首次验证并保存 Notion Personal Access Token。
+- `spark_launcher.pyw`：启动浏览器版，选择本机或团队模式，并按需配置 Notion。
+- `Launch-Web.pyw`：直接启动浏览器版，网页关闭后自动退出。
 - `UPGRADE_BROWSER_V2.md`：从当前版本覆盖升级的步骤与刷新修复说明。
 - `README_BROWSER.md`：完整功能和团队模式说明。

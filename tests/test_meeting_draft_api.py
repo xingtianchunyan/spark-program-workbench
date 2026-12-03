@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import http.cookiejar
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import spark_web.server as server
+from spark_web import meeting_drafts
+from spark_web.storage import Store
+
+
+class MeetingDraftApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(path=Path(self.tmp.name) / "fixture.db")
+        self.token = "fixture-session-token"
+        self.csrf = "fixture-csrf"
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
+                       ("operator", self.store.hash_password("unused"), "operator",
+                        "xingtianchunyan", 1, server.utcnow()))
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
+                       (server._team_token_hash(self.token), "operator", self.csrf,
+                        "9999-01-01T00:00:00+00:00", server.utcnow()))
+        self.meeting = {"id": "m1", "date": "2026-11-27", "title": "测试会议", "resolutions": [
+            {"project": "Alpha", "decision": "通过", "round": "R1", "budget": "500",
+             "note": "ALPHA_ONLY_REASON", "main_post_url": "https://talk.nervos.org/t/alpha/101"},
+            {"project": "Beta", "decision": "待定", "round": "", "budget": "",
+             "note": "BETA_ONLY_REASON", "main_post_url": "https://talk.nervos.org/t/beta/202"},
+        ]}
+        self.data = {"meetings": [self.meeting], "templates": {}, "characters": [],
+                     "reply_tone_knowledge": ""}
+        self.ai_calls = []
+
+        def call_ai(provider, api_key, prompt, model, timeout=0):
+            self.ai_calls.append(prompt)
+            if "BETA_ONLY_REASON" in prompt:
+                return None, "mock model failure"
+            if "EMPTY_RESPONSE" in prompt:
+                return "", None
+            return "测试草稿正文", None
+
+        self.tracker = SimpleNamespace(
+            TEMPLATES={
+                "Approved (通过通知)": {"desc": "通过", "template": "Decision: [本次决议]"},
+                "Pending (打回待完善)": {"desc": "待定", "template": "Decision: [本次决议]"},
+            },
+            PHRASING_SECTION_MAP={}, PHRASING_DEFAULT_SECTIONS=[],
+            ZZ_SECTION_MAP={}, ZZ_DEFAULT_SECTIONS=[],
+            retrieve_knowledge_context=lambda *args, **kwargs: "",
+            route_phrasing_sections=lambda *args, **kwargs: "",
+            call_ai_api=call_ai,
+        )
+        self.patches = [
+            patch.object(server, "STORE", self.store),
+            patch.object(server, "TEAM_MODE", True),
+            patch.object(server, "tracker_module", return_value=self.tracker),
+            patch.object(server, "load_env", return_value={}),
+            patch.object(server.legacy, "load_data", side_effect=lambda: self.data),
+            patch.object(server.legacy, "ai_settings", return_value={"provider": "kimi", "model": "test-model"}),
+            patch.object(server.legacy, "tracker_module", return_value=self.tracker),
+            patch.object(server.legacy, "topic_text",
+                         side_effect=lambda value: {"id": server.legacy.topic_id_from_url(value)}),
+            patch.object(server.legacy, "fetch_topic", side_effect=self.fetch_topic),
+            patch.object(server.legacy, "parse_post_from_topic", side_effect=self.parse_post),
+            patch.object(server.legacy, "find_post_by_project_name", return_value=""),
+            patch.object(server.legacy, "get_ckb_usd_rate", return_value=(None, None)),
+        ]
+        for item in self.patches:
+            item.start()
+        self.web_server = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.thread = threading.Thread(target=self.web_server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.web_server.server_address[1]}"
+
+    def tearDown(self):
+        self.web_server.shutdown()
+        self.web_server.server_close()
+        self.thread.join(timeout=3)
+        for item in reversed(self.patches):
+            item.stop()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def fetch_topic(topic_id):
+        name = "Alpha" if str(topic_id) == "101" else "Beta"
+        return {"id": int(topic_id), "title": name, "tags": ["Pending"]}
+
+    @staticmethod
+    def parse_post(topic):
+        topic_id = str(topic["id"])
+        return {"title": topic["title"], "author": "alice", "content": "已有事实",
+                "full_url": f"https://talk.nervos.org/t/{topic['title'].lower()}/{topic_id}",
+                "budget_amount": 500}
+
+    def call(self, path, payload=None, *, authenticated=True, csrf=True):
+        headers = {"Content-Type": "application/json"}
+        if authenticated:
+            headers["Cookie"] = f"spark_session={self.token}"
+        if csrf is True:
+            headers["X-CSRF-Token"] = self.csrf
+        elif isinstance(csrf, str):
+            headers["X-CSRF-Token"] = csrf
+        request = urllib.request.Request(
+            self.base + path, data=json.dumps(payload).encode() if payload is not None else None,
+            headers=headers, method="POST" if payload is not None else "GET")
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def plan(self):
+        status, result = self.call("/api/ai/meeting-drafts/plan", {"meeting_id": "m1"})
+        self.assertEqual(status, 200, result)
+        return result
+
+    def draft_payload(self, row):
+        return {"template": row["template"], "topic_url": row["main_post_url"],
+                "meeting_id": "m1", "resolution_index": row["resolution_index"],
+                "resolution_fingerprint": row["resolution_fingerprint"],
+                "match_reason": row["match_reason"], "provider": "kimi", "model": "test-model"}
+
+    def test_plan_requires_auth_csrf_and_does_not_call_ai(self):
+        self.assertEqual(self.call("/api/ai/meeting-drafts/plan", {"meeting_id": "m1"},
+                                   authenticated=False)[0], 403)
+        self.assertEqual(self.call("/api/ai/meeting-drafts/plan", {"meeting_id": "m1"},
+                                   csrf=False)[0], 403)
+        self.assertEqual(self.call("/api/ai/meeting-drafts/plan", {"meeting_id": "m1"},
+                                   csrf="wrong")[0], 403)
+        result = self.plan()
+        self.assertEqual(result["total"], 2)
+        self.assertEqual([row["topic_id"] for row in result["items"]], ["101", "202"])
+        self.assertEqual(result["items"][0]["current_tags"], ["Pending"])
+        self.assertEqual(self.ai_calls, [])
+        self.assertEqual(self.store.review_drafts(), [])
+
+    def test_sequential_partial_failure_preserves_success_and_audits_errors(self):
+        rows = self.plan()["items"]
+        status, success = self.call("/api/ai/draft", self.draft_payload(rows[0]))
+        self.assertEqual(status, 200, success)
+        self.assertGreater(success["draft_id"], 0)
+        self.assertEqual(success["draft_basis"]["resolution"]["note"], "ALPHA_ONLY_REASON")
+        self.assertNotIn("BETA_ONLY_REASON", success["prompt"])
+        status, failure = self.call("/api/ai/draft", self.draft_payload(rows[1]))
+        self.assertEqual(status, 500)
+        self.assertIn("mock model failure", failure["error"])
+        documents = self.store.review_drafts()
+        self.assertEqual(len(documents), 1)
+        saved = self.store.review_document(success["draft_id"])
+        self.assertEqual(saved["basis"]["current_tags"], ["Pending"])
+        self.assertEqual(saved["basis"]["resolution_index"], 0)
+        audits = self.store.query("SELECT action,details_json FROM audit_events ORDER BY id")
+        planned = next(row for row in audits if row["action"] == "ai_meeting_draft_planned")
+        generated = next(row for row in audits if row["action"] == "ai_draft_generated")
+        failed = next(row for row in audits if row["action"] == "ai_draft_failed")
+        self.assertEqual(json.loads(planned["details_json"])["total"], 2)
+        self.assertEqual(json.loads(generated["details_json"])["resolution_index"], 0)
+        self.assertEqual(json.loads(failed["details_json"])["resolution_index"], 1)
+        self.assertEqual(json.loads(failed["details_json"])["error_type"], "RuntimeError")
+        self.assertNotIn("ALPHA_ONLY_REASON", failed["details_json"])
+        self.assertNotIn("api_key", failed["details_json"])
+
+    def test_opening_uses_thread_history_for_single_draft_and_saved_basis(self):
+        def thread(topic_id, replied=False):
+            posts = [{"post_number": 1, "username": "alice", "cooked": "<p>Proposal</p>"}]
+            if replied:
+                posts.extend([{"post_number": 2, "username": "Hanssen", "cooked": "Please clarify."},
+                              {"post_number": 3, "username": "alice", "cooked": "Here are the details."}])
+            return {"id": int(topic_id), "title": "Alpha", "post_stream": {"posts": posts}}
+
+        self.tracker.TEMPLATES["Rejection (拒绝通知)"] = {
+            "desc": "拒绝", "template": "Thank you for submitting the proposal."}
+        for template, replied, old_opening, new_opening in [
+            ("Pending (打回待完善)", False, "Thank you for revising the proposal.", "Thank you for submitting your proposal."),
+            ("Rejection (拒绝通知)", True, "Thank you for submitting the proposal.", "Thank you for your reply."),
+        ]:
+            with self.subTest(template=template), \
+                 patch.object(server.legacy, "fetch_topic", side_effect=lambda topic_id: thread(topic_id, replied)), \
+                 patch.object(self.tracker, "call_ai_api", return_value=(old_opening + "\n\n本次决定。", None)):
+                status, result = self.call("/api/ai/draft", {
+                    "template": template, "topic_id": "101",
+                    "supplement": "按记录说明本次决定", "knowledge_mode": "off"})
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["content"], f"Hi @alice,\n\n{new_opening}\n\n本次决定。")
+                self.assertNotIn(old_opening, result["prompt"])
+                self.assertEqual(result["draft_context"]["history"]["committee_replies"], int(replied))
+                saved = self.store.review_document(result["draft_id"])
+                self.assertEqual(saved["basis"]["draft_context"], result["draft_context"])
+
+    def test_tracking_evidence_is_scoped_to_topic_and_stored_with_generated_draft(self):
+        actual_topic = {
+            "id": 101, "title": "Alpha", "post_stream": {"posts": [
+                {"post_number": 1, "username": "alice", "cooked": "Proposal"},
+                {"post_number": 2, "username": "Hanssen", "cooked": "Pending; please clarify"},
+                {"post_number": 3, "username": "alice", "cooked": "Reply"},
+            ]},
+        }
+        tracking = {
+            "projects": [
+                {"topic_id": "202", "stages": [{"post_number": 99, "status": "Pending"}]},
+                {"topic_id": "101", "stages": [{"post_number": 2, "status": "Pending"}]},
+            ],
+        }
+        with patch.object(server.legacy, "fetch_topic", return_value=actual_topic), \
+             patch.object(server.project_tracking, "load", return_value=tracking):
+            status, result = self.call("/api/ai/draft", {"template": "Pending (打回待完善)", "topic_id": "101"})
+        self.assertEqual(status, 200, result)
+        status, saved = self.call(f"/api/drafts/item?id={result['draft_id']}&proposal=0")
+        self.assertEqual(status, 200, saved)
+        history = saved["basis"]["draft_context"]["history"]
+        self.assertEqual(history["tracking_check"]["matched"], [{"post_number": 2, "statuses": ["Pending"]}])
+        self.assertEqual(history["tracking_check"]["unconfirmed"], [])
+        self.assertEqual(history["applicant_reply"], 3)
+        self.assertIn("Thank you for your reply.", saved["draft_content"])
+
+    def test_review_item_shows_original_inputs_for_all_body_sections(self):
+        row = self.plan()["items"][0]
+        with patch.object(server.legacy, "get_ckb_usd_rate", return_value=(0.01, 100)):
+            status, generated = self.call("/api/ai/draft", {
+                **self.draft_payload(row), "supplement": "保留本轮原有要求", "knowledge_mode": "off"})
+        self.assertEqual(status, 200, generated)
+        status, saved = self.call(f"/api/drafts/item?id={generated['draft_id']}&proposal=0")
+        self.assertEqual(status, 200, saved)
+        decision = saved["basis"]["resolution"]
+        self.assertEqual((decision["decision"], decision["budget"]), ("通过", "500"))
+        self.assertEqual(decision["note"], "ALPHA_ONLY_REASON")
+        self.assertNotIn("BETA_ONLY_REASON", str(saved["basis"]))
+        materials = saved["basis"]["draft_context"]["materials"]
+        self.assertEqual(materials["supplement"], "保留本轮原有要求")
+        self.assertIn("On behalf of the Spark Program Committee", materials["closing"])
+        self.assertEqual(materials["ckb_price_usd"], "0.01")
+        self.assertIn("1 CKB = 0.01 USD", generated["prompt"])
+        self.assertNotIn("ALPHA_ONLY_REASON", saved["draft_content"])
+
+    def test_pre_review_routes_knowledge_only_into_analysis_stage(self):
+        from spark_web import legacy
+        self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Hi @alice, Thank you.\n**Format**"}
+        self.tracker.fetch_pre_review_reference = lambda: {"template_post": "FORMAT_BASELINE",
+                                                           "main_post": "LEGACY_RULES"}
+        self.tracker.load_funding_rules_text = lambda: "CURRENT_RULES"
+        self.tracker.load_knowledge_chunks = lambda: [
+            {"file": "ckb/dev-stack.md", "heading": "Fiber", "content": "Fiber RELEVANT_FACT"},
+        ]
+        parsed = {**self.parse_post(self.fetch_topic("101")), "title": "Fiber workflow"}
+        with patch.object(legacy, "parse_post_from_topic", return_value=parsed):
+            status, result = self.call("/api/ai/draft", {"template": "预审反馈", "topic_id": "101"})
+        self.assertEqual(status, 200, result)
+        analysis_prompt, final_prompt = self.ai_calls
+        self.assertIn("FORMAT_BASELINE", analysis_prompt)
+        self.assertIn("CURRENT_RULES", analysis_prompt)
+        self.assertIn("RELEVANT_FACT", analysis_prompt)
+        self.assertNotIn("LEGACY_RULES", analysis_prompt)
+        self.assertNotIn("RELEVANT_FACT", final_prompt)
+        self.assertEqual(result["draft_context"]["kind"], "pre_review")
+        status, saved = self.call(f"/api/drafts/item?id={result['draft_id']}&proposal=0")
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved["analysis"], "测试草稿正文")
+        self.assertEqual(saved["basis"]["draft_context"]["sources"][0]["content"], "Fiber RELEVANT_FACT")
+
+    def test_stale_plan_and_empty_ai_response_never_write_drafts(self):
+        row = self.plan()["items"][0]
+        self.meeting["resolutions"][0]["note"] = "CHANGED_AFTER_PREVIEW"
+        status, result = self.call("/api/ai/draft", self.draft_payload(row))
+        self.assertEqual(status, 400)
+        self.assertIn("指纹", result["error"])
+        self.assertEqual(self.ai_calls, [])
+        self.assertEqual(self.store.review_drafts(), [])
+
+        self.meeting["resolutions"][0]["note"] = "EMPTY_RESPONSE"
+        fresh = self.plan()["items"][0]
+        status, result = self.call("/api/ai/draft", self.draft_payload(fresh))
+        self.assertEqual(status, 500)
+        self.assertIn("空草稿", result["error"])
+        self.assertEqual(self.store.review_drafts(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

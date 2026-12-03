@@ -1,6 +1,8 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.9.4";
+const CLIENT_BUILD="2.14.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
+let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
+let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 const fmtDate=s=>s?new Date(s).toLocaleString("zh-CN",{hour12:false}):"—";
@@ -13,10 +15,12 @@ async function api(path,options={},csrfRetry=true){const request={...options,hea
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
 function tag(s){return `<span class="tag ${esc(s)}">${esc(s||"unknown")}</span>`}
 function empty(text){return `<div class="empty">${esc(text)}</div>`}
-const titles={overview:["WORKBENCH","工作台总览"],tasks:["TASKS","任务管理"],board:["NERVOUS TALK","项目看板"],timeline:["PROJECT HISTORY","项目时间线"],templates:["REPLY SYSTEM","回复模板"],draft:["AI ASSISTANT","AI 起草"],links:["RESOURCES","常用链接"],knowledge:["KNOWLEDGE BASE","知识库"],meetings:["COMMITTEE","会议纪要"],"meeting-items":["COMMITTEE QUEUE","上会项目"],notion:["AUTOMATION","Notion 同步"],audit:["SECURITY","审计记录"],settings:["CONFIGURATION","设置"]};
-function switchView(name){$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===name));$$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${name}`));$("#sectionEyebrow").textContent=titles[name][0];$("#sectionTitle").textContent=titles[name][1];if(name==='audit')loadAudit();if(name==='meeting-items')renderMeetingItems();if(name==='knowledge')ensureKbChunks();if(name==='notion'&&!state.notion_overview)loadNotionOverview()}
+const titles={overview:["WORKBENCH","工作台总览"],tasks:["TASKS","任务管理"],board:["NERVOUS TALK","项目看板"],timeline:["PROJECT HISTORY","项目时间线"],templates:["REPLY SYSTEM","回复模板"],draft:["AI ASSISTANT","AI 起草"],review:["COMMITTEE REVIEW","审阅队列"],links:["RESOURCES","常用链接"],knowledge:["KNOWLEDGE BASE","知识库"],meetings:["COMMITTEE","会议纪要"],"meeting-items":["COMMITTEE QUEUE","上会项目"],notion:["AUTOMATION","Notion 同步"],audit:["SECURITY","审计记录"],settings:["CONFIGURATION","设置"]};
+function switchView(name){const current=$('.view.active');if(current?.id==='view-review'&&name!=='review'&&!mayLeaveReview())return false;$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===name));$$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${name}`));$("#sectionEyebrow").textContent=titles[name][0];$("#sectionTitle").textContent=titles[name][1];if(name==='audit')loadAudit();if(name==='meeting-items')renderMeetingItems();if(name==='knowledge')ensureKbChunks();if(name==='notion'&&!state.notion_overview)loadNotionOverview();return true}
 
-async function load(){try{state=await api("/api/workbench")}catch(e){if(!/登录/.test(e.message))throw e;const username=prompt("工作台用户名");const password=prompt("工作台密码");const login=await api("/api/login",{method:"POST",body:JSON.stringify({username,password})});csrf=login.csrf_token;state=await api("/api/workbench")}csrf=state.session.csrf_token;render()}
+function askTeamLogin(message=''){return new Promise((resolve,reject)=>{const box=document.createElement('dialog');box.className='team-login';box.innerHTML='<h2>输入一次性访问密钥</h2><p class="muted">请向本地管理员获取分配给你本人的访问密钥。每把密钥限时且只能使用一次，无需输入 Talk 账号或密码。</p><p class="login-error" role="alert"></p><form><label>访问密钥<input name="access_code" type="password" autocomplete="one-time-code" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" required></label><div class="actions"><button type="submit" class="primary">登录工作台</button></div></form>';document.body.append(box);box.querySelector('.login-error').textContent=message;const cleanup=()=>{box.close();box.remove()};box.querySelector('form').onsubmit=e=>{e.preventDefault();const input=box.querySelector('[name=access_code]'),access_code=input.value.trim();input.value='';cleanup();resolve({access_code})};box.oncancel=()=>{cleanup();reject(new Error('已取消登录'))};box.showModal();box.querySelector('[name=access_code]').focus()})}
+function takeAccessCodeFromUrl(){const params=new URLSearchParams(window.location.hash.replace(/^#/,''));const code=(params.get('access_code')||'').trim();if(window.location.hash){history.replaceState(null,'',window.location.pathname+window.location.search)}return code}
+async function load(){let autoCode=takeAccessCodeFromUrl();try{state=await api("/api/workbench")}catch(e){if(!/登录/.test(e.message))throw e;requirePasswordTransport();let login=null;let message='';if(autoCode){try{login=await api("/api/login",{method:"POST",body:JSON.stringify({access_code:autoCode})})}catch(error){message=error.message}autoCode=''}while(!login){const credentials=await askTeamLogin(message);try{login=await api("/api/login",{method:"POST",body:JSON.stringify(credentials)})}catch(error){message=error.message;continue}}csrf=login.csrf_token;state=await api("/api/workbench")}autoCode='';csrf=state.session.csrf_token;render();loadForumSettings();loadReviewBadge();loadAsrStatus()}
 function render(){renderOverview();renderTasks();renderBoardTabs();renderBoard();renderTimeline();renderProjectTracking();renderTemplates();renderDraftOptions();renderLinks();renderKnowledge();renderMeetings();renderNotion();renderSettings();$("#userBadge").textContent=`${state.session.username} · ${state.session.role}`;$("#connection").textContent=state.config.notion_configured?(state.config.auto_notion?"Notion 自动执行":"Notion 手动模式"):"Notion 待配置"}
 
 function boardClassified(){return state.board?.classified||{}}
@@ -86,19 +90,202 @@ async function importTrackingZip(file){if(!file)return;if(!/\.zip$/i.test(file.n
 
 /* ============================== 回复模板 ============================== */
 let templateEditing=false,templateCreating=false;
-function templateMode(editing,creating=false){templateEditing=editing;templateCreating=creating;for(const id of ['templateName','templateDesc','templateContent'])$("#"+id).readOnly=!editing;$("#templateModeTitle").textContent=creating?'新增模板':editing?'编辑模板':'查看模板';$("#saveTemplate").hidden=!editing;$("#cancelTemplate").hidden=!editing;$("#editTemplate").hidden=editing||!currentTemplate||state.session?.role==='viewer';$("#newTemplate").disabled=state.session?.role==='viewer'}
-function renderTemplates(){const names=Object.keys(state.templates||{});if(!templateCreating&&!names.includes(currentTemplate))currentTemplate=names[0]||'';$("#templateList").innerHTML=names.map(n=>`<button data-template="${esc(n)}" class="${n===currentTemplate&&!templateCreating?'active':''}">${esc(n)}</button>`).join('')||empty('暂无模板');$$('[data-template]').forEach(x=>x.onclick=()=>{if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;templateMode(false);currentTemplate=x.dataset.template;renderTemplates()});if(!templateEditing){const t=state.templates?.[currentTemplate]||{};$("#templateName").value=currentTemplate;$("#templateDesc").value=t.desc||'';$("#templateContent").value=t.template||''}templateMode(templateEditing,templateCreating)}
-function newTemplate(){if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;currentTemplate='';templateMode(true,true);$("#templateName").value='';$("#templateDesc").value='';$("#templateContent").value='';renderTemplates();$("#templateName").focus()}
+const templateSectionFields={
+  decision:['templateDecision','本次结论'],reasons:['templateReasons','理由与核查'],
+  next_steps:['templateNextSteps','下一步'],closing:['templateClosing','结尾与署名']
+};
+function templateFields(){
+  const isReport=$('#templateKind').value==='report';
+  const isReply=$('#templateKind').value==='reply';
+  const structured=isReply&&$('#templateStructured').checked;
+  $('#templateOpening').disabled=!templateEditing||isReport;
+  $('#templateStructuredLabel').hidden=!isReply;
+  $('#templateSections').hidden=!structured;
+  $('#templateContentLabel').hidden=structured;
+}
+function templateMode(editing,creating=false){
+  templateEditing=editing;templateCreating=creating;
+  for(const id of ['templateName','templateDesc','templateContent',...Object.values(templateSectionFields).map(([id])=>id)])
+    $('#'+id).readOnly=!editing;
+  for(const id of ['templateKind','templateKnowledge','templateStructured'])$('#'+id).disabled=!editing;
+  $('#templateModeTitle').textContent=creating?'新增模板':editing?'编辑模板':'查看模板';
+  $('#saveTemplate').hidden=!editing;$('#cancelTemplate').hidden=!editing;
+  $('#editTemplate').hidden=editing||!currentTemplate||state.session?.role==='viewer';
+  $('#newTemplate').disabled=state.session?.role==='viewer';templateFields();
+}
+function fillTemplateFields(name,t={}){
+  const structure=t.structure||{},sections=structure.sections||{};
+  $('#templateName').value=name;$('#templateDesc').value=t.desc||'';
+  $('#templateContent').value=t.template||'';
+  $('#templateKind').value=structure.kind||'reply';$('#templateOpening').value=structure.opening||'en';
+  $('#templateKnowledge').value=structure.knowledge||'auto';
+  $('#templateStructured').checked=Object.keys(sections).length>0||!name;
+  for(const [key,[id]] of Object.entries(templateSectionFields))$('#'+id).value=sections[key]||'';
+}
+function renderTemplates(){
+  const names=Object.keys(state.templates||{});
+  if(!templateCreating&&!names.includes(currentTemplate))currentTemplate=names[0]||'';
+  $('#templateList').innerHTML=names.map(n=>'<button data-template="'+esc(n)+'" class="'+
+    (n===currentTemplate&&!templateCreating?'active':'')+'">'+esc(n)+'</button>').join('')||empty('暂无模板');
+  $$('[data-template]').forEach(x=>x.onclick=()=>{
+    if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
+    templateMode(false);currentTemplate=x.dataset.template;renderTemplates();
+  });
+  if(!templateEditing)fillTemplateFields(currentTemplate,state.templates?.[currentTemplate]);
+  templateMode(templateEditing,templateCreating);
+}
+function newTemplate(){
+  if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
+  currentTemplate='';fillTemplateFields('');templateMode(true,true);renderTemplates();$('#templateName').focus();
+}
 function cancelTemplate(){templateMode(false);renderTemplates()}
-async function saveTemplate(){if(!templateEditing)return;const original=templateCreating?'':currentTemplate,name=$("#templateName").value.trim();if(!name)return toast('模板名称不能为空',true);const content=$("#templateContent").value;if(!content.trim())return toast('模板内容不能为空',true);const saved=await api('/api/templates/save',{method:'POST',body:JSON.stringify({original,name,desc:$("#templateDesc").value,template:content})});currentTemplate=saved.name;templateMode(false);await load();toast('模板已保存')}
+function templateStructure(){
+  const kind=$('#templateKind').value;
+  const sections=kind==='reply'&&$('#templateStructured').checked
+    ?Object.fromEntries(Object.entries(templateSectionFields).map(([key,[id]])=>[key,$('#'+id).value.trim()]).filter(([,value])=>value)):{};
+  return {kind,sections,opening:$('#templateOpening').value,knowledge:$('#templateKnowledge').value};
+}
+async function saveTemplate(){
+  if(!templateEditing)return;
+  const original=templateCreating?'':currentTemplate,name=$('#templateName').value.trim();
+  if(!name)return toast('模板名称不能为空',true);
+  const content=$('#templateContent').value,structure=templateStructure();
+  if(structure.kind==='reply'&&$('#templateStructured').checked&&!Object.keys(structure.sections).length)
+    return toast('请填写至少一个模板段落',true);
+  if(!content.trim()&&!Object.keys(structure.sections).length)return toast('模板内容不能为空',true);
+  const saved=await api('/api/templates/save',{method:'POST',body:JSON.stringify({
+    original,name,desc:$('#templateDesc').value,template:content,structure
+  })});
+  currentTemplate=saved.name;templateMode(false);await load();toast('模板已保存');
+}
+function copyTemplateText(){
+  if($('#templateSections').hidden)return $('#templateContent').value;
+  return Object.values(templateSectionFields).map(([id,label])=>[$('#'+id).value.trim(),label])
+    .filter(([value])=>value).map(([value,label])=>'【'+label+'】\n'+value).join('\n\n');
+}
+
 
 /* ============================== AI 起草 ============================== */
 const AI_MODELS={"kimi":["moonshot-v1-8k","moonshot-v1-32k","moonshot-v1-128k","moonshot-v1-auto"],"siliconflow":["deepseek-ai/DeepSeek-V4-Flash","deepseek-ai/DeepSeek-V3","deepseek-ai/DeepSeek-R1","Qwen/Qwen3.6-27B","Qwen/Qwen3-235B-A22B","Qwen/QwQ-32B","Pro/moonshotai/Kimi-K2.6","Pro/Qwen/Qwen3-235B-A22B","zai-org/GLM-5.2","Pro/MiniMaxAI/MiniMax-M2.5"]};
 const DRAFT_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',submitted:'Submitted',pre_review:'Pre-review'};
 function draftProjects(){const c=boardClassified(),byId=new Map(),put=(p,bucket)=>{const labels=[DRAFT_BUCKET_LABELS[bucket],...(p.tags||[])].filter((x,i,a)=>x&&a.indexOf(x)===i);byId.set(String(p.id),{id:p.id,title:p.title,url:p.url,labels})};for(const bucket of['in_progress','pending','submitted'])for(const p of c[bucket]||[])put(p,bucket);for(const p of preReview())put(p,'pre_review');return [...byId.values()]}
 function renderDraftOptions(){const t=$("#draftTemplate").value,c=$("#draftCharacter").value,m=$("#draftMeeting").value,u=$("#draftUrl").value,mo=$("#draftModel").value;$("#draftTemplate").innerHTML=Object.keys(state.templates||{}).map(x=>`<option>${esc(x)}</option>`).join('');$("#draftCharacter").innerHTML='<option value="">默认联络员风格</option>'+ (state.characters||[]).filter(x=>x.enabled).map(x=>`<option value="${esc(x.id)}">${esc(x.display_name||x.name)}</option>`).join('');$("#draftMeeting").innerHTML='<option value="">不关联</option>'+(state.meetings||[]).map(x=>`<option value="${esc(x.id)}">${esc(x.date)} · ${esc(x.title)}</option>`).join('');const provider=state.ai?.provider||'siliconflow';$("#draftModel").innerHTML=(AI_MODELS[provider]||AI_MODELS.siliconflow).map(x=>`<option>${esc(x)}</option>`).join('');$("#draftProject").innerHTML='<option value="">手动输入 URL</option>'+draftProjects().map(p=>`<option value="${esc(p.url)}">${esc(p.labels.map(x=>`[${x}]`).join(' '))} #${esc(String(p.id))} ${esc(p.title)}</option>`).join('');if(t)$("#draftTemplate").value=t;if(c)$("#draftCharacter").value=c;if(m)$("#draftMeeting").value=m;if(u)$("#draftUrl").value=u;if(mo)$("#draftModel").value=mo}
-function loadResolutionPreview(){const id=$("#draftMeeting").value;const m=(state.meetings||[]).find(x=>String(x.id)===String(id));if(!m){$("#resolutionPreview").textContent='';return toast('请先选择关联会议',true)}const lines=(m.resolutions||[]).map(r=>`${r.project||''} | ${r.decision||''} | ${r.budget||''}`);$("#resolutionPreview").textContent=`已加载 ${lines.length} 条决议（已注入 Prompt）`}
-async function generateDraft(){const b=$("#generateDraft");const provider=state.ai?.provider||'siliconflow';try{b.disabled=true;b.textContent='正在读取帖子并生成…';$("#draftStatus").textContent='生成中，预审模板为两阶段（分析→格式化），最长约 5 分钟';const v=await api('/api/ai/draft',{method:'POST',body:JSON.stringify({template:$("#draftTemplate").value,character:$("#draftCharacter").value,topic_url:$("#draftUrl").value,meeting_id:$("#draftMeeting").value,supplement:$("#draftSupplement").value,provider,model:$("#draftModel").value})});$("#draftOutput").value=v.content;$("#draftPrompt").value=v.prompt;if(v.analysis){$("#analysisDetails").hidden=false;$("#draftAnalysis").value=v.analysis}else $("#analysisDetails").hidden=true;$("#draftStatus").textContent=v.analysis_only?'阶段二失败，已回退为分析报告':'生成完成'}catch(e){toast(e.message,true);$("#draftStatus").textContent='生成失败'}finally{b.disabled=false;b.textContent='生成草稿'}}
+function meetingDraftStatus(row){return {pending:'待生成',generating:'生成中…',success:'已入待审',failed:'生成失败',skipped:'无需回复',blocked:'需人工处理'}[row.status]||row.status||'待生成'}
+function renderMeetingDraftPlan(){
+  const panel=$('#meetingDraftPlan');if(!panel)return;
+  panel.hidden=!meetingDraftPlan;
+  $('#draftMeeting').disabled=meetingDraftBusy;$('#refreshDraftPage').disabled=meetingDraftBusy;
+  $('#draftCharacter').disabled=meetingDraftBusy;$('#draftModel').disabled=meetingDraftBusy;
+  if(!meetingDraftPlan){$('#generateDraft').disabled=meetingDraftBusy;$('#loadResolution').disabled=meetingDraftBusy;return}
+  const rows=meetingDraftPlan.items||[],templates=[...new Set([...Object.keys(state.templates||{}),...rows.map(row=>row.template).filter(Boolean)])];
+  $('#meetingDraftSummary').textContent=`共 ${meetingDraftPlan.total||0} 项 · 可生成 ${meetingDraftPlan.ready||0} · 无需回复 ${meetingDraftPlan.skipped||0} · 需处理 ${meetingDraftPlan.blocked||0}`;
+  $('#meetingDraftRows').innerHTML=rows.map((row,index)=>{
+    const locked=meetingDraftBusy||row.action!=='generate'||row.status==='success';
+    const notes=[...(row.warnings||[]),...(row.error?[row.error]:[])];
+    const history=row.reply_history;
+    if(history)notes.push(history.history_complete?'委员会公开回复 '+history.committee_replies+' 条':'论坛回复记录可能不完整');
+    const project=row.title||row.project||'(未命名项目)';
+    const topic=row.main_post_url?`<a href="${esc(row.main_post_url)}" target="_blank" rel="noreferrer">${esc(project)}</a>`:esc(project);
+    return `<tr class="meeting-draft-row status-${esc(row.status||'pending')}" data-index="${index}"><td><input type="checkbox" class="check meeting-draft-check" data-index="${index}" ${row.selected&&!locked?'checked':''} ${locked?'disabled':''} aria-label="选择 ${esc(row.project)}"></td><td>${topic}<br><small>${esc(row.project||'')}${row.topic_id?` · #${esc(row.topic_id)}`:''}</small></td><td>${esc(row.decision||'—')}</td><td class="meeting-draft-note">${esc(row.note||'—')}</td><td>${esc(row.round||'—')}<br><small>${esc(row.budget||'—')}</small></td><td>${row.current_tags?.length?row.current_tags.map(tag).join(' '):'<span class="muted">无标签</span>'}</td><td><select class="meeting-draft-template" data-index="${index}" ${locked?'disabled':''}>${templates.map(name=>`<option value="${esc(name)}" ${name===row.template?'selected':''}>${esc(name)}</option>`).join('')}</select></td><td><small>${esc(row.match_reason||'')}${notes.length?`<br><span class="meeting-draft-warning">${esc(notes.join('；'))}</span>`:''}</small></td><td><span class="meeting-draft-status">${esc(meetingDraftStatus(row))}</span>${row.draft_id?`<br><small>草稿 #${esc(row.draft_id)}</small>`:''}</td></tr>`
+  }).join('')||'<tr><td colspan="9">此会议没有决议</td></tr>';
+  $$('.meeting-draft-check').forEach(input=>input.onchange=()=>{
+    const row=rows[Number(input.dataset.index)];if(!row)return;
+    if(input.checked&&row.requires_confirmation&&!row.duplicate_confirmed){
+      if(!confirm('同 Topic 与模板下已有人工修改、批注或审阅记录。确认后会新建草稿并完整保留原稿，是否继续？')){renderMeetingDraftPlan();return}
+      row.duplicate_confirmed=true;
+    }
+    if(!input.checked)row.duplicate_confirmed=false;
+    row.selected=input.checked;renderMeetingDraftPlan();
+  });
+  $$('.meeting-draft-template').forEach(select=>select.onchange=()=>{
+    const row=rows[Number(select.dataset.index)];if(!row||row.template===select.value)return;
+    row.template=select.value;row.selected=false;row.requires_confirmation=true;row.duplicate_confirmed=false;
+    row.warnings=[...new Set([...(row.warnings||[]),'模板已调整；如确认生成，将按新模板保留原稿并新建'])];renderMeetingDraftPlan();
+  });
+  const selected=rows.some(row=>row.selected&&row.action==='generate'&&row.status!=='success');
+  $('#generateMeetingDrafts').disabled=meetingDraftBusy||!selected;
+  $('#generateMeetingDrafts').textContent=meetingDraftBusy?'正在逐项生成…':rows.some(row=>row.status==='failed')?'重试失败及选中项':'一键生成选中草稿';
+  $('#openMeetingReview').hidden=!rows.some(row=>row.status==='success');
+  $('#meetingDraftProgress').textContent=meetingDraftProgressText;
+  $('#generateDraft').disabled=meetingDraftBusy;$('#loadResolution').disabled=meetingDraftBusy;
+}
+async function loadMeetingDraftPlan(){
+  if(meetingDraftBusy)return;
+  const meeting_id=$('#draftMeeting').value;
+  if(!meeting_id){$('#resolutionPreview').textContent='';return toast('请先选择关联会议',true)}
+  const button=$('#loadResolution');meetingDraftBusy=true;button.textContent='正在读取并匹配…';renderMeetingDraftPlan();$('#resolutionPreview').textContent='正在读取主帖与当前标签…';
+  try{
+    const result=await api('/api/ai/meeting-drafts/plan',{method:'POST',body:JSON.stringify({meeting_id})});
+    meetingDraftPlan=result;meetingDraftProgressText='匹配完成，请核对后勾选';$('#resolutionPreview').textContent=`已匹配 ${result.total||0} 项`;renderMeetingDraftPlan();
+  }catch(e){meetingDraftPlan=null;renderMeetingDraftPlan();$('#resolutionPreview').textContent='匹配失败';toast(e.message,true)}
+  finally{meetingDraftBusy=false;button.textContent='📋 读取会议纪要并匹配';renderMeetingDraftPlan()}
+}
+function meetingDraftPayload(row){
+  const provider=state.ai?.provider||'siliconflow';
+  return {template:row.template,character:$('#draftCharacter').value,topic_url:row.main_post_url,
+    meeting_id:meetingDraftPlan.meeting_id,resolution_index:row.resolution_index,
+    resolution_fingerprint:row.resolution_fingerprint,match_reason:row.match_reason,
+    supplement:'',knowledge_mode:$('#draftKnowledge').value,provider,model:$('#draftModel').value};
+}
+async function generateSelectedMeetingDrafts(){
+  if(meetingDraftBusy||!meetingDraftPlan)return;
+  const rows=meetingDraftPlan.items.filter(row=>row.selected&&row.action==='generate'&&row.status!=='success');
+  if(!rows.length)return toast('请先勾选需要生成的项目',true);
+  meetingDraftBusy=true;let succeeded=0,failed=0;
+  try{
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i];row.status='generating';row.error='';meetingDraftProgressText=`正在生成第 ${i+1}/${rows.length} 项：${row.project}`;renderMeetingDraftPlan();
+      try{
+        const result=await api('/api/ai/draft',{method:'POST',body:JSON.stringify(meetingDraftPayload(row))});
+        if(!result.content||!result.draft_id||result.analysis_only)throw new Error('未生成可入队草稿');
+        row.status='success';row.draft_id=result.draft_id;row.selected=false;row.duplicate_confirmed=false;succeeded++;
+      }catch(error){row.status='failed';row.error=error.message;row.selected=true;failed++}
+      meetingDraftProgressText=`已完成第 ${i+1}/${rows.length} 项`;renderMeetingDraftPlan();
+    }
+    const blocked=(meetingDraftPlan.items||[]).filter(row=>row.action!=='generate').length;
+    meetingDraftProgressText=`本次成功 ${succeeded} 项，失败 ${failed} 项；另有 ${blocked} 项未纳入`;
+    if(succeeded)await loadReviewBadge();
+  }finally{meetingDraftBusy=false;renderMeetingDraftPlan()}
+}
+function draftContextLines(context){
+  if(!context)return [];
+  const history=context.history,lines=[];
+  if(context.opening&&history){
+    const count=history.committee_replies;
+    lines.push(history.history_complete?'已读取 '+count+' 条委员会公开回复':
+      '论坛记录可能不完整，已看到 '+count+' 条委员会公开回复，采用中性开场');
+    if(history.applicant_reply)lines.push('申请人最近回复 · #'+history.applicant_reply);
+    lines.push(context.opening);
+  }
+  const sources=context.sources||[];
+  lines.push(sources.length?'技术知识 · '+sources.map(item=>item.file+' / '+item.heading).join('、'):
+    '本次未引用 CKB 技术知识条目');
+  return lines;
+}
+function showDraftContext(context){
+  $('#draftContext').hidden=!context;
+  $('#draftContextContent').textContent=draftContextLines(context).join('\n');
+}
+async function generateDraft(){
+  const button=$('#generateDraft'),provider=state.ai?.provider||'siliconflow';
+  if(meetingDraftBusy)return;
+  try{
+    button.disabled=true;button.textContent='正在读取帖子并生成…';
+    $('#draftStatus').textContent='生成中，预审模板分两阶段处理';showDraftContext(null);
+    const result=await api('/api/ai/draft',{method:'POST',body:JSON.stringify({
+      template:$('#draftTemplate').value,character:$('#draftCharacter').value,
+      topic_url:$('#draftUrl').value,meeting_id:$('#draftMeeting').value,
+      supplement:$('#draftSupplement').value,knowledge_mode:$('#draftKnowledge').value,
+      provider,model:$('#draftModel').value
+    })});
+    $('#draftOutput').value=result.content;$('#draftPrompt').value=result.prompt;
+    $('#analysisDetails').hidden=!result.analysis;$('#draftAnalysis').value=result.analysis||'';
+    showDraftContext(result.draft_context);
+    $('#draftStatus').textContent=result.analysis_only?'阶段二失败，已回退为分析报告':'生成完成，已进入待审队列';
+    if(result.draft_id)await loadReviewBadge();
+  }catch(e){toast(e.message,true);$('#draftStatus').textContent='生成失败'}
+  finally{button.disabled=false;button.textContent='生成单帖草稿'}
+}
 
 /* ============================== 常用链接 ============================== */
 function renderLinks(){$("#linkGrid").innerHTML=Object.entries(state.links||{}).map(([n,u])=>`<a class="link-card" href="${esc(u)}" target="_blank" rel="noreferrer"><strong>${esc(n)}</strong><span>${esc(u)}</span></a>`).join('')||empty('暂无链接')}
@@ -128,13 +315,13 @@ async function parseMeetingText(mode){const text=$("#importMeetingRaw").value.tr
 async function confirmImportMeeting(){if(!importParsed||(!importParsed.date&&!importParsed.title&&!(importParsed.resolutions||[]).length))return toast('请先解析内容',true);try{const m=await api('/api/meetings',{method:'POST',body:JSON.stringify({date:importParsed.date||new Date().toISOString().slice(0,10),title:importParsed.title||'导入的会议',resolutions:importParsed.resolutions||[]})});currentMeeting=m.id;$("#importMeetingDialog").close();$("#importStatus").textContent='';await load();toast(`已导入会议纪要：${m.title}，共 ${(m.resolutions||[]).length} 条决议`)}catch(e){toast(e.message,true)}}
 
 /* ============================== 上会项目 ============================== */
-function renderMeetingItems(){if(!lastMeetingItems){$("#mi-in_progress").innerHTML=empty('点击「刷新上会项目」开始分析');$("#mi-pending").innerHTML='';$("#mi-submitted").innerHTML='';return}const items=lastMeetingItems.items||{};for(const key of['in_progress','pending','submitted']){const list=items[key]||[];$("#miCount-"+key).textContent=`(${list.length})`;$("#mi-"+key).innerHTML=list.map((it,i)=>{const mark=`${it.overdue_7d?'[超7天] ':''}${it.irrelevant_mark||''}`;return `<div class="mi-item" data-key="${key}" data-i="${i}"><strong>${esc(mark)}${esc(it.title)}</strong><small>${esc(it.author||'')} ${it.ai_summary?`· ${esc(it.ai_summary)}`:''}</small></div>`}).join('')||`<p class="muted mi-empty">无需上会</p>`;$$("#mi-"+key+" .mi-item").forEach(el=>{el.onclick=()=>showMiDetail(items[el.dataset.key][Number(el.dataset.i)]);el.ondblclick=()=>{const it=items[el.dataset.key][Number(el.dataset.i)];if(it.url)window.open(it.url,'_blank')}})}$("#miStatus").textContent=lastMeetingItems.updated_at?`最后分析：${fmtDate(lastMeetingItems.updated_at)}`:''
+function renderMeetingItems(){if(!lastMeetingItems){$("#mi-in_progress").innerHTML=empty('点击「刷新上会项目」开始分析');$("#mi-pending").replaceChildren();$("#mi-submitted").replaceChildren();return}const items=lastMeetingItems.items||{};for(const key of['in_progress','pending','submitted']){const list=items[key]||[];$("#miCount-"+key).textContent=`(${list.length})`;$("#mi-"+key).innerHTML=list.map((it,i)=>{const mark=`${it.overdue_7d?'[超7天] ':''}${it.irrelevant_mark||''}`;return `<div class="mi-item" data-key="${key}" data-i="${i}"><strong>${esc(mark)}${esc(it.title)}</strong><small>${esc(it.author||'')} ${it.ai_summary?`· ${esc(it.ai_summary)}`:''}</small></div>`}).join('')||`<p class="muted mi-empty">无需上会</p>`;$$("#mi-"+key+" .mi-item").forEach(el=>{el.onclick=()=>showMiDetail(items[el.dataset.key][Number(el.dataset.i)]);el.ondblclick=()=>{const it=items[el.dataset.key][Number(el.dataset.i)];if(it.url)window.open(it.url,'_blank')}})}$("#miStatus").textContent=lastMeetingItems.updated_at?`最后分析：${fmtDate(lastMeetingItems.updated_at)}`:''
 }
 function showMiDetail(it){if(!it)return;const status=[];if(it.overdue_7d)status.push('委员会回复超7天未收到发帖人回应');else status.push('委员会未回复发帖人最新消息');if(it.irrelevant_mark)status.push('含无关回复');$("#miDetail").innerHTML=`<h2>${esc(it.title||'Unknown')}</h2><p class="muted">作者: ${esc(it.author||'Unknown')} · 分类: ${esc(it.category||'')}</p><p>${esc(status.join('　'))}</p><p><strong>AI 总结:</strong> ${esc(it.ai_summary||'—')}</p><h3>发帖人最新回复</h3><p class="pre-wrap">${esc(it.latest_op_content||'无内容')}</p><div class="actions"><a class="button-link" href="${esc(it.url)}" target="_blank" rel="noreferrer">打开帖子 ↗</a></div>`}
 async function refreshMeetingItems(){const b=$("#miRefresh");try{b.disabled=true;b.textContent='正在分析…';$("#miStatus").textContent='正在获取帖子详情，帖子较多时可能需要几分钟…';const v=await api('/api/meeting-items/refresh',{method:'POST',body:'{}'});lastMeetingItems=v;renderMeetingItems();$("#miStatus").textContent='正在生成 AI 总结…';try{const s=await api('/api/meeting-items/summarize',{method:'POST',body:'{}'});if(s.items){lastMeetingItems.items=s.items;lastMeetingItems.updated_at=s.updated_at}renderMeetingItems()}catch(e){/* 无 API Key 时跳过 */}}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='🔄 刷新上会项目'}}
 
 /* ============================== Notion / 设置 / 审计 ============================== */
-function renderNotion(){const jobs=(state.jobs||[]);const active=jobs.filter(x=>!x.stale);$("#nPending").textContent=active.filter(x=>['queued','partial','ready','needs_input'].includes(x.status)).length;$("#nConflict").textContent=active.filter(x=>x.status==='conflict').length;$("#nVerified").textContent=jobs.filter(x=>x.status==='verified'||x.status==='core_verified').length;const groups={};jobs.forEach(j=>{const k=String(j.topic_id||'unknown');(groups[k]=groups[k]||[]).push(j)});const act=g=>g.some(x=>!x.stale)?0:1;const sorted=Object.entries(groups).sort((a,b)=>act(a[1])-act(b[1])||String((a[1][0]||{}).project_name||a[0]).localeCompare(String((b[1][0]||{}).project_name||b[0])));$("#projectJobs").innerHTML=sorted.map(([k,v])=>projectJobCard(k,v)).join('')||empty('暂无同步作业');renderNotionSources()}
+function renderNotion(){const jobs=(state.jobs||[]);const active=jobs.filter(x=>!x.stale);$("#nPending").textContent=active.filter(x=>['queued','partial','ready','needs_input'].includes(x.status)).length;$("#nConflict").textContent=active.filter(x=>x.status==='conflict').length;$("#nVerified").textContent=jobs.filter(x=>x.status==='verified'||x.status==='core_verified').length;const groups=Object.groupBy(jobs,j=>String(j.topic_id||'unknown'));const act=g=>g.some(x=>!x.stale)?0:1;const sorted=Object.entries(groups).sort((a,b)=>act(a[1])-act(b[1])||String((a[1][0]||{}).project_name||a[0]).localeCompare(String((b[1][0]||{}).project_name||b[0])));$("#projectJobs").innerHTML=sorted.map(([k,v])=>projectJobCard(k,v)).join('')||empty('暂无同步作业');renderNotionSources()}
 function projectJobCard(topicId,jobs){const first=jobs[0]||{};const name=first.project_name||`帖子 ${topicId}`;const applicant=first.applicant||'';const rows=jobs.map(j=>`<div class="item"><div><strong>${esc(j.workflow)}</strong><p class="muted"><small>帖子 ${esc(j.topic_id)}</small></p><p>${esc(j.last_error||'')}</p><div>${(j.steps||[]).map(s=>tag(`${s.step}: ${s.status}`)).join(' ')}${j.stale?tag('已被覆盖'):''}</div>${j.payload&&!j.stale?`<button class="load-job" data-key="${esc(j.idempotency_key)}">载入修正</button>`:''} ${j.stale?`<button class="dismiss-job" data-key="${esc(j.idempotency_key)}">忽略</button>`:''}</div>${tag(j.status)}</div>`).join('');return `<article class="card"><h3>${esc(name)}</h3><p>${applicant?`申请人：${esc(applicant)}`:'&nbsp;'}</p><div class="stack">${rows}</div></article>`}
 const NOTION_SOURCE_NAMES={fund_allocations:'资金分配表 / Fund Allocations',transactions:'交易记录表 / Transactions',ongoing_projects:'进行中项目表 / Ongoing Projects',completed_projects:'已完成项目表 / Completed Projects'};
 async function loadNotionOverview(){try{state.notion_overview=await api('/api/notion/overview');renderNotionSources()}catch(e){/* 未配置 Notion 时静默 */}}
@@ -147,20 +334,20 @@ function locatePreviewRow(rowEl){clearRowHighlight();const pid=rowEl.dataset.pid
 // 改为服务端经匿名数据接口拉 recordMap，本地渲染成表格；双击单元格可直接写回 Notion。
 let previewTabs=[],previewLoaded=new Set(),previewActive=0,previewData={};
 async function loadNotionPreview(){try{const v=await api('/api/notion/preview');previewTabs=(v&&v.tabs)||[]}catch(e){previewTabs=[]}renderPreviewTabs()}
-function renderPreviewTabs(){const bar=$("#previewTabs"),box=$("#previewFrames");if(!bar||!box)return;previewLoaded=new Set();previewData={};if(!previewTabs.length){bar.innerHTML='';box.innerHTML='<p class="muted preview-empty">未配置预览页面</p>';return}bar.innerHTML=previewTabs.map((t,i)=>`<span class="preview-tab"><button data-pi="${i}" class="${i===0?'active':''}">${esc(t.label)}</button>${t.url?`<a class="preview-open-link" href="${esc(t.url)}" target="_blank" rel="noreferrer" title="在 Notion 中打开">↗</a>`:''}</span>`).join('');box.innerHTML=previewTabs.map((t,i)=>`<div class="preview-pane" data-pi="${i}" style="display:${i===0?'':'none'}"><div class="preview-loading muted">加载中…</div></div>`).join('');bar.querySelectorAll('button').forEach(b=>b.onclick=()=>activatePreview(Number(b.dataset.pi)));activatePreview(0)}
+function renderPreviewTabs(){const bar=$("#previewTabs"),box=$("#previewFrames");if(!bar||!box)return;previewLoaded=new Set();previewData={};if(!previewTabs.length){bar.replaceChildren();box.innerHTML='<p class="muted preview-empty">未配置预览页面</p>';return}bar.innerHTML=previewTabs.map((t,i)=>`<span class="preview-tab"><button data-pi="${i}" class="${i===0?'active':''}">${esc(t.label)}</button>${t.url?`<a class="preview-open-link" href="${esc(t.url)}" target="_blank" rel="noreferrer" title="在 Notion 中打开">↗</a>`:''}</span>`).join('');box.innerHTML=previewTabs.map((t,i)=>`<div class="preview-pane" data-pi="${i}" style="display:${i===0?'':'none'}"><div class="preview-loading muted">加载中…</div></div>`).join('');bar.querySelectorAll('button').forEach(b=>b.onclick=()=>activatePreview(Number(b.dataset.pi)));activatePreview(0)}
 function activatePreview(i){previewActive=i;const bar=$("#previewTabs"),box=$("#previewFrames");if(!bar||!box)return;bar.querySelectorAll('button').forEach(b=>b.classList.toggle('active',Number(b.dataset.pi)===i));box.querySelectorAll('.preview-pane').forEach(p=>{const on=Number(p.dataset.pi)===i;p.style.display=on?'':'none';if(on&&!previewLoaded.has(i)){previewLoaded.add(i);loadPreviewTable(i)}});renderNotionSources()}
 async function loadPreviewTable(i,force){const pane=$("#previewFrames")&&$("#previewFrames").querySelector(`.preview-pane[data-pi="${i}"]`);const tab=previewTabs[i];if(!pane||!tab)return;pane.innerHTML='<div class="preview-loading muted">正在从 Notion 拉取数据…</div>';try{const v=await api(`/api/notion/preview-table?key=${encodeURIComponent(tab.key)}${force?'&refresh=1':''}`);previewData[i]=v;pane.innerHTML=previewTableHtml(v,i);bindPreviewEditing(pane,i);const rb=pane.querySelector('.preview-refresh');if(rb)rb.onclick=()=>loadPreviewTable(i,true)}catch(e){pane.innerHTML=`<div class="preview-error">⚠ ${esc(e.message||'加载失败')}<br><a href="${esc(tab.url||'')}" target="_blank" rel="noreferrer">在 Notion 中打开 ↗</a></div>`}}
 function previewTableHtml(v,i){const cols=v.columns||[];const widths=cols.map(c=>`<col style="width:${Math.min(480,Math.max(96,c.width||180))}px">`).join('');const head=cols.map(c=>`<th>${esc(c.name)}</th>`).join('');const body=(v.rows||[]).map(r=>`<tr data-row="${esc(r._row_id||'')}">${cols.map(c=>`<td data-col="${esc(c.name)}">${r[c.key]||''}</td>`).join('')}</tr>`).join('');const incomplete=v.incomplete?'<span class="preview-incomplete" title="匿名接口行数受限，部分行可能未显示">⚠ 可能不全</span> ':'';return `<div class="preview-meta muted">${incomplete}${esc(v.title||'')} · ${(v.rows||[]).length} 行 · ${fmtDate(v.fetched_at)} · 双击单元格可编辑</div><div class="preview-scroll"><table class="preview-table">${widths}<thead><tr>${head}</tr></thead><tbody>${body||`<tr><td colspan="${cols.length||1}" class="muted">空表</td></tr>`}</tbody></table></div><div class="preview-meta muted"><button class="preview-refresh">刷新</button></div>`}
 function bindPreviewEditing(pane,i){if(!pane||!previewTabs[i])return;pane.querySelectorAll('.preview-table tbody td').forEach(td=>{td.ondblclick=()=>startCellEdit(td,i)})}
-function startCellEdit(td,i){if(td.querySelector('input')||td.closest('tr')&&td.closest('tr').dataset.row==='')return;const tab=previewTabs[i];const rowId=td.closest('tr').dataset.row;const colName=td.dataset.col;const original=td.innerHTML;const originalText=td.innerText;const input=document.createElement('input');input.type='text';input.value=originalText;input.className='cell-editor';td.innerHTML='';td.appendChild(input);input.focus();input.select();let done=false;const finish=async(commit)=>{if(done)return;done=true;if(!commit){td.innerHTML=original;return}const value=input.value;if(value===originalText){td.innerHTML=original;return}td.innerHTML='<span class="muted">保存中…</span>';try{await api('/api/notion/preview-edit',{method:'POST',body:JSON.stringify({key:tab.key,row_id:rowId,column:colName,value})});toast(`已写回 Notion：${colName}`);await loadPreviewTable(i,true)}catch(e){td.innerHTML=original;toast(e.message,true)}};input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();finish(true)}else if(e.key==='Escape'){finish(false)}};input.onblur=()=>finish(true)}
+function startCellEdit(td,i){if(td.querySelector('input')||td.closest('tr')&&td.closest('tr').dataset.row==='')return;const tab=previewTabs[i];const rowId=td.closest('tr').dataset.row;const colName=td.dataset.col;const original=td.innerHTML;const originalText=td.innerText;const input=document.createElement('input');input.type='text';input.value=originalText;input.className='cell-editor';td.replaceChildren(input);input.focus();input.select();let done=false;const finish=async(commit)=>{if(done)return;done=true;if(!commit){td.innerHTML=original;return}const value=input.value;if(value===originalText){td.innerHTML=original;return}td.innerHTML='<span class="muted">保存中…</span>';try{await api('/api/notion/preview-edit',{method:'POST',body:JSON.stringify({key:tab.key,row_id:rowId,column:colName,value})});toast(`已写回 Notion：${colName}`);await loadPreviewTable(i,true)}catch(e){td.innerHTML=original;toast(e.message,true)}};input.onkeydown=e=>{if(e.key==='Enter'){if(e.isComposing||e.keyCode===229)return;e.preventDefault();finish(true)}else if(e.key==='Escape'){finish(false)}};input.onblur=()=>finish(true)}
 /* ============================== 链上交易检索 ============================== */
 let chainPreview={mode:null,only:[]};
 const CHAIN_DIRECTION_NAMES={out:'提款',in:'存款'};
 function chainRowHtml(row,extra=''){return `<div class="chain-row"><strong>${esc(row.tx_hash||'')}</strong><br><span class="muted">${esc(row.date||'—')} · ${esc(row.type||'')} · ${esc(row.amount||'')}${row.direction?` · ${esc(CHAIN_DIRECTION_NAMES[row.direction]||row.direction)}`:''}</span>${row.purpose?`<br><span>${esc(row.purpose)}</span>`:''}${extra}</div>`}
-async function scanChainMain(){const b=$('#scanChainMain'),st=$('#chainScanStatus'),box=$('#chainPreview');try{b.disabled=true;b.textContent='正在拉取链上交易…';st.textContent='主钱包全量检索中，可能需要几分钟';box.innerHTML='';const v=await api('/api/chain/scan-main');chainPreview={mode:'main',only:(v.missing||[]).map(r=>r.tx_hash)};const rows=[...(v.missing||[]).map(r=>chainRowHtml(r)),...(v.mismatched||[]).map(r=>chainRowHtml(r,`<br><span class="muted">已有记录与链上推导不同（仅提示，绝不覆盖）：${esc(Object.entries(r.diffs||{}).map(([k,d])=>`${k} ${d.actual||'空'} ↔ ${d.expected}`).join('；'))}</span>`)),...(v.extra||[]).map(r=>`<div class="chain-row"><strong>${esc(r.tx_hash||'')}</strong><br><span class="muted">历史或手填记录（当前链上索引未返回；自动保留，绝不删除）</span></div>`)];box.innerHTML=`<div class="chain-summary"><span>数据时间 ${esc(fmtDate(v.updated_at))}</span><span>已扫描 ${v.scanned??0} 笔</span><span>将新增 <strong>${(v.missing||[]).length}</strong> 行</span><span>差异但保留 <strong>${(v.mismatched||[]).length}</strong> 行</span><span>历史/手填保留 <strong>${(v.extra||[]).length}</strong> 行</span><span class="flex-spacer"></span><button id="applyChainMain" class="primary" ${chainPreview.only.length?'':'disabled'}>确认新增（不修改已有行）</button></div>`+(rows.join('')||empty('链上与表单一致，没有差异'));const apply=$('#applyChainMain');if(apply)apply.onclick=applyChainMain;st.textContent='预览完成；自动写入只会新增，不会修改或删除已有记录'}catch(e){st.textContent='';toast(e.message,true)}finally{b.disabled=false;b.textContent='检索主钱包交易'}}
-async function applyChainMain(){const b=$('#applyChainMain');if(!chainPreview.only.length)return toast('没有需要新增的交易',true);try{b.disabled=true;b.textContent='正在新增…';const v=await api('/api/chain/apply-main',{method:'POST',body:JSON.stringify({only:chainPreview.only})});await loadNotionOverview();toast(`写入完成\n新增 ${(v.created||[]).length} 行：${(v.created||[]).join(', ')||'无'}\n已有记录保持原样 ${(v.preserved||[]).length} 行\n跳过 ${(v.skipped||[]).length} 行\n失败 ${(v.errors||[]).length} 行${(v.errors||[]).length?'\n'+v.errors.map(x=>`${x.tx_hash}: ${x.error}`).join('\n'):''}`,(v.errors||[]).length>0);$('#chainPreview').innerHTML=''}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='确认新增（不修改已有行）'}}
-async function scanChainMultisig(){const b=$('#scanChainMultisig'),st=$('#chainScanStatus'),box=$('#chainPreview');try{b.disabled=true;b.textContent='正在拉取多签交易…';st.textContent='检索各项目多签钱包中，可能需要几分钟';box.innerHTML='';const v=await api('/api/chain/scan-multisig');const items=v.multisig||[];chainPreview={mode:'multisig',only:items.flatMap(m=>(m.rows||[]).map(r=>r.tx_hash))};let totalRows=0,totalExisting=0;const sections=items.map(m=>{totalRows+=(m.rows||[]).length;totalExisting+=m.existing||0;return `<div class="chain-row"><strong>${esc(m.project||m.multisig)}</strong><br><span class="muted">${esc(m.multisig||'')} · 已有 ${m.existing||0} 行</span>${m.source?'':'<br><span class="muted">⚠ 项目页缺少「资金使用情况」内联库</span>'}${(m.rows||[]).map(r=>chainRowHtml(r)).join('')}</div>`});box.innerHTML=`<div class="chain-summary"><span>数据时间 ${esc(fmtDate(v.updated_at))}</span><span>已知项目多签 <strong>${items.length}</strong> 个</span><span>将新增 <strong>${totalRows}</strong> 行</span><span>内联库已有 ${totalExisting} 行</span><span class="flex-spacer"></span><button id="applyChainMultisig" class="primary" ${totalRows?'':'disabled'}>确认写入</button></div>`+(sections.join('')||empty('没有发现符合条件的项目多签或缺失交易'));const apply=$('#applyChainMultisig');if(apply)apply.onclick=applyChainMultisig;st.textContent='预览完成，请核对后再确认写入'}catch(e){st.textContent='';toast(e.message,true)}finally{b.disabled=false;b.textContent='检索多签钱包交易'}}
-async function applyChainMultisig(){const b=$('#applyChainMultisig');try{b.disabled=true;b.textContent='正在写入…';const v=await api('/api/chain/apply-multisig',{method:'POST',body:'{}'});toast(`写入完成：新增 ${(v.written||[]).length} 行${(v.errors||[]).length?`\n失败 ${v.errors.length} 行：${v.errors.map(x=>`${x.multisig||''} ${x.tx_hash||''}: ${x.error}`).join('\n')}`:''}`,(v.errors||[]).length>0);$('#chainPreview').innerHTML=''}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='确认写入'}}
+async function scanChainMain(){const b=$('#scanChainMain'),st=$('#chainScanStatus'),box=$('#chainPreview');try{b.disabled=true;b.textContent='正在拉取链上交易…';st.textContent='主钱包全量检索中，可能需要几分钟';box.replaceChildren();const v=await api('/api/chain/scan-main');if(v.notice)toast(v.notice);chainPreview={mode:'main',only:(v.missing||[]).map(r=>r.tx_hash)};const rows=[...(v.missing||[]).map(r=>chainRowHtml(r)),...(v.mismatched||[]).map(r=>chainRowHtml(r,`<br><span class="muted">已有记录与链上推导不同（仅提示，绝不覆盖）：${esc(Object.entries(r.diffs||{}).map(([k,d])=>`${k} ${d.actual||'空'} ↔ ${d.expected}`).join('；'))}</span>`)),...(v.extra||[]).map(r=>`<div class="chain-row"><strong>${esc(r.tx_hash||'')}</strong><br><span class="muted">历史或手填记录（当前链上索引未返回；自动保留，绝不删除）</span></div>`)];box.innerHTML=`<div class="chain-summary"><span>数据时间 ${esc(fmtDate(v.updated_at))}</span><span>已扫描 ${v.scanned??0} 笔</span><span>将新增 <strong>${(v.missing||[]).length}</strong> 行</span><span>差异但保留 <strong>${(v.mismatched||[]).length}</strong> 行</span><span>历史/手填保留 <strong>${(v.extra||[]).length}</strong> 行</span><span class="flex-spacer"></span><button id="applyChainMain" class="primary" ${chainPreview.only.length?'':'disabled'}>确认新增（不修改已有行）</button></div>`+(rows.join('')||empty('链上与表单一致，没有差异'));const apply=$('#applyChainMain');if(apply)apply.onclick=applyChainMain;st.textContent='预览完成；自动写入只会新增，不会修改或删除已有记录'}catch(e){st.textContent='';toast(e.message,true)}finally{b.disabled=false;b.textContent='检索主钱包交易'}}
+async function applyChainMain(){const b=$('#applyChainMain');if(!chainPreview.only.length)return toast('没有需要新增的交易',true);try{b.disabled=true;b.textContent='正在新增…';const v=await api('/api/chain/apply-main',{method:'POST',body:JSON.stringify({only:chainPreview.only})});await loadNotionOverview();toast(`写入完成\n新增 ${(v.created||[]).length} 行：${(v.created||[]).join(', ')||'无'}\n已有记录保持原样 ${(v.preserved||[]).length} 行\n跳过 ${(v.skipped||[]).length} 行\n失败 ${(v.errors||[]).length} 行${(v.errors||[]).length?'\n'+v.errors.map(x=>`${x.tx_hash}: ${x.error}`).join('\n'):''}`,(v.errors||[]).length>0);$('#chainPreview').replaceChildren()}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='确认新增（不修改已有行）'}}
+async function scanChainMultisig(){const b=$('#scanChainMultisig'),st=$('#chainScanStatus'),box=$('#chainPreview');try{b.disabled=true;b.textContent='正在拉取多签交易…';st.textContent='检索各项目多签钱包中，可能需要几分钟';box.replaceChildren();const v=await api('/api/chain/scan-multisig');if(v.notice)toast(v.notice);const items=v.multisig||[];chainPreview={mode:'multisig',only:items.flatMap(m=>(m.rows||[]).map(r=>r.tx_hash))};let totalRows=0,totalExisting=0;const sections=items.map(m=>{totalRows+=(m.rows||[]).length;totalExisting+=m.existing||0;return `<div class="chain-row"><strong>${esc(m.project||m.multisig)}</strong><br><span class="muted">${esc(m.multisig||'')} · 已有 ${m.existing||0} 行</span>${m.source?'':'<br><span class="muted">⚠ 项目页缺少「资金使用情况」内联库</span>'}${(m.rows||[]).map(r=>chainRowHtml(r)).join('')}</div>`});box.innerHTML=`<div class="chain-summary"><span>数据时间 ${esc(fmtDate(v.updated_at))}</span><span>已知项目多签 <strong>${items.length}</strong> 个</span><span>将新增 <strong>${totalRows}</strong> 行</span><span>内联库已有 ${totalExisting} 行</span><span class="flex-spacer"></span><button id="applyChainMultisig" class="primary" ${totalRows?'':'disabled'}>确认写入</button></div>`+(sections.join('')||empty('没有发现符合条件的项目多签或缺失交易'));const apply=$('#applyChainMultisig');if(apply)apply.onclick=applyChainMultisig;st.textContent='预览完成，请核对后再确认写入'}catch(e){st.textContent='';toast(e.message,true)}finally{b.disabled=false;b.textContent='检索多签钱包交易'}}
+async function applyChainMultisig(){const b=$('#applyChainMultisig');try{b.disabled=true;b.textContent='正在写入…';const v=await api('/api/chain/apply-multisig',{method:'POST',body:'{}'});toast(`写入完成：新增 ${(v.written||[]).length} 行${(v.errors||[]).length?`\n失败 ${v.errors.length} 行：${v.errors.map(x=>`${x.multisig||''} ${x.tx_hash||''}: ${x.error}`).join('\n')}`:''}`,(v.errors||[]).length>0);$('#chainPreview').replaceChildren()}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='确认写入'}}
 
 // 「显示上次结果」：只读服务端扫描缓存渲染到预览区，不触发链上检索，也不提供写入按钮
 function chainCacheNote(updatedAt,count){return `<div class="chain-summary"><span>缓存数据时间 ${esc(fmtDate(updatedAt))}</span><span>共 <strong>${count}</strong> 条</span><span class="muted">（上次检索结果，只读显示；点「检索」按钮可续查更新）</span></div>`}
@@ -174,29 +361,72 @@ const sections=items.map(m=>{totalRows+=(m.rows||[]).length;totalExisting+=m.exi
 box.innerHTML=chainCacheNote(v.updated_at,totalRows)+`<div class="chain-summary"><span>已知项目多签 <strong>${items.length}</strong> 个</span><span>内联库已有 ${totalExisting} 行</span></div>`+(sections.join('')||empty('缓存结果为空'));st.textContent='已显示上次多签扫描缓存'}catch(e){st.textContent='';toast(e.message,true)}}
 
 function renderSettings(){$("#settingProvider").value=state.ai?.provider||'siliconflow';$("#settingModel").value=state.ai?.model||'';$("#settingAutoNotion").checked=!!state.config?.auto_notion;$("#settingTeamMode").checked=!!state.config?.team_mode;$("#systemFacts").innerHTML=`<div><span>程序版本</span><strong>${esc(state.config.version||'未知')}</strong></div><div><span>服务地址</span><strong>${esc(location.host)}</strong></div><div><span>页面关闭</span><strong>自动释放端口</strong></div><div><span>团队模式</span><strong>${state.config.team_mode?'已开启':'关闭'}</strong></div><div><span>Notion Token</span><strong>${state.config.notion_configured?'已配置':'未配置'}</strong></div><div><span>自动写入</span><strong>${state.config.auto_notion?'开启':'关闭'}</strong></div><div><span>AI Key</span><strong>${state.ai?.has_key?'已配置':'未配置'}</strong></div>`}
+async function loadForumSettings(){try{state.forum_settings=await api('/api/settings/forum');renderForumSettings()}catch(e){/* 旧版本服务端或无权限时静默 */}}
+function renderForumSettings(){const v=state.forum_settings||{},team=state.config?.team_mode,input=$("#settingTalkUsername");if(input&&document.activeElement!==input){input.value=(team?state.session?.forum_username:v.talk_username)||'';input.disabled=!!team}const hint=$("#forumSettingsHint");if(hint)hint.textContent=(team?'团队身份由管理员配置；':'')+'正式发布时单次输入本人 Talk 密码，不需要个人 API Key。'+(v.talk_password_saved?' 检测到旧版存储的密码，工作台不再使用，请按部署文档清理。':'');const hf=$('#hfTokenHint');if(hf)hf.textContent=v.hf_token_configured?'HF Token 已配置：说话人分离模型可直接下载':'未配置 HF Token：说话人分离需要在 huggingface.co/settings/tokens 申请（read 权限即可）'}
 async function loadAudit(){try{const v=await api('/api/audit');$("#auditRows").innerHTML=(v.events||[]).map(x=>`<tr><td>${esc(fmtDate(x.created_at))}</td><td>${esc(x.actor)}</td><td>${esc(x.action)}</td><td>${esc(x.target)}</td><td><small>${esc(x.details_json)}</small></td></tr>`).join('')||`<tr><td colspan="5">${empty('暂无审计记录')}</td></tr>`}catch(e){toast(e.message,true)}}
 
 /* ============================== 事件绑定 ============================== */
-$$('.nav-item').forEach(x=>x.onclick=()=>switchView(x.dataset.view));$$('[data-jump]').forEach(x=>x.onclick=()=>switchView(x.dataset.jump));
-$("#refresh").onclick=async()=>{const b=$("#refresh");try{b.disabled=true;b.textContent='正在扫描并同步…';const v=await api('/api/refresh',{method:'POST',body:'{}'});toast(`刷新完成\n新项目/补做：${(v.new_projects||[]).join(', ')||'无'}\n周报：${(v.weekly_updates||[]).join(', ')||'无'}\n状态迁移：${(v.transitions||[]).join(', ')||'无'}${v.ai_classified?`\nAI 分类：提案 ${v.ai_classify_counts?.pre_review??0} / 非提案 ${v.ai_classify_counts?.non_proposal??0}`:''}${v.auto_tasks?`\n自动建任务 ${v.auto_tasks.length} 条`:''}\n错误：${(v.errors||[]).join('\n')||'无'}`,(v.errors||[]).length>0);await load()}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='刷新并自动同步'}};
+$$('.nav-item').forEach(x=>x.onclick=()=>x.dataset.view==='review'?openReviewQueue():switchView(x.dataset.view));$$('[data-jump]').forEach(x=>x.onclick=()=>switchView(x.dataset.jump));
+$("#refresh").onclick=async()=>{const b=$("#refresh");try{b.disabled=true;b.textContent='正在扫描并同步…';const v=await api('/api/refresh',{method:'POST',body:'{}'});toast(`刷新完成\n新项目/补做：${(v.new_projects||[]).join(', ')||'无'}\n周报：${(v.weekly_updates||[]).join(', ')||'无'}\n状态迁移：${(v.transitions||[]).join(', ')||'无'}${v.ai_classified?`\nAI 分类：提案 ${v.ai_classify_counts?.pre_review??0} / 非提案 ${v.ai_classify_counts?.non_proposal??0}`:''}${v.auto_tasks?`\n自动建任务 ${v.auto_tasks.length} 条`:''}\n扫描帖子：${v.scanned??'—'} 条${v.notion_configured?(v.auto_notion?'\nNotion：已配置 Token，自动写入已按开关执行':'\nNotion：已配置 Token，但自动写入开关关闭（可在设置页开启，或到 Notion 同步页手动执行）'):'\nNotion：未配置 Token，本轮仅完成论坛刷新与本地分类，未写入 Notion（可在设置页配置）'}\n错误：${(v.errors||[]).join('\n')||'无'}`,(v.errors||[]).length>0);await load()}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='刷新并自动同步'}};
 $("#taskSearch").oninput=renderTasks;$("#taskFilter").onchange=renderTasks;$("#addTask").onclick=()=>openTask();$("#saveTask").onclick=()=>saveTask().catch(e=>toast(e.message,true));
 $("#selectAllTasks").onchange=e=>{const rows=$$("#taskRows .row-check");rows.forEach(x=>{x.checked=e.target.checked;if(e.target.checked)selectedTasks.add(Number(x.dataset.id));else selectedTasks.delete(Number(x.dataset.id))});updateTaskSelectionUI()};
 $("#batchComplete").onclick=()=>batchTasks('complete');$("#batchDelete").onclick=()=>batchTasks('delete');$("#exportTasksMd").onclick=exportTasksMd;
 $("#timelineSearch").oninput=renderTimeline;$("#timelineLimit").onchange=renderTimeline;$("#toggleRejectedTimeline").onclick=()=>{timelineRejectionsCollapsed=!timelineRejectionsCollapsed;renderTimeline()};$("#refreshTimelinePosts").onclick=refreshTimelinePosts;
-$$('[data-timeline-tab]').forEach(x=>x.onclick=()=>switchTimelineTab(x.dataset.timelineTab));$("#trackingSearch").oninput=renderProjectTracking;$("#trackingStatus").onchange=renderProjectTracking;$("#refreshTracking").onclick=()=>refreshProjectTracking('active');$("#rebuildTrackingAll").onclick=()=>refreshProjectTracking('all');$("#syncTrackingFunding").onclick=()=>syncTrackingFunding(false);$("#importTrackingText").onclick=()=>$("#importTrackingDialog").showModal();$("#confirmImportTracking").onclick=confirmImportTracking;$("#importTrackingZip").onclick=()=>$("#trackingZipFile").click();$("#trackingZipFile").onchange=e=>importTrackingZip(e.target.files[0]);const trackingPane=$("#timelineTrackingPane");trackingPane.ondragover=e=>{if([...e.dataTransfer.items].some(item=>item.kind==='file')){e.preventDefault();e.dataTransfer.dropEffect='copy'}};trackingPane.ondrop=e=>{e.preventDefault();importTrackingZip(e.dataTransfer.files[0])};
+$$('[data-timeline-tab]').forEach(x=>x.onclick=()=>switchTimelineTab(x.dataset.timelineTab));$("#trackingSearch").oninput=renderProjectTracking;$("#trackingStatus").onchange=renderProjectTracking;const trackingFreeze=$("#trackingFreezeCol");const applyTrackingFreeze=()=>{const on=trackingFreeze.checked;$("#timelineTrackingPane").querySelector(".tracking-wrap")?.classList.toggle("tracking-freeze",on);try{localStorage.setItem("trackingFreezeCol",on?"1":"0")}catch(e){}};try{const savedFreeze=localStorage.getItem("trackingFreezeCol");if(savedFreeze!==null)trackingFreeze.checked=savedFreeze==="1"}catch(e){}trackingFreeze.onchange=applyTrackingFreeze;applyTrackingFreeze();$("#refreshTracking").onclick=()=>refreshProjectTracking('active');$("#rebuildTrackingAll").onclick=()=>refreshProjectTracking('all');$("#syncTrackingFunding").onclick=()=>syncTrackingFunding(false);/* importTrackingText 通过 commandfor/command="show-modal" 声明式打开对话框 */$("#confirmImportTracking").onclick=confirmImportTracking;$("#importTrackingZip").onclick=()=>$("#trackingZipFile").click();$("#trackingZipFile").onchange=e=>importTrackingZip(e.target.files[0]);const trackingPane=$("#timelineTrackingPane");trackingPane.ondragover=e=>{if([...e.dataTransfer.items].some(item=>item.kind==='file')){e.preventDefault();e.dataTransfer.dropEffect='copy'}};trackingPane.ondrop=e=>{e.preventDefault();importTrackingZip(e.dataTransfer.files[0])};
 $("#trackingRows").onchange=e=>{const select=e.target.closest('.tracking-weekday');if(select)editTrackingWeekday(select)};
 $("#timelineRows").onclick=e=>{const row=e.target.closest('.timeline-track-row');if(row&&!e.target.closest('a,button,input,select'))jumpToTracking(row.dataset.topic)};
 document.addEventListener('click',e=>{const button=e.target.closest('.jump-tracking');if(button)jumpToTracking(button.dataset.topic)});
-$("#saveTemplate").onclick=()=>saveTemplate().catch(e=>toast(e.message,true));$("#copyTemplate").onclick=()=>navigator.clipboard.writeText($("#templateContent").value).then(()=>toast('已复制'));
-$("#newTemplate").onclick=newTemplate;$("#editTemplate").onclick=()=>{if(!currentTemplate)return;templateMode(true);$("#templateContent").focus()};$("#cancelTemplate").onclick=cancelTemplate;
+$("#saveTemplate").onclick=()=>saveTemplate().catch(e=>toast(e.message,true));$("#copyTemplate").onclick=()=>navigator.clipboard.writeText(copyTemplateText()).then(()=>toast('已复制'));
+$('#templateKind').onchange=templateFields;$('#templateStructured').onchange=templateFields;
+$("#newTemplate").onclick=newTemplate;$("#editTemplate").onclick=()=>{if(!currentTemplate)return;templateMode(true);$("#templateName").focus()};$("#cancelTemplate").onclick=cancelTemplate;
 $("#draftFromTemplate").onclick=()=>{if(!currentTemplate)return toast('请先选择模板',true);switchView('draft');$("#draftTemplate").value=currentTemplate;toast(`已选择模板「${currentTemplate}」，填写帖子 URL 后生成`)};
 $("#taskFromTemplate").onclick=async()=>{if(!currentTemplate)return toast('请先选择模板',true);const title=`使用【${currentTemplate}】模板回帖/发帖`;try{await api('/api/tasks',{method:'POST',body:JSON.stringify({title,type:quickTaskType(title),project:'',deadline:'',note:'',link:''})});await load();toast(`已添加任务：${title}`)}catch(e){toast(e.message,true)}};
 $("#generateDraft").onclick=generateDraft;$("#copyDraft").onclick=()=>navigator.clipboard.writeText($("#draftOutput").value).then(()=>toast('已复制'));
 $("#translateDraft").onclick=async()=>{try{const v=await api('/api/ai/translate',{method:'POST',body:JSON.stringify({text:$("#draftOutput").value})});$("#draftOutput").value=v.content}catch(e){toast(e.message,true)}};
-$("#publishDraft").onclick=async()=>{try{const m=$("#draftUrl").value.match(/\/t\/(?:[^/]+\/)?(\d+)/);if(!m)throw new Error('请先填写有效的项目帖子 URL');if(prompt('这是公开发帖操作。输入“正式发布”确认')!=='正式发布')return;const v=await api('/api/forum/post',{method:'POST',body:JSON.stringify({topic_id:m[1],raw:$("#draftOutput").value,confirmation:'正式发布'})});toast(`已发布为第 ${v.post_number} 楼`)}catch(e){toast(e.message,true)}};
+function requirePasswordTransport(){
+  if(location.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(location.hostname))
+    throw new Error('请从本机或私有 HTTPS 入口访问，勿通过局域网 HTTP 输入访问密钥或 Talk 密码');
+}
+function askPublishPassword(username,url){
+  return new Promise(resolve=>{
+    const box=document.createElement('dialog');
+    box.innerHTML='<h2>正式发布到 Nervos Talk</h2><p class="muted"></p><form><label>Talk 密码（仅本次使用）<input type="password" autocomplete="off" required></label><div class="actions"><button type="submit" class="primary">确认公开发布</button><a target="_blank" rel="noopener noreferrer">在原帖手动发布 ↗</a><button type="button">取消</button></div></form>';
+    box.querySelector('p').textContent='将以 '+username+' 的身份发布当前草稿。若需双因素验证，可打开原帖手动发布。';
+    const password=box.querySelector('input');
+    box.querySelector('a').href=url;
+    const finish=value=>{password.value='';box.close();box.remove();resolve(value)};
+    box.querySelector('form').onsubmit=e=>{e.preventDefault();finish(password.value)};
+    box.querySelector('button[type=button]').onclick=()=>finish(null);
+    box.oncancel=e=>{e.preventDefault();finish(null)};
+    document.body.append(box);box.showModal();password.focus();
+  });
+}
+$("#publishDraft").onclick=async()=>{
+  const button=$("#publishDraft");
+  if(button.disabled)return;
+  button.disabled=true;
+  try{
+    const url=new URL($("#draftUrl").value.trim());
+    const match=url.pathname.match(/^\/t\/(?:[^/]*[^0-9/][^/]*\/)?([1-9][0-9]*)(?:\/[0-9]+)?\/?$/);
+    if(url.origin!=='https://talk.nervos.org'||url.username||url.password||!match)throw new Error('请填写有效的 Nervos Talk 帖子 URL');
+    const raw=$("#draftOutput").value;
+    if(!raw.trim())throw new Error('请先准备非空草稿');
+    const username=state.session.forum_username;
+    if(!username)throw new Error('请先绑定本人 Talk 用户名；团队模式请联系管理员');
+    requirePasswordTransport();
+    const password=await askPublishPassword(username,'https://talk.nervos.org/t/'+match[1]);
+    if(!password)return;
+    const result=await api('/api/forum/post',{method:'POST',body:JSON.stringify({topic_id:match[1],raw,password,confirmation:'正式发布'})},false);
+    toast(`已发布为第 ${result.post_number} 楼`);
+  }catch(e){toast(e.message,true)}finally{button.disabled=false}
+};
 $("#draftProject").onchange=e=>{if(e.target.value)$("#draftUrl").value=e.target.value};
 $("#draftUrl").onchange=e=>{const v=e.target.value;const sel=$("#draftProject");const opt=[...sel.options].find(o=>o.value===v);if(opt)sel.value=v;else sel.value=''};
-$("#loadResolution").onclick=loadResolutionPreview;$("#refreshDraftPage").onclick=async()=>{await load();toast('起草页已刷新')};
+$("#draftMeeting").onchange=()=>{if(meetingDraftBusy)return;meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';renderMeetingDraftPlan()};
+$("#loadResolution").onclick=loadMeetingDraftPlan;
+$("#generateMeetingDrafts").onclick=generateSelectedMeetingDrafts;
+$('#openMeetingReview')&&($('#openMeetingReview').onclick=openReviewQueue);
+$("#refreshDraftPage").onclick=async()=>{if(meetingDraftBusy)return;meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';renderMeetingDraftPlan();await load();toast('起草页已刷新')};
 $$('[data-kbtab]').forEach(x=>x.onclick=()=>{$$('[data-kbtab]').forEach(y=>y.classList.toggle('active',x===y));$$('.kb-pane').forEach(y=>y.classList.toggle('active',y.id===`kb-${x.dataset.kbtab}`));if(x.dataset.kbtab==='chunks')ensureKbChunks()});
 $("#kbTagFilter").onchange=renderKbChunks;
 $("#saveKnowledge").onclick=async()=>{if(!currentKnowledge)return toast('请先选择知识文件',true);try{await api('/api/knowledge',{method:'POST',body:JSON.stringify({path:currentKnowledge,content:$("#knowledgeContent").value})});toast('知识文件已保存')}catch(e){toast(e.message,true)}};
@@ -212,7 +442,7 @@ $("#summarizeMeeting").onclick=async()=>{try{const p=meetingPayload(),v=await ap
 $("#addResolution").onclick=addResolutionRow;
 $("#importMeetings").onclick=()=>$("#meetingFile").click();$("#meetingFile").onchange=async e=>{try{const value=JSON.parse(await e.target.files[0].text());if(!Array.isArray(value))throw new Error('JSON 顶层必须是会议数组');await api('/api/legacy/section',{method:'POST',body:JSON.stringify({section:'meetings',value})});await load();toast(`已导入 ${value.length} 场会议`)}catch(err){toast(err.message,true)}finally{e.target.value=''}};
 $("#exportMeetings").onclick=()=>{const blob=new Blob([JSON.stringify(state.meetings||[],null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='spark-meetings.json';a.click();URL.revokeObjectURL(a.href)};
-$("#importMeetingText").onclick=()=>{$("#importMeetingDialog").showModal()};
+/* importMeetingText 通过 commandfor/command="show-modal" 声明式打开对话框 */
 $("#parseRegex").onclick=()=>parseMeetingText('regex');$("#parseAi").onclick=()=>parseMeetingText('ai');
 $("#confirmImportMeeting").onclick=confirmImportMeeting;
 $("#exportMeetingMd").onclick=exportMeetingMd;
@@ -224,7 +454,691 @@ $("#scanChainMain").onclick=scanChainMain;$("#scanChainMultisig").onclick=scanCh
 {const ns=$("#notionSources");if(ns){ns.addEventListener('mouseover',e=>{const row=e.target.closest('.compact-row');if(row)locatePreviewRow(row)});ns.addEventListener('mouseout',e=>{if(!ns.contains(e.relatedTarget))clearRowHighlight()})}}
 $("#saveSettings").onclick=async()=>{try{const v=await api('/api/settings/ai',{method:'POST',body:JSON.stringify({provider:$("#settingProvider").value,model:$("#settingModel").value,api_key:$("#settingKey").value})});$("#settingKey").value='';await load();toast(v)}catch(e){toast(e.message,true)}};
 $("#saveLocalSettings").onclick=async()=>{try{const v=await api('/api/settings/local',{method:'POST',body:JSON.stringify({auto_notion:$("#settingAutoNotion").checked,team_mode:$("#settingTeamMode").checked})});await load();$("#localSettingsHint").textContent=v.restart_required?'团队模式已保存，重启本地服务后生效；Notion 自动写入已立即生效':'Notion 自动写入开关已立即生效';toast('开关已保存'+(v.restart_required?'（团队模式需重启服务生效）':''))}catch(e){toast(e.message,true)}};
+$("#saveForumSettings").onclick=async()=>{try{if(state.config?.team_mode)throw new Error('团队模式请联系管理员绑定论坛账号');const username=$("#settingTalkUsername").value.trim();if(!username)throw new Error('请填写 Talk 用户名');await api('/api/settings/forum',{method:'POST',body:JSON.stringify({talk_username:username})});await load();toast('Talk 用户名已保存')}catch(e){toast(e.message,true)}};
 document.addEventListener('click',e=>{const b=e.target.closest('.use-draft');if(b){switchView('draft');$("#draftUrl").value=b.dataset.url;$("#draftProject").value=b.dataset.url}const d=e.target.closest('.dismiss-job');if(d){if(!confirm('确定忽略该同步作业？将不再显示。'))return;api('/api/jobs/dismiss',{method:'POST',body:JSON.stringify({key:d.dataset.key})}).then(()=>load()).then(()=>toast('已忽略')).catch(err=>toast(err.message,true));return}const j=e.target.closest('.load-job');if(j){const job=(state.jobs||[]).find(x=>x.idempotency_key===j.dataset.key);if(job?.payload){switchView('notion');$("#workflow").value=job.workflow==='in_progress'?'new-project':job.workflow==='weekly'?'weekly':'completion';$("#payload").value=JSON.stringify(job.payload,null,2);toast('已载入作业载荷。请核对冲突字段后再执行。')}}});
 $("#manualProject").onclick=async()=>{const url=prompt('输入 Nervos Talk 项目帖子 URL');if(!url)return;const bucket=prompt('输入分组：submitted / pending / in_progress / rejection / completion / closure','in_progress');if(!bucket)return;try{await api('/api/board/manual',{method:'POST',body:JSON.stringify({url,bucket})});await load();boardBucket=bucket;renderBoardTabs();renderBoard();toast('项目已加入看板并保存分组规则')}catch(e){toast(e.message,true)}};
 $("#wlTarget").onchange=updateWlBar;$("#wlAdd").onclick=addWhitelist;
-load().then(loadNotionPreview).catch(e=>toast(e.message,true));
+async function loadInitialWorkbench(loadFn=load,delayFn=ms=>new Promise(resolve=>setTimeout(resolve,ms)),setStatus=text=>{$("#connection").textContent=text}){
+  const maxAttempts=3;
+  for(let attempt=1;attempt<=maxAttempts;attempt++){
+    try{await loadFn();return}
+    catch(e){
+      if(e.message==='已取消登录'){setStatus('等待登录');throw e}
+      if(attempt===maxAttempts){setStatus('工作台加载失败，请刷新重试');throw e}
+      setStatus(`工作台加载失败，正在重试（${attempt}/${maxAttempts-1}）…`);
+      await delayFn(attempt*1000);
+    }
+  }
+}
+loadInitialWorkbench().then(loadNotionPreview).catch(e=>toast(`工作台加载失败：${e.message}，请刷新页面重试。`,true));
+
+/* ===== 草稿审阅队列：AI 起草自动入队，时间线/纪要页进入，左右对照连续审阅 ===== */
+function updateReviewBadge(n){const nb=$('#reviewNavBadge');if(nb){nb.hidden=!n;nb.textContent=n>99?'99+':String(n)}}
+async function loadReviewBadge(){try{const v=await api('/api/drafts?status=pending');updateReviewBadge((v.drafts||[]).length)}catch(e){}}
+let reviewList=[],reviewIndex=0,reviewDocument=null,reviewTicket=0,reviewBusy=false,reviewSelection=null,reviewEditingCommentId=null;
+let reviewQueueMode="pending",reviewQueues={pending:[],reviewed:[]},reviewWeek="";
+let reviewFullText='',lastReviewDraft=null,reviewMode='draft',proposalRequested=false;
+const reviewEditor=()=>$('#reviewDraft');
+const reviewDirty=()=>!!reviewDocument&&reviewEditor().value!==reviewDocument.draft_content;
+const reviewStatus=text=>{$('#reviewEditStatus').textContent=text};
+window.reviewPhraseHost={api,esc,fmtDate,toast,reviewEditor,username:()=>state.session?.username||'local-admin'};
+function reviewControls(){
+  const active=!!reviewDocument&&!reviewBusy;
+  const editable=active&&reviewQueueMode==='pending'&&reviewDocument.viewer_status==='pending';
+  reviewEditor().disabled=!reviewDocument;
+  reviewEditor().readOnly=!editable;
+  $('#reviewSave').disabled=!editable||!reviewDirty();
+  $('#reviewMark').disabled=!active;
+  $('#reviewMark').textContent=reviewQueueMode==='pending'?'✓ 完成审阅并继续':'↩ 退回我的待审';
+  $('#reviewApprove').hidden=reviewQueueMode!=='pending';
+  $('#reviewApprove').disabled=!editable;
+  $('#reviewCommentAdd').disabled=!editable||reviewEditor().selectionStart===reviewEditor().selectionEnd;
+  $('#reviewPrev').disabled=reviewBusy||reviewIndex<=0;
+  $('#reviewNext').disabled=reviewBusy||reviewIndex>=reviewList.length-1;
+  const canDelete=!!reviewDocument&&state.session?.role!=='viewer';
+  $('#reviewDelete').hidden=!canDelete;
+  $('#reviewDelete').disabled=!canDelete||reviewBusy;
+}
+function reviewDecisionText(review){
+  if(!review)return '';
+  if(review.decision==='approved')return '同意草稿';
+  if(review.decision==='endorsed')return `附议 ${review.target_username||'其他成员'}`;
+  if(review.decision==='expired')return '超期自动已阅';
+  return '完成审阅';
+}
+function reviewWeekKey(iso){
+  const parsed=new Date(iso);
+  if(Number.isNaN(parsed.getTime()))return '';
+  const monday=new Date(parsed.getFullYear(),parsed.getMonth(),parsed.getDate());
+  monday.setDate(monday.getDate()-((monday.getDay()+6)%7));
+  const thursday=new Date(monday.getFullYear(),monday.getMonth(),monday.getDate()+3);
+  const first=new Date(thursday.getFullYear(),0,4);
+  first.setDate(first.getDate()-((first.getDay()+6)%7)+3);
+  const week=1+Math.round((thursday-first)/604800000);
+  return `${thursday.getFullYear()}-W${String(week).padStart(2,'0')}`;
+}
+function reviewWeekMonday(key){
+  const match=/^(\d{4})-W(\d{2})$/.exec(key||'');
+  if(!match)return null;
+  const monday=new Date(Number(match[1]),0,4);
+  monday.setDate(monday.getDate()-((monday.getDay()+6)%7)+(Number(match[2])-1)*7);
+  return monday;
+}
+function reviewWeeks(){
+  const weeks=new Set([reviewWeekKey(new Date().toISOString())]);
+  for(const queue of Object.values(reviewQueues))for(const draft of queue){
+    const key=reviewWeekKey(draft.created_at);if(key)weeks.add(key);
+  }
+  return [...weeks].filter(Boolean).sort().reverse();
+}
+function reviewWeekCount(mode){
+  return (reviewQueues[mode]||[]).filter(d=>reviewWeekKey(d.created_at)===reviewWeek).length;
+}
+function renderReviewWeekBar(weeks){
+  const current=reviewWeekKey(new Date().toISOString()),select=$('#reviewWeek');
+  select.replaceChildren();
+  for(const week of weeks){
+    const option=document.createElement('option');
+    option.value=week;option.textContent=week===current?`${week}（本周）`:week;
+    select.append(option);
+  }
+  select.value=reviewWeek;
+  const index=weeks.indexOf(reviewWeek);
+  $('#reviewWeekPrev').disabled=index<0||index>=weeks.length-1;
+  $('#reviewWeekNext').disabled=index<=0;
+  const monday=reviewWeekMonday(reviewWeek);
+  let info='';
+  if(monday){
+    const sunday=new Date(monday);sunday.setDate(sunday.getDate()+6);
+    info=`${monday.getMonth()+1}月${monday.getDate()}日 – ${sunday.getMonth()+1}月${sunday.getDate()}日`;
+    const otherPending=reviewQueues.pending.length-reviewWeekCount('pending');
+    if(otherPending>0)info+=` · 其他周另有 ${otherPending} 份待审`;
+  }
+  $('#reviewWeekInfo').textContent=info;
+}
+function applyReviewWeekFilter(){
+  const weeks=reviewWeeks();
+  if(!reviewWeek||!weeks.includes(reviewWeek))reviewWeek=weeks[0]||'';
+  reviewList=(reviewQueues[reviewQueueMode]||[]).filter(d=>reviewWeekKey(d.created_at)===reviewWeek);
+  $('#reviewPendingTab').textContent=`待审（${reviewWeekCount('pending')}）`;
+  $('#reviewReviewedTab').textContent=`已审阅（${reviewWeekCount('reviewed')}）`;
+  renderReviewWeekBar(weeks);
+  return reviewList;
+}
+function stepReviewWeek(delta){
+  const weeks=reviewWeeks(),index=weeks.indexOf(reviewWeek),next=index+delta;
+  if(next<0||next>=weeks.length||!mayLeaveReview())return;
+  reviewWeek=weeks[next];applyReviewWeekFilter();reviewIndex=0;showReviewItem();
+}
+async function refreshReviewQueues(){
+  const [pending,reviewed]=await Promise.all([api('/api/drafts?status=pending'),api('/api/drafts?status=reviewed')]);
+  reviewQueues={pending:pending.drafts||[],reviewed:reviewed.drafts||[]};
+  applyReviewWeekFilter();
+  updateReviewBadge(reviewQueues.pending.length);
+}
+async function selectReviewQueue(mode,index=0){
+  if(!mayLeaveReview())return;
+  reviewQueueMode=mode;applyReviewWeekFilter();reviewIndex=index;
+  $$('[data-review-queue]').forEach(button=>button.classList.toggle('active',button.dataset.reviewQueue===mode));
+  await showReviewItem();
+}
+function renderReviewPeers(value){
+  const box=$('#reviewPeers');box.replaceChildren();
+  if(!value){box.hidden=true;return}
+  box.hidden=false;
+  if(value.my_review){
+    const mine=document.createElement('span');mine.className='review-peer-mine';
+    mine.textContent=`我的状态：${reviewDecisionText(value.my_review)} · ${fmtDate(value.my_review.reviewed_at)}`;box.append(mine);
+  }
+  const reviews=value.other_reviews||[];
+  if(!reviews.length){
+    const none=document.createElement('span');none.className='muted';none.textContent='暂无其他成员完成明确审阅。';box.append(none);
+  }
+  for(const review of reviews){
+    const row=document.createElement('span');row.className='review-peer';
+    const text=document.createElement('span');text.textContent=`${review.username} · ${reviewDecisionText(review)} · ${fmtDate(review.reviewed_at)}`;row.append(text);
+    if(reviewQueueMode==='pending'){
+      const endorse=document.createElement('button');endorse.type='button';endorse.textContent='附议';endorse.disabled=reviewBusy;
+      endorse.onclick=()=>endorseReview(review.username);row.append(endorse);
+    }
+    box.append(row);
+  }
+}
+function mayLeaveReview(){return !reviewBusy&&!$('#reviewCommentDialog').open&&(!reviewDirty()||confirm('草稿还有未保存的修改。放弃修改并离开？'))}
+function selectReviewQuote(editor,start,end){
+  editor.focus();
+  editor.setSelectionRange(start,end);
+  const mirror=document.createElement('div'),marker=document.createElement('span'),css=getComputedStyle(editor);
+  mirror.className='review-quote-mirror';mirror.style.width=editor.clientWidth+'px';
+  for(const prop of ['font','lineHeight','letterSpacing','padding','tabSize','wordBreak','overflowWrap']){
+    mirror.style[prop]=css[prop];
+  }
+  const before=editor.value.slice(0,start);
+  marker.textContent='\u200b';mirror.append(before,marker);document.body.append(mirror);
+  const top=marker.offsetTop;
+  mirror.remove();
+  if(top<editor.scrollTop||top>editor.scrollTop+editor.clientHeight-30)editor.scrollTop=Math.max(0,top-40);
+}
+function renderReviewComments(){
+  const comments=reviewDocument?.comments||[],list=$('#reviewComments');
+  $('#reviewCommentsToggle').textContent=`批注（${comments.filter(item=>!item.deleted_at).length}）`;
+  list.replaceChildren();
+  if(!comments.length){list.textContent=reviewQueueMode==='pending'?'选中草稿中的文字，即可添加批注。':'暂无批注。';return}
+  const editable=reviewQueueMode==='pending'&&reviewDocument?.viewer_status==='pending';
+  for(const item of comments){
+    const row=document.createElement('article');row.className=`review-comment${item.deleted_at?' deleted':''}`;
+    const quote=document.createElement('button');quote.type='button';
+    quote.textContent=item.quote;quote.disabled=!!item.deleted_at||item.start_offset===null;
+    quote.title=item.deleted_at?'批注已删除':item.start_offset===null?'原文已改动':'定位到正文';
+    quote.onclick=()=>{
+      if(item.deleted_at||item.start_offset===null)return;
+      if(reviewDirty()){reviewStatus('请先保存当前修改，再定位批注。');return}
+      const editor=reviewEditor(),points=Array.from(editor.value);
+      selectReviewQuote(editor,points.slice(0,item.start_offset).join('').length,points.slice(0,item.end_offset).join('').length);
+      reviewControls();
+    };
+    const meta=document.createElement('small');
+    meta.textContent=item.deleted_at
+      ? `${item.author} 创建 · ${item.deleted_by} 删除 · ${fmtDate(item.deleted_at)}`
+      : item.updated_at
+        ? `${item.author} 创建 · ${item.updated_by} 修改 · ${fmtDate(item.updated_at)}`
+        : `${item.author} · ${fmtDate(item.created_at)}${item.start_offset===null?' · 原文已改动':''}`;
+    const body=document.createElement('p');body.textContent=item.deleted_at?'批注已删除，记录保留用于审计。':item.body;
+    row.append(quote,body,meta);
+    if(editable&&!item.deleted_at&&item.author===state.session?.username){
+      const actions=document.createElement('div');actions.className='review-comment-actions';
+      const edit=document.createElement('button');edit.type='button';edit.textContent='编辑';edit.onclick=()=>openReviewCommentEditor(item);
+      const remove=document.createElement('button');remove.type='button';remove.className='danger';remove.textContent='删除';remove.onclick=()=>deleteReviewComment(item);
+      actions.append(edit,remove);row.append(actions);
+    }
+    list.append(row);
+  }
+}
+function renderReviewOpening(value){
+  const box=$('#reviewOpeningCheck'),status=$('#reviewOpeningStatus'),evidence=$('#reviewOpeningEvidence');
+  const context=value?.basis?.draft_context,history=context?.history;
+  evidence.replaceChildren();status.textContent='';
+  box.hidden=!context?.opening||!history;
+  if(box.hidden)return;
+
+  const labels={
+    first:'首次回复',
+    follow_up:'跟进 · 未发现申请人的新回复',
+    reply:'跟进 · 申请人已回复',
+    neutral:'中性开场 · 需核对历史'
+  };
+  status.textContent=labels[history.opening_key]||'按生成时的公开回复判断';
+
+  const topic=String(value.topic_id||'');
+  const sourceSlug=/^https:\/\/talk\.nervos\.org\/t\/([\w%-]+)\/(\d+)(?=\/|[#?]|$)/i.exec(value.source_url||'');
+  const slug=sourceSlug?.[2]===topic?sourceSlug[1]:'topic';
+  const seen=new Set();
+  function addFloor(label,floor){
+    if(!/^\d+$/.test(topic)||!Number.isSafeInteger(floor)||floor<2||seen.has(floor))return;
+    seen.add(floor);
+    const link=document.createElement('a');
+    link.href='https://talk.nervos.org/t/'+slug+'/'+topic+'/'+floor;
+    link.target='_blank';link.rel='noopener noreferrer';link.textContent=label+' #'+floor;
+    evidence.append(link);
+  }
+  const tracking=history.tracking_check;
+  const committeeFloor=history.committee_posts?.at(-1);
+  const verifiedStage=tracking?.matched?.at(-1);
+  const verifiedStatus=tracking?.matched?.find(item=>item.post_number===committeeFloor);
+  addFloor(verifiedStatus?'委员会回复 · '+verifiedStatus.statuses.join(' / '):'委员会回复',committeeFloor);
+  addFloor('申请人回复',history.applicant_reply);
+  addFloor('联络员预审',history.liaison_posts?.at(-1));
+  if(verifiedStage)addFloor('阶段历史 · '+verifiedStage.statuses.join(' / '),verifiedStage.post_number);
+
+  let note='';
+  if(tracking?.unconfirmed?.length){
+    note='阶段历史楼层待核对 '+tracking.unconfirmed.map(floor=>'#'+floor).join('、');
+  }else if(!history.history_complete){
+    note='本次抓到的 Talk 回复可能不完整';
+  }else if(tracking?.tag_only&&history.opening_key==='neutral'){
+    note='阶段历史仅有分类标签，缺少对应的公开回复';
+  }else if(history.opening_key==='first'){
+    note='生成时可见的楼层中没有委员会回复';
+  }
+  if(note){
+    const detail=document.createElement('span');detail.textContent=note;evidence.append(detail);
+  }
+}
+function renderReviewBasis(value){
+  renderReviewOpening(value);
+  const box=$('#reviewBasis'),basisContent=$('#reviewBasisContent');
+  basisContent.replaceChildren();
+  box.hidden=!value;
+  if(box.hidden)return;
+
+  const basis=value.basis||{},context=basis.draft_context,decision=basis.resolution;
+  const materials=context?.materials||{},references=context?.sources||[];
+  const preReview=context?.kind==='pre_review';
+  const analysis=preReview?value.analysis||'':'';
+  if(!context&&!decision){
+    basisContent.textContent='这份草稿没有保存起草依据。';
+    return;
+  }
+
+  function addSection(title,source,text,links=[]){
+    const details=document.createElement('details');
+    details.setAttribute('name','review-body-basis');
+    const summary=document.createElement('summary'),heading=document.createElement('strong');
+    heading.textContent=title;
+    summary.append(heading,document.createTextNode(source));
+    const body=document.createElement('p');
+    body.className='review-basis-text';body.textContent=text;
+    details.append(summary,body);
+    for(const [label,url] of links){
+      if(!/^https:\/\/talk\.nervos\.org\/t\/[^<>\s]+$/i.test(url||''))continue;
+      const link=document.createElement('a');
+      link.className='review-basis-link';link.textContent=label;
+      link.href=url;link.target='_blank';link.rel='noopener noreferrer';
+      details.append(link);
+    }
+    basisContent.append(details);
+  }
+
+  const note=decision?.note||'';
+  const manual=materials.supplement||'';
+  const recordedInputs=[
+    note&&'本轮决议原始备注\n'+note,
+    manual&&'起草人补充\n'+manual
+  ].filter(Boolean).join('\n\n');
+  const sourceLabel=[preReview?'第一阶段预审分析':note?'本轮决议备注':'',manual?'起草人补充':'']
+    .filter(Boolean).join(' · ')||'未记录材料';
+  const sectionSources=preReview?[analysis,manual&&'起草人补充\n'+manual].filter(Boolean).join('\n\n'):recordedInputs;
+
+  if(preReview){
+    addSection('结论与金额','个人预审',analysis||'未保存第一阶段分析。');
+  }else if(decision){
+    const meeting=[basis.meeting_date,basis.meeting_title].filter(Boolean).join(' · ');
+    const row=Number.isInteger(basis.resolution_index)?'第 '+(basis.resolution_index+1)+' 条决议':'';
+    const fields=[
+      [meeting,row].filter(Boolean).join(' · '),
+      '决议：'+(decision.decision||'未记录'),
+      decision.round&&'轮次：'+decision.round,
+      '纪要预算：'+(decision.budget||'未记录'),
+      materials.ckb_price_usd&&'生成时换算参考：1 CKB = '+materials.ckb_price_usd+' USD'
+    ].filter(Boolean);
+    addSection('结论与金额',[decision.decision,decision.budget].filter(Boolean).join(' · ')||'见会议纪要',
+      fields.join('\n'),[['纪要关联的 Talk 帖子',decision.talk_url]]);
+  }else{
+    addSection('结论与金额','未关联委员会决议',manual?'起草人补充\n'+manual:'未记录可用于核对的本次决定或金额。');
+  }
+
+  addSection('理由',sourceLabel,sectionSources||'未记录能说明本次理由的材料。');
+  addSection('下一步',sourceLabel,
+    sectionSources?'核对原文中明确提出的动作、条件或期限。\n\n'+sectionSources:'未记录具体的下一步或期限。');
+
+  const referenceText=[
+    materials.proposal_excerpt&&'起草时提供的主帖正文\n'+materials.proposal_excerpt,
+    ...references.map(item=>[item.file,item.heading,item.content].filter(Boolean).join('\n'))
+  ].filter(Boolean).join('\n\n');
+  if(value.source_url||referenceText){
+    addSection('事实核查',references.length?'Talk 主帖 · '+references.length+' 条技术参考':'Talk 主帖',
+      referenceText||'核对项目事实可打开提案主帖。',[['打开提案主帖',value.source_url]]);
+  }
+  if(materials.closing)addSection('署名',value.template||'起草模板',materials.closing);
+}
+function applyReviewDocument(value){
+  reviewDocument=value;
+  if(reviewEditor().value!==value.draft_content)reviewEditor().value=value.draft_content;
+  renderReviewBasis(value);renderReviewComments();renderReviewPeers(value);reviewControls();
+}
+async function openReviewQueue(){
+  if(!mayLeaveReview())return;
+  try{
+    await refreshReviewQueues();
+    switchView('review');setReviewMode('draft');await selectReviewQueue(reviewQueueMode,0);
+  }catch(e){toast(e.message,true)}
+}
+async function loadReviewProposal(){
+  const d=reviewList[reviewIndex],ticket=reviewTicket,view=$('#reviewProposal');
+  if(!reviewDocument||!d||proposalRequested||!['all','proposal'].includes(reviewMode))return;
+  proposalRequested=true;view.textContent='正在加载提案原文…';
+  try{
+    const v=await api(`/api/drafts/item?id=${d.id}`);
+    if(ticket!==reviewTicket)return;
+    view.textContent=v.proposal?.posts?.length?v.proposal.posts.map(post=>`【#${post.post_number} · ${post.username} · ${(post.created_at||'').slice(0,10)}】\n${post.text}`).join('\n\n'):`（提案原文加载失败：${v.proposal_error||'未知错误'}）`;
+  }catch(e){if(ticket===reviewTicket){proposalRequested=false;view.textContent='加载失败：'+e.message}}
+}
+async function showReviewItem(){
+  const ticket=++reviewTicket;
+  reviewDocument=null;proposalRequested=false;
+  reviewEditor().value='';$('#reviewProposal').textContent='';
+  renderReviewBasis(null);renderReviewComments();renderReviewPeers(null);reviewControls();
+  if(!reviewList.length){
+    reviewIndex=0;$('#reviewCounter').textContent='0 / 0';
+    $('#reviewTitle').textContent=reviewQueueMode==='pending'?'该周暂无待审草稿':'该周暂无已审阅草稿';
+    $('#reviewOpenOriginal').removeAttribute('href');$('#reviewPanes').hidden=true;$('#reviewEmpty').hidden=false;
+    $('#reviewEmpty strong').textContent=(reviewQueueMode==='pending'?'该周没有待审草稿':'该周没有已审阅草稿')+'，可切换上一周查看';
+    reviewStatus('');reviewControls();return;
+  }
+  $('#reviewPanes').hidden=false;$('#reviewEmpty').hidden=true;
+  reviewIndex=Math.max(0,Math.min(reviewIndex,reviewList.length-1));
+  const d=reviewList[reviewIndex];
+  $('#reviewCounter').textContent=`${reviewIndex+1} / ${reviewList.length}`;
+  $('#reviewTitle').textContent=`${d.title||'(无标题)'} · 模板：${d.template||'无'}`;
+  $('#reviewOpenOriginal').href=/^\d+$/.test(d.topic_id)?`https://talk.nervos.org/t/${d.topic_id}`:'#';
+  reviewStatus('正在加载草稿…');reviewControls();
+  renderReviewMeetings(d);
+  try{
+    const v=await api(`/api/drafts/item?id=${d.id}&proposal=0`);
+    if(ticket!==reviewTicket)return;
+    applyReviewDocument(v);reviewStatus('');loadReviewProposal();
+  }catch(e){if(ticket===reviewTicket)reviewStatus('加载失败：'+e.message)}
+  finally{if(ticket===reviewTicket)reviewControls()}
+}
+async function persistReviewEdit(){
+  if(!reviewDirty())return;
+  const draft=reviewDocument;
+  applyReviewDocument(await api('/api/drafts/edit',{method:'POST',body:JSON.stringify({id:draft.id,revision:draft.revision,content:reviewEditor().value})}));
+  reviewStatus('修改已保存');
+}
+async function saveReviewEdit(){
+  if(!reviewDirty()||reviewBusy)return;
+  reviewBusy=true;reviewControls();
+  try{await persistReviewEdit()}catch(e){reviewStatus(e.message)}
+  finally{reviewBusy=false;reviewControls()}
+}
+$('#reviewSave').onclick=saveReviewEdit;
+reviewEditor().addEventListener('input',()=>{reviewStatus(reviewDirty()?'有未保存的修改':'');reviewControls()});
+reviewEditor().addEventListener('select',reviewControls);
+document.addEventListener('selectionchange',()=>{if(document.activeElement===reviewEditor())reviewControls()});
+$('#reviewCommentsToggle').onclick=()=>{
+  const pane=$('#reviewCommentsPane');pane.hidden=!pane.hidden;
+  $('#reviewCommentsToggle').setAttribute('aria-expanded',String(!pane.hidden));
+};
+function showReviewCommentDialog(){
+  $('#reviewCommentError').textContent='';$('#reviewCommentDialog').showModal();$('#reviewCommentText').focus();
+}
+function openReviewCommentEditor(item){
+  if(reviewBusy||item.deleted_at)return;
+  reviewEditingCommentId=item.id;reviewSelection=null;
+  $('#reviewCommentDialog h3').textContent='编辑批注';
+  $('#reviewCommentQuote').textContent=item.quote;$('#reviewCommentText').value=item.body;
+  showReviewCommentDialog();
+}
+$('#reviewCommentAdd').onclick=()=>{
+  if(reviewEditor().readOnly)return;
+  const editor=reviewEditor(),text=editor.value;
+  const start=editor.selectionStart,end=editor.selectionEnd,quote=text.slice(start,end);
+  if(!quote.trim())return reviewStatus('请先选中要批注的正文。');
+  if(Array.from(quote).length>4000)return reviewStatus('请选中不超过 4,000 字符的正文。');
+  reviewEditingCommentId=null;
+  reviewSelection={start:Array.from(text.slice(0,start)).length,end:Array.from(text.slice(0,end)).length};
+  $('#reviewCommentDialog h3').textContent='添加批注';
+  $('#reviewCommentQuote').textContent=quote;$('#reviewCommentText').value='';
+  showReviewCommentDialog();
+};
+$('#reviewCommentCancel').onclick=()=>{reviewEditingCommentId=null;$('#reviewCommentDialog').close()};
+$('#reviewCommentDialog').oncancel=e=>{if(reviewBusy)e.preventDefault();else reviewEditingCommentId=null};
+$('#reviewCommentForm').onsubmit=async event=>{
+  event.preventDefault();
+  const body=$('#reviewCommentText').value.trim(),submit=event.currentTarget.querySelector('[type=submit]');
+  if(!body||!reviewDocument||reviewBusy||(!reviewEditingCommentId&&!reviewSelection))return;
+  reviewBusy=true;submit.disabled=true;$('#reviewCommentCancel').disabled=true;reviewControls();
+  try{
+    await persistReviewEdit();
+    const d=reviewDocument,commentId=reviewEditingCommentId;
+    const path=commentId?'/api/drafts/comment/update':'/api/drafts/comment';
+    const payload=commentId?{id:d.id,revision:d.revision,comment_id:commentId,body}:{id:d.id,revision:d.revision,...reviewSelection,body};
+    applyReviewDocument(await api(path,{method:'POST',body:JSON.stringify(payload)}));
+    reviewEditingCommentId=null;$('#reviewCommentDialog').close();
+    if($('#reviewCommentsPane').hidden)$('#reviewCommentsToggle').click();
+    reviewStatus('批注已保存');
+  }catch(e){$('#reviewCommentError').textContent=e.message}
+  finally{reviewBusy=false;submit.disabled=false;$('#reviewCommentCancel').disabled=false;reviewControls()}
+};
+async function deleteReviewComment(item){
+  if(!reviewDocument||reviewBusy||!confirm('确定删除这条批注？删除人和时间将保留在审计记录中。'))return;
+  reviewBusy=true;reviewControls();
+  try{
+    await persistReviewEdit();
+    const d=reviewDocument;
+    applyReviewDocument(await api('/api/drafts/comment/delete',{method:'POST',body:JSON.stringify({id:d.id,revision:d.revision,comment_id:item.id})}));
+    reviewStatus('批注已删除，审计记录已保留');
+  }catch(e){reviewStatus(e.message)}
+  finally{reviewBusy=false;reviewControls()}
+}
+function setReviewMode(mode){reviewMode=mode;const show={all:{p:1,d:1,m:1},proposal:{p:1,d:1,m:0},meeting:{p:0,d:1,m:1},draft:{p:0,d:1,m:0}}[mode]||{p:1,d:1,m:1};const pp=$('#reviewPaneProposal'),pd=$('#reviewPaneDraft'),pm=$('#reviewPaneMeeting');if(pp)pp.hidden=!show.p;if(pd)pd.hidden=!show.d;if(pm)pm.hidden=!show.m;const panes=$('#reviewPanes');if(panes)panes.className=`review-panes mode-${mode}`;$$('#reviewModeGroup [data-review-mode]').forEach(b=>b.classList.toggle('active',b.dataset.reviewMode===mode));loadReviewProposal()}
+$$('#reviewModeGroup [data-review-mode]').forEach(b=>b.onclick=()=>setReviewMode(b.dataset.reviewMode));
+function renderReviewMeetings(d){lastReviewDraft=d;const sel=$('#reviewMeetingSel'),box=$('#reviewMeeting');if(!sel||!box)return;const ms=(state.meetings||[]).filter(m=>(m.transcript||'').trim());sel.innerHTML='';if(!ms.length){reviewFullText='';box.textContent='（暂无任何会议的转写文本；在纪要页完成转写并保存后，即可在此对照审阅）';return}
+ms.forEach((m,i)=>{const o=document.createElement('option');o.value=i;o.textContent=`${m.date||''} · ${m.title||'未命名'}${(m.talk_topic_url||'').includes(String(d.topic_id))?'（关联本帖）':''}`;sel.appendChild(o)});
+const hit=ms.findIndex(m=>(m.talk_topic_url||'').includes(String(d.topic_id)));sel.value=String(hit>=0?hit:0);const show=()=>{const m=ms[+sel.value];reviewFullText=(m.transcript||'').trim();box.classList.remove('muted');applyReviewFilter()};sel.onchange=show;show()}
+function applyReviewFilter(){const box=$('#reviewMeeting'),cnt=$('#reviewFilterCount');if(!box||!reviewFullText)return;const paras=reviewFullText.split(/\n\n+/);const on=$('#reviewFilterToggle')?$('#reviewFilterToggle').checked!==false:true;if(!on){box.textContent=reviewFullText;if(cnt)cnt.textContent=`共 ${paras.length} 段`;return}
+const raw=($('#reviewFilterKw')&&$('#reviewFilterKw').value.trim())||String((lastReviewDraft||{}).title||'');const kws=raw.split(/[\s,，、|·]+/).filter(w=>w.trim().length>=2).map(w=>w.toLowerCase());const hit=kws.length?paras.filter(p=>kws.some(k=>p.toLowerCase().includes(k))):paras;box.textContent=hit.length?hit.join('\n\n'):`（没有段落匹配「${raw||'项目名'}」；可取消「只看本项目」或修改关键词）`;if(cnt)cnt.textContent=`显示 ${hit.length} / ${paras.length} 段`}
+$('#reviewFilterToggle')&&($('#reviewFilterToggle').onchange=applyReviewFilter);$('#reviewFilterKw')&&($('#reviewFilterKw').oninput=applyReviewFilter);
+function renderManualProjectOptions(){const sel=$('#manualDraftProject');if(!sel)return;const cur=sel.value;sel.innerHTML='<option value="">手动输入 URL</option>'+draftProjects().map(p=>`<option value="${esc(p.url)}">${esc(p.labels.map(x=>`[${x}]`).join(' '))} #${esc(String(p.id))} ${esc(p.title)}</option>`).join('');if(cur)sel.value=cur}
+function renderManualImportMeetings(){
+  const sel=$('#manualImportMeeting');if(!sel)return;
+  const meetings=(state.meetings||[]).slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+  sel.innerHTML='<option value="">不关联会议（手动补链接）</option>'+meetings.map(m=>`<option value="${esc(m.id)}">${esc(m.date||'')} · ${esc(m.title||'未命名会议')}</option>`).join('');
+  sel.value=String(meetings[0]?.id||'');
+}
+
+function normalizeManualTopic(value){
+  const raw=String(value??'').trim();
+  if(!raw)throw new Error('缺少帖子链接');
+  let match=raw.match(/^https:\/\/talk\.nervos\.org\/t\/(?:[^/?#]+\/)?(\d+)\/?(?:[?#].*)?$/i);
+  if(!match)match=raw.match(/^(\d+)$/);
+  if(!match)match=raw.match(/^\/t\/(?:[^/?#]+\/)?(\d+)\/?$/);
+  if(match)return `https://talk.nervos.org/t/${match[1]}`;
+  if(/^http:\/\//i.test(raw))throw new Error('帖子链接必须使用 HTTPS');
+  if(/^https:\/\//i.test(raw)&&!/^https:\/\/talk\.nervos\.org(?:\/|$)/i.test(raw))throw new Error('帖子链接必须属于 Nervos Talk');
+  throw new Error('帖子链接缺少有效 Topic ID');
+}
+
+function validateManualImportItems(){
+  const previousErrors=manualImportItems.map(item=>!!item.error);
+  manualImportItems.forEach(item=>{
+    if(item.draft_id)return;
+    item.error='';
+    try{item.topic_url=normalizeManualTopic(item.topic_url)}catch(error){item.error=error.message}
+    if(!String(item.content??'').trim())item.error=[item.error,'正文不能为空'].filter(Boolean).join('；');
+  });
+  const counts={};
+  manualImportItems.forEach(item=>{if(/^https:\/\/talk\.nervos\.org\/t\/\d+$/.test(item.topic_url))counts[item.topic_url]=(counts[item.topic_url]||0)+1});
+  manualImportItems.forEach((item,index)=>{
+    if(item.draft_id)return;
+    if(counts[item.topic_url]>1)item.error=[item.error,'同一批次存在重复 Topic'].filter(Boolean).join('；');
+    if(item.error)item.selected=false;
+    else if(previousErrors[index])item.selected=true;
+  });
+}
+
+function manualDraftControls(){
+  $('#manualSinglePane').hidden=manualDraftMode!=='single';
+  $('#manualBatchPane').hidden=manualDraftMode!=='batch';
+  $$('[data-manual-mode]').forEach(button=>{button.classList.toggle('active',button.dataset.manualMode===manualDraftMode);button.disabled=manualDraftBusy});
+  ['#manualDraftProject','#manualDraftUrl','#manualDraftTitle','#manualDraftContent','#manualImportMeeting','#manualImportRaw'].forEach(selector=>{$(selector).disabled=manualDraftBusy});
+  $('#manualImportParse').disabled=manualDraftBusy||!$('#manualImportRaw').value.trim();
+  $('#manualDraftSave').disabled=manualDraftBusy;
+  $('#manualDraftCancel').disabled=manualDraftBusy;
+  $('#manualImportSave').disabled=manualDraftBusy||!manualImportItems.some(item=>item.selected&&!item.draft_id);
+  $('#manualImportRows').querySelectorAll('input,textarea').forEach(control=>{
+    const item=manualImportItems[Number(control.dataset.index)];
+    control.disabled=manualDraftBusy||!item||!!item.draft_id||(control.type==='checkbox'&&!!item.error);
+  });
+  const valid=manualImportItems.filter(item=>!item.error).length;
+  const selected=manualImportItems.filter(item=>item.selected&&!item.draft_id).length;
+  const saved=manualImportItems.filter(item=>item.draft_id).length;
+  $('#manualImportSummary').textContent=manualImportItems.length?`共 ${manualImportItems.length} 条 · 有效 ${valid} 条 · 已选 ${selected} 条 · 已保存 ${saved} 条`:'';
+}
+
+function setManualDraftMode(mode){
+  if(manualDraftBusy||!['single','batch'].includes(mode))return;
+  manualDraftMode=mode;manualDraftControls();
+}
+
+function renderManualImport(){
+  const container=$('#manualImportRows');container.replaceChildren();
+  if(!manualImportItems.length){const hint=document.createElement('p');hint.className='muted';hint.textContent='解析后将在这里显示可编辑预览。';container.append(hint)}
+  manualImportItems.forEach((item,index)=>{
+    const row=document.createElement('article');row.className=`manual-import-row${item.error?' has-error':''}${item.draft_id?' is-saved':''}`;
+    const head=document.createElement('div');head.className='manual-import-row-head';
+    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='check';checkbox.dataset.index=index;checkbox.checked=!!item.selected;checkbox.disabled=manualDraftBusy||!!item.error||!!item.draft_id;
+    checkbox.onchange=()=>{item.selected=checkbox.checked;manualDraftControls()};
+    const heading=document.createElement('strong');heading.textContent=`草稿 ${index+1}`;head.append(checkbox,heading);
+    if(item.draft_id){const success=document.createElement('span');success.className='manual-import-success';success.textContent=`已保存 · ID ${item.draft_id}`;head.append(success)}
+    const titleLabel=document.createElement('label');titleLabel.append(document.createTextNode('标题（可选）'));
+    const titleInput=document.createElement('input');titleInput.dataset.index=index;titleInput.value=item.title;titleInput.disabled=manualDraftBusy||!!item.draft_id;
+    titleInput.oninput=()=>{item.title=titleInput.value};titleInput.onchange=()=>{validateManualImportItems();renderManualImport()};titleLabel.append(titleInput);
+    const urlLabel=document.createElement('label');urlLabel.append(document.createTextNode('帖子链接'));
+    const urlInput=document.createElement('input');urlInput.dataset.index=index;urlInput.value=item.topic_url;urlInput.disabled=manualDraftBusy||!!item.draft_id;
+    urlInput.oninput=()=>{item.topic_url=urlInput.value};urlInput.onchange=()=>{validateManualImportItems();renderManualImport()};urlLabel.append(urlInput);
+    const bodyLabel=document.createElement('label');bodyLabel.append(document.createTextNode('回复正文'));
+    const bodyInput=document.createElement('textarea');bodyInput.dataset.index=index;bodyInput.value=item.content;bodyInput.disabled=manualDraftBusy||!!item.draft_id;
+    bodyInput.oninput=()=>{item.content=bodyInput.value};bodyInput.onchange=()=>{validateManualImportItems();renderManualImport()};bodyLabel.append(bodyInput);
+    const error=document.createElement('p');error.className='manual-import-error';error.textContent=item.error;error.hidden=!item.error;
+    row.append(head,titleLabel,urlLabel,bodyLabel,error);container.append(row);
+  });
+  manualDraftControls();
+}
+
+async function parseManualImport(){
+  if(manualDraftBusy)return;
+  const text=$('#manualImportRaw').value;
+  if(!text.trim())return toast('请先粘贴需要解析的草稿',true);
+  manualDraftBusy=true;$('#manualImportProgress').textContent='正在解析…';manualDraftControls();
+  try{
+    const result=await api('/api/drafts/parse',{method:'POST',body:JSON.stringify({text,meeting_id:$('#manualImportMeeting').value})});
+    manualImportItems=(result.items||[]).map(item=>({...item,draft_id:null}));
+    $('#manualImportProgress').textContent=result.valid?'解析完成，请检查并编辑预览':'未找到可直接保存的条目，请根据错误提示修正';
+  }catch(error){$('#manualImportProgress').textContent=error.message;toast(error.message,true)}
+  finally{manualDraftBusy=false;renderManualImport()}
+}
+
+async function saveSelectedManualImports(){
+  if(manualDraftBusy)return;
+  validateManualImportItems();renderManualImport();
+  const total=manualImportItems.filter(item=>item.selected&&!item.draft_id).length;
+  if(!total)return toast('没有可保存的所选草稿，请先修正错误并勾选',true);
+  manualDraftBusy=true;let saved=0,failed=0;manualDraftControls();
+  try{
+    for(let i=0;i<manualImportItems.length;i++){
+      const item=manualImportItems[i];
+      if(item.draft_id)continue;
+      if(!item.selected||item.error)continue;
+      $('#manualImportProgress').textContent=`正在保存第 ${i+1} 条…（已完成 ${saved} / ${total}）`;
+      try{
+        const result=await api('/api/drafts',{method:'POST',body:JSON.stringify({topic_url:item.topic_url,title:item.title.trim(),content:item.content.trim()})});
+        item.draft_id=result.id;item.selected=false;item.error='';saved++;
+      }catch(error){item.error=error.message;item.selected=true;failed++}
+      renderManualImport();
+    }
+    if(saved)await refreshReviewQueues();
+    $('#manualImportProgress').textContent=`已保存 ${saved} 条${failed?`；${failed} 条失败，可修正后重试`:''}`;
+    if(saved)toast(`已将 ${saved} 条草稿加入审阅队列`);
+  }catch(error){$('#manualImportProgress').textContent=error.message;toast(error.message,true)}
+  finally{manualDraftBusy=false;renderManualImport()}
+}
+
+$('#reviewAddManual')&&($('#reviewAddManual').onclick=()=>{
+  renderManualProjectOptions();renderManualImportMeetings();manualImportItems=[];$('#manualImportRaw').value='';$('#manualImportProgress').textContent='';
+  setManualDraftMode('single');renderManualImport();$('#manualDraftDialog').showModal();
+});
+$$('[data-manual-mode]').forEach(button=>button.onclick=()=>setManualDraftMode(button.dataset.manualMode));
+$('#manualImportRaw').oninput=manualDraftControls;
+$('#manualImportParse').onclick=parseManualImport;
+$('#manualImportSave').onclick=saveSelectedManualImports;
+$('#manualDraftDialog').addEventListener('cancel',event=>{if(manualDraftBusy)event.preventDefault()});
+$('#manualDraftProject')&&($('#manualDraftProject').onchange=()=>{const v=$('#manualDraftProject').value;if(v)$('#manualDraftUrl').value=v});
+$('#manualDraftCancel')&&($('#manualDraftCancel').onclick=()=>{if(!manualDraftBusy)$('#manualDraftDialog').close()});
+$('#manualDraftSave')&&($('#manualDraftSave').onclick=async()=>{
+  if(!mayLeaveReview()||manualDraftBusy)return;
+  const url=$('#manualDraftUrl').value.trim(),content=$('#manualDraftContent').value.trim();
+  if(!url||!content)return toast('请填写帖子链接和草稿内容',true);
+  manualDraftBusy=true;manualDraftControls();
+  try{
+    await api('/api/drafts',{method:'POST',body:JSON.stringify({topic_url:url,title:$('#manualDraftTitle').value.trim(),content})});
+    $('#manualDraftDialog').close();$('#manualDraftUrl').value='';$('#manualDraftTitle').value='';$('#manualDraftProject').value='';$('#manualDraftContent').value='';
+    toast('已加入审阅队列');await refreshReviewQueues();switchView('review');setReviewMode('draft');await selectReviewQueue('pending',reviewQueues.pending.length-1);
+  }catch(e){toast(e.message,true)}
+  finally{manualDraftBusy=false;manualDraftControls()}
+});
+async function completeReviewAction(path,payload={}){
+  if(!reviewDocument||reviewBusy)return;
+  reviewBusy=true;reviewControls();
+  try{
+    if(reviewQueueMode==='pending')await persistReviewEdit();
+    const d=reviewDocument;
+    const body=path==='/api/drafts/reopen'?{id:d.id}:{id:d.id,revision:d.revision,...payload};
+    await api(path,{method:'POST',body:JSON.stringify(body)});
+    await refreshReviewQueues();
+    applyReviewWeekFilter();
+    reviewIndex=Math.max(0,Math.min(reviewIndex,reviewList.length-1));
+    await showReviewItem();
+  }catch(e){reviewStatus(e.message)}
+  finally{reviewBusy=false;reviewControls()}
+}
+function markReviewed(){
+  completeReviewAction(reviewQueueMode==='pending'?'/api/drafts/reviewed':'/api/drafts/reopen');
+}
+function approveReview(){completeReviewAction('/api/drafts/approve')}
+function endorseReview(targetUsername){completeReviewAction('/api/drafts/endorse',{target_username:targetUsername})}
+function stepReview(delta){
+  const next=reviewIndex+delta;
+  if(next>=0&&next<reviewList.length&&mayLeaveReview()){reviewIndex=next;showReviewItem()}
+}
+async function deleteReviewDraft(){
+  if(!reviewDocument||reviewBusy||state.session?.role==='viewer')return;
+  const draft=reviewDocument;
+  const warning=`确定永久删除草稿「${draft.title||'(无标题)'}」？\n\n将从所有成员的待审和已审阅队列中移除，并删除全部批注和审阅记录。此操作不可恢复。${reviewDirty()?'\n\n当前未保存的修改不会保存。':''}`;
+  if(!confirm(warning))return;
+  reviewBusy=true;reviewControls();
+  try{
+    await api(`/api/drafts/${draft.id}`,{method:'DELETE'});
+    await refreshReviewQueues();
+    applyReviewWeekFilter();
+    reviewIndex=Math.max(0,Math.min(reviewIndex,reviewList.length-1));
+    await showReviewItem();
+    toast('草稿已从所有成员队列中删除');
+  }catch(e){reviewStatus(`删除或队列刷新失败：${e.message}`)}
+  finally{reviewBusy=false;reviewControls()}
+}
+function closeReview(){
+  if(!mayLeaveReview())return;
+  reviewDocument=null;reviewTicket++;switchView('draft');
+}
+$('#openReviewQueue')&&($('#openReviewQueue').onclick=openReviewQueue);$('#openReviewQueue2')&&($('#openReviewQueue2').onclick=openReviewQueue);
+$('#reviewPrev').onclick=()=>stepReview(-1);
+$('#reviewWeekPrev').onclick=()=>stepReviewWeek(1);
+$('#reviewWeekNext').onclick=()=>stepReviewWeek(-1);
+$('#reviewWeek').onchange=event=>{
+  if(!mayLeaveReview()){event.target.value=reviewWeek;return}
+  reviewWeek=event.target.value;applyReviewWeekFilter();reviewIndex=0;showReviewItem();
+};
+$('#reviewNext').onclick=()=>stepReview(1);
+$('#reviewMark').onclick=markReviewed;
+$('#reviewApprove').onclick=approveReview;
+$('#reviewDelete').onclick=deleteReviewDraft;
+$$('[data-review-queue]').forEach(button=>button.onclick=()=>selectReviewQueue(button.dataset.reviewQueue));
+$('#reviewClose').onclick=closeReview;
+window.addEventListener('beforeunload',e=>{if(reviewDirty()||reviewBusy){e.preventDefault();e.returnValue=''}});
+document.addEventListener('keydown',e=>{
+  if(!$('#view-review').classList.contains('active')||e.isComposing||$('#reviewCommentDialog').open||$('#manualDraftDialog').open)return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();saveReviewEdit();return}
+  if(e.key==='Escape'){closeReview();return}
+  if(e.target.closest?.('input,textarea,select,button,a,[contenteditable]'))return;
+  if(e.key==='ArrowLeft')stepReview(-1);
+  else if(e.key==='ArrowRight')stepReview(1);
+});
+
+/* ===== 本地录音转写：浏览器录音/上传音频 → faster-whisper 本地识别 ===== */
+let asrBlob=null,asrFileName='',asrMediaRecorder=null,asrStream=null,asrStartAt=0,asrTimerInt=null;
+async function loadAsrStatus(){const el=$('#asrStatus');if(!el)return;try{const v=await api('/api/transcribe/status');const btn=$('#asrInstallBtn');const tb=$('#asrTranscribeBtn');const db=$('#asrDiarizeInstallBtn');if(v.busy){const p=v.progress||{};const ptxt=p.percent!=null?` ${p.percent}%${p.note?' · '+p.note:''}`:'';el.textContent=`正在转写中${ptxt}…（关闭页面不会中断，完成后按钮自动恢复）`;if(tb){tb.disabled=true;tb.textContent=`转写中${ptxt}`}setTimeout(loadAsrStatus,p.percent!=null?4000:8000);return}if(tb&&tb.textContent==='转写中…'){tb.disabled=false;tb.textContent='转写'}if(v.installed){el.textContent='本地转写已就绪（faster-whisper，音频不出本机）';btn.textContent='重新安装';btn.disabled=false}else if(v.installing){el.textContent='正在安装本地转写环境，进度见项目目录 setup-asr.log…';btn.disabled=true;setTimeout(loadAsrStatus,5000)}else{el.textContent='本地转写未安装：点击右侧按钮安装（约 100MB 运行库；识别模型在首次转写时按所选档位自动下载）';btn.textContent='安装本地转写';btn.disabled=false}
+if(db){if(v.diarization_installing){db.textContent='安装中…（约 1GB，耐心等候）';db.disabled=true;setTimeout(loadAsrStatus,10000)}else if(v.diarization_installed){db.textContent='说话人分离已安装';db.disabled=true}else{db.textContent='安装说话人分离';db.disabled=false}}
+const dz=$('#asrDiarize');if(dz){dz.disabled=!v.diarization_installed;dz.title=v.hf_token_configured?'':'未配置 Hugging Face Token（设置页填写）'}
+if(el.textContent.includes('就绪')&&v.diarization_installed){el.textContent+='；说话人分离'+(v.hf_token_configured?'已就绪（WhisperX + pyannote）':'已安装但缺 HF Token')}}catch(e){el.textContent='状态检查失败：'+e.message}}
+$('#asrInstallBtn').onclick=async()=>{try{const v=await api('/api/transcribe/install',{method:'POST',body:'{}'});toast(v.installed?'本地转写已就绪':'安装已启动，完成后此处自动刷新');loadAsrStatus()}catch(e){toast(e.message,true)}};
+$('#asrDiarizeInstallBtn')&&($('#asrDiarizeInstallBtn').onclick=async()=>{try{const v=await api('/api/transcribe/install',{method:'POST',body:JSON.stringify({component:'diarization'})});toast(v.installed?'说话人分离已就绪':'安装已启动（约 1GB，进度见项目目录 setup-asr.log），完成后此处自动刷新');loadAsrStatus()}catch(e){toast(e.message,true)}});
+$('#saveHfToken')&&($('#saveHfToken').onclick=async()=>{try{const v=await api('/api/settings/forum',{method:'POST',body:JSON.stringify({talk_username:(state.forum_settings||{}).talk_username||'',hf_token:$('#settingHfToken').value})});$('#settingHfToken').value='';state.forum_settings=v;renderForumSettings();loadAsrStatus();toast('HF Token 已保存')}catch(e){toast(e.message,true)}});
+$('#asrRecordBtn').onclick=async()=>{if(asrMediaRecorder&&asrMediaRecorder.state==='recording'){asrMediaRecorder.stop();return}try{asrStream=await navigator.mediaDevices.getUserMedia({audio:true});asrMediaRecorder=new MediaRecorder(asrStream);const chunks=[];asrMediaRecorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};asrMediaRecorder.onstop=()=>{asrBlob=new Blob(chunks,{type:asrMediaRecorder.mimeType||'audio/webm'});asrFileName='recording.webm';$('#asrFileName').textContent=`已录音（${(asrBlob.size/1048576).toFixed(1)} MB）`;$('#asrRecordBtn').textContent='⏺ 开始录音';clearInterval(asrTimerInt);$('#asrTimer').textContent='';asrStream.getTracks().forEach(t=>t.stop())};asrStartAt=Date.now();asrMediaRecorder.start(1000);$('#asrRecordBtn').textContent='⏹ 停止录音';asrTimerInt=setInterval(()=>{$('#asrTimer').textContent=Math.round((Date.now()-asrStartAt)/1000)+'s'},1000)}catch(e){toast('无法访问麦克风：'+e.message,true)}};
+$('#asrUploadBtn').onclick=()=>$('#asrFile').click();
+$('#asrFile').onchange=e=>{const f=e.target.files[0];if(!f)return;asrBlob=f;asrFileName=f.name;$('#asrFileName').textContent=f.name;$('#asrTimer').textContent=(f.size/1048576).toFixed(1)+' MB'};
+$('#asrGlossary').value=localStorage.getItem('asrGlossary')||'';
+$('#asrGlossary').oninput=e=>localStorage.setItem('asrGlossary',e.target.value);
+$('#asrTranscribeBtn').onclick=async()=>{if(!asrBlob)return toast('请先录音或选择音频文件',true);const btn=$('#asrTranscribeBtn');const diarize=$('#asrDiarize')&&$('#asrDiarize').checked;try{btn.disabled=true;btn.textContent=diarize?'转写中…（含说话人分离，较慢）':'转写中…（首次使用需下载模型，请耐心等待）';const resp=await fetch(`/api/transcribe?filename=${encodeURIComponent(asrFileName||'recording.webm')}&model=${encodeURIComponent($('#asrModel').value)}&glossary=${encodeURIComponent($('#asrGlossary').value)}${diarize?'&diarize=1':''}`,{method:'POST',headers:{'X-CSRF-Token':csrf,'Content-Type':'application/octet-stream'},body:asrBlob});const v=await resp.json().catch(()=>({}));if(!resp.ok)throw new Error(v.error||`HTTP ${resp.status}`);const ta=$('#meetingTranscript');ta.value=(ta.value?ta.value+'\n\n':'')+(v.text||'');toast(`转写完成：${v.duration}s 音频，耗时 ${v.elapsed}s${v.diarized?'（含说话人分离）':''}，已按段落写入「转写文本」`)}catch(e){toast(e.message,true)}finally{btn.disabled=false;btn.textContent='转写'}};
+$('#asrPolishBtn').onclick=async()=>{const ta=$('#meetingTranscript');const text=(ta.value||'').trim();if(!text)return toast('请先完成转写，「转写文本」为空',true);if(!confirm('AI 整理将按发言人分段并修正错字，直接替换当前「转写文本」内容。继续？'))return;const btn=$('#asrPolishBtn');try{btn.disabled=true;btn.textContent='整理中…';const v=await api('/api/ai/transcript-polish',{method:'POST',body:JSON.stringify({text,glossary:$('#asrGlossary').value})});ta.value=v.content;toast('AI 整理完成，已按发言人分段替换转写文本')}catch(e){toast(e.message,true)}finally{btn.disabled=false;btn.textContent='✨ AI 整理'}};

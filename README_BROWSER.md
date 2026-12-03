@@ -1,5 +1,7 @@
 # Spark Program Workbench（本地浏览器版）
 
+审阅队列默认打开「仅草稿」。可直接编辑正文并点「保存修改」（Ctrl / ⌘ + S），也可选中文字后点「添加批注」；同事可从侧栏查看批注和定位原文。添加批注或标记已阅前会先保存当前修改。若其他成员已更新正文，旧版本不会覆盖新版本。正文和批注仅保存在工作台，不会发到 Talk。
+
 ## 现在已经实现的功能
 
 - 浏览器任务页，默认只监听 `127.0.0.1`，不会暴露到局域网。
@@ -12,7 +14,7 @@
 - 只有创建后重新读取且字段一致，才会勾选“更新项目列表”和“更新资金池状态”。
 - Dashboard 与联系人任务继续创建和保留；因尚无业务规则，不会假装完成。
 - 团队模式提供工作台账号、角色、会话、CSRF 防护和审计记录。
-- Nervos Talk 正式发帖只支持成员自己的 Discourse User API Key，不保存论坛密码。
+- 四位委员会成员各自使用一次性密钥登录并审阅草稿。正式发布需要有权限的成员再次确认并单次输入本人 Talk 密码，无需个人 API Key。
 - 浏览器版同时提供原工作台的任务、项目看板、时间线、项目跟踪、回复模板、AI 起草、常用链接、知识库、会议纪要和上会项目模块。
 - 时间线的“项目跟踪”页以 Nervos Talk Topic ID 为稳定主键，合并导入项目字段与帖子阶段；每条委员会 Pending 回复都单独保留楼层与日期。默认显示 In-Progress，所有分类按最初发帖日期倒序。
 - Notion 导出的 ZIP（包含子页面文件夹和 CSV）可直接拖入“项目跟踪”页，或点击“拖入 Notion ZIP 导出”选择文件；最多 50 MB。帖子时间线另有独立的“刷新帖子时间线”按钮，仅抓取论坛并更新本地缓存，不执行 Notion 同步。
@@ -26,15 +28,13 @@
 
 1. 安装 Python 3.11 或更新版本。
 2. 在 Notion 的 Developer 页面创建启用了 **Notion API** 的 **Personal Access Token**。不要使用另一个工作区连接 token 或 OAuth Client Secret。
-3. 双击 `Setup-Notion.bat`，粘贴 token。程序会检查四张目标表，并自动增加用于去重的 Topic ID/提案 URL 字段。
-4. 双击 `Launch-Web.vbs`。浏览器将打开 `http://127.0.0.1:8765/`。
+3. 双击 `spark_launcher.pyw`，选择“本机快速”，勾选“启动前先配置 Notion”，再点“完全重启”并粘贴 token。程序会检查四张目标表，并按需补齐 Topic ID/提案 URL 字段。
+4. 在浏览器中打开 `http://127.0.0.1:8765/`。勾选自动打开时，启动器会代为打开。
 5. 点击“刷新并自动同步”。
 
 ### Windows 11 25H2 / Smart App Control
 
-如果系统阻止 `.vbs` 或 `.bat`，不要为了本项目关闭整个 Smart App Control。优先双击
-`Setup-Notion.pyw` 完成 Notion 设置，再双击 `Launch-Web.pyw` 启动。它们由已经安装的
-Python 解释器执行；网页关闭后仍会自动释放端口。
+如果系统阻止 `.bat`，可直接双击 `spark_launcher.pyw`。选择“本机快速”时，关闭所有工作台网页后会自动释放端口。
 
 如果电脑没有关联 `.pyw` 文件，请在项目根目录打开 Windows Terminal，依次运行：
 
@@ -71,21 +71,41 @@ py -3 -m spark_web.server --auto-shutdown
 SPARK_TEAM_MODE=0
 ```
 
-团队部署前，必须放在带 HTTPS 和组织身份认证的私有服务后面。不要把本服务直接绑定到 `0.0.0.0`。
+团队部署前，在同一主机使用私有 HTTPS 反向代理（工作台监听本机 `127.0.0.1`）。代理需保留浏览器的 Origin 并覆盖设置 `X-Forwarded-Proto: https`。将浏览器访问的网址（仅协议、域名和可选端口）填入 `SPARK_TEAM_HTTPS_ORIGIN`。不要把服务直接暴露在局域网 HTTP 或公网。
 
-创建工作台用户：
+团队登录不再使用 Talk 账号密码。快速隧道取得 HTTPS 域名后，启动器会更新 `SPARK_TEAM_HTTPS_ORIGIN`，并为 `xingtianchunyan`、`zz_tovarishch`、`Hanssen`、`yixiu.ckbfans.bit` 各生成一把不同的访问密钥。密钥在当前隧道周期内有效、最长 5 天、只能使用一次，新批次会使旧批次全部失效。数据库只保存 HMAC-SHA256 哈希，登录过程不会请求 Talk 校验密码。
 
-```powershell
-python -m spark_web.manage_users alice --role operator --forum-username alice_on_forum
-```
-
-如果该成员需要以自己的身份正式发帖，将其个人 Discourse User API Key 写入 `.env`：
+服务与隧道进程必须在 `.env` 中共享一个持久、随机的 `SPARK_SESSION_SECRET`。缺少该配置时，隧道和手动签发命令都会拒绝生成密钥，避免签发无法登录的密钥。此值不是成员登录密钥，不要使用 Talk 密码，也不要发送给成员。
 
 ```dotenv
-SPARK_DISCOURSE_USER_API_KEY_ALICE_ON_FORUM=
+SPARK_TEAM_MODE=1
+SPARK_TEAM_HTTPS_ORIGIN=https://review.example.org
+SPARK_SESSION_SECRET=由管理员在本机生成的长随机值
 ```
 
-草稿可以由团队协作准备，但正式发帖请求必须由绑定该论坛身份的工作台用户本人确认“正式发布”。
+### 一键完全重启与复制访问信息
+
+双击 `spark_launcher.pyw` 或 `启动工作台.bat`，选择“团队服务”并勾选“启动新公网隧道”，然后点击“完全重启”。启动器会先关闭当前项目已有的服务和隧道，并等团队服务启用登录后再开放隧道。它通过项目路径、服务端口和经身份校验的 PID 文件识别进程。
+
+本次隧道就绪后，启动器保持打开并显示五条信息：一个域名和四把成员密钥。点击“复制全部五条信息”即可一次复制；也可直接查看本机 `current_access.txt`。每次完全重启都会更换域名并签发新批次，旧地址和旧密钥不再复用。若停止旧实例失败、端口被无关程序占用或新密钥未完整生成，启动器会报错且不会展示旧密钥。
+
+请把域名和对应成员的密钥分别私下发送；不要把五行全部发给每一位成员或发到群里。该文件已排除 Git 并限制为当前 Windows 用户可访问。无需重建隧道时，可在项目根目录重新签发：
+
+```powershell
+python -m spark_web.access_codes --url https://review.example.org
+```
+
+已明确绑定四个 Talk 身份之一的工作台用户保留原角色；首次登录的其他成员默认取得审阅权限。旧本地密码、Talk 密码和旧 `SPARK_TEAM_ALLOWED_TALK_USERS` 均不能用于团队登录。
+
+如需为委员会成员配置额外角色，管理员可显式绑定对应的 Talk 用户名：
+
+```powershell
+python -m spark_web.manage_users xingtianchunyan --role administrator --forum-username xingtianchunyan
+```
+
+上述命令仍会要求输入一个本地密码以维护数据库兼容性；请使用独立随机密码，不要输入 Talk 密码。如旧 `spark_task_data.json` 存有 `nervos_password`，可停服后删除该字段并保留其余数据。
+
+草稿审阅不会发帖。正式发布由绑定论坛身份且有发帖角色的成员单独确认，输入的论坛密码只用于该次请求。如果论坛要求双因素验证，可从确认窗口打开原帖，在 Talk 网页手动发布。
 
 ## 运行测试
 

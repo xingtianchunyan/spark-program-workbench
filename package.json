@@ -1,0 +1,7 @@
+{
+  "name": "spark-program-workbench",
+  "private": true,
+  "scripts": {
+    "dev": "python -m spark_web.server --no-browser"
+  }
+}

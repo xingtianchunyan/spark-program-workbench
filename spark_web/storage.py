@@ -62,7 +62,96 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
   FOREIGN KEY(username) REFERENCES users(username)
 );
+CREATE TABLE IF NOT EXISTS access_codes (
+  code_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_access_codes_batch ON access_codes(batch_id);
+CREATE TABLE IF NOT EXISTS review_drafts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  topic_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  template TEXT NOT NULL DEFAULT '',
+  draft_content TEXT NOT NULL,
+  analysis TEXT NOT NULL DEFAULT '',
+  basis_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  reviewed_at TEXT, reviewed_by TEXT
+);
+CREATE TABLE IF NOT EXISTS review_draft_comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  draft_id INTEGER NOT NULL REFERENCES review_drafts(id),
+  start_offset INTEGER, end_offset INTEGER,
+  quote TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL, created_at TEXT NOT NULL,
+  updated_by TEXT, updated_at TEXT, deleted_by TEXT, deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS review_draft_comments_draft ON review_draft_comments(draft_id);
+CREATE TABLE IF NOT EXISTS review_draft_reviews (
+  draft_id INTEGER NOT NULL REFERENCES review_drafts(id) ON DELETE CASCADE,
+  username TEXT NOT NULL,
+  decision TEXT,
+  target_username TEXT,
+  pending_since TEXT,
+  reviewed_at TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(draft_id, username)
+);
+CREATE INDEX IF NOT EXISTS review_draft_reviews_draft ON review_draft_reviews(draft_id);
+CREATE TABLE IF NOT EXISTS review_phrase_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_username TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS review_phrase_notes_owner ON review_phrase_notes(owner_username);
+CREATE TABLE IF NOT EXISTS review_phrase_settings (
+  username TEXT PRIMARY KEY,
+  share_all INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
 """
+
+
+class ReviewConflict(Exception):
+    pass
+
+
+class PhraseConflict(Exception):
+    pass
+
+
+def review_text(content: str) -> str:
+    return content.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _review_revision(row) -> str:
+    return checksum([review_text(row["draft_content"]), row["created_at"], row["edited_at"]])
+
+
+def _review_anchor(before: str, after: str, start: int, end: int, prefix: int, suffix: int):
+    if end <= prefix:
+        return start, end
+    if start >= len(before) - suffix:
+        shift = len(after) - len(before)
+        return start + shift, end + shift
+    # A moved quote can be reattached only when its location is unambiguous in both versions.
+    quote = before[start:end]
+    index = after.find(quote)
+    if quote and index >= 0 and before.find(quote) == before.rfind(quote) and index == after.rfind(quote):
+        return index, index + len(quote)
+    return None, None
 
 
 def utcnow() -> str:
@@ -72,6 +161,53 @@ def utcnow() -> str:
 def checksum(value: Any) -> str:
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+REVIEW_DECISIONS = {"reviewed", "approved", "endorsed"}
+REVIEW_WINDOW = dt.timedelta(days=7)
+
+
+def _review_time(value: str) -> dt.datetime:
+    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def _review_view(row, reviews, username: str, now: str | None = None) -> dict:
+    own = next((dict(review) for review in reviews if review["username"] == username), None)
+    pending_since = (own or {}).get("pending_since") or row["created_at"]
+    due_at = (_review_time(pending_since) + REVIEW_WINDOW).isoformat()
+    if own and own.get("decision"):
+        my_review = {key: own.get(key) for key in ("decision", "target_username", "reviewed_at")}
+        my_review["automatic"] = False
+        viewer_status = "reviewed"
+    elif _review_time(due_at) <= _review_time(now or utcnow()):
+        my_review = {"decision": "expired", "target_username": None,
+                     "reviewed_at": due_at, "automatic": True}
+        viewer_status = "reviewed"
+    else:
+        my_review = None
+        viewer_status = "pending"
+    other_reviews = sorted(
+        ({key: review[key] for key in ("username", "decision", "target_username", "reviewed_at")}
+         for review in map(dict, reviews)
+         if review["username"] != username and review["decision"]),
+        key=lambda review: (review["reviewed_at"] or "", review["username"]),
+    )
+    try:
+        basis = json.loads(row["basis_json"] if "basis_json" in row.keys() else "{}")
+    except (TypeError, ValueError):
+        basis = {}
+    if not isinstance(basis, dict):
+        basis = {}
+    document = dict(row)
+    document.pop("basis_json", None)
+    return {**document, "status": viewer_status, "viewer_status": viewer_status,
+            "my_review": my_review, "other_reviews": other_reviews,
+            "reviewed_at": my_review["reviewed_at"] if my_review else None,
+            "reviewed_by": username if my_review else None,
+            "pending_since": pending_since, "review_due_at": due_at, "basis": basis}
 
 
 class Store:
@@ -90,6 +226,22 @@ class Store:
         conn = self._connect()
         try:
             conn.executescript(SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
+            draft_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}
+            if "edited_at" not in draft_columns:
+                conn.execute("ALTER TABLE review_drafts ADD COLUMN edited_at TEXT")
+            if "basis_json" not in draft_columns:
+                conn.execute("ALTER TABLE review_drafts ADD COLUMN basis_json TEXT NOT NULL DEFAULT '{}'")
+            comment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_draft_comments)")}
+            for column in ("updated_by", "updated_at", "deleted_by", "deleted_at"):
+                if column not in comment_columns:
+                    conn.execute(f"ALTER TABLE review_draft_comments ADD COLUMN {column} TEXT")
+            conn.execute("""INSERT OR IGNORE INTO review_draft_reviews
+                (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
+                SELECT id,COALESCE(NULLIF(TRIM(reviewed_by),''),'legacy'),'reviewed',NULL,NULL,
+                       COALESCE(reviewed_at,created_at),COALESCE(reviewed_at,created_at)
+                FROM review_drafts WHERE status='reviewed'""")
+            conn.commit()
         finally:
             conn.close()
         self.import_legacy_once()
@@ -158,6 +310,332 @@ class Store:
             return [dict(row) for row in conn.execute(sql, params).fetchall()]
         finally:
             conn.close()
+
+    def review_regeneration_guard(self, topic_id: str, template: str) -> dict:
+        """Describe whether generation replaces an untouched draft or creates a protected duplicate."""
+        existing = self.query(
+            "SELECT id FROM review_drafts WHERE topic_id=? AND template=?", (topic_id, template))
+        if not existing:
+            return {"selected": True, "requires_confirmation": False, "warnings": []}
+        replaceable = self.query("""SELECT d.id FROM review_drafts d
+            WHERE d.topic_id=? AND d.template=? AND d.status='pending' AND d.edited_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
+            AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
+                            WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
+            ORDER BY d.id DESC LIMIT 1""", (topic_id, template))
+        if replaceable:
+            return {"selected": True, "requires_confirmation": False,
+                    "warnings": ["将替换同 Topic 与模板下未修改、未批注、未审阅的待审稿"]}
+        return {"selected": False, "requires_confirmation": True,
+                "warnings": ["已有同 Topic 与模板的人工修改、批注或审阅记录；确认后新建草稿并保留原稿"]}
+
+    def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
+                          content: str, analysis: str = "", basis: dict | None = None,
+                          replace_untouched: bool = True) -> int:
+        """AI regeneration may replace untouched drafts; manual saves can always insert."""
+        content = review_text(content)
+        basis_json = json.dumps(basis or {}, ensure_ascii=False, sort_keys=True)
+        with self.transaction() as conn:
+            existing = None
+            if replace_untouched:
+                existing = conn.execute("""SELECT d.id FROM review_drafts d
+                    WHERE d.topic_id=? AND d.template=? AND d.status='pending' AND d.edited_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
+                    AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
+                                    WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
+                    ORDER BY d.id DESC LIMIT 1""", (topic_id, template)).fetchone()
+            if existing:
+                conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
+                             analysis=?, basis_json=?, created_at=? WHERE id=?""",
+                             (title, source_url, content, analysis, basis_json, utcnow(), existing["id"]))
+                return int(existing["id"])
+            cursor = conn.execute("""INSERT INTO review_drafts
+                (topic_id, title, source_url, template, draft_content, analysis, basis_json, status, created_at)
+                VALUES (?,?,?,?,?,?,?,'pending',?)""",
+                (topic_id, title, source_url, template, content, analysis, basis_json, utcnow()))
+            return int(cursor.lastrowid)
+
+    def review_drafts(self, status: str | None = None, username: str = "local-admin") -> list[dict]:
+        if status not in {None, "pending", "reviewed"}:
+            raise ValueError("无效的审阅队列状态")
+        rows = self.query("""SELECT id,topic_id,title,source_url,template,status,created_at,reviewed_at,reviewed_by
+            FROM review_drafts ORDER BY created_at""")
+        reviews = self.query("SELECT * FROM review_draft_reviews ORDER BY reviewed_at,username")
+        grouped = {}
+        for review in reviews:
+            grouped.setdefault(review["draft_id"], []).append(review)
+        documents = [_review_view(row, grouped.get(row["id"], []), username) for row in rows]
+        return [document for document in documents if status is None or document["viewer_status"] == status]
+
+    def review_draft(self, draft_id: int) -> dict | None:
+        rows = self.query("SELECT * FROM review_drafts WHERE id=?", (draft_id,))
+        return rows[0] if rows else None
+
+    @staticmethod
+    def _review_document(conn, draft_id: int, username: str = "local-admin") -> dict:
+        row = conn.execute("SELECT * FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
+        if row is None:
+            raise KeyError("草稿不存在")
+        reviews = conn.execute("SELECT * FROM review_draft_reviews WHERE draft_id=? ORDER BY reviewed_at,username",
+                               (draft_id,)).fetchall()
+        comments = conn.execute("SELECT * FROM review_draft_comments WHERE draft_id=? ORDER BY id", (draft_id,))
+        return {**_review_view(row, reviews, username),
+                "draft_content": review_text(row["draft_content"]), "revision": _review_revision(row),
+                "comments": [dict(comment) for comment in comments]}
+
+    def review_document(self, draft_id: int, username: str = "local-admin") -> dict:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN")
+            return self._review_document(conn, draft_id, username)
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _check_review_version(document: dict, revision: str | None) -> None:
+        if document["viewer_status"] != "pending":
+            raise ReviewConflict("你已完成此草稿的审阅；请先退回自己的待审队列，再修改或重复标记。")
+        if revision is not None and revision != document["revision"]:
+            raise ReviewConflict("草稿已被其他成员更新。请先保留本地改动，再关闭重开查看最新版。")
+
+    def edit_review_draft(self, draft_id: int, revision: str, content: str,
+                          actor: str = "local-admin") -> dict:
+        content = review_text(content)
+        if not content.strip() or len(content) > 100_000:
+            raise ValueError("草稿正文须为 1–100,000 字符")
+        with self.transaction() as conn:
+            document = self._review_document(conn, draft_id, actor)
+            self._check_review_version(document, revision)
+            before = document["draft_content"]
+            if content == before:
+                return document
+            prefix = suffix = 0
+            limit = min(len(before), len(content))
+            while prefix < limit and before[prefix] == content[prefix]:
+                prefix += 1
+            while suffix < limit - prefix and before[-suffix-1] == content[-suffix-1]:
+                suffix += 1
+            conn.execute("UPDATE review_drafts SET draft_content=?, edited_at=? WHERE id=?",
+                         (content, utcnow(), draft_id))
+            for comment in document["comments"]:
+                start, end = comment["start_offset"], comment["end_offset"]
+                if start is not None and not comment.get("deleted_at"):
+                    start, end = _review_anchor(before, content, start, end, prefix, suffix)
+                    conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
+                                 (start, end, comment["id"]))
+            return self._review_document(conn, draft_id, actor)
+
+    def comment_on_review_draft(self, draft_id: int, revision: str, start: int, end: int,
+                                body: str, author: str) -> dict:
+        if not body.strip() or len(body) > 4000:
+            raise ValueError("批注须为 1–4,000 字符")
+        with self.transaction() as conn:
+            document = self._review_document(conn, draft_id, author)
+            self._check_review_version(document, revision)
+            text = document["draft_content"]
+            if not 0 <= start < end <= len(text) or end - start > 4000 or not text[start:end].strip():
+                raise ValueError("请选中 1–4,000 个正文字符后添加批注")
+            conn.execute("""INSERT INTO review_draft_comments
+                (draft_id,start_offset,end_offset,quote,body,author,created_at) VALUES(?,?,?,?,?,?,?)""",
+                         (draft_id, start, end, text[start:end], body.strip(), author, utcnow()))
+            return self._review_document(conn, draft_id, author)
+
+    def _editable_comment(self, conn, draft_id: int, comment_id: int,
+                          revision: str, actor: str) -> tuple[dict, dict]:
+        document = self._review_document(conn, draft_id, actor)
+        self._check_review_version(document, revision)
+        comment = next((item for item in document["comments"] if item["id"] == comment_id), None)
+        if comment is None:
+            raise KeyError("批注不存在")
+        if comment["deleted_at"]:
+            raise ReviewConflict("批注已删除，不能再次修改。")
+        if comment["author"] != actor:
+            raise PermissionError("只能修改或删除自己添加的批注")
+        return document, comment
+
+    def update_review_comment(self, draft_id: int, comment_id: int, revision: str,
+                              body: str, actor: str) -> dict:
+        if not body.strip() or len(body) > 4000:
+            raise ValueError("批注须为 1–4,000 字符")
+        with self.transaction() as conn:
+            self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            conn.execute("""UPDATE review_draft_comments
+                SET body=?,updated_by=?,updated_at=? WHERE id=?""",
+                (body.strip(), actor, utcnow(), comment_id))
+            return self._review_document(conn, draft_id, actor)
+
+    def delete_review_comment(self, draft_id: int, comment_id: int,
+                              revision: str, actor: str) -> dict:
+        with self.transaction() as conn:
+            self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            conn.execute("""UPDATE review_draft_comments
+                SET deleted_by=?,deleted_at=? WHERE id=?""", (actor, utcnow(), comment_id))
+            return self._review_document(conn, draft_id, actor)
+
+    def mark_review_draft(self, draft_id: int, reviewer: str, note: str = "",
+                          revision: str | None = None, decision: str = "reviewed",
+                          target_username: str | None = None) -> dict:
+        reviewer = reviewer.strip() or note.strip()
+        if not reviewer:
+            raise ValueError("缺少审阅人")
+        if decision not in REVIEW_DECISIONS:
+            raise ValueError("无效的审阅决定")
+        if decision != "endorsed" and target_username is not None:
+            raise ValueError("只有附议可以指定其他审阅人")
+        with self.transaction() as conn:
+            document = self._review_document(conn, draft_id, reviewer)
+            self._check_review_version(document, revision)
+            if decision == "endorsed":
+                if not target_username or target_username == reviewer:
+                    raise ValueError("附议对象必须是另一位已审阅成员")
+                if not any(review["username"] == target_username for review in document["other_reviews"]):
+                    raise ValueError("附议对象不存在或尚未完成审阅")
+            now = utcnow()
+            conn.execute("""INSERT INTO review_draft_reviews
+                (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
+                VALUES(?,?,?,?,NULL,?,?)
+                ON CONFLICT(draft_id,username) DO UPDATE SET
+                decision=excluded.decision,target_username=excluded.target_username,
+                pending_since=NULL,reviewed_at=excluded.reviewed_at,updated_at=excluded.updated_at""",
+                (draft_id, reviewer, decision, target_username, now, now))
+            return self._review_document(conn, draft_id, reviewer)
+
+    def reopen_review_draft(self, draft_id: int, reviewer: str = "local-admin") -> dict:
+        if not reviewer.strip():
+            raise ValueError("缺少审阅人")
+        with self.transaction() as conn:
+            self._review_document(conn, draft_id, reviewer)
+            now = utcnow()
+            conn.execute("""INSERT INTO review_draft_reviews
+                (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
+                VALUES(?, ?, NULL, NULL, ?, NULL, ?)
+                ON CONFLICT(draft_id,username) DO UPDATE SET
+                decision=NULL,target_username=NULL,pending_since=excluded.pending_since,
+                reviewed_at=NULL,updated_at=excluded.updated_at""", (draft_id, reviewer, now, now))
+            return self._review_document(conn, draft_id, reviewer)
+
+    def delete_review_draft(self, draft_id: int) -> None:
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?", (draft_id,))
+            conn.execute("DELETE FROM review_draft_comments WHERE draft_id=?", (draft_id,))
+            conn.execute("DELETE FROM review_drafts WHERE id=?", (draft_id,))
+
+    @staticmethod
+    def _phrase_dict(row) -> dict:
+        value = dict(row)
+        value["shared"] = bool(value["shared"])
+        value["owner_share_all"] = bool(value.pop("owner_share_all", 0))
+        value["share_scope"] = "shared" if value["shared"] else (
+            "share_all" if value["owner_share_all"] else "private")
+        return value
+
+    @staticmethod
+    def _phrase_row(conn, note_id: int):
+        row = conn.execute("""SELECT n.*,COALESCE(s.share_all,0) AS owner_share_all
+            FROM review_phrase_notes n
+            LEFT JOIN review_phrase_settings s ON s.username=n.owner_username
+            WHERE n.id=?""", (note_id,)).fetchone()
+        if row is None:
+            raise KeyError("句式便签不存在")
+        return row
+
+    @staticmethod
+    def _phrase_can_edit(row, username: str) -> bool:
+        return row["owner_username"] == username or bool(row["shared"] or row["owner_share_all"])
+
+    @staticmethod
+    def _check_phrase_revision(row, revision: int) -> None:
+        if int(row["revision"]) != revision:
+            raise PhraseConflict("句式便签已被其他成员更新。请先保留本地改动，再刷新查看最新版。")
+
+    @staticmethod
+    def _phrase_input(title: str | None, content: str) -> tuple[str, str]:
+        if title is not None and not isinstance(title, str):
+            raise ValueError("句式标题必须为文本")
+        if not isinstance(content, str):
+            raise ValueError("句式正文必须为文本")
+        title = (title or "").strip()
+        content = review_text(content).strip()
+        if len(title) > 200:
+            raise ValueError("句式标题不能超过 200 个字符")
+        if not content or len(content) > 10000:
+            raise ValueError("句式正文须为 1–10,000 字符")
+        return title, content
+
+    def create_review_phrase(self, owner: str, title: str | None, content: str) -> dict:
+        owner = owner.strip()
+        if not owner:
+            raise ValueError("缺少便签所有者")
+        title, content = self._phrase_input(title, content)
+        now = utcnow()
+        with self.transaction() as conn:
+            cursor = conn.execute("""INSERT INTO review_phrase_notes
+                (owner_username,title,content,shared,revision,updated_by,created_at,updated_at)
+                VALUES(?,?,?,0,1,?,?,?)""", (owner, title, content, owner, now, now))
+            return self._phrase_dict(self._phrase_row(conn, int(cursor.lastrowid)))
+
+    def review_phrases(self, username: str) -> list[dict]:
+        username = username.strip()
+        if not username:
+            raise ValueError("缺少当前用户")
+        rows = self.query("""SELECT n.*,COALESCE(s.share_all,0) AS owner_share_all
+            FROM review_phrase_notes n
+            LEFT JOIN review_phrase_settings s ON s.username=n.owner_username
+            WHERE n.owner_username=? OR n.shared=1 OR COALESCE(s.share_all,0)=1
+            ORDER BY n.updated_at DESC,n.id DESC""", (username,))
+        return [self._phrase_dict(row) for row in rows]
+
+    def review_phrase_share_all(self, username: str) -> bool:
+        rows = self.query("SELECT share_all FROM review_phrase_settings WHERE username=?", (username,))
+        return bool(rows and rows[0]["share_all"])
+
+    def update_review_phrase(self, note_id: int, revision: int, title: str | None,
+                             content: str, actor: str) -> dict:
+        title, content = self._phrase_input(title, content)
+        with self.transaction() as conn:
+            row = self._phrase_row(conn, note_id)
+            if not self._phrase_can_edit(row, actor):
+                raise PermissionError("不能修改其他成员的私有句式便签")
+            self._check_phrase_revision(row, revision)
+            if row["title"] == title and row["content"] == content:
+                return self._phrase_dict(row)
+            conn.execute("""UPDATE review_phrase_notes
+                SET title=?,content=?,revision=revision+1,updated_by=?,updated_at=?
+                WHERE id=? AND revision=?""",
+                (title, content, actor, utcnow(), note_id, revision))
+            return self._phrase_dict(self._phrase_row(conn, note_id))
+
+    def set_review_phrase_shared(self, note_id: int, revision: int,
+                                 shared: bool, actor: str) -> dict:
+        with self.transaction() as conn:
+            row = self._phrase_row(conn, note_id)
+            if row["owner_username"] != actor:
+                raise PermissionError("只有所有者能修改句式便签的公开状态")
+            self._check_phrase_revision(row, revision)
+            if bool(row["shared"]) != bool(shared):
+                conn.execute("""UPDATE review_phrase_notes
+                    SET shared=?,revision=revision+1,updated_by=?,updated_at=?
+                    WHERE id=? AND revision=?""",
+                    (int(bool(shared)), actor, utcnow(), note_id, revision))
+            return self._phrase_dict(self._phrase_row(conn, note_id))
+
+    def set_review_phrase_share_all(self, username: str, enabled: bool) -> bool:
+        username = username.strip()
+        if not username:
+            raise ValueError("缺少当前用户")
+        with self.transaction() as conn:
+            conn.execute("""INSERT INTO review_phrase_settings(username,share_all,updated_at)
+                VALUES(?,?,?)
+                ON CONFLICT(username) DO UPDATE SET share_all=excluded.share_all,updated_at=excluded.updated_at""",
+                (username, int(bool(enabled)), utcnow()))
+        return bool(enabled)
+
+    def delete_review_phrase(self, note_id: int, actor: str) -> None:
+        with self.transaction() as conn:
+            row = self._phrase_row(conn, note_id)
+            if row["owner_username"] != actor:
+                raise PermissionError("只有所有者能删除句式便签")
+            conn.execute("DELETE FROM review_phrase_notes WHERE id=?", (note_id,))
 
     def audit(self, actor: str, action: str, target: str, details: Any) -> None:
         with self.transaction() as conn:

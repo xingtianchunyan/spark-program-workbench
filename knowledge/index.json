@@ -1,6 +1,6 @@
 {
- "generated": "2026-08-26 15:01",
- "chunk_count": 148,
+ "generated": "2026-12-03 19:51",
+ "chunk_count": 146,
  "chunks": [
   {
    "id": "ckb/asset-protocols.md:文件说明",
@@ -1281,95 +1281,40 @@
    "heading": "文件说明",
    "level": 3,
    "tags": [
-    "预审"
-   ],
-   "chars": 138,
-   "preview": "# 文件说明 # Spark Program 规则章程（工具唯一权威来源）  > 本文件是 spark_task_tracker.py 预审与起草功能的规则数据"
-  },
-  {
-   "id": "spark/rules.md:资金档位标准-2026-06-版-现行",
-   "file": "spark/rules.md",
-   "heading": "资金档位标准（2026-06 版，现行）",
-   "level": 2,
-   "tags": [
-    "ai",
-    "fiber",
-    "开发工具",
-    "案例",
-    "预算",
-    "验证"
-   ],
-   "chars": 448,
-   "preview": "## 资金档位标准（2026-06 版，现行） | 档位 | 上限 | 适用 | 说明 | |------|------|------|------| | 纯技"
-  },
-  {
-   "id": "spark/rules.md:提案模板标准章节-格式完整性比对基准",
-   "file": "spark/rules.md",
-   "heading": "提案模板标准章节（格式完整性比对基准）",
-   "level": 2,
-   "tags": [
-    "预审",
-    "预算",
-    "验证"
-   ],
-   "chars": 379,
-   "preview": "## 提案模板标准章节（格式完整性比对基准） 0. 标题与标签 / Title & Tags 1. 项目概述 / Project Overview 2. 团队简"
-  },
-  {
-   "id": "spark/rules.md:预审格式检查清单-5-项高频问题",
-   "file": "spark/rules.md",
-   "heading": "预审格式检查清单（5 项高频问题）",
-   "level": 2,
-   "tags": [
-    "通过",
-    "预审",
-    "预算",
-    "验证"
-   ],
-   "chars": 383,
-   "preview": "## 预审格式检查清单（5 项高频问题） | 检查项 | 常见错误 | 通过标准 | |--------|---------|---------| | 1. 核"
-  },
-  {
-   "id": "spark/rules.md:验证方式标准",
-   "file": "spark/rules.md",
-   "heading": "验证方式标准",
-   "level": 2,
-   "tags": [
-    "开发工具",
-    "案例",
-    "节点",
-    "通过",
-    "验证"
-   ],
-   "chars": 183,
-   "preview": "## 验证方式标准 必须可通过**非代码审查**的方式**低成本、可复现**地验证： - Docker 一键测试：`docker compose up` - n"
-  },
-  {
-   "id": "spark/rules.md:结项政策-主帖-section-3-3",
-   "file": "spark/rules.md",
-   "heading": "结项政策（主帖 Section 3.3）",
-   "level": 2,
-   "tags": [
-    "defi",
     "打款",
     "案例",
-    "结项",
-    "通过"
-   ],
-   "chars": 356,
-   "preview": "## 结项政策（主帖 Section 3.3） 依据 \"Spark Program: Mini-Grant Initiative\" Section 3.3 （h"
-  },
-  {
-   "id": "spark/rules.md:语言政策-2026-06-起",
-   "file": "spark/rules.md",
-   "heading": "语言政策（2026-06 起）",
-   "level": 2,
-   "tags": [
-    "ai",
     "预审"
    ],
-   "chars": 75,
-   "preview": "## 语言政策（2026-06 起） 中英文均可，论坛已接入 AI 智能翻译，不再强制双语版本—— 预审时不得再以\"缺少中文/双语版本\"为由提出意见。"
+   "chars": 125,
+   "preview": "# 文件说明 # Spark Program 规则与预审口径  公开规则以委员会公告及后续更新为准。本文件摘录工作台使用的口径，最后核对于 2026-12-02"
+  },
+  {
+   "id": "spark/rules.md:资金档位标准",
+   "file": "spark/rules.md",
+   "heading": "资金档位标准",
+   "level": 2,
+   "tags": [
+    "打款",
+    "通过",
+    "预审",
+    "预算"
+   ],
+   "chars": 584,
+   "preview": "## 资金档位标准 - **总上限为 2,000 USD**。常规项目通常在 1,000 USD 左右。单类项目（如纯技术开发或纯用户测试）也可以申请超过 1,"
+  },
+  {
+   "id": "spark/rules.md:提案模板与提交方式",
+   "file": "spark/rules.md",
+   "heading": "提案模板与提交方式",
+   "level": 2,
+   "tags": [
+    "打款",
+    "预审",
+    "预算",
+    "验证"
+   ],
+   "chars": 938,
+   "preview": "## 提案模板与提交方式 - 在 Nervos Talk 的 Spark Program 子区提交。建议沿用标题格式 Spark Program | The P"
   },
   {
    "id": "spark/rules.md:项目周期与范围",
@@ -1377,24 +1322,51 @@
    "heading": "项目周期与范围",
    "level": 2,
    "tags": [
-    "ai",
     "dao",
-    "案例"
+    "预审",
+    "验证"
    ],
-   "chars": 124,
-   "preview": "## 项目周期与范围 - 完成周期建议 1-2 个月，聚焦 MVP - 范围过大的提案应建议缩减至可验收的最小闭环（判例：TiKo、NNCBN） - 经济模型过"
+   "chars": 532,
+   "preview": "## 项目周期与范围 - 计划定位是早期原型、概念验证或种子用户测试，通常 1–2 个月。公开模板建议 4–8 周，并写明不超过 12 周。工作台按委员会当前的"
   },
   {
-   "id": "spark/rules.md:委员会成员",
+   "id": "spark/rules.md:验证方式标准",
    "file": "spark/rules.md",
-   "heading": "委员会成员",
+   "heading": "验证方式标准",
    "level": 2,
    "tags": [
+    "defi",
     "教育",
+    "验证"
+   ],
+   "chars": 306,
+   "preview": "## 验证方式标准 - 每项交付物对应一个可观察的结果。提供可访问的入口、准备条件、操作步骤和应看到的结果，遇到第三方账号、白名单或测试资产时说明获取方式。 -"
+  },
+  {
+   "id": "spark/rules.md:结项政策",
+   "file": "spark/rules.md",
+   "heading": "结项政策",
+   "level": 2,
+   "tags": [
+    "defi",
+    "打款",
+    "教育",
+    "结项",
+    "验证"
+   ],
+   "chars": 396,
+   "preview": "## 结项政策 - 以获批的工作范围和明确记录的变更为基线逐项验收。重大调整请委员会评估；轻量实现调整可在周更说明。彻底转向通常结束原项目并另行申请。 - 预计"
+  },
+  {
+   "id": "spark/rules.md:语言和署名",
+   "file": "spark/rules.md",
+   "heading": "语言和署名",
+   "level": 2,
+   "tags": [
     "预审"
    ],
-   "chars": 419,
-   "preview": "## 委员会成员 | 成员 | 角色 | Nervos Talk | Discord | |------|------|-------------|------"
+   "chars": 289,
+   "preview": "## 语言和署名 Nervos Talk 上的提案、周更和总结无需提交双语版本。这与提案模板要求技术交付至少支持英文是两回事。对外回帖按所选模板、发信身份和交流"
   },
   {
    "id": "style/committee_phrasing_skill.md:文件说明",

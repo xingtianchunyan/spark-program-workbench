@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import spark_web.server as server
+from spark_web.storage import Store
+
+
+class ReviewImportApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(path=Path(self.tmp.name) / "fixture.db")
+        self.tokens = {"operator": "operator-session", "viewer": "viewer-session"}
+        self.csrf = {"operator": "operator-csrf", "viewer": "viewer-csrf"}
+        with self.store.transaction() as db:
+            for username, role in (("operator", "operator"), ("viewer", "viewer")):
+                db.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
+                           (username, self.store.hash_password("unused"), role,
+                            "xingtianchunyan" if role == "operator" else "hanssen",
+                            1, server.utcnow()))
+                db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
+                           (server._team_token_hash(self.tokens[username]), username,
+                            self.csrf[username], "9999-01-01T00:00:00+00:00", server.utcnow()))
+        self.patches = [
+            patch.object(server, "STORE", self.store),
+            patch.object(server, "TEAM_MODE", True),
+            patch.object(server.legacy, "fetch_topic", side_effect=AssertionError("Talk must not be called")),
+            patch.object(server, "fetch_topic", side_effect=AssertionError("Talk must not be called")),
+            patch.object(server.legacy, "ai_settings", side_effect=AssertionError("AI must not be called")),
+            patch.object(server, "tracker_module", side_effect=AssertionError("AI tracker must not be called")),
+        ]
+        for item in self.patches:
+            item.start()
+        self.web_server = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.thread = threading.Thread(target=self.web_server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.web_server.server_address[1]}"
+
+    def tearDown(self):
+        self.web_server.shutdown()
+        self.web_server.server_close()
+        self.thread.join(timeout=3)
+        for item in reversed(self.patches):
+            item.stop()
+        self.tmp.cleanup()
+
+    def call(self, path, payload, *, user="operator", authenticated=True, csrf=True):
+        headers = {"Content-Type": "application/json"}
+        if authenticated:
+            headers["Cookie"] = f"spark_session={self.tokens[user]}"
+        if csrf is True:
+            headers["X-CSRF-Token"] = self.csrf[user]
+        elif isinstance(csrf, str):
+            headers["X-CSRF-Token"] = csrf
+        request = urllib.request.Request(
+            self.base + path, data=json.dumps(payload).encode("utf-8"),
+            headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def test_parse_requires_authentication_and_csrf(self):
+        payload = {"text": "链接：701\n正文：Body"}
+        self.assertEqual(self.call("/api/drafts/parse", payload, authenticated=False)[0], 403)
+        self.assertEqual(self.call("/api/drafts/parse", payload, csrf=False)[0], 403)
+        self.assertEqual(self.call("/api/drafts/parse", payload, csrf="wrong")[0], 403)
+
+    def test_parse_rejects_viewers(self):
+        status, result = self.call(
+            "/api/drafts/parse", {"text": "链接：701\n正文：Body"}, user="viewer")
+        self.assertEqual(status, 403)
+        self.assertIn("只读", result["error"])
+
+    def test_parse_rejects_empty_non_text_and_oversized_input(self):
+        for text in ("", "   ", None, 123):
+            with self.subTest(text=text):
+                self.assertEqual(self.call("/api/drafts/parse", {"text": text})[0], 400)
+        status, result = self.call("/api/drafts/parse", {"text": "x" * 200_001})
+        self.assertEqual(status, 400)
+        self.assertIn("200000", result["error"])
+
+    def test_parse_returns_preview_without_writing_or_sensitive_audit(self):
+        raw = "标题：UNIQUE_PRIVATE_TITLE\n链接：/t/demo/701\n正文：UNIQUE_PRIVATE_BODY\n---\n链接：702\n正文：Second"
+        status, result = self.call("/api/drafts/parse", {"text": raw})
+
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["valid"], 2)
+        self.assertEqual(result["items"][0]["title"], "UNIQUE_PRIVATE_TITLE")
+        self.assertEqual(result["items"][0]["topic_url"], "https://talk.nervos.org/t/701")
+        self.assertEqual(self.store.review_drafts(), [])
+        events = self.store.query("SELECT action,details_json FROM audit_events ORDER BY id")
+        parsed = [row for row in events if row["action"] == "review_drafts_parsed"]
+        self.assertEqual(len(parsed), 1)
+        details = json.loads(parsed[0]["details_json"])
+        self.assertEqual(details, {"total": 2, "valid": 2})
+        self.assertNotIn("UNIQUE_PRIVATE_TITLE", parsed[0]["details_json"])
+        self.assertNotIn("UNIQUE_PRIVATE_BODY", parsed[0]["details_json"])
+
+    def test_parse_uses_selected_meeting_main_post_associations(self):
+        raw = (
+            "## In-Progress\n\n### 1. MeterNet\n\nMeterNet reply body\n\n"
+            "## Submitted\n\n### 20. FiberVPN\n\nFiberVPN reply body"
+        )
+        meeting = {
+            "id": "minutes-1",
+            "resolutions": [
+                {"project": "MeterNet", "main_post_url": "https://talk.nervos.org/t/meternet/11041"},
+                {"project": "Fiber VPN", "main_post_url": "https://talk.nervos.org/t/fibervpn/11300"},
+            ],
+        }
+        with patch.object(server.legacy, "load_data", return_value={"meetings": [meeting]}):
+            status, result = self.call(
+                "/api/drafts/parse", {"text": raw, "meeting_id": "minutes-1"})
+
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["valid"], 2)
+        self.assertEqual(
+            [row["topic_url"] for row in result["items"]],
+            ["https://talk.nervos.org/t/11041", "https://talk.nervos.org/t/11300"],
+        )
+        self.assertEqual(
+            [row["content"] for row in result["items"]],
+            ["MeterNet reply body", "FiberVPN reply body"],
+        )
+        self.assertEqual(self.store.review_drafts(), [])
+
+    def test_manual_http_save_always_creates_a_new_draft(self):
+        payload = {"topic_url": "https://talk.nervos.org/t/703", "title": "First", "content": "original"}
+        first_status, first = self.call("/api/drafts", payload)
+        second_status, second = self.call(
+            "/api/drafts", {**payload, "title": "Second", "content": "new manual draft"})
+
+        self.assertEqual((first_status, second_status), (200, 200))
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.store.review_document(first["id"])["draft_content"], "original")
+        self.assertEqual(self.store.review_document(second["id"])["draft_content"], "new manual draft")
+
+
+if __name__ == "__main__":
+    unittest.main()
