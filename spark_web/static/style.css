@@ -153,13 +153,19 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 .status-skipped .meeting-draft-status{color:var(--muted)}
 .status-generating .meeting-draft-status{color:var(--blue)}
 .meeting-draft-actions{align-items:center;flex-wrap:wrap}
-#reviewBasis{flex:none;margin:0 0 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
-#reviewBasis summary{cursor:pointer;padding:7px 9px;color:var(--muted);font-size:12px}
+#reviewBasis{flex:none;border:1px solid var(--line);border-radius:8px;background:var(--panel2);font-size:12px}
+.review-basis-title{display:block;padding:7px 10px 0}
+.review-basis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:5px;padding:6px 10px 8px;max-height:225px;overflow:auto}
+.review-basis details{margin:0;border:1px solid var(--line);border-radius:6px;min-width:0}
+.review-basis details[open]{grid-column:1/-1}
+.review-basis summary{cursor:pointer;padding:4px 7px;overflow-wrap:anywhere}
+.review-basis summary strong{color:var(--text);margin-right:6px}
+.review-basis-text{margin:0;padding:5px 7px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
+.review-basis-link{display:inline-block;margin:2px 7px 6px}
 .review-opening-check{flex:none;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px}
 .review-opening-heading,.review-opening-evidence{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
 .review-opening-heading span,.review-opening-evidence span{color:var(--muted)}
 .review-opening-evidence{margin-top:3px}
-.review-basis{max-height:180px;overflow:auto;padding:0 10px 10px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);font-size:12px;line-height:1.6}
 #manualDraftDialog{width:min(980px,calc(100vw - 30px));max-height:90vh;overflow:auto}
 #manualDraftDialog[open]{display:block}
 .manual-dialog-footer{justify-content:flex-end;margin-top:12px}

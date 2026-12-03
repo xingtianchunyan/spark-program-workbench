@@ -222,6 +222,25 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(history["applicant_reply"], 3)
         self.assertIn("Thank you for your reply.", saved["draft_content"])
 
+    def test_review_item_shows_original_inputs_for_all_body_sections(self):
+        row = self.plan()["items"][0]
+        with patch.object(server.legacy, "get_ckb_usd_rate", return_value=(0.01, 100)):
+            status, generated = self.call("/api/ai/draft", {
+                **self.draft_payload(row), "supplement": "保留本轮原有要求", "knowledge_mode": "off"})
+        self.assertEqual(status, 200, generated)
+        status, saved = self.call(f"/api/drafts/item?id={generated['draft_id']}&proposal=0")
+        self.assertEqual(status, 200, saved)
+        decision = saved["basis"]["resolution"]
+        self.assertEqual((decision["decision"], decision["budget"]), ("通过", "500"))
+        self.assertEqual(decision["note"], "ALPHA_ONLY_REASON")
+        self.assertNotIn("BETA_ONLY_REASON", str(saved["basis"]))
+        materials = saved["basis"]["draft_context"]["materials"]
+        self.assertEqual(materials["supplement"], "保留本轮原有要求")
+        self.assertIn("On behalf of the Spark Program Committee", materials["closing"])
+        self.assertEqual(materials["ckb_price_usd"], "0.01")
+        self.assertIn("1 CKB = 0.01 USD", generated["prompt"])
+        self.assertNotIn("ALPHA_ONLY_REASON", saved["draft_content"])
+
     def test_pre_review_routes_knowledge_only_into_analysis_stage(self):
         from spark_web import legacy
         self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Hi @alice, Thank you.\n**Format**"}
@@ -242,6 +261,10 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertNotIn("LEGACY_RULES", analysis_prompt)
         self.assertNotIn("RELEVANT_FACT", final_prompt)
         self.assertEqual(result["draft_context"]["kind"], "pre_review")
+        status, saved = self.call(f"/api/drafts/item?id={result['draft_id']}&proposal=0")
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved["analysis"], "测试草稿正文")
+        self.assertEqual(saved["basis"]["draft_context"]["sources"][0]["content"], "Fiber RELEVANT_FACT")
 
     def test_stale_plan_and_empty_ai_response_never_write_drafts(self):
         row = self.plan()["items"][0]

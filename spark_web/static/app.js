@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.14.1";
+const CLIENT_BUILD="2.14.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
@@ -706,22 +706,80 @@ function renderReviewOpening(value){
 }
 function renderReviewBasis(value){
   renderReviewOpening(value);
-  const box=$('#reviewBasis'),basisContent=$('#reviewBasisContent'),basis=value?.basis;
-  if(!basis||!Object.keys(basis).length){box.hidden=true;box.open=false;basisContent.textContent='';return}
-  const resolution=basis.resolution||{},tags=Array.isArray(basis.current_tags)?basis.current_tags:[];
-  const lines=basis.resolution?[
-    `会议：${[basis.meeting_date,basis.meeting_title].filter(Boolean).join(' · ')||'—'}`,
-    `决议序号：${Number.isInteger(basis.resolution_index)?basis.resolution_index+1:'—'}`,
-    `项目：${resolution.project||'—'}`,
-    `目标决议：${resolution.decision||'—'}`,
-    `轮次：${resolution.round||'—'}`,
-    `预算：${resolution.budget||'—'}`,
-    `原始备注：${resolution.note||'—'}`,
-    `当前标签：${tags.join('、')||'无标签'}`,
-    `匹配原因：${basis.match_reason||'—'}`
-  ]:[];
-  lines.push(...draftContextLines(basis.draft_context));
-  basisContent.textContent=lines.join('\n');box.hidden=false;
+  const box=$('#reviewBasis'),basisContent=$('#reviewBasisContent');
+  basisContent.replaceChildren();
+  box.hidden=!value;
+  if(box.hidden)return;
+
+  const basis=value.basis||{},context=basis.draft_context,decision=basis.resolution;
+  const materials=context?.materials||{},references=context?.sources||[];
+  const preReview=context?.kind==='pre_review';
+  const analysis=preReview?value.analysis||'':'';
+  if(!context&&!decision){
+    basisContent.textContent='这份草稿没有保存起草依据。';
+    return;
+  }
+
+  function addSection(title,source,text,links=[]){
+    const details=document.createElement('details');
+    details.setAttribute('name','review-body-basis');
+    const summary=document.createElement('summary'),heading=document.createElement('strong');
+    heading.textContent=title;
+    summary.append(heading,document.createTextNode(source));
+    const body=document.createElement('p');
+    body.className='review-basis-text';body.textContent=text;
+    details.append(summary,body);
+    for(const [label,url] of links){
+      if(!/^https:\/\/talk\.nervos\.org\/t\/[^<>\s]+$/i.test(url||''))continue;
+      const link=document.createElement('a');
+      link.className='review-basis-link';link.textContent=label;
+      link.href=url;link.target='_blank';link.rel='noopener noreferrer';
+      details.append(link);
+    }
+    basisContent.append(details);
+  }
+
+  const note=decision?.note||'';
+  const manual=materials.supplement||'';
+  const recordedInputs=[
+    note&&'本轮决议原始备注\n'+note,
+    manual&&'起草人补充\n'+manual
+  ].filter(Boolean).join('\n\n');
+  const sourceLabel=[preReview?'第一阶段预审分析':note?'本轮决议备注':'',manual?'起草人补充':'']
+    .filter(Boolean).join(' · ')||'未记录材料';
+  const sectionSources=preReview?[analysis,manual&&'起草人补充\n'+manual].filter(Boolean).join('\n\n'):recordedInputs;
+
+  if(preReview){
+    addSection('结论与金额','个人预审',analysis||'未保存第一阶段分析。');
+  }else if(decision){
+    const meeting=[basis.meeting_date,basis.meeting_title].filter(Boolean).join(' · ');
+    const row=Number.isInteger(basis.resolution_index)?'第 '+(basis.resolution_index+1)+' 条决议':'';
+    const fields=[
+      [meeting,row].filter(Boolean).join(' · '),
+      '决议：'+(decision.decision||'未记录'),
+      decision.round&&'轮次：'+decision.round,
+      '纪要预算：'+(decision.budget||'未记录'),
+      materials.ckb_price_usd&&'生成时换算参考：1 CKB = '+materials.ckb_price_usd+' USD'
+    ].filter(Boolean);
+    addSection('结论与金额',[decision.decision,decision.budget].filter(Boolean).join(' · ')||'见会议纪要',
+      fields.join('\n'),[['纪要关联的 Talk 帖子',decision.talk_url]]);
+  }else{
+    addSection('结论与金额','未关联委员会决议',manual?'起草人补充\n'+manual:'未记录可用于核对的本次决定或金额。');
+  }
+
+  addSection('理由',sourceLabel,sectionSources||'未记录能说明本次理由的材料。');
+  addSection('下一步',sourceLabel,
+    sectionSources?'核对原文中明确提出的动作、条件或期限。\n\n'+sectionSources:'未记录具体的下一步或期限。');
+
+  const referenceText=[
+    materials.proposal_excerpt&&'起草时提供的主帖正文\n'+materials.proposal_excerpt,
+    ...references.map(item=>[item.file,item.heading,item.content].filter(Boolean).join('\n'))
+  ].filter(Boolean).join('\n\n');
+  if(value.source_url||referenceText){
+    addSection('事实核查',references.length?'Talk 主帖 · '+references.length+' 条技术参考':'Talk 主帖',
+      referenceText||'核对项目事实可打开提案主帖。',[['打开提案主帖',value.source_url]]);
+  }
+  if(materials.closing)addSection('署名',value.template||'起草模板',materials.closing);
 }
 function applyReviewDocument(value){
   reviewDocument=value;

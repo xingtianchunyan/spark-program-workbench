@@ -535,8 +535,18 @@ def ai_draft_plan(payload: dict) -> dict:
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     history = draft_templates.check_opening_history(history, project_tracking.stage_history(topic_id))
     opening = draft_templates.opening_text(structure, history, post.get("author") or "")
+    proposal_excerpt = ""
+    if kind != "pre_review" and (not resolution_info or kind == "report" or sources):
+        proposal_excerpt = str(post.get("content") or "")
+    materials = {"supplement": supplement_content, "proposal_excerpt": proposal_excerpt}
+    if kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
+        price, _ = get_ckb_usd_rate()
+        if price:
+            materials["ckb_price_usd"] = f"{price:.8g}"
+    if kind == "reply" and structure["sections"].get("closing"):
+        materials["closing"] = structure["sections"]["closing"]
     context = {"kind": kind, "history": history, "opening": opening, "knowledge_mode": mode,
-               "sources": [{key: item[key] for key in ("file", "heading")} for item in sources]}
+               "sources": sources, "materials": materials}
     draft_basis = {**(draft_basis or {}), "draft_context": context}
 
     # A selected persona supplies style; otherwise only legacy text templates
@@ -553,7 +563,8 @@ def ai_draft_plan(payload: dict) -> dict:
         stages = [{"name": "生成", "prompt": _standard_prompt(
             template_name, template_text, post,
             resolution_info=resolution_info, supplement_content=supplement_content,
-            structure=structure, opening=opening, sources=sources, style=style)}]
+            structure=structure, opening=opening, sources=sources, style=style,
+            proposal_excerpt=proposal_excerpt, ckb_price_usd=materials.get("ckb_price_usd", ""))}]
 
     return {
         "provider": provider, "model": model, "stages": stages,
@@ -724,7 +735,8 @@ def format_knowledge(sources) -> str:
 
 def _standard_prompt(template_name: str, template_text: str,
                      post: dict, resolution_info: str = "", supplement_content: str = "", *,
-                     structure: dict | None = None, opening: str = "", sources=(), style: str = "") -> str:
+                     structure: dict | None = None, opening: str = "", sources=(), style: str = "",
+                     proposal_excerpt: str = "", ckb_price_usd: str = "") -> str:
     structure = structure or draft_templates.defaults(template_name)
     outline = (draft_templates.section_outline(structure["sections"])
                if structure["kind"] == "reply" and structure["sections"] else "")
@@ -749,8 +761,8 @@ def _standard_prompt(template_name: str, template_text: str,
     sections.append(f"## {'模板段落' if outline else '格式参考'} · {template_name}\n{reference}")
     facts = [f"项目：{post.get('title', '')}", f"申请人：{post.get('author', '')}",
              f"主帖：{post.get('full_url', '')}"]
-    if not resolution_info or structure["kind"] == "report" or sources:
-        facts.append(str(post.get("content") or ""))
+    if proposal_excerpt:
+        facts.append(proposal_excerpt)
     sections.append("## 项目事实\n" + "\n".join(facts))
     if resolution_info:
         sections.append(f"## 本项目单项决议\n{resolution_info}")
@@ -760,10 +772,8 @@ def _standard_prompt(template_name: str, template_text: str,
         sections.append("## 相关技术参考（仅核实事实）\n" + format_knowledge(sources))
     if style:
         sections.append(f"## 措辞参考（仅语言风格）\n{style}")
-    if resolution_info and ("Approved" in template_name or "通过" in template_name):
-        price, rate = get_ckb_usd_rate()
-        if price and rate:
-            sections.append(f"## 换算参考\n1 CKB = {price:.8g} USD。只有确认金额、币种及换算要求后才使用。")
+    if ckb_price_usd:
+        sections.append(f"## 换算参考\n1 CKB = {ckb_price_usd} USD。只有确认金额、币种及换算要求后才使用。")
     return "\n\n".join(sections)
 
 

@@ -90,7 +90,10 @@
         <div class="review-opening-heading"><strong>开场核对</strong><span id="reviewOpeningStatus"></span></div>
         <div id="reviewOpeningEvidence" class="review-opening-evidence"></div>
       </section>
-      <details id="reviewBasis" hidden><summary>起草依据</summary><div id="reviewBasisContent" class="review-basis"></div></details>
+      <section id="reviewBasis" aria-label="正文起草依据" hidden>
+        <strong class="review-basis-title">正文起草依据</strong>
+        <div id="reviewBasisContent" class="review-basis"></div>
+      </section>
       <div class="review-edit-actions"><button id="reviewSave" disabled>保存修改</button><button id="reviewCommentAdd" disabled>添加批注</button><button id="reviewCommentsToggle" aria-controls="reviewCommentsPane" aria-expanded="true">批注（0）</button><span id="reviewEditStatus" class="muted" role="status"></span></div>
       <div class="review-editor-layout"><textarea id="reviewDraft" aria-label="回复草稿正文" spellcheck="false" disabled></textarea><aside id="reviewCommentsPane" aria-label="草稿批注"><div id="reviewComments"></div></aside></div>
     </div>
