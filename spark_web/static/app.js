@@ -348,7 +348,19 @@ $("#saveForumSettings").onclick=async()=>{try{if(state.config?.team_mode)throw n
 document.addEventListener('click',e=>{const b=e.target.closest('.use-draft');if(b){switchView('draft');$("#draftUrl").value=b.dataset.url;$("#draftProject").value=b.dataset.url}const d=e.target.closest('.dismiss-job');if(d){if(!confirm('确定忽略该同步作业？将不再显示。'))return;api('/api/jobs/dismiss',{method:'POST',body:JSON.stringify({key:d.dataset.key})}).then(()=>load()).then(()=>toast('已忽略')).catch(err=>toast(err.message,true));return}const j=e.target.closest('.load-job');if(j){const job=(state.jobs||[]).find(x=>x.idempotency_key===j.dataset.key);if(job?.payload){switchView('notion');$("#workflow").value=job.workflow==='in_progress'?'new-project':job.workflow==='weekly'?'weekly':'completion';$("#payload").value=JSON.stringify(job.payload,null,2);toast('已载入作业载荷。请核对冲突字段后再执行。')}}});
 $("#manualProject").onclick=async()=>{const url=prompt('输入 Nervos Talk 项目帖子 URL');if(!url)return;const bucket=prompt('输入分组：submitted / pending / in_progress / rejection / completion / closure','in_progress');if(!bucket)return;try{await api('/api/board/manual',{method:'POST',body:JSON.stringify({url,bucket})});await load();boardBucket=bucket;renderBoardTabs();renderBoard();toast('项目已加入看板并保存分组规则')}catch(e){toast(e.message,true)}};
 $("#wlTarget").onchange=updateWlBar;$("#wlAdd").onclick=addWhitelist;
-load().then(loadNotionPreview).catch(e=>toast(e.message,true));
+async function loadInitialWorkbench(loadFn=load,delayFn=ms=>new Promise(resolve=>setTimeout(resolve,ms)),setStatus=text=>{$("#connection").textContent=text}){
+  const maxAttempts=3;
+  for(let attempt=1;attempt<=maxAttempts;attempt++){
+    try{await loadFn();return}
+    catch(e){
+      if(e.message==='已取消登录'){setStatus('等待登录');throw e}
+      if(attempt===maxAttempts){setStatus('工作台加载失败，请刷新重试');throw e}
+      setStatus(`工作台加载失败，正在重试（${attempt}/${maxAttempts-1}）…`);
+      await delayFn(attempt*1000);
+    }
+  }
+}
+loadInitialWorkbench().then(loadNotionPreview).catch(e=>toast(`工作台加载失败：${e.message}，请刷新页面重试。`,true));
 
 /* ===== 草稿审阅队列：AI 起草自动入队，时间线/纪要页进入，左右对照连续审阅 ===== */
 function updateReviewBadge(n){const nb=$('#reviewNavBadge');if(nb){nb.hidden=!n;nb.textContent=n>99?'99+':String(n)}}
