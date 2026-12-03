@@ -41,6 +41,13 @@ class LegacyDraftTests(unittest.TestCase):
         self.assertEqual(second, "20002")
         self.assertNotEqual(first, second)
 
+    def test_partial_thread_does_not_treat_reply_author_as_applicant(self):
+        topic = {"details": {"created_by": {"username": "alice"}}, "post_stream": {"posts": [
+            {"post_number": 3, "username": "Hanssen", "cooked": "Committee reply."}]}}
+        parsed = legacy.parse_post_from_topic(topic)
+        self.assertEqual(parsed["author"], "alice")
+        self.assertEqual(parsed["content"], "")
+
     def test_timeline_includes_category_only_classified_posts(self):
         light = {"id": 11062, "title": "Spark Program | Light dApp Kit",
                  "url": "https://talk.nervos.org/t/light/11062", "created_at": "2026-10-28"}
@@ -87,6 +94,22 @@ class TemplateEditTests(unittest.TestCase):
                 legacy.save_template("内置", "", "", "覆盖")
             with self.assertRaisesRegex(ValueError, "不能为空"):
                 legacy.save_template("无内容", "", "", " ")
+
+
+    def test_structured_template_persists_across_rename_and_legacy_reads(self):
+        structure = {"kind": "reply", "opening": "zh", "knowledge": "off",
+                     "sections": {"decision": "按单项决议", "closing": "行天"}}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(legacy, "DATA_PATH", Path(directory) / "data.json"):
+            legacy.save_template("分段模板", "", "", "", structure)
+            saved = legacy.merged_templates()["分段模板"]
+            self.assertEqual(saved["structure"], structure)
+            self.assertIn("按单项决议", saved["template"])
+            legacy.save_template("新名字", "分段模板", "", saved["template"])
+            self.assertEqual(legacy.merged_templates()["新名字"]["structure"], structure)
+            with self.assertRaisesRegex(ValueError, "无效"):
+                legacy.save_template("错误", "", "", "正文", {**structure, "knowledge": "anything"})
+
 
 class MeetingResolutionPromptTests(unittest.TestCase):
     def setUp(self):
@@ -159,7 +182,7 @@ class MeetingResolutionPromptTests(unittest.TestCase):
     def test_standard_prompt_forbids_free_form_committee_opinions(self):
         with patch.object(legacy, "get_ckb_usd_rate", return_value=(None, None)):
             prompt = legacy._standard_prompt(
-                self.tracker, "Approved (通过通知)", "desc", "template",
+                "Approved (通过通知)", "template",
                 {"title": "Alpha", "author": "alice"}, resolution_info="决议: 通过")
         self.assertIn("只能忠实压缩、整理和格式化已有委员会意见", prompt)
         self.assertIn("最多三条", prompt)

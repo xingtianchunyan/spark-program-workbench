@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import CACHE_PATH, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import clean_html, fetch_topic, fetch_topic_posts
-from . import meeting_drafts
+from . import draft_templates, meeting_drafts
 
 
 _LOCK = threading.RLock()
@@ -293,54 +293,63 @@ def merged_templates() -> dict:
     merged: dict[str, dict] = {}
     try:
         for name, info in tracker_module().TEMPLATES.items():
-            merged[name] = {"desc": info.get("desc", ""), "template": info.get("template", "")}
+            merged[name] = {"desc": info.get("desc", ""), "template": info.get("template", ""),
+                            "structure": draft_templates.defaults(name, builtin=True)}
     except Exception:
         pass
+    simple = draft_templates.defaults(meeting_drafts.SIMPLE_TEMPLATE, builtin=True)
     merged.setdefault(meeting_drafts.SIMPLE_TEMPLATE, {
         "desc": "只整理单项委员会决议、已有理由和必要下一步的简短通知",
-        "template": """Hi [申请人],
-
-The Spark Committee has reviewed [项目名称]. Decision: [本次决议].
-
-[委员会意见：最多三条，仅使用决议备注中的信息；无补充意见时删除本节]
-
-[下一步：仅填写决议或备注中明确要求的动作；无明确要求时删除本节]
-
-Best regards,
-Xingtian Chunyan
-Spark Program Liaison""",
+        "template": "Decision: [本次决议]",
+        "structure": simple,
     })
     for name, custom in (data.get("templates") or {}).items():
-        text = custom.get("template", "") if isinstance(custom, dict) else str(custom)
-        if name in merged:
-            merged[name]["template"] = text
-            if isinstance(custom, dict) and "desc" in custom:
-                merged[name]["desc"] = custom["desc"]
-        else:
-            merged[name] = {"desc": (custom.get("desc", "") if isinstance(custom, dict) else ""),
-                            "template": text}
+        info = custom if isinstance(custom, dict) else {"template": str(custom)}
+        original = merged.get(name, {})
+        structure = info.get("structure")
+        # Old saved overrides are full-text templates, even if their names match built-ins.
+        resolved = draft_templates.defaults(name)
+        if isinstance(structure, dict):
+            try:
+                resolved = draft_templates.validate_structure(structure)
+            except ValueError:
+                pass
+        merged[name] = {"desc": info.get("desc", original.get("desc", "")),
+                        "template": info.get("template", ""), "structure": resolved}
     return merged
 
 
-def save_template(name: str, original: str, desc: str, content: str) -> dict:
+def save_template(name: str, original: str, desc: str, content: str,
+                  structure: dict | None = None) -> dict:
     name, original = str(name or "").strip(), str(original or "").strip()
     if not name or len(name) > 120:
         raise ValueError("模板名称不能为空且不能超过 120 字")
-    if not str(content or "").strip() or len(content) > 100_000:
-        raise ValueError("模板内容不能为空且不能超过 100000 字")
+    if len(content) > 100_000:
+        raise ValueError("模板内容不能超过 100000 字")
     if len(desc) > 2000:
         raise ValueError("模板说明不能超过 2000 字")
-    merged = merged_templates()
-    if original and original not in merged:
-        raise ValueError("原模板不存在，请刷新页面后重试")
-    if name != original and name in merged:
-        raise ValueError("模板名称已存在")
-    data = load_data()
-    custom = data.setdefault("templates", {})
-    if original and original != name:
-        custom.pop(original, None)  # 内置模板保持原样；只迁移用户自定义覆盖。
-    custom[name] = {"desc": desc, "template": content}
-    save_data(data)
+    with _LOCK:
+        merged = merged_templates()
+        if original and original not in merged:
+            raise ValueError("原模板不存在，请刷新页面后重试")
+        if name != original and name in merged:
+            raise ValueError("模板名称已存在")
+        data = load_data()
+        custom = data.setdefault("templates", {})
+        if structure is not None:
+            structure = draft_templates.validate_structure(structure)
+            if structure["kind"] == "reply" and structure["sections"] and not content.strip():
+                content = draft_templates.section_outline(structure["sections"])
+        elif isinstance(custom.get(original), dict):
+            structure = custom[original].get("structure")
+        if not content.strip():
+            raise ValueError("模板内容不能为空")
+        if original and original != name:
+            custom.pop(original, None)
+        custom[name] = {"desc": desc, "template": content}
+        if structure is not None:
+            custom[name]["structure"] = structure
+        save_data(data)
     return {"ok": True, "name": name}
 
 
@@ -348,7 +357,8 @@ def parse_post_from_topic(topic: dict) -> dict:
     """把 Talk 主题 JSON 解析为起草用的 post 结构（对齐桌面版 _parse_talk_post）。"""
     import html as _html
     posts = topic.get("post_stream", {}).get("posts", [])
-    first = posts[0] if posts else {}
+    first = next((post for post in posts if post.get("post_number") == 1), {})
+    author = first.get("username") or ((topic.get("details") or {}).get("created_by") or {}).get("username", "")
     cooked = first.get("cooked", "")
     text = re.sub(r"<[^>]+>", "", cooked)
     text = re.sub(r"\n\s*\n", "\n\n", text).strip()
@@ -381,7 +391,7 @@ def parse_post_from_topic(topic: dict) -> dict:
             headings.append(h)
     return {
         "title": topic.get("title", ""),
-        "author": first.get("username", ""),
+        "author": author,
         "content": text[:3000] if len(text) > 3000 else text,
         "content_full": text,
         "headings": headings,
@@ -444,10 +454,7 @@ def build_ai_prompt(payload: dict) -> tuple[str, str, str]:
 
 
 def ai_draft_plan(payload: dict) -> dict:
-    """构建对齐桌面版 _build_kimi_prompt 的完整 Prompt 计划。
-
-    预审模板返回两阶段（分析 → 格式化），其余单阶段。
-    """
+    """Build the draft from one Talk topic and, when supplied, one verified decision."""
     data = load_data()
     settings = ai_settings()
     tracker = tracker_module()
@@ -457,13 +464,13 @@ def ai_draft_plan(payload: dict) -> dict:
     templates = merged_templates()
     template = templates.get(template_name, {})
     template_text = template.get("template", "")
-    template_desc = template.get("desc", "")
     if not template_text:
         raise ValueError("请选择有效模板")
 
-    topic = topic_text(str(payload.get("topic_url") or payload.get("topic_id") or ""))
-    topic_full = fetch_topic(topic["id"])
+    topic_id = topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
+    topic_full = fetch_topic(topic_id)
     post = parse_post_from_topic(topic_full)
+    post["full_url"] = post.get("full_url") or f"https://talk.nervos.org/t/{topic_id}"
 
     character_id = str(payload.get("character") or "")
     character = next((x for x in data.get("characters", []) if str(x.get("id")) == character_id and x.get("enabled")), None)
@@ -485,18 +492,18 @@ def ai_draft_plan(payload: dict) -> dict:
                 raise ValueError("决议索引无效，请重新读取匹配清单") from None
             resolution = meeting_drafts.validated_resolution(
                 meeting, meeting_id, resolution_index,
-                str(payload["resolution_fingerprint"]), topic["id"])
+                str(payload["resolution_fingerprint"]), topic_id)
             if not resolution.get("main_post_url"):
                 matched_url = find_post_by_project_name(str(resolution.get("project") or ""))
                 try:
                     matched_id = topic_id_from_url(matched_url)
                 except ValueError:
                     matched_id = ""
-                if matched_id != topic["id"]:
+                if matched_id != topic_id:
                     raise ValueError("决议关联主帖与当前帖子不一致")
             match_reason = str(payload.get("match_reason") or "会议匹配清单确认")[:1000]
         else:
-            resolution_index, resolution = meeting_drafts.unique_resolution_for_topic(meeting, topic["id"])
+            resolution_index, resolution = meeting_drafts.unique_resolution_for_topic(meeting, topic_id)
             match_reason = "单帖按 Topic 唯一匹配会议决议"
         resolution_info, meeting_date = format_resolution_info(dict(meeting, resolutions=[resolution]))
         draft_basis = {
@@ -512,40 +519,60 @@ def ai_draft_plan(payload: dict) -> dict:
         if any(key in payload for key in ("resolution_index", "resolution_fingerprint")):
             raise ValueError("单项决议参数必须关联有效会议")
         resolution_info, meeting_date = "", ""
-    tone_knowledge = data.get("reply_tone_knowledge", "")
+    structure = template["structure"]
+    if (character and character_id == "zz_tovarishch"
+            and structure["sections"].get("closing") == draft_templates.LIAISON_SIGNATURE):
+        structure = {**structure, "sections": {**structure["sections"], "closing": draft_templates.ZZ_SIGNATURE}}
+    kind = structure["kind"]
+    mode = str(payload.get("knowledge_mode") or structure["knowledge"])
+    if mode not in draft_templates.KNOWLEDGE_MODES:
+        raise ValueError("知识检索方式无效")
     supplement_content = str(payload.get("supplement") or "").strip()
+    notes = f"{(resolution or {}).get('note', '')}\n{supplement_content}"
+    sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes)
+    history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
+    opening = draft_templates.opening_text(structure, history, post.get("author") or "")
+    context = {"kind": kind, "history": history, "opening": opening, "knowledge_mode": mode,
+               "sources": [{key: item[key] for key in ("file", "heading")} for item in sources]}
+    draft_basis = {**(draft_basis or {}), "draft_context": context}
 
-    stages = []
-    if "预审" in template_name:
-        stages.append({"name": "分析", "prompt": _pre_review_analysis_prompt(
-            template_name, template_desc, template_text, post,
-            tone_knowledge=tone_knowledge, supplement_content=supplement_content)})
-        stages.append({"name": "格式化", "prompt": None})  # 第二阶段依赖第一阶段产出
+    # A selected persona supplies style; otherwise only legacy text templates
+    # use a short excerpt of the workspace-wide wording guidance.
+    style = str((character or {}).get("content") or "").strip()[:800]
+    if not style and not structure["sections"]:
+        style = str(data.get("reply_tone_knowledge") or "").strip()[:800]
+    if kind == "pre_review":
+        stages = [{"name": "分析", "prompt": _pre_review_analysis_prompt(
+            post,
+            supplement_content=supplement_content, sources=sources)},
+                  {"name": "格式化", "prompt": None}]
     else:
-        stages.append({"name": "生成", "prompt": _standard_prompt(
-            tracker, template_name, template_desc, template_text, post,
-            resolution_info=resolution_info, tone_knowledge=tone_knowledge,
-            supplement_content=supplement_content, character=character)})
+        stages = [{"name": "生成", "prompt": _standard_prompt(
+            template_name, template_text, post,
+            resolution_info=resolution_info, supplement_content=supplement_content,
+            structure=structure, opening=opening, sources=sources, style=style)}]
 
     return {
         "provider": provider, "model": model, "stages": stages,
         "template_name": template_name, "template_text": template_text,
-        "post": {"title": post.get("title", ""), "author": post.get("author", ""),
-                 "full_url": post.get("full_url", "")},
-        "meeting_date": meeting_date,
-        "is_pre_review": "预审" in template_name,
-        "topic_id": topic["id"],
-        "resolution_index": resolution_index,
-        "draft_basis": draft_basis,
+        "post": {key: post.get(key, "") for key in ("title", "author", "full_url", "budget_amount")},
+        "meeting_date": meeting_date, "is_pre_review": kind == "pre_review",
+        "topic_id": topic_id, "opening": opening, "style": style,
+        "resolution_index": resolution_index, "draft_basis": draft_basis,
+        "draft_context": context,
     }
 
 
 def pre_review_format_prompt(template_name: str, template_text: str, analysis: str,
-                             post: dict, tone_knowledge: str = "", supplement_content: str = "") -> str:
+                             post: dict, tone_knowledge: str = "", supplement_content: str = "",
+                             opening: str = "") -> str:
     """预审阶段二：把分析报告严格按预审反馈模板格式化为 Markdown 回复。"""
     extra = ""
+    if opening:
+        template_text = draft_templates.without_opening(template_text)
+        extra += "\n工作台会添加称呼和致谢。省略模板中的称呼和致谢，直接从个人预审说明开始。\n"
     if tone_knowledge:
-        extra += f"\n## 回复措辞知识库（必须遵循）\n{tone_knowledge}\n"
+        extra += f"\n## 措辞参考\n{tone_knowledge}\n"
     if supplement_content:
         extra += f"\n## 补充内容（必须参考并体现）\n{supplement_content}\n"
     return f"""# Spark Program 预审反馈格式化输出任务（阶段二：按模板输出最终回复）
@@ -569,7 +596,7 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 - **帖子标题**: {post.get('title', '')}
 - **申请人**: {post.get('author', '')}
 - **帖子链接**: {post.get('full_url', '')}
-- **检测到的申请金额**: {post.get('budget_amount') or '未检测到'} USD
+- **检测到的申请金额（原帖核实币种）**: {post.get('budget_amount') or '未检测到'}
 
 ## 输出要求
 1. 严格按模板的章节与顺序输出：**1. Format & Completeness → 2. Funding Standards → 3. Content Logic → Suggestions**，保持模板中的小标题文字不变
@@ -585,8 +612,7 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 请直接输出最终回复正文（Markdown），不要输出内部分析过程，不要任何额外解释。"""
 
 
-def _pre_review_analysis_prompt(template_name: str, template_desc: str, template_text: str,
-                                post: dict, tone_knowledge: str = "", supplement_content: str = "") -> str:
+def _pre_review_analysis_prompt(post: dict, supplement_content: str = "", sources=()) -> str:
     tracker = tracker_module()
     ref = tracker.fetch_pre_review_reference()
     ref_note = ""
@@ -601,11 +627,11 @@ def _pre_review_analysis_prompt(template_name: str, template_desc: str, template
     if supplement_content:
         extra += f"\n## 补充内容（分析时必须考虑）\n{supplement_content}\n"
     funding_rules = tracker.load_funding_rules_text()
-    review_knowledge = tracker.retrieve_knowledge_context("预审", post, max_chars=7000)
+    review_knowledge = format_knowledge(sources)
     knowledge_section = ""
     if review_knowledge:
         knowledge_section = f"""
-## 参考四：技术评审手册、生态已有项目与历史判例（知识库，分析时必须对照）
+## 参考三：与提案直接相关的技术知识
 ```
 {review_knowledge}
 ```
@@ -624,13 +650,8 @@ def _pre_review_analysis_prompt(template_name: str, template_desc: str, template
 {ref.get('template_post', '')}
 ```
 
-## 参考二：Spark Program 主帖（资助标准与规则基准）
-> 来源: https://talk.nervos.org/t/spark-program-mini-grant-initiative/8752
-```
-{ref.get('main_post', '')}
-```
-
-## 参考三：委员会最新资助档位执行标准（知识库 2026-06，主帖标准的细化，必须遵循）
+## 参考二：现行资助口径（优先于旧版提案模板中的档位）
+> 公开规则及更新：https://talk.nervos.org/t/spark-program-mini-grant-initiative/8752
 ```
 {funding_rules}
 ```
@@ -639,7 +660,7 @@ def _pre_review_analysis_prompt(template_name: str, template_desc: str, template
 - **帖子标题**: {post.get('title', '')}
 - **申请人**: {post.get('author', '')}
 - **帖子链接**: {post.get('full_url', '')}
-- **检测到的申请金额**: {post.get('budget_amount') or '未检测到，请从正文中确认'} USD
+- **检测到的申请金额（原帖核实币种）**: {post.get('budget_amount') or '未检测到，请从正文中确认'}
 
 ### 帖子中的小标题结构:
 {headings_text}
@@ -652,28 +673,28 @@ def _pre_review_analysis_prompt(template_name: str, template_desc: str, template
 ## 分析步骤（必须按顺序完整执行，每步都要引用帖子原文作为证据）
 
 ### 第一步：格式完整性比对
-以【参考一】为基准，对模板的**每一个章节**逐一核对（不要遗漏任何一节），输出一张核对清单，每行包含：
+以【参考一】为基准逐项核对模板并输出清单。提交位置按现行规则核查 Spark Program 子区，旧标签要求已取消。清单每行包含：
 - 章节编号与名称（按模板原文，如 "§6 执行计划 / To-Do List"）
 - 状态：✅ 已包含且充实 / ⚠️ 已包含但敷衍或不满足内容要求 / ❌ 缺失
 - 说明：缺失或敷衍的具体原因，引用帖子中的相关内容（或指出完全没有对应内容）
-- 标题与标签格式（§0）也要核对：标题是否符合 "Spark Program | The Project Title" 格式
+- 标题与标签格式（§0）按现行要求核对提交位置，并检查标题是否符合 "Spark Program | The Project Title" 格式
 
 ### 第二步：资金标准比对
-以【参考二】和【参考三】为基准：
-1. 判断项目类型（纯技术 / 纯社区 / 技术+社区综合 / 特殊高难度），说明判断理由
+按【参考二】核对：
+1. 判断项目类型（纯技术 / 纯社区 / 技术+社区综合），说明判断理由
 2. 找出帖子中的申请金额（若正文与检测值不一致，以正文为准并说明），与对应档位的常规标准比对
-3. 明确结论：合规 / 超标。若超标，给出应调整到的合理档位、金额与理由（例如：纯技术类项目申请超过 $1,000 即不符合常规标准）
-4. 评估预算明细质量：是否有资金分配明细？各项支出是否合理、与工作量是否匹配？
+3. 明确区分超过总上限、在上限以内但需要进一步论证、以及满足常规口径。不得把需要论证直接写成超标。
+4. 评估预算明细质量：是否有资金分配明细？各项支出是否对应交付？如含工时计价，单独标注。
 
 ### 第三步：内容逻辑分析
-对提案内容进行逻辑与真实性分析，逐项给出判断和证据（涉及技术可行性、协议能力、重复造轮子、生态已有同类时，必须对照【参考四】给出具体依据；存在同类历史判例时引用判例）：
+对提案内容进行逻辑与真实性分析，逐项给出判断和证据（涉及技术可行性、协议能力、重复造轮子、生态已有同类时，优先使用已有证据。参考三缺失或未提供可用资料时，写明待核实的事实）：
 1. 问题真实性：提案描述的问题是否真实存在？是否夸大了痛点？
 2. 方案匹配度：技术方案能否真正解决该问题？有没有更简单的替代方案被忽略？
 3. 可行性：技术方案、时间线、里程碑是否合理？团队能力与交付计划是否匹配？
 4. 团队可信度：团队宣称的经验/背景是否有可验证的证据（GitHub、历史项目、社区贡献）？
 5. 验证方式：验收方式是否满足"非代码审查、低成本、可复现"的要求？是否具体到可执行的步骤？
 6. 矛盾与风险：是否存在自相矛盾、与公开事实不符、或明显不可信的表述？
-7. 重复性检查：与生态已有项目/工具（【参考四】清单）是否重复？与 Spark 历史资助项目是否撞车？若有差异化，差异是否成立？
+7. 重复性检查：与生态已有项目/工具是否重复？与 Spark 历史资助项目是否撞车？若有差异化，差异是否成立？
 
 ### 最后：亮点清单
 列出提案中做得好的 3-5 个方面（用于回复中先给予肯定），每条都要具体。
@@ -694,93 +715,53 @@ def _pre_review_analysis_prompt(template_name: str, template_desc: str, template
 请直接输出分析报告，不要输出给申请人的回复，不要额外寒暄。"""
 
 
-def _standard_prompt(tracker, template_name: str, template_desc: str, template_text: str,
-                     post: dict, resolution_info: str = "", tone_knowledge: str = "",
-                     supplement_content: str = "", character: dict | None = None) -> str:
-    extra_context = ""
-    if resolution_info:
-        extra_context += f"\n## 委员会最新决议\n{resolution_info}\n"
-    if supplement_content:
-        extra_context += f"\n## 补充内容（必须参考）\n{supplement_content}\n"
-    knowledge_text = tracker.retrieve_knowledge_context(template_name, post)
-    if knowledge_text:
-        extra_context += (f"\n## 知识库参考（事实依据：规则、技术事实与历史判例；"
-                          f"回复中的规则引用、技术判断、先例参照必须与此相符）\n{knowledge_text}\n")
-    if tone_knowledge:
-        extra_context += f"\n## 回复措辞知识库（必须遵循）\n{tone_knowledge}\n"
-    style = (character or {}).get("id", "")
-    if character and character.get("content"):
-        extra_context += (f"\n## 人物风格（本次回复以 {character.get('display_name', style)} 的身份与风格撰写，"
-                          f"措辞、签名与该人物真实发帖风格一致）\n{character['content']}\n")
-    use_zz = ("[zz]" in template_name) or (style == "zz_tovarishch")
-    if use_zz:
-        zz_text = tracker.route_phrasing_sections(
-            template_name, os.path.join("style", "zz_tovarishch.md"),
-            tracker.ZZ_SECTION_MAP, tracker.ZZ_DEFAULT_SECTIONS)
-        if zz_text:
-            extra_context += (f"\n## 委员会措辞 Skill — zz_tovarishch 版本"
-                              f"（本次起草的简洁度、结构与签名格式以此为准；"
-                              f"与通用版冲突时优先本版本）\n{zz_text}\n")
+def format_knowledge(sources) -> str:
+    return "\n\n".join(f"[{item['file']}] {item['heading']}\n{item['content']}" for item in sources)
+
+
+def _standard_prompt(template_name: str, template_text: str,
+                     post: dict, resolution_info: str = "", supplement_content: str = "", *,
+                     structure: dict | None = None, opening: str = "", sources=(), style: str = "") -> str:
+    structure = structure or draft_templates.defaults(template_name)
+    outline = (draft_templates.section_outline(structure["sections"])
+               if structure["kind"] == "reply" and structure["sections"] else "")
+    sections = [
+        "# Spark Program 回复起草",
+        "只能忠实压缩、整理和格式化已有委员会意见。正式结论、理由、金额、比例、"
+        "日期和安排来自本次决议；提案和知识库只用于事实核对。缺失的必要字段用【】标记。"
+        "未关联会议时，仅可根据人工补充中明确记录的决定写正式结论。",
+        "以本次事实和决议决定各段内容，模板示例仅供格式参考。"
+        "省略没有依据的可选段，保留模板约定的语言和署名。仅输出正文。",
+    ]
+    if structure["kind"] == "report":
+        sections.append("按报告模板逐节整理已核实的材料，区分申请人自述、验证情况和委员会结论。")
     else:
-        skill_text = tracker.route_phrasing_sections(
-            template_name, os.path.join("style", "committee_phrasing_skill.md"),
-            tracker.PHRASING_SECTION_MAP, tracker.PHRASING_DEFAULT_SECTIONS,
-            max_chars=4500)
-        if skill_text:
-            extra_context += f"\n## 委员会措辞 Skill（必须遵循）\n{skill_text}\n"
-    if "Approved" in template_name or "通过" in template_name:
-        ckb_price_usd, rate = get_ckb_usd_rate()
-        if ckb_price_usd and rate:
-            extra_context += f"\n## CKB/USD 实时汇率（Approved 模板必须使用）\n"
-            extra_context += f"- 当前 CKB 价格: 1 CKB = {ckb_price_usd:.6f} USD\n"
-            extra_context += f"- 当前汇率: 1 USD = {rate:.2f} CKB\n\n"
-            extra_context += f"计算要求：如果决议中包含预算金额（如 $50000），请使用该金额除以 CKB 价格（或乘以汇率）计算 CKB 总额。\n"
-            extra_context += f"计算格式参考: $金额 * 百分比 @CKB价格 = CKB总额\n"
-            extra_context += f"示例: $50000 * 100% @{ckb_price_usd:.6f} = {50000 * rate:.2f} CKB\n"
-    return f"""# Spark Program 回复起草任务
-
-## 背景
-你是 Spark Program 委员会联络员（行天春彦）。
-请使用指定模板，把当前项目的已有事实和单项委员会决议整理成一份简洁、专业、礼貌的对外回复。
-{extra_context}
-## 模板信息
-- **模板名称**: {template_name}
-- **模板用途**: {template_desc}
-
-## 模板原文
-```
-{template_text}
-```
-
-## 申请人帖子内容
-- **帖子标题**: {post.get('title', '')}
-- **申请人**: {post.get('author', '')}
-- **帖子链接**: {post.get('full_url', '')}
-- **预算金额**: {post.get('budget_amount', '未检测到，请手动确认')} USD
-
-### 帖子正文（摘要）:
-```
-{post.get('content', '')}
-```
-
-## 任务要求
-请使用【{template_name}】模板，生成一份简洁的回复正文。
-
-要求:
-1. 保留模板必需的章节、占位字段、签名和语言要求，不保留重复寒暄、背景复述或同义反复
-2. 将模板中的占位符（如[项目名称]、[申请人]等）替换为帖子中的实际信息
-3. 只能忠实压缩、整理和格式化已有委员会意见，不得补充决议中没有的承诺、金额、比例、日期、技术判断、验收结论或后续安排
-4. 【委员会最新决议】及其备注是委员会立场、理由和下一步的唯一来源；主帖只用于核对申请人、项目名称和已有事实，不得从中推导新的委员会结论
-5. 常规回复采用“短结论＋最多三条已有委员会意见＋必要下一步”；无补充意见或无明确下一步时删除相应可选内容，不编造补齐
-6. 保持英文为主（委员会对外沟通语言），必要时可夹杂中文；专业、礼貌、有建设性
-7. 信息不足以填充占位符时，用【】醒目标注，方便人工补充；若不存在委员会决议，不得虚构委员会结论
-8. 严格遵循【回复措辞知识库】中的语气、立场和口吻要求；知识库只提供已有事实与措辞，不能成为新增委员会意见的来源
-9. 如果存在【委员会最新决议】，回复必须与当前项目的决议结论、轮次、预算和备注一致，不得引用其他项目
-10. 【补充内容】只用于明确表达和人工补充，不得推翻决议或新增委员会立场
-11. 如果存在【委员会措辞 Skill】，根据当前决议类型选择对应措辞，但不得借措辞片段增加实质意见
-12. 如果存在【CKB/USD 实时汇率】且模板为 Approved 类型，按决议已有预算和模板要求计算 CKB 总额（格式: $金额 * 百分比 @CKB价格 = CKB总额），不得改变预算
-
-请直接输出回复正文，不需要额外解释。"""
+        sections.append("常规回帖写简短结论、最多三条已确认的理由和明确的下一步。")
+    if outline and structure["opening"] in ("en", "zh"):
+        sections.append("正文使用英文。" if structure["opening"] == "en" else "正文使用中文。")
+    if opening:
+        sections.append("工作台已根据公开回复生成称呼和致谢。正文从本次事项开始，省略所有称呼、"
+                        "致谢和推测的沟通历史。旧模板中的开场示例不适用于本次。")
+    reference = outline or (draft_templates.without_opening(template_text) if opening else template_text)
+    sections.append(f"## {'模板段落' if outline else '格式参考'} · {template_name}\n{reference}")
+    facts = [f"项目：{post.get('title', '')}", f"申请人：{post.get('author', '')}",
+             f"主帖：{post.get('full_url', '')}"]
+    if not resolution_info or structure["kind"] == "report" or sources:
+        facts.append(str(post.get("content") or ""))
+    sections.append("## 项目事实\n" + "\n".join(facts))
+    if resolution_info:
+        sections.append(f"## 本项目单项决议\n{resolution_info}")
+    if supplement_content:
+        sections.append(f"## 本次人工补充（与决议一致时采用）\n{supplement_content}")
+    if sources:
+        sections.append("## 相关技术参考（仅核实事实）\n" + format_knowledge(sources))
+    if style:
+        sections.append(f"## 措辞参考（仅语言风格）\n{style}")
+    if resolution_info and ("Approved" in template_name or "通过" in template_name):
+        price, rate = get_ckb_usd_rate()
+        if price and rate:
+            sections.append(f"## 换算参考\n1 CKB = {price:.8g} USD。只有确认金额、币种及换算要求后才使用。")
+    return "\n\n".join(sections)
 
 
 def topic_id_from_url(value: str) -> str:
@@ -835,54 +816,6 @@ def add_manual_project(value: str, bucket: str) -> dict:
     board["last_update"] = dt.datetime.now(dt.timezone.utc).isoformat()
     save_cache(board)
     return post
-
-
-def build_ai_prompt(payload: dict) -> tuple[str, str, str]:
-    data = load_data()
-    settings = ai_settings()
-    provider = str(payload.get("provider") or settings["provider"])
-    model = str(payload.get("model") or settings["model"])
-    template_name = str(payload.get("template") or "")
-    templates = data.get("templates", {})
-    template = templates.get(template_name, {})
-    template_text = template.get("template", "") if isinstance(template, dict) else str(template)
-    if not template_text:
-        raise ValueError("请选择有效模板")
-    topic = topic_text(str(payload.get("topic_url") or payload.get("topic_id") or ""))
-    character_id = str(payload.get("character") or "")
-    character = next((x for x in data.get("characters", []) if str(x.get("id")) == character_id and x.get("enabled")), None)
-    meeting = next((x for x in data.get("meetings", []) if str(x.get("id")) == str(payload.get("meeting_id") or "")), None)
-    knowledge_parts = []
-    for item in knowledge_files()[:20]:
-        try:
-            knowledge_parts.append(read_knowledge(item["path"])["content"][:5000])
-        except Exception:
-            continue
-    prompt = f"""你是 CKB Spark Program 联络员。请依据帖子事实和模板起草可直接发布的回复，不得编造事实。
-
-【模板：{template_name}】
-{template_text}
-
-【人物风格】
-{(character or {}).get('content', '使用专业、清晰、友善的委员会联络员语气。')}
-
-【统一措辞知识】
-{data.get('reply_tone_knowledge', '')}
-
-【会议纪要或决议】
-{json.dumps(meeting or {}, ensure_ascii=False)[:16000]}
-
-【补充要求】
-{payload.get('supplement', '')}
-
-【项目主题】
-{json.dumps(topic, ensure_ascii=False)[:50000]}
-
-【相关知识库】
-{chr(10).join(knowledge_parts)[:24000]}
-
-仅输出最终草稿。"""
-    return provider, model, prompt
 
 
 def timeline(board: dict) -> list[dict]:

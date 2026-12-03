@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.13.0";
+const CLIENT_BUILD="2.14.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
@@ -90,11 +90,80 @@ async function importTrackingZip(file){if(!file)return;if(!/\.zip$/i.test(file.n
 
 /* ============================== 回复模板 ============================== */
 let templateEditing=false,templateCreating=false;
-function templateMode(editing,creating=false){templateEditing=editing;templateCreating=creating;for(const id of ['templateName','templateDesc','templateContent'])$("#"+id).readOnly=!editing;$("#templateModeTitle").textContent=creating?'新增模板':editing?'编辑模板':'查看模板';$("#saveTemplate").hidden=!editing;$("#cancelTemplate").hidden=!editing;$("#editTemplate").hidden=editing||!currentTemplate||state.session?.role==='viewer';$("#newTemplate").disabled=state.session?.role==='viewer'}
-function renderTemplates(){const names=Object.keys(state.templates||{});if(!templateCreating&&!names.includes(currentTemplate))currentTemplate=names[0]||'';$("#templateList").innerHTML=names.map(n=>`<button data-template="${esc(n)}" class="${n===currentTemplate&&!templateCreating?'active':''}">${esc(n)}</button>`).join('')||empty('暂无模板');$$('[data-template]').forEach(x=>x.onclick=()=>{if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;templateMode(false);currentTemplate=x.dataset.template;renderTemplates()});if(!templateEditing){const t=state.templates?.[currentTemplate]||{};$("#templateName").value=currentTemplate;$("#templateDesc").value=t.desc||'';$("#templateContent").value=t.template||''}templateMode(templateEditing,templateCreating)}
-function newTemplate(){if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;currentTemplate='';templateMode(true,true);$("#templateName").value='';$("#templateDesc").value='';$("#templateContent").value='';renderTemplates();$("#templateName").focus()}
+const templateSectionFields={
+  decision:['templateDecision','本次结论'],reasons:['templateReasons','理由与核查'],
+  next_steps:['templateNextSteps','下一步'],closing:['templateClosing','结尾与署名']
+};
+function templateFields(){
+  const isReport=$('#templateKind').value==='report';
+  const isReply=$('#templateKind').value==='reply';
+  const structured=isReply&&$('#templateStructured').checked;
+  $('#templateOpening').disabled=!templateEditing||isReport;
+  $('#templateStructuredLabel').hidden=!isReply;
+  $('#templateSections').hidden=!structured;
+  $('#templateContentLabel').hidden=structured;
+}
+function templateMode(editing,creating=false){
+  templateEditing=editing;templateCreating=creating;
+  for(const id of ['templateName','templateDesc','templateContent',...Object.values(templateSectionFields).map(([id])=>id)])
+    $('#'+id).readOnly=!editing;
+  for(const id of ['templateKind','templateKnowledge','templateStructured'])$('#'+id).disabled=!editing;
+  $('#templateModeTitle').textContent=creating?'新增模板':editing?'编辑模板':'查看模板';
+  $('#saveTemplate').hidden=!editing;$('#cancelTemplate').hidden=!editing;
+  $('#editTemplate').hidden=editing||!currentTemplate||state.session?.role==='viewer';
+  $('#newTemplate').disabled=state.session?.role==='viewer';templateFields();
+}
+function fillTemplateFields(name,t={}){
+  const structure=t.structure||{},sections=structure.sections||{};
+  $('#templateName').value=name;$('#templateDesc').value=t.desc||'';
+  $('#templateContent').value=t.template||'';
+  $('#templateKind').value=structure.kind||'reply';$('#templateOpening').value=structure.opening||'en';
+  $('#templateKnowledge').value=structure.knowledge||'auto';
+  $('#templateStructured').checked=Object.keys(sections).length>0||!name;
+  for(const [key,[id]] of Object.entries(templateSectionFields))$('#'+id).value=sections[key]||'';
+}
+function renderTemplates(){
+  const names=Object.keys(state.templates||{});
+  if(!templateCreating&&!names.includes(currentTemplate))currentTemplate=names[0]||'';
+  $('#templateList').innerHTML=names.map(n=>'<button data-template="'+esc(n)+'" class="'+
+    (n===currentTemplate&&!templateCreating?'active':'')+'">'+esc(n)+'</button>').join('')||empty('暂无模板');
+  $$('[data-template]').forEach(x=>x.onclick=()=>{
+    if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
+    templateMode(false);currentTemplate=x.dataset.template;renderTemplates();
+  });
+  if(!templateEditing)fillTemplateFields(currentTemplate,state.templates?.[currentTemplate]);
+  templateMode(templateEditing,templateCreating);
+}
+function newTemplate(){
+  if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
+  currentTemplate='';fillTemplateFields('');templateMode(true,true);renderTemplates();$('#templateName').focus();
+}
 function cancelTemplate(){templateMode(false);renderTemplates()}
-async function saveTemplate(){if(!templateEditing)return;const original=templateCreating?'':currentTemplate,name=$("#templateName").value.trim();if(!name)return toast('模板名称不能为空',true);const content=$("#templateContent").value;if(!content.trim())return toast('模板内容不能为空',true);const saved=await api('/api/templates/save',{method:'POST',body:JSON.stringify({original,name,desc:$("#templateDesc").value,template:content})});currentTemplate=saved.name;templateMode(false);await load();toast('模板已保存')}
+function templateStructure(){
+  const kind=$('#templateKind').value;
+  const sections=kind==='reply'&&$('#templateStructured').checked
+    ?Object.fromEntries(Object.entries(templateSectionFields).map(([key,[id]])=>[key,$('#'+id).value.trim()]).filter(([,value])=>value)):{};
+  return {kind,sections,opening:$('#templateOpening').value,knowledge:$('#templateKnowledge').value};
+}
+async function saveTemplate(){
+  if(!templateEditing)return;
+  const original=templateCreating?'':currentTemplate,name=$('#templateName').value.trim();
+  if(!name)return toast('模板名称不能为空',true);
+  const content=$('#templateContent').value,structure=templateStructure();
+  if(structure.kind==='reply'&&$('#templateStructured').checked&&!Object.keys(structure.sections).length)
+    return toast('请填写至少一个模板段落',true);
+  if(!content.trim()&&!Object.keys(structure.sections).length)return toast('模板内容不能为空',true);
+  const saved=await api('/api/templates/save',{method:'POST',body:JSON.stringify({
+    original,name,desc:$('#templateDesc').value,template:content,structure
+  })});
+  currentTemplate=saved.name;templateMode(false);await load();toast('模板已保存');
+}
+function copyTemplateText(){
+  if($('#templateSections').hidden)return $('#templateContent').value;
+  return Object.values(templateSectionFields).map(([id,label])=>[$('#'+id).value.trim(),label])
+    .filter(([value])=>value).map(([value,label])=>'【'+label+'】\n'+value).join('\n\n');
+}
+
 
 /* ============================== AI 起草 ============================== */
 const AI_MODELS={"kimi":["moonshot-v1-8k","moonshot-v1-32k","moonshot-v1-128k","moonshot-v1-auto"],"siliconflow":["deepseek-ai/DeepSeek-V4-Flash","deepseek-ai/DeepSeek-V3","deepseek-ai/DeepSeek-R1","Qwen/Qwen3.6-27B","Qwen/Qwen3-235B-A22B","Qwen/QwQ-32B","Pro/moonshotai/Kimi-K2.6","Pro/Qwen/Qwen3-235B-A22B","zai-org/GLM-5.2","Pro/MiniMaxAI/MiniMax-M2.5"]};
@@ -113,6 +182,8 @@ function renderMeetingDraftPlan(){
   $('#meetingDraftRows').innerHTML=rows.map((row,index)=>{
     const locked=meetingDraftBusy||row.action!=='generate'||row.status==='success';
     const notes=[...(row.warnings||[]),...(row.error?[row.error]:[])];
+    const history=row.reply_history;
+    if(history)notes.push(history.history_complete?'委员会公开回复 '+history.committee_replies+' 条':'论坛回复记录可能不完整');
     const project=row.title||row.project||'(未命名项目)';
     const topic=row.main_post_url?`<a href="${esc(row.main_post_url)}" target="_blank" rel="noreferrer">${esc(project)}</a>`:esc(project);
     return `<tr class="meeting-draft-row status-${esc(row.status||'pending')}" data-index="${index}"><td><input type="checkbox" class="check meeting-draft-check" data-index="${index}" ${row.selected&&!locked?'checked':''} ${locked?'disabled':''} aria-label="选择 ${esc(row.project)}"></td><td>${topic}<br><small>${esc(row.project||'')}${row.topic_id?` · #${esc(row.topic_id)}`:''}</small></td><td>${esc(row.decision||'—')}</td><td class="meeting-draft-note">${esc(row.note||'—')}</td><td>${esc(row.round||'—')}<br><small>${esc(row.budget||'—')}</small></td><td>${row.current_tags?.length?row.current_tags.map(tag).join(' '):'<span class="muted">无标签</span>'}</td><td><select class="meeting-draft-template" data-index="${index}" ${locked?'disabled':''}>${templates.map(name=>`<option value="${esc(name)}" ${name===row.template?'selected':''}>${esc(name)}</option>`).join('')}</select></td><td><small>${esc(row.match_reason||'')}${notes.length?`<br><span class="meeting-draft-warning">${esc(notes.join('；'))}</span>`:''}</small></td><td><span class="meeting-draft-status">${esc(meetingDraftStatus(row))}</span>${row.draft_id?`<br><small>草稿 #${esc(row.draft_id)}</small>`:''}</td></tr>`
@@ -154,7 +225,7 @@ function meetingDraftPayload(row){
   return {template:row.template,character:$('#draftCharacter').value,topic_url:row.main_post_url,
     meeting_id:meetingDraftPlan.meeting_id,resolution_index:row.resolution_index,
     resolution_fingerprint:row.resolution_fingerprint,match_reason:row.match_reason,
-    supplement:'',provider,model:$('#draftModel').value};
+    supplement:'',knowledge_mode:$('#draftKnowledge').value,provider,model:$('#draftModel').value};
 }
 async function generateSelectedMeetingDrafts(){
   if(meetingDraftBusy||!meetingDraftPlan)return;
@@ -176,7 +247,45 @@ async function generateSelectedMeetingDrafts(){
     if(succeeded)await loadReviewBadge();
   }finally{meetingDraftBusy=false;renderMeetingDraftPlan()}
 }
-async function generateDraft(){const b=$("#generateDraft");const provider=state.ai?.provider||'siliconflow';if(meetingDraftBusy)return;try{b.disabled=true;b.textContent='正在读取帖子并生成…';$("#draftStatus").textContent='生成中，预审模板为两阶段（分析→格式化），最长约 5 分钟';const v=await api('/api/ai/draft',{method:'POST',body:JSON.stringify({template:$("#draftTemplate").value,character:$("#draftCharacter").value,topic_url:$("#draftUrl").value,meeting_id:$("#draftMeeting").value,supplement:$("#draftSupplement").value,provider,model:$("#draftModel").value})});$("#draftOutput").value=v.content;$("#draftPrompt").value=v.prompt;if(v.analysis){$("#analysisDetails").hidden=false;$("#draftAnalysis").value=v.analysis}else $("#analysisDetails").hidden=true;$("#draftStatus").textContent=v.analysis_only?'阶段二失败，已回退为分析报告':'生成完成，已进入待审队列';if(v.draft_id)await loadReviewBadge()}catch(e){toast(e.message,true);$("#draftStatus").textContent='生成失败'}finally{b.disabled=false;b.textContent='生成单帖草稿'}}
+function draftContextLines(context){
+  if(!context)return [];
+  const history=context.history,lines=[];
+  if(context.opening&&history){
+    const count=history.committee_replies;
+    lines.push(history.history_complete?'已读取 '+count+' 条委员会公开回复':
+      '论坛记录可能不完整，已看到 '+count+' 条委员会公开回复，采用中性开场');
+    if(history.applicant_reply)lines.push('申请人最近回复 · #'+history.applicant_reply);
+    lines.push(context.opening);
+  }
+  const sources=context.sources||[];
+  lines.push(sources.length?'技术知识 · '+sources.map(item=>item.file+' / '+item.heading).join('、'):
+    '本次未引用 CKB 技术知识条目');
+  return lines;
+}
+function showDraftContext(context){
+  $('#draftContext').hidden=!context;
+  $('#draftContextContent').textContent=draftContextLines(context).join('\n');
+}
+async function generateDraft(){
+  const button=$('#generateDraft'),provider=state.ai?.provider||'siliconflow';
+  if(meetingDraftBusy)return;
+  try{
+    button.disabled=true;button.textContent='正在读取帖子并生成…';
+    $('#draftStatus').textContent='生成中，预审模板分两阶段处理';showDraftContext(null);
+    const result=await api('/api/ai/draft',{method:'POST',body:JSON.stringify({
+      template:$('#draftTemplate').value,character:$('#draftCharacter').value,
+      topic_url:$('#draftUrl').value,meeting_id:$('#draftMeeting').value,
+      supplement:$('#draftSupplement').value,knowledge_mode:$('#draftKnowledge').value,
+      provider,model:$('#draftModel').value
+    })});
+    $('#draftOutput').value=result.content;$('#draftPrompt').value=result.prompt;
+    $('#analysisDetails').hidden=!result.analysis;$('#draftAnalysis').value=result.analysis||'';
+    showDraftContext(result.draft_context);
+    $('#draftStatus').textContent=result.analysis_only?'阶段二失败，已回退为分析报告':'生成完成，已进入待审队列';
+    if(result.draft_id)await loadReviewBadge();
+  }catch(e){toast(e.message,true);$('#draftStatus').textContent='生成失败'}
+  finally{button.disabled=false;button.textContent='生成单帖草稿'}
+}
 
 /* ============================== 常用链接 ============================== */
 function renderLinks(){$("#linkGrid").innerHTML=Object.entries(state.links||{}).map(([n,u])=>`<a class="link-card" href="${esc(u)}" target="_blank" rel="noreferrer"><strong>${esc(n)}</strong><span>${esc(u)}</span></a>`).join('')||empty('暂无链接')}
@@ -267,8 +376,9 @@ $$('[data-timeline-tab]').forEach(x=>x.onclick=()=>switchTimelineTab(x.dataset.t
 $("#trackingRows").onchange=e=>{const select=e.target.closest('.tracking-weekday');if(select)editTrackingWeekday(select)};
 $("#timelineRows").onclick=e=>{const row=e.target.closest('.timeline-track-row');if(row&&!e.target.closest('a,button,input,select'))jumpToTracking(row.dataset.topic)};
 document.addEventListener('click',e=>{const button=e.target.closest('.jump-tracking');if(button)jumpToTracking(button.dataset.topic)});
-$("#saveTemplate").onclick=()=>saveTemplate().catch(e=>toast(e.message,true));$("#copyTemplate").onclick=()=>navigator.clipboard.writeText($("#templateContent").value).then(()=>toast('已复制'));
-$("#newTemplate").onclick=newTemplate;$("#editTemplate").onclick=()=>{if(!currentTemplate)return;templateMode(true);$("#templateContent").focus()};$("#cancelTemplate").onclick=cancelTemplate;
+$("#saveTemplate").onclick=()=>saveTemplate().catch(e=>toast(e.message,true));$("#copyTemplate").onclick=()=>navigator.clipboard.writeText(copyTemplateText()).then(()=>toast('已复制'));
+$('#templateKind').onchange=templateFields;$('#templateStructured').onchange=templateFields;
+$("#newTemplate").onclick=newTemplate;$("#editTemplate").onclick=()=>{if(!currentTemplate)return;templateMode(true);$("#templateName").focus()};$("#cancelTemplate").onclick=cancelTemplate;
 $("#draftFromTemplate").onclick=()=>{if(!currentTemplate)return toast('请先选择模板',true);switchView('draft');$("#draftTemplate").value=currentTemplate;toast(`已选择模板「${currentTemplate}」，填写帖子 URL 后生成`)};
 $("#taskFromTemplate").onclick=async()=>{if(!currentTemplate)return toast('请先选择模板',true);const title=`使用【${currentTemplate}】模板回帖/发帖`;try{await api('/api/tasks',{method:'POST',body:JSON.stringify({title,type:quickTaskType(title),project:'',deadline:'',note:'',link:''})});await load();toast(`已添加任务：${title}`)}catch(e){toast(e.message,true)}};
 $("#generateDraft").onclick=generateDraft;$("#copyDraft").onclick=()=>navigator.clipboard.writeText($("#draftOutput").value).then(()=>toast('已复制'));
@@ -548,7 +658,7 @@ function renderReviewBasis(value){
   const box=$('#reviewBasis'),basisContent=$('#reviewBasisContent'),basis=value?.basis;
   if(!basis||!Object.keys(basis).length){box.hidden=true;box.open=false;basisContent.textContent='';return}
   const resolution=basis.resolution||{},tags=Array.isArray(basis.current_tags)?basis.current_tags:[];
-  const lines=[
+  const lines=basis.resolution?[
     `会议：${[basis.meeting_date,basis.meeting_title].filter(Boolean).join(' · ')||'—'}`,
     `决议序号：${Number.isInteger(basis.resolution_index)?basis.resolution_index+1:'—'}`,
     `项目：${resolution.project||'—'}`,
@@ -558,7 +668,8 @@ function renderReviewBasis(value){
     `原始备注：${resolution.note||'—'}`,
     `当前标签：${tags.join('、')||'无标签'}`,
     `匹配原因：${basis.match_reason||'—'}`
-  ];
+  ]:[];
+  lines.push(...draftContextLines(basis.draft_context));
   basisContent.textContent=lines.join('\n');box.hidden=false;
 }
 function applyReviewDocument(value){

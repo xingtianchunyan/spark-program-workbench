@@ -1,0 +1,84 @@
+import unittest
+from types import SimpleNamespace
+
+from spark_web import draft_templates as drafts
+
+
+def post(number, username, text, **extra):
+    return {"id": number * 100, "post_number": number, "username": username, "cooked": text, **extra}
+
+
+def topic(*replies, **extra):
+    return {"post_stream": {"posts": [post(1, "alice", "Proposal"), *replies]}, **extra}
+
+
+class OpeningTests(unittest.TestCase):
+    def get_history(self, value):
+        return drafts.reply_history(value, {"hanssen", "xingtianchunyan"})
+
+    def test_first_pending_ignores_other_members_and_system_posts(self):
+        history = self.get_history(topic(post(2, "random", "Please revise"),
+                                         post(3, "Hanssen", "A status change", post_type=3)))
+        opening = drafts.opening_text(drafts.defaults("Pending (打回待完善)"), history, "alice")
+        self.assertEqual(history["committee_replies"], 0)
+        body = "Hi @alice, Thank you for revising the proposal.\n\nThe committee has moved it to Pending."
+        self.assertEqual(drafts.format_reply(body, opening),
+                         "Hi @alice,\n\nThank you for submitting your proposal.\n\n"
+                         "The committee has moved it to Pending.")
+
+    def test_follow_up_rejection_acknowledges_reply_without_claiming_revision(self):
+        history = self.get_history(topic(post(3, "alice", "I disagree."), post(2, "Hanssen", "Please clarify.")))
+        self.assertEqual(history["committee_posts"], [2])
+        self.assertEqual(history["applicant_reply"], 3)
+        opening = drafts.opening_text(drafts.defaults("Rejection (拒绝通知)"), history, "alice")
+        body = "Thank you for submitting your proposal.\n\nThe committee declines the application."
+        self.assertIn("Thank you for your reply.", drafts.format_reply(body, opening))
+        self.assertNotIn("submitting", drafts.format_reply(body, opening))
+
+    def test_follow_up_with_no_new_reply_and_pre_review_history(self):
+        history = self.get_history(topic(post(2, "xingtianchunyan", "Personal pre-review feedback.")))
+        self.assertEqual(history["committee_replies"], 0)
+        self.assertEqual(history["liaison_posts"], [2])
+        self.assertEqual(history["opening_key"], "follow_up")
+        history = self.get_history(topic(post(2, "Hanssen", "Pending"), post(3, "random", "Looks good")))
+        self.assertEqual(history["committee_replies"], 1)
+        self.assertEqual(history["opening_key"], "follow_up")
+
+    def test_partial_history_never_claims_this_is_the_first_reply(self):
+        value = topic(posts_count=7)
+        self.assertEqual(self.get_history(value)["opening_key"], "neutral")
+        value = topic(_fetch_incomplete=True)
+        self.assertEqual(self.get_history(value)["opening_key"], "neutral")
+        value = topic()
+        value["post_stream"]["stream"] = [100, 200]
+        self.assertEqual(self.get_history(value)["opening_key"], "neutral")
+
+    def test_reports_and_manual_opening_can_preserve_full_body(self):
+        history = self.get_history(topic())
+        report = drafts.defaults("结项报告模板")
+        self.assertEqual(drafts.opening_text(report, history, "alice"), "")
+        self.assertEqual(drafts.opening_text({**report, "kind": "reply", "opening": "off"}, history, "alice"), "")
+
+
+class KnowledgeSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.tracker = SimpleNamespace(load_knowledge_chunks=lambda: [
+            {"heading": "Fiber Network", "file": "ckb/asset-protocols.md", "content": "Fiber channels and liquidity"},
+            {"heading": "Spore 与 DOB", "file": "ckb/asset-protocols.md", "content": "Spore and DOB"},
+            {"heading": "Fiber case", "file": "spark/precedents.md", "content": "Fiber precedent"},
+        ])
+
+    def test_decision_template_does_not_force_tech_or_load_by_generic_keywords(self):
+        self.assertEqual(drafts.select_knowledge(self.tracker, "auto", "reply",
+                                                 {"title": "CKB Fiber"}, "同意中期 40%，补视频"), [])
+        self.assertEqual(drafts.select_knowledge(self.tracker, "topic", "reply",
+                                                 {"title": "CKB 钱包"}, ""), [])
+
+    def test_topic_and_decision_can_select_different_technical_references(self):
+        post_info = {"title": "Fiber use case", "content": "CKB payments"}
+        result = drafts.select_knowledge(self.tracker, "topic", "reply", post_info, "")
+        self.assertEqual([row["heading"] for row in result], ["Fiber Network"])
+        result = drafts.select_knowledge(self.tracker, "auto", "reply", post_info, "解释 Spore 的作用")
+        self.assertEqual([row["heading"] for row in result], ["Spore 与 DOB"])
+        result = drafts.select_knowledge(self.tracker, "off", "pre_review", post_info, "")
+        self.assertEqual(result, [])

@@ -7,6 +7,8 @@ import json
 import re
 from typing import Callable
 
+from .draft_templates import reply_history
+
 
 SIMPLE_TEMPLATE = "简洁决议通知"
 DECISION_TEMPLATES = {
@@ -123,7 +125,8 @@ def _new_item(meeting: dict, index: int, resolution: dict) -> dict:
 def plan_meeting_drafts(meeting: dict, *, templates: dict,
                         topic_loader: Callable[[str], dict],
                         post_matcher: Callable[[str], str],
-                        draft_guard: Callable[[str, str], dict] | None = None) -> dict:
+                        draft_guard: Callable[[str, str], dict] | None = None,
+                        committee_members: set[str] | None = None) -> dict:
     items = []
     for index, resolution in enumerate(meeting.get("resolutions") or []):
         item = _new_item(meeting, index, resolution)
@@ -178,6 +181,8 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
             continue
         item["title"] = str(topic.get("title") or item["project"])
         item["current_tags"] = topic_tags(topic)
+        if committee_members is not None:
+            item["reply_history"] = reply_history(topic, committee_members)
         if "tags" not in topic:
             item["warnings"].append("主帖未返回当前标签；已保留空标签快照")
         item["selected"] = True

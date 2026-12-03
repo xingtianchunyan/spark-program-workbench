@@ -23,7 +23,7 @@ from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN
 from . import access_codes, chain
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
-from . import legacy, meeting_drafts, project_tracking, review_import
+from . import draft_templates, legacy, meeting_drafts, project_tracking, review_import
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
 from .storage import PhraseConflict, ReviewConflict, Store, utcnow
@@ -1465,7 +1465,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise PermissionError("只读用户不能编辑模板")
                 data = self.body_json()
                 result = legacy.save_template(str(data.get("name") or ""), str(data.get("original") or ""),
-                                              str(data.get("desc") or ""), str(data.get("template") or ""))
+                                              str(data.get("desc") or ""), str(data.get("template") or ""),
+                                              structure=data.get("structure"))
                 STORE.audit(session["username"], "template_saved", result["name"],
                             {"original": str(data.get("original") or "")})
                 self.json(200, result)
@@ -1584,7 +1585,8 @@ class Handler(BaseHTTPRequestHandler):
                     meeting, templates=legacy.merged_templates(),
                     topic_loader=legacy.fetch_topic,
                     post_matcher=legacy.find_post_by_project_name,
-                    draft_guard=STORE.review_regeneration_guard)
+                    draft_guard=STORE.review_regeneration_guard,
+                    committee_members=legacy.COMMITTEE_MEMBERS)
                 STORE.audit(session["username"], "ai_meeting_draft_planned", meeting_id,
                             {"total": result["total"], "ready": result["ready"],
                              "skipped": result["skipped"], "blocked": result["blocked"]})
@@ -1619,25 +1621,27 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                         stage2 = legacy.pre_review_format_prompt(
                             plan["template_name"], plan["template_text"], analysis, plan["post"],
-                            tone_knowledge=legacy.load_data().get("reply_tone_knowledge", ""),
-                            supplement_content=str(data.get("supplement") or "").strip())
+                            tone_knowledge=plan["style"], opening=plan["opening"])
                         content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)
                         if error or not content:
                             # 保底：阶段二失败时返回分析报告，便于人工使用，不作为最终草稿入队
                             STORE.audit(session["username"], "ai_draft_generated",
                                         str(data.get("topic_url") or ""), audit_details(fallback="analysis"))
                             self.json(200, {"content": analysis, "prompt": plan["stages"][0]["prompt"],
-                                            "analysis": analysis, "analysis_only": True})
+                                            "analysis": analysis, "analysis_only": True,
+                                            "draft_context": plan["draft_context"]})
                             return
                         if not content.strip():
                             raise RuntimeError("AI 返回空草稿")
+                        content = draft_templates.format_reply(content, plan["opening"])
                         draft_id = _cache_review_draft(plan, content, analysis)
                         if not draft_id:
                             raise RuntimeError("草稿未进入审阅队列")
                         STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
                                     audit_details(draft_id=draft_id))
                         self.json(200, {"content": content, "prompt": stage2, "analysis": analysis,
-                                        "draft_id": draft_id, "draft_basis": plan.get("draft_basis")})
+                                        "draft_id": draft_id, "draft_basis": plan.get("draft_basis"),
+                                        "draft_context": plan["draft_context"]})
                         return
                     content, error = tracker.call_ai_api(provider, api_key, plan["stages"][0]["prompt"],
                                                          plan["model"], timeout=timeout)
@@ -1645,13 +1649,15 @@ class Handler(BaseHTTPRequestHandler):
                         raise RuntimeError(error)
                     if not content or not content.strip():
                         raise RuntimeError("AI 返回空草稿")
+                    content = draft_templates.format_reply(content, plan["opening"])
                     draft_id = _cache_review_draft(plan, content)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")
                     STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
                                 audit_details(draft_id=draft_id))
                     self.json(200, {"content": content, "prompt": plan["stages"][0]["prompt"],
-                                    "draft_id": draft_id, "draft_basis": plan.get("draft_basis")})
+                                    "draft_id": draft_id, "draft_basis": plan.get("draft_basis"),
+                                    "draft_context": plan["draft_context"]})
                     return
                 except Exception as exc:
                     if data.get("meeting_id"):

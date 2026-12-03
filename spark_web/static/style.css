@@ -195,3 +195,5 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 .review-week-bar select{width:auto;min-width:160px;padding:7px 10px}
 .review-week-bar button{padding:7px 10px}
 .review-week-bar .muted{font-size:12px}
+
+.draft-context{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 0}

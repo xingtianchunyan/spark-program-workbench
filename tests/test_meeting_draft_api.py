@@ -169,6 +169,54 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertNotIn("ALPHA_ONLY_REASON", failed["details_json"])
         self.assertNotIn("api_key", failed["details_json"])
 
+    def test_opening_uses_thread_history_for_single_draft_and_saved_basis(self):
+        def thread(topic_id, replied=False):
+            posts = [{"post_number": 1, "username": "alice", "cooked": "<p>Proposal</p>"}]
+            if replied:
+                posts.extend([{"post_number": 2, "username": "Hanssen", "cooked": "Please clarify."},
+                              {"post_number": 3, "username": "alice", "cooked": "Here are the details."}])
+            return {"id": int(topic_id), "title": "Alpha", "post_stream": {"posts": posts}}
+
+        self.tracker.TEMPLATES["Rejection (拒绝通知)"] = {
+            "desc": "拒绝", "template": "Thank you for submitting the proposal."}
+        for template, replied, old_opening, new_opening in [
+            ("Pending (打回待完善)", False, "Thank you for revising the proposal.", "Thank you for submitting your proposal."),
+            ("Rejection (拒绝通知)", True, "Thank you for submitting the proposal.", "Thank you for your reply."),
+        ]:
+            with self.subTest(template=template), \
+                 patch.object(server.legacy, "fetch_topic", side_effect=lambda topic_id: thread(topic_id, replied)), \
+                 patch.object(self.tracker, "call_ai_api", return_value=(old_opening + "\n\n本次决定。", None)):
+                status, result = self.call("/api/ai/draft", {
+                    "template": template, "topic_id": "101",
+                    "supplement": "按记录说明本次决定", "knowledge_mode": "off"})
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["content"], f"Hi @alice,\n\n{new_opening}\n\n本次决定。")
+                self.assertNotIn(old_opening, result["prompt"])
+                self.assertEqual(result["draft_context"]["history"]["committee_replies"], int(replied))
+                saved = self.store.review_document(result["draft_id"])
+                self.assertEqual(saved["basis"]["draft_context"], result["draft_context"])
+
+    def test_pre_review_routes_knowledge_only_into_analysis_stage(self):
+        from spark_web import legacy
+        self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Hi @alice, Thank you.\n**Format**"}
+        self.tracker.fetch_pre_review_reference = lambda: {"template_post": "FORMAT_BASELINE",
+                                                           "main_post": "LEGACY_RULES"}
+        self.tracker.load_funding_rules_text = lambda: "CURRENT_RULES"
+        self.tracker.load_knowledge_chunks = lambda: [
+            {"file": "ckb/dev-stack.md", "heading": "Fiber", "content": "Fiber RELEVANT_FACT"},
+        ]
+        parsed = {**self.parse_post(self.fetch_topic("101")), "title": "Fiber workflow"}
+        with patch.object(legacy, "parse_post_from_topic", return_value=parsed):
+            status, result = self.call("/api/ai/draft", {"template": "预审反馈", "topic_id": "101"})
+        self.assertEqual(status, 200, result)
+        analysis_prompt, final_prompt = self.ai_calls
+        self.assertIn("FORMAT_BASELINE", analysis_prompt)
+        self.assertIn("CURRENT_RULES", analysis_prompt)
+        self.assertIn("RELEVANT_FACT", analysis_prompt)
+        self.assertNotIn("LEGACY_RULES", analysis_prompt)
+        self.assertNotIn("RELEVANT_FACT", final_prompt)
+        self.assertEqual(result["draft_context"]["kind"], "pre_review")
+
     def test_stale_plan_and_empty_ai_response_never_write_drafts(self):
         row = self.plan()["items"][0]
         self.meeting["resolutions"][0]["note"] = "CHANGED_AFTER_PREVIEW"
