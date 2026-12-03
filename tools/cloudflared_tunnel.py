@@ -2,11 +2,13 @@
 """启动 Cloudflare 快速隧道，并签发四把单次使用的成员访问密钥。"""
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -19,6 +21,26 @@ LOG = ROOT / "tunnel.log"
 URL_FILE = ROOT / "tunnel.url"
 URL_PATTERN = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 BACKOFF_SECONDS = (15, 45, 90)
+WORKBENCH_URL = "http://127.0.0.1:8765"
+
+
+def wait_for_team_server(timeout: float = 20) -> None:
+    """Wait for the loopback workbench and require authenticated team mode."""
+    opener = build_opener(ProxyHandler({}))
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with opener.open(f"{WORKBENCH_URL}/api/health", timeout=2) as response:
+                health = json.load(response)
+        except (OSError, ValueError):
+            time.sleep(0.5)
+            continue
+        if isinstance(health, dict) and health.get("ok") is True:
+            if health.get("team_mode") is True:
+                return
+            raise RuntimeError("工作台未启用团队服务；公网隧道未启动。")
+        time.sleep(0.5)
+    raise RuntimeError("未能确认团队服务已就绪；公网隧道未启动。")
 
 
 def launch_quick_tunnel(*, popen=None, sleep=None,
@@ -33,7 +55,7 @@ def launch_quick_tunnel(*, popen=None, sleep=None,
         for attempt in range(1, attempts + 1):
             LOG.unlink(missing_ok=True)
             process = popen(
-                [str(EXE), "tunnel", "--url", "http://127.0.0.1:8765", "--no-autoupdate",
+                [str(EXE), "tunnel", "--url", WORKBENCH_URL, "--no-autoupdate",
                  "--edge-ip-version", "4", "--protocol", "http2",
                  "--logfile", str(LOG), "--loglevel", "info"],
                 cwd=str(ROOT))
@@ -77,9 +99,10 @@ def main() -> int:
     if not config.setting("SPARK_SESSION_SECRET"):
         print("请先在 .env 中配置持久化的 SPARK_SESSION_SECRET；隧道未启动。")
         return 1
-    LOG.unlink(missing_ok=True)
-    URL_FILE.unlink(missing_ok=True)
     try:
+        wait_for_team_server()
+        LOG.unlink(missing_ok=True)
+        URL_FILE.unlink(missing_ok=True)
         process, url = launch_quick_tunnel(on_status=print)
     except RuntimeError as exc:
         print(str(exc))

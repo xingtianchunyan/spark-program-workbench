@@ -15,6 +15,17 @@ def handler_with_headers(**values):
 
 
 class SecurityTests(unittest.TestCase):
+    def test_local_admin_session_is_only_available_on_a_direct_loopback_request(self):
+        local = handler_with_headers(Host="127.0.0.1:8765")
+        proxy = handler_with_headers(Host="127.0.0.1:8765", X_Forwarded_Proto="https")
+        lan = handler_with_headers(Host="127.0.0.1:8765")
+        local.client_address = proxy.client_address = ("127.0.0.1", 1000)
+        lan.client_address = ("192.168.1.2", 1000)
+        with patch.object(server, "TEAM_MODE", False):
+            self.assertEqual(local._session()["username"], "local-admin")
+            self.assertIsNone(proxy._session())
+            self.assertIsNone(lan._session())
+
     def test_password_transport_allows_local_and_configured_tls_only(self):
         with patch.dict("os.environ", {"SPARK_TEAM_HTTPS_ORIGIN": "https://review.example"}):
             local = handler_with_headers(Host="127.0.0.1:8765", Origin="http://127.0.0.1:8765")

@@ -906,6 +906,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _session(self) -> dict | None:
         if not TEAM_MODE:
+            if not self._direct_local_request():
+                return None
             return {"username": "local-admin", "role": "administrator", "csrf_token": LOCAL_CSRF,
                     "forum_username": legacy.forum_binding()}
         token = self._cookies().get("spark_session")
@@ -923,19 +925,25 @@ class Handler(BaseHTTPRequestHandler):
         session = self._session()
         return session["username"] if session else "anonymous"
 
+    def _direct_local_request(self) -> bool:
+        host = self.headers.get("Host", "")
+        return (self.client_address[0] in ("127.0.0.1", "::1")
+                and bool(re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", host, re.I))
+                and not any(self.headers.get(name) for name in
+                            ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"))
+                and self.headers.get("Origin", "") in ("", f"http://{host}"))
+
     def _password_transport(self) -> bool:
         """Accept only direct local access or the explicitly configured private TLS proxy."""
+        if self._direct_local_request():
+            return False
         origin = self.headers.get("Origin", "")
-        host = self.headers.get("Host", "")
-        local_peer = self.client_address[0] in ("127.0.0.1", "::1")
         configured = (os.environ.get("SPARK_TEAM_HTTPS_ORIGIN") or
                       load_env().get("SPARK_TEAM_HTTPS_ORIGIN", "")).rstrip("/")
-        if (local_peer and configured.startswith("https://") and origin == configured
+        if (self.client_address[0] in ("127.0.0.1", "::1") and
+                configured.startswith("https://") and origin == configured
                 and self.headers.get("X-Forwarded-Proto") == "https"):
             return True
-        if (local_peer and re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?", host, re.I)
-                and not self.headers.get("X-Forwarded-Proto") and origin in ("", f"http://{host}")):
-            return False
         raise PermissionError("请从本机地址或已配置的私有 HTTPS 入口访问，勿通过局域网 HTTP 输入访问密钥或 Talk 密码")
 
     def _login_response(self, username: str, secure: bool = False) -> None:

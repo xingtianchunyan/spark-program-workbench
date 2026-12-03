@@ -50,11 +50,13 @@ def write_env(values: dict[str, str], path: Path = ENV_PATH) -> None:
         pass
 
 
-def main() -> None:
+def main(token: str | None = None) -> None:
     print("Spark Program Workbench · Notion 设置")
     print("请粘贴启用了 Notion API 权限的 Personal Access Token；输入内容不会显示。")
     print("不要填写工作区连接 token、OAuth Client Secret 或页面链接中的参数。")
-    token = getpass.getpass("NOTION_TOKEN: ").strip().strip("\"'")
+    if token is None:
+        token = getpass.getpass("NOTION_TOKEN: ")
+    token = token.strip().strip("\"'")
     if not token:
         raise SystemExit("未输入 token，设置未改变。")
     config = load_workspace_config()
@@ -110,12 +112,12 @@ def main() -> None:
     values.setdefault("SPARK_TEAM_MODE", "0")
     write_env(values)
     print(f"✓ Notion 连接成功：{user.get('name') or user.get('id')}")
-    print("✓ 已安全写入 .env。现在可双击 Launch-Web.vbs。")
+    print("✓ 已安全写入 .env。现在可双击 spark_launcher.pyw。")
 
 
-def cli() -> int:
+def cli(token: str | None = None) -> int:
     try:
-        main()
+        main(token)
     except SystemExit as exc:
         message = str(exc.code or "设置已取消。")
         write_failure_log(message)

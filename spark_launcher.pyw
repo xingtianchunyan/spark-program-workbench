@@ -51,10 +51,10 @@ def port_in_use(port: int = PORT) -> bool:
 
 
 def run_notion_setup(parent: tk.Misc | None = None) -> bool:
-    """Notion 首次配置（与 Setup-Notion.pyw 相同流程）。返回是否成功。"""
+    """运行 Notion 首次配置并返回是否成功。"""
     token = simpledialog.askstring(
         "Spark Program Workbench · Notion 设置",
-        "请粘贴 Notion 内部连接令牌：",
+        "请粘贴已启用 Notion API 的 Personal Access Token：",
         show="*",
         parent=parent,
     )
@@ -64,10 +64,9 @@ def run_notion_setup(parent: tk.Misc | None = None) -> bool:
     sys.path.insert(0, str(ROOT))
     from spark_web import setup
 
-    setup.getpass.getpass = lambda _prompt: token.strip().strip("\"'")
     output = io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-        result = setup.cli()
+        result = setup.cli(token)
     if result == 0:
         try:
             setup.LOG_PATH.unlink()
@@ -85,16 +84,18 @@ def run_notion_setup(parent: tk.Misc | None = None) -> bool:
 
 
 def start_team_server(open_page: bool, console: bool = True) -> subprocess.Popen:
-    args = [sys.executable, "-m", "spark_web.server"]
+    args = [sys.executable, "-m", "spark_web.server", "--runtime-file",
+            str(runtime_control.team_runtime_path(ROOT))]
     if not open_page:
         args.append("--no-browser")
     flags = subprocess.CREATE_NEW_CONSOLE if console else 0
-    return subprocess.Popen(args, cwd=str(ROOT), creationflags=flags)
+    env = dict(os.environ, SPARK_TEAM_MODE="1")
+    return subprocess.Popen(args, cwd=str(ROOT), creationflags=flags, env=env)
 
 
 def start_local_server(open_page: bool, console: bool = True) -> subprocess.Popen:
     flags = subprocess.CREATE_NEW_CONSOLE if console else 0
-    env = dict(os.environ)
+    env = dict(os.environ, SPARK_TEAM_MODE="0")
     env.setdefault("PYTHONUTF8", "1")
     args = [sys.executable, str(ROOT / "Launch-Web.pyw")]
     if not open_page:
@@ -275,20 +276,23 @@ def restart_in_progress(root: Path = ROOT) -> bool:
 
 def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[str]:
     """完全重启当前项目；返回本次五条访问信息，未启用隧道时返回空列表。"""
+    if mode not in {"team", "local"}:
+        raise ValueError("未知服务启动模式")
+    if tunnel_enabled and mode != "team":
+        raise ValueError("公网隧道需要启用团队服务。")
     write_restart_state("restarting", root=ROOT)
     try:
         runtime_control.stop_existing(ROOT)
         for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
             (ROOT / name).unlink(missing_ok=True)
+        runtime_control.team_runtime_path(ROOT).unlink(missing_ok=True)
         if port_in_use():
             raise RuntimeError(f"端口 {PORT} 仍被其他程序占用；未启动新服务，也未强制结束该程序。")
         service_open_page = open_page and not tunnel_enabled
         if mode == "team":
             service = start_team_server(open_page=service_open_page)
-        elif mode == "local":
-            service = start_local_server(open_page=service_open_page)
         else:
-            raise ValueError("未知服务启动模式")
+            service = start_local_server(open_page=service_open_page)
         runtime_control.write_pid("service", service.pid, ROOT)
         if not tunnel_enabled:
             write_restart_state("ready", root=ROOT)
@@ -334,6 +338,7 @@ def shutdown_workflow(root: Path = ROOT) -> list[int]:
         (root / name).unlink(missing_ok=True)
     for role in ("service", "tunnel", "cloudflared", "keepalive"):
         (root / ".runtime" / f"{role}.pid").unlink(missing_ok=True)
+    runtime_control.team_runtime_path(root).unlink(missing_ok=True)
     restart_state_path(root).unlink(missing_ok=True)
     return stopped
 
@@ -367,8 +372,10 @@ class LauncherApp:
                         variable=self.notion_first).grid(row=4, column=0, columnspan=2,
                                                          sticky="w")
         self.tunnel = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frame, text="启动新公网隧道（每次完全重启都会更换域名和四把密钥）",
-                        variable=self.tunnel).grid(row=5, column=0, columnspan=2, sticky="w")
+        self.tunnel_check = ttk.Checkbutton(frame, text="启动新公网隧道（仅团队服务，每次生成新域名和密钥）",
+                                            variable=self.tunnel)
+        self.tunnel_check.grid(row=5, column=0, columnspan=2, sticky="w")
+        self.mode.trace_add("write", self._update_tunnel_option)
 
         ttk.Label(frame, text="本机访问：http://127.0.0.1:8765/", foreground="#666").grid(
             row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
@@ -501,6 +508,13 @@ class LauncherApp:
         except OSError:
             pass
 
+    def _update_tunnel_option(self, *_args: str) -> None:
+        if self.mode.get() == "team":
+            self.tunnel_check.config(state="normal")
+        else:
+            self.tunnel.set(False)
+            self.tunnel_check.config(state="disabled")
+
     def launch(self) -> None:
         if self.notion_first.get() and not run_notion_setup(parent=self.root):
             return
@@ -509,7 +523,8 @@ class LauncherApp:
         self.copy_btn.config(state="disabled")
         self.status.config(text="正在关闭旧服务和旧隧道，然后完全重启；请稍候…")
         self._show_access_lines([])
-        options = (self.mode.get(), self.open_page.get(), self.tunnel.get())
+        mode = self.mode.get()
+        options = (mode, self.open_page.get(), mode == "team" and self.tunnel.get())
         write_restart_state("restarting")
         threading.Thread(target=self._restart_worker, args=options, daemon=False).start()
 

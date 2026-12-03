@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +9,9 @@ from pathlib import Path
 
 class WorkbenchInitialLoadTests(unittest.TestCase):
     def test_transient_failure_retries_and_persistent_failure_stops(self):
+        node = shutil.which("node") or shutil.which("node.cmd")
+        if node is None:
+            self.skipTest("Node.js is required for the frontend load test")
         app_js = Path(__file__).resolve().parents[1] / "spark_web" / "static" / "app.js"
         script = r"""
 const fs = require('fs');
@@ -59,7 +63,7 @@ eval(source.slice(start, end));
             runner = Path(tmp) / "workbench-load-test.js"
             runner.write_text(script, encoding="utf-8")
             result = subprocess.run(
-                ["node.cmd", str(runner), str(app_js)],
+                [node, str(runner), str(app_js)],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
             )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

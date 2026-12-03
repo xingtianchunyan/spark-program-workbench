@@ -65,59 +65,73 @@ class _FakeTunnelProcess:
 
 
 class TunnelAccessTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(directory)
+        exe = self.root / "cloudflared.exe"
+        exe.touch()
+        self.enterContext(patch.object(tunnel, "EXE", exe))
+        self.enterContext(patch.object(tunnel, "ROOT", self.root))
+        self.enterContext(patch.object(tunnel, "LOG", self.root / "tunnel.log"))
+        self.enterContext(patch.object(tunnel, "URL_FILE", self.root / "tunnel.url"))
+
     def test_tunnel_refuses_to_start_without_persistent_shared_secret(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            process = _FakeTunnelProcess()
-            with patch.object(tunnel, "ROOT", root), \
-                 patch.object(tunnel, "LOG", root / "tunnel.log"), \
-                 patch.object(tunnel, "URL_FILE", root / "tunnel.url"), \
-                 patch.object(tunnel.config, "setting", return_value=""), \
-                 patch.object(tunnel.subprocess, "Popen", return_value=process) as popen:
-                output = io.StringIO()
-                with contextlib.redirect_stdout(output):
-                    self.assertEqual(tunnel.main(), 1)
-            popen.assert_not_called()
-            self.assertIn("SPARK_SESSION_SECRET", output.getvalue())
+        output = io.StringIO()
+        with patch.object(tunnel.config, "setting", return_value=""), \
+             patch.object(tunnel.subprocess, "Popen") as popen, \
+             contextlib.redirect_stdout(output):
+            self.assertEqual(tunnel.main(), 1)
+        popen.assert_not_called()
+        self.assertIn("SPARK_SESSION_SECRET", output.getvalue())
+
+    def test_tunnel_refuses_to_publish_local_mode(self):
+        output = io.StringIO()
+        with patch.object(tunnel.config, "setting", return_value="fixture-session-secret"), \
+             patch.object(tunnel, "build_opener") as build_opener, \
+             patch.object(tunnel.subprocess, "Popen") as popen, \
+             contextlib.redirect_stdout(output):
+            opener = build_opener.return_value
+            opener.open.return_value = io.BytesIO(b'{"ok": true, "team_mode": false}')
+            self.assertEqual(tunnel.main(), 1)
+        opener.open.assert_called_once_with(f"{tunnel.WORKBENCH_URL}/api/health", timeout=2)
+        popen.assert_not_called()
+        self.assertIn("工作台未启用团队服务", output.getvalue())
 
     def test_tunnel_updates_origin_and_issues_codes_without_printing_secrets(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            log = root / "tunnel.log"
-            url = "https://review.trycloudflare.com"
-            process = _FakeTunnelProcess()
-            process.pid = 1234
-            distribution = root / "current_access.txt"
+        log = self.root / "tunnel.log"
+        url = "https://review.trycloudflare.com"
+        process = _FakeTunnelProcess()
+        process.pid = 1234
+        distribution = self.root / "current_access.txt"
+        output = io.StringIO()
 
-            def write_url_log(_seconds):
-                log.write_text(json.dumps({"message": f"Visit {url}"}), encoding="utf-8")
+        def write_url_log(_seconds):
+            log.write_text(json.dumps({"message": f"Visit {url}"}), encoding="utf-8")
 
-            with patch.object(tunnel, "ROOT", root), \
-                 patch.object(tunnel, "LOG", log), \
-                 patch.object(tunnel, "URL_FILE", root / "tunnel.url"), \
-                 patch.object(tunnel.subprocess, "Popen", return_value=process) as popen, \
-                 patch.object(tunnel.time, "sleep", side_effect=write_url_log), \
-                 patch.object(tunnel.config, "update_https_origin") as update_origin, \
-                 patch.object(tunnel.runtime_control, "write_pid") as write_pid, \
-                 patch.object(tunnel.runtime_control, "clear_pid") as clear_pid, \
-                 patch.object(tunnel.access_codes, "issue_batch", return_value={
-                     "path": distribution, "codes": {"hanssen": "SECRET-DO-NOT-PRINT"},
-                 }) as issue:
-                output = io.StringIO()
-                with contextlib.redirect_stdout(output):
-                    self.assertEqual(tunnel.main(), 0)
-            command = popen.call_args.args[0]
-            self.assertIn("--edge-ip-version", command)
-            self.assertEqual(command[command.index("--edge-ip-version") + 1], "4")
-            self.assertIn("--protocol", command)
-            self.assertEqual(command[command.index("--protocol") + 1], "http2")
-            update_origin.assert_called_once_with(url)
-            issue.assert_called_once()
-            write_pid.assert_called_once_with("cloudflared", process.pid, root)
-            clear_pid.assert_called_once_with("cloudflared", process.pid, root)
-            self.assertNotIn("SECRET-DO-NOT-PRINT", output.getvalue())
-            self.assertIn(str(distribution), output.getvalue())
-            self.assertEqual((root / "tunnel.url").read_text(encoding="utf-8").strip(), url)
+        with patch.object(tunnel.config, "setting", return_value="fixture-session-secret"), \
+             patch.object(tunnel, "build_opener") as build_opener, \
+             patch.object(tunnel.subprocess, "Popen", return_value=process) as popen, \
+             patch.object(tunnel.time, "sleep", side_effect=write_url_log), \
+             patch.object(tunnel.config, "update_https_origin") as update_origin, \
+             patch.object(tunnel.runtime_control, "write_pid") as write_pid, \
+             patch.object(tunnel.runtime_control, "clear_pid") as clear_pid, \
+             patch.object(tunnel.access_codes, "issue_batch", return_value={
+                 "path": distribution, "codes": {"hanssen": "SECRET-DO-NOT-PRINT"},
+             }) as issue, contextlib.redirect_stdout(output):
+            build_opener.return_value.open.return_value = io.BytesIO(b'{"ok": true, "team_mode": true}')
+            self.assertEqual(tunnel.main(), 0)
+        command = popen.call_args.args[0]
+        self.assertIn("--edge-ip-version", command)
+        self.assertEqual(command[command.index("--edge-ip-version") + 1], "4")
+        self.assertIn("--protocol", command)
+        self.assertEqual(command[command.index("--protocol") + 1], "http2")
+        update_origin.assert_called_once_with(url)
+        issue.assert_called_once()
+        write_pid.assert_called_once_with("cloudflared", process.pid, self.root)
+        clear_pid.assert_called_once_with("cloudflared", process.pid, self.root)
+        self.assertNotIn("SECRET-DO-NOT-PRINT", output.getvalue())
+        self.assertIn(str(distribution), output.getvalue())
+        self.assertEqual((self.root / "tunnel.url").read_text(encoding="utf-8").strip(), url)
 
 
 class _FakeProcess:
@@ -415,6 +429,24 @@ class RefreshMemberButtonTests(unittest.TestCase):
 
 
 class RestartStateTests(unittest.TestCase):
+    def test_launcher_choice_overrides_environment_team_mode(self):
+        with patch.object(launcher.subprocess, "Popen") as popen:
+            launcher.start_team_server(open_page=False, console=False)
+            self.assertEqual(popen.call_args.kwargs["env"]["SPARK_TEAM_MODE"], "1")
+            args = popen.call_args.args[0]
+            self.assertEqual(args[args.index("--runtime-file") + 1],
+                             str(launcher.runtime_control.team_runtime_path(launcher.ROOT)))
+            launcher.start_local_server(open_page=False, console=False)
+            self.assertEqual(popen.call_args.kwargs["env"]["SPARK_TEAM_MODE"], "0")
+
+    def test_local_tunnel_rejected_before_stopping_existing_service(self):
+        with patch.object(launcher.runtime_control, "stop_existing") as stop, \
+             patch.object(launcher, "write_restart_state") as write_state:
+            with self.assertRaisesRegex(ValueError, "公网隧道需要启用团队服务"):
+                launcher.restart_workflow("local", False, True)
+        stop.assert_not_called()
+        write_state.assert_not_called()
+
     def test_atomic_state_and_live_owner(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as tmp:

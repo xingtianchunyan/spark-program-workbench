@@ -14,7 +14,8 @@ class RuntimeControlTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.service = ProcessInfo(
-            12, 1, "python.exe", "", "python -m spark_web.server --no-browser",
+            12, 1, "python.exe", "",
+            f'python -m spark_web.server --runtime-file "{runtime_control.team_runtime_path(self.root)}"',
         )
         self.tunnel = ProcessInfo(
             10, 1, "python.exe", "",
@@ -50,6 +51,19 @@ class RuntimeControlTests(unittest.TestCase):
         runtime_control.write_pid("service", 20, self.root)
         self.assertNotIn(20, {p.pid for p in self.find()})
 
+    def test_listener_without_project_identity_is_not_stopped(self):
+        self.processes = [ProcessInfo(12, 1, "python.exe", "", "python -m spark_web.server --no-browser")]
+        self.assertEqual(self.find(), [])
+        runtime_control.write_pid("service", 12, self.root)
+        self.assertEqual(self.find(), self.processes)
+
+    def test_another_checkout_runtime_file_overrides_a_stale_pid_record(self):
+        path = runtime_control.team_runtime_path(self.root / "another-checkout")
+        self.processes = [ProcessInfo(12, 1, "python.exe", "",
+                                      f'python -m spark_web.server --runtime-file "{path}"')]
+        runtime_control.write_pid("service", 12, self.root)
+        self.assertEqual(self.find(), [])
+
     def test_role_filter_excludes_service(self):
         found = self.find(roles={"tunnel", "cloudflared"})
         self.assertEqual({p.pid for p in found}, {10, 11})
@@ -66,13 +80,15 @@ class RuntimeControlTests(unittest.TestCase):
     def test_empty_listener_result_is_not_a_restart_failure(self):
         import subprocess
         empty = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="")
-        with patch.object(runtime_control.subprocess, "run", return_value=empty):
+        with patch.object(runtime_control.os, "name", "nt"), \
+             patch.object(runtime_control.subprocess, "run", return_value=empty):
             self.assertEqual(runtime_control.listening_pids(), set())
 
     def test_listener_query_error_with_details_still_fails(self):
         import subprocess
         failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="access denied")
-        with patch.object(runtime_control.subprocess, "run", return_value=failed):
+        with patch.object(runtime_control.os, "name", "nt"), \
+             patch.object(runtime_control.subprocess, "run", return_value=failed):
             with self.assertRaises(RuntimeError):
                 runtime_control.listening_pids()
 

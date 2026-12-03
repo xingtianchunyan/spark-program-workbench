@@ -24,7 +24,7 @@ The browser workbench does not use the old local WebBridge. Translation sends th
 
 The automation target is the copied Dashboard in the user's own workspace. Interactive work may still use hosted Notion MCP, but unattended local automation uses the official Notion REST API because hosted MCP currently requires an interactive OAuth flow and does not yet support unattended authorization.
 
-Create a Notion Personal Access Token, then run `Setup-Notion.bat`. The setup program verifies access to all four data sources before saving the token to `.env`. Never put the token in source code or `spark_task_data.json`.
+Create a Notion Personal Access Token, then select the Notion setup option in `spark_launcher.pyw` or run `py -3 -m spark_web.setup`. The setup program verifies access to all four data sources before saving the token to `.env`. Never put the token in source code or `spark_task_data.json`.
 
 ## Browser service
 
@@ -32,7 +32,7 @@ Create a Notion Personal Access Token, then run `Setup-Notion.bat`. The setup pr
 - State-changing requests require a CSRF token.
 - SQLite uses WAL and immediate transactions to prevent simultaneous browser requests from losing updates.
 - Verification-gated tasks cannot be checked manually.
-- Team mode admits only the four committee identities through four distinct access codes. Codes expire after 30 minutes by default, work once, are revoked by a new batch, and are stored only as HMAC-SHA256 hashes. Legacy local password hashes and Talk passwords are not used for browser login.
+- Team mode admits only the four committee identities through four distinct access codes. Codes work once, last up to five days, and are revoked by a new batch. The database stores their HMAC-SHA256 hashes. Public quick tunnels require team mode. Local administrator sessions require a direct loopback connection.
 - The server and tunnel must share a persistent random `SPARK_SESSION_SECRET` in `.env`. Code issuance is refused without it; this secret is never a member access code and must not be distributed.
 - `current_access.txt` is the only plaintext distribution file. It is restricted to the current local user, excluded from Git, and must not be uploaded or forwarded as a whole.
 - The local launcher displays the same domain and four codes only after validating a fresh, matching bundle. Its copy button puts exactly those five lines on the local clipboard; codes are never written to launcher or tunnel logs. Use the launcher only in a private Windows session.

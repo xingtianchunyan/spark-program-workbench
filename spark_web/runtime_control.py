@@ -89,14 +89,22 @@ def _recorded_roles(root: Path) -> dict[int, set[str]]:
     return recorded
 
 
+def team_runtime_path(root: Path) -> Path:
+    return root / ".runtime" / "team-service.state"
+
+
 def _identity_roles(process: ProcessInfo, root: Path, listeners: set[int],
                     recorded: dict[int, set[str]]) -> set[str]:
     command = _normalized(process.command)
     executable = _normalized(process.executable)
     own_roles = recorded.get(process.pid, set())
     roles: set[str] = set()
-    if "spark_web.server" in command and (process.pid in listeners or "service" in own_roles):
-        roles.add("service")
+    if "spark_web.server" in command:
+        if "--runtime-file" in command and _normalized(team_runtime_path(root)) in command:
+            roles.add("service")
+        elif "--runtime-file" not in command and "service" in own_roles and process.pid in listeners:
+            # Earlier launchers only recorded a PID. Also require the expected listener.
+            roles.add("service")
     if _normalized(root / "Launch-Web.pyw") in command:
         roles.add("service")
     if _normalized(root / "tools" / "cloudflared_tunnel.py") in command:
