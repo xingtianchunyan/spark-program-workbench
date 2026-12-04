@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { getStore } from '@netlify/blobs';
 
 const UPDATE_PATH = '/_workbench/tunnel';
@@ -24,18 +24,17 @@ function unavailable(method) {
   });
 }
 
-function authorized(authorization, token) {
-  const supplied = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
-  return Boolean(supplied.length === 64 && token?.length === 64 &&
-    PUBLISH_TOKEN.test(supplied) && PUBLISH_TOKEN.test(token) &&
-    timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(token, 'hex')));
+function authorized(supplied, publishedHash) {
+  const hash = publishedHash?.trim();
+  return Boolean(hash?.length === 64 && PUBLISH_TOKEN.test(hash) &&
+    timingSafeEqual(createHash('sha256').update(supplied, 'ascii').digest(), Buffer.from(hash, 'hex')));
 }
 
 function isTunnelUrl(url) {
   return typeof url === 'string' && url.endsWith('/') && TUNNEL_URL.test(url);
 }
 
-export function createHandler({ openStore, readToken, now = Date.now }) {
+export function createHandler({ openStore, now = Date.now }) {
   return async function handle(request) {
     const path = new URL(request.url).pathname;
     const method = request.method;
@@ -43,14 +42,23 @@ export function createHandler({ openStore, readToken, now = Date.now }) {
       if (method !== 'PUT' && method !== 'HEAD') {
         return new Response(null, { status: 405, headers: { ...headers, Allow: 'PUT, HEAD' } });
       }
-      if (!authorized(request.headers.get('Authorization'), readToken())) {
+      const authorization = request.headers.get('Authorization');
+      const supplied = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
+      if (supplied.length !== 64 || !PUBLISH_TOKEN.test(supplied)) {
         return new Response(null, { status: 401, headers });
       }
-      if (method === 'HEAD') return new Response(null, { status: 204, headers });
-      const url = await request.text();
-      if (!isTunnelUrl(url)) return new Response(null, { status: 400, headers });
       try {
-        await openStore().setJSON('current', { url, expiresAt: now() + KEEPALIVE_MS });
+        const store = openStore();
+        if (!authorized(supplied, await store.get('publisher-sha256'))) {
+          return new Response(null, { status: 401, headers });
+        }
+        if (method === 'HEAD') {
+          await store.get('current', { type: 'json' });
+        } else {
+          const url = await request.text();
+          if (!isTunnelUrl(url)) return new Response(null, { status: 400, headers });
+          await store.setJSON('current', { url, expiresAt: now() + KEEPALIVE_MS });
+        }
         return new Response(null, { status: 204, headers });
       } catch {
         return new Response(null, { status: 503, headers });
@@ -77,7 +85,6 @@ export function createHandler({ openStore, readToken, now = Date.now }) {
 
 export default createHandler({
   openStore: () => getStore('workbench-gateway', { consistency: 'strong' }),
-  readToken: () => process.env.SPARK_NETLIFY_PUBLISH_TOKEN || '',
 });
 
 export const config = { path: ['/', '/_workbench/tunnel'] };

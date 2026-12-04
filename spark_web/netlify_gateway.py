@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.error import HTTPError
@@ -21,6 +23,10 @@ UPDATE_PATH = "/_workbench/tunnel"
 class Gateway:
     origin: str
     token: str = field(repr=False)
+
+    @property
+    def fingerprint(self) -> str:
+        return hashlib.sha256(self.token.encode("ascii")).hexdigest()
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -50,11 +56,11 @@ def settings(root: Path = ROOT) -> Gateway | None:
     return _validate(values.get("SPARK_NETLIFY_URL", ""), values.get("SPARK_NETLIFY_PUBLISH_TOKEN", ""))
 
 
-def _request(gateway: Gateway, *, tunnel: str | None = None) -> None:
+def _publish(gateway: Gateway, tunnel: str) -> None:
     request = Request(
         gateway.origin + UPDATE_PATH,
-        data=(tunnel.rstrip("/") + "/").encode("ascii") if tunnel else None,
-        method="PUT" if tunnel else "HEAD",
+        data=(tunnel.rstrip("/") + "/").encode("ascii"),
+        method="PUT",
         headers={"Authorization": "Bearer " + gateway.token, "Content-Type": "text/plain; charset=utf-8"},
     )
     try:
@@ -70,9 +76,17 @@ def _request(gateway: Gateway, *, tunnel: str | None = None) -> None:
     raise RuntimeError("固定入口返回了无法识别的响应。")
 
 
-def configure(origin: str, token: str, *, root: Path = ROOT) -> Gateway:
-    gateway = _validate(origin, token)
-    _request(gateway)
+def configure(origin: str, *, root: Path = ROOT) -> Gateway:
+    normalized_origin = origin.strip().rstrip("/").lower()
+    if not SITE_URL.fullmatch(normalized_origin):
+        raise ValueError("请输入 HTTPS 的 Netlify 默认项目网址。")
+    try:
+        existing = settings(root)
+    except ValueError:
+        existing = None
+    if existing and existing.origin == normalized_origin:
+        return existing
+    gateway = Gateway(normalized_origin, secrets.token_hex(32))
     path = _config_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_env({"SPARK_NETLIFY_URL": gateway.origin, "SPARK_NETLIFY_PUBLISH_TOKEN": gateway.token}, path)
@@ -85,5 +99,5 @@ def publish_tunnel(tunnel: str, *, root: Path = ROOT) -> bool:
         return False
     if not TUNNEL_URL.fullmatch(tunnel):
         raise ValueError("当前隧道网址无效。")
-    _request(gateway, tunnel=tunnel)
+    _publish(gateway, tunnel)
     return True

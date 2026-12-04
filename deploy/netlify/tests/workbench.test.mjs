@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createHandler } from '../functions/workbench.mjs';
 
 const token = 'a'.repeat(64);
+const fingerprint = createHash('sha256').update(token).digest('hex');
 const site = 'https://spark-workbench.netlify.app';
 const oldTunnel = 'https://old-name.trycloudflare.com/';
 const newTunnel = 'https://new-name.trycloudflare.com/';
@@ -11,12 +13,11 @@ function fixture() {
   let current;
   let time = 1000;
   const store = {
-    get: async () => current,
+    get: async (key) => key === 'publisher-sha256' ? fingerprint : current,
     setJSON: async (key, value) => { current = value; },
   };
   const handler = createHandler({
     openStore: () => store,
-    readToken: () => token,
     now: () => time,
   });
   const update = (url, authorization) => handler(new Request(site + '/_workbench/tunnel', {
@@ -54,4 +55,18 @@ test('an update requires the publishing token and accepts only a Cloudflare tunn
     assert.equal((await gateway.update(url, 'Bearer ' + token)).status, 400);
   }
   assert.equal((await gateway.open()).status, 503);
+});
+
+test('pairing verifies that the project can read its tunnel store', async () => {
+  const request = () => new Request(site + '/_workbench/tunnel', {
+    method: 'HEAD', headers: { Authorization: 'Bearer ' + token },
+  });
+  const available = createHandler({
+    openStore: () => ({ get: async (key) => key === 'publisher-sha256' ? fingerprint : null }),
+  });
+  const unavailable = createHandler({
+    openStore: () => { throw new Error('store is unavailable'); },
+  });
+  assert.equal((await available(request())).status, 204);
+  assert.equal((await unavailable(request())).status, 503);
 });

@@ -1,3 +1,4 @@
+import hashlib
 import io
 import tempfile
 import unittest
@@ -16,16 +17,19 @@ class NetlifyGatewayTests(unittest.TestCase):
         response = MagicMock()
         response.__enter__.return_value.status = 204
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(gateway, "build_opener") as build:
+             patch.object(gateway, "build_opener") as build, \
+             patch.object(gateway.secrets, "token_hex", side_effect=[token]):
             root = Path(directory)
             opener = build.return_value.open
             opener.return_value = response
             self.assertFalse(gateway.publish_tunnel(tunnel, root=root))
-            self.assertEqual(gateway.configure(origin + "/", token, root=root).origin, origin)
+            configured = gateway.configure(origin + "/", root=root)
+            self.assertEqual(configured.origin, origin)
+            self.assertEqual(configured.fingerprint, hashlib.sha256(token.encode()).hexdigest())
+            self.assertEqual(gateway.configure(origin, root=root).fingerprint, configured.fingerprint)
+            opener.assert_not_called()
             self.assertTrue(gateway.publish_tunnel(tunnel, root=root))
-            pairing, renewal = [call.args[0] for call in opener.call_args_list]
-            self.assertEqual(pairing.get_method(), "HEAD")
-            self.assertIsNone(pairing.data)
+            renewal = opener.call_args.args[0]
             self.assertEqual(renewal.get_method(), "PUT")
             self.assertEqual(renewal.full_url, origin + "/_workbench/tunnel")
             self.assertEqual(renewal.get_header("Authorization"), "Bearer " + token)
@@ -33,18 +37,19 @@ class NetlifyGatewayTests(unittest.TestCase):
             self.assertNotIn(token, repr(gateway.settings(root)))
             with self.assertRaises(ValueError):
                 gateway.publish_tunnel(tunnel + "/wrong", root=root)
-            self.assertEqual(opener.call_count, 2)
+            self.assertEqual(opener.call_count, 1)
 
-    def test_rejected_pairing_does_not_save_configuration_or_report_the_token(self):
+    def test_rejected_publish_does_not_report_the_token(self):
         token = "b" * 64
         origin = "https://spark-workbench.netlify.app"
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(gateway, "build_opener") as build:
+             patch.object(gateway, "build_opener") as build, \
+             patch.object(gateway.secrets, "token_hex", return_value=token):
             root = Path(directory)
+            gateway.configure(origin, root=root)
             build.return_value.open.side_effect = HTTPError(origin, 401, token, {}, io.BytesIO())
             with self.assertRaises(RuntimeError) as exc:
-                gateway.configure(origin, token, root=root)
+                gateway.publish_tunnel("https://alive.trycloudflare.com", root=root)
             self.assertNotIn(token, str(exc.exception))
-            self.assertIsNone(gateway.settings(root))
             with self.assertRaises(ValueError):
-                gateway.configure("https://spark.netlify.app.evil.example", token, root=root)
+                gateway.configure("https://spark.netlify.app.evil.example", root=root)

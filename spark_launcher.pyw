@@ -480,19 +480,17 @@ class LauncherApp:
                                         initialvalue=current.origin if current else "", parent=self.root)
         if not origin:
             return
-        token = simpledialog.askstring(
-            "固定网址设置", "请粘贴 Netlify 项目环境变量 SPARK_NETLIFY_PUBLISH_TOKEN 的值。",
-            show="*", parent=self.root)
-        if not token:
-            return
         try:
-            gateway = netlify_gateway.configure(origin, token, root=ROOT)
+            gateway = netlify_gateway.configure(origin, root=ROOT)
         except (OSError, RuntimeError, ValueError) as exc:
             messagebox.showerror("固定网址设置", str(exc), parent=self.root)
             return
         self.root.clipboard_clear()
-        self.root.clipboard_append(gateway.origin)
-        self.status.config(text="固定网址已复制。保活进程会在下一次隧道探测成功后同步。")
+        self.root.clipboard_append(gateway.fingerprint)
+        self.status.config(text=f"固定网址：{gateway.origin}")
+        messagebox.showinfo("固定网址设置", "配对摘要（SHA-256）已复制。请把摘要提供给 Netlify 项目管理员完成配对。"
+                            "\n\n同步密钥已保存在本机。配对后，保活进程会自动同步公网地址。",
+                            parent=self.root)
 
     def _dispatch(self, callback, *args) -> None:
         if not self.ui_alive:
