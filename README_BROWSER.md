@@ -109,6 +109,14 @@ python -m spark_web.manage_users xingtianchunyan --role administrator --forum-us
 
 草稿审阅不会发帖。正式发布由绑定论坛身份且有发帖角色的成员单独确认，输入的论坛密码只用于该次请求。如果论坛要求双因素验证，可从确认窗口打开原帖，在 Talk 网页手动发布。
 
+### Netlify 固定网址
+
+Netlify 提供一个可长期收藏的 `*.netlify.app` 入口。成员打开入口会跳到当前 Cloudflare 隧道，并在工作台页面照常输入本人一次性访问密钥。保活进程会在公网检查成功后同步隧道地址，重建隧道时也会自动更新。电脑休眠、断网或停止团队服务期间，入口可能暂时无法访问。
+
+首次连接时，在新版启动器点击“固定网址设置”，输入 Netlify 项目网址，以及该项目环境变量 `SPARK_NETLIFY_PUBLISH_TOKEN` 的值。随后选择“团队服务”，勾选“启动新公网隧道”并完全重启。可以把固定网址发给成员，四把访问密钥仍按成员分别发送。同步令牌只在 Netlify 项目设置和本机配对时使用。
+
+自行部署时，将 `deploy/netlify` 作为独立 Netlify 项目。先在项目环境变量中设置 `SPARK_NETLIFY_PUBLISH_TOKEN`，值为随机生成的 64 位小写十六进制字符串，再在该目录执行 `npm ci` 和 `netlify deploy --prod`。
+
 ## 运行测试
 
 ```powershell

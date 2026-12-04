@@ -29,7 +29,7 @@ RESTART_SECONDS = 58
 LOCAL_URL = f"http://127.0.0.1:{PORT}/"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from spark_web import legacy, runtime_control
+from spark_web import legacy, netlify_gateway, runtime_control
 
 ACCESS_ENTRY = re.compile(r"^([A-Za-z0-9_.]+)：([A-Z2-9]{4}(?:-[A-Z2-9]{4}){3})$", re.M)
 
@@ -435,7 +435,8 @@ class LauncherApp:
         self.shutdown_btn = ttk.Button(action_frame, text="完全关闭并退出", command=self.shutdown)
         self.shutdown_btn.pack(side="left", padx=(0, 8))
         self.keep_running_btn = ttk.Button(action_frame, text="后台运行", command=self.keep_running)
-        self.keep_running_btn.pack(side="left")
+        self.keep_running_btn.pack(side="left", padx=(0, 8))
+        ttk.Button(action_frame, text="固定网址设置", command=self.configure_fixed_entry).pack(side="left")
         if not restored_lines:
             self._poll_restart()
 
@@ -469,6 +470,29 @@ class LauncherApp:
         """只关闭窗口；非守护重启线程会继续到本次流程结束。"""
         self.ui_alive = False
         self.root.destroy()
+
+    def configure_fixed_entry(self) -> None:
+        try:
+            current = netlify_gateway.settings(ROOT)
+        except (OSError, ValueError):
+            current = None
+        origin = simpledialog.askstring("固定网址设置", "请输入 Netlify 项目网址。",
+                                        initialvalue=current.origin if current else "", parent=self.root)
+        if not origin:
+            return
+        token = simpledialog.askstring(
+            "固定网址设置", "请粘贴 Netlify 项目环境变量 SPARK_NETLIFY_PUBLISH_TOKEN 的值。",
+            show="*", parent=self.root)
+        if not token:
+            return
+        try:
+            gateway = netlify_gateway.configure(origin, token, root=ROOT)
+        except (OSError, RuntimeError, ValueError) as exc:
+            messagebox.showerror("固定网址设置", str(exc), parent=self.root)
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(gateway.origin)
+        self.status.config(text="固定网址已复制。保活进程会在下一次隧道探测成功后同步。")
 
     def _dispatch(self, callback, *args) -> None:
         if not self.ui_alive:

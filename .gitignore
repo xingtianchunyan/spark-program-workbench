@@ -12,6 +12,7 @@ spark_task_data.before_web.json
 *.db.bak
 .DS_Store
 node_modules/
+.netlify/
 launch-web.runtime
 spark_project_cache.json
 chain_scan_cache.json

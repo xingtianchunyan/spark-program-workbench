@@ -125,6 +125,19 @@ class SuperviseTests(unittest.TestCase):
         self.assertEqual(probed, [])
         self.assertEqual(sleeps, [30, 30])
 
+    def test_recovered_tunnel_updates_the_fixed_entry_after_a_successful_probe(self):
+        self.url_file.unlink()
+        new_url = "https://new-name.trycloudflare.com"
+
+        def recover():
+            self.url_file.write_text(new_url, encoding="utf-8")
+            return True
+
+        with patch.object(keepalive.netlify_gateway, "publish_tunnel", return_value=True) as publish:
+            keepalive.supervise(sleep=lambda _s: None, probe_fn=lambda url: url == new_url,
+                                restart_fn=recover, max_cycles=4)
+        publish.assert_called_once_with(new_url, root=keepalive.ROOT)
+
 
 class SingletonTests(unittest.TestCase):
     def test_already_running_detects_live_recorded_pid(self):
