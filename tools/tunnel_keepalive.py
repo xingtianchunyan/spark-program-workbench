@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from spark_web import runtime_control
+from spark_web import netlify_gateway, runtime_control
 
 URL_FILE = ROOT / "tunnel.url"
 LOG_FILE = ROOT / "keepalive.log"
@@ -117,28 +117,33 @@ def supervise(*, sleep=time.sleep, probe_fn=probe, restart_fn=restart_tunnel,
               max_cycles: int | None = None) -> None:
     failures = 0
     cycles = 0
+    published_url = ""
     while max_cycles is None or cycles < max_cycles:
         cycles += 1
         url = current_url()
-        if not url:
-            sleep(30)
-            continue
-        if probe_fn(url):
+        if url and probe_fn(url):
             if failures:
                 log("探测恢复正常。")
             failures = 0
-            write_status(url=url, healthy=True, consecutive_failures=0)
+            gateway_synced = False
+            try:
+                gateway_synced = netlify_gateway.publish_tunnel(url, root=ROOT)
+                if gateway_synced and url != published_url:
+                    log("Netlify 固定入口已同步当前隧道。")
+                    published_url = url
+            except (OSError, RuntimeError, ValueError) as exc:
+                log(f"Netlify 固定入口暂未同步。{exc}")
+            write_status(url=url, healthy=True, consecutive_failures=0, gateway_synced=gateway_synced)
         else:
             failures += 1
-            log(f"第 {failures} 次探测失败：{url}")
+            log(f"第 {failures} 次探测失败：{url or '未取得隧道地址'}")
             write_status(url=url, healthy=False, consecutive_failures=failures)
             if failures >= FAIL_THRESHOLD:
-                if restart_fn():
-                    failures = 0
-                else:
+                failures = 0
+                if not restart_fn():
                     sleep(RESTART_COOLDOWN)
-                    failures = 0
-        sleep(PING_INTERVAL)
+                continue
+        sleep(PING_INTERVAL if url else 30)
 
 
 def already_running() -> bool:
