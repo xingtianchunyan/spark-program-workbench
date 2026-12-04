@@ -293,29 +293,36 @@ def merged_templates() -> dict:
     merged: dict[str, dict] = {}
     try:
         for name, info in tracker_module().TEMPLATES.items():
-            merged[name] = {"desc": info.get("desc", ""), "template": info.get("template", ""),
-                            "structure": draft_templates.defaults(name, builtin=True)}
+            text = info.get("template", "")
+            structure = draft_templates.defaults(name, builtin=True)
+            if not structure["sections"] and text:
+                structure["sections"]["format"] = text
+            merged[name] = {"desc": info.get("desc", ""), "template": text,
+                            "source_text": text, "structure": structure}
     except Exception:
         pass
     simple = draft_templates.defaults(meeting_drafts.SIMPLE_TEMPLATE, builtin=True)
     merged.setdefault(meeting_drafts.SIMPLE_TEMPLATE, {
         "desc": "只整理单项委员会决议、已有理由和必要下一步的简短通知",
-        "template": "Decision: [本次决议]",
+        "template": "Decision: [本次决议]", "source_text": "Decision: [本次决议]",
         "structure": simple,
     })
     for name, custom in (data.get("templates") or {}).items():
         info = custom if isinstance(custom, dict) else {"template": str(custom)}
         original = merged.get(name, {})
         structure = info.get("structure")
-        # Old saved overrides are full-text templates, even if their names match built-ins.
+        text = str(info.get("template") or "")
+        # Old overrides retain their own body format, including overrides of built-ins.
         resolved = draft_templates.defaults(name)
         if isinstance(structure, dict):
             try:
                 resolved = draft_templates.validate_structure(structure)
             except ValueError:
                 pass
-        merged[name] = {"desc": info.get("desc", original.get("desc", "")),
-                        "template": info.get("template", ""), "structure": resolved}
+        if not resolved["sections"] and text:
+            resolved["sections"]["format"] = text
+        merged[name] = {"desc": info.get("desc", original.get("desc", "")), "template": text,
+                        "source_text": info.get("source_text", text), "structure": resolved}
     return merged
 
 
@@ -336,12 +343,16 @@ def save_template(name: str, original: str, desc: str, content: str,
             raise ValueError("模板名称已存在")
         data = load_data()
         custom = data.setdefault("templates", {})
+        source_text = content
         if structure is not None:
             structure = draft_templates.validate_structure(structure)
-            if structure["kind"] == "reply" and structure["sections"] and not content.strip():
-                content = draft_templates.section_outline(structure["sections"])
         elif isinstance(custom.get(original), dict):
             structure = custom[original].get("structure")
+            if structure is not None:
+                structure = merged[original]["structure"]
+        if structure:
+            effective_format, _ = draft_templates.body_reference(structure, content)
+            content = content if content.strip() else effective_format
         if not content.strip():
             raise ValueError("模板内容不能为空")
         if original and original != name:
@@ -349,8 +360,9 @@ def save_template(name: str, original: str, desc: str, content: str,
         custom[name] = {"desc": desc, "template": content}
         if structure is not None:
             custom[name]["structure"] = structure
+            custom[name]["source_text"] = source_text
         save_data(data)
-    return {"ok": True, "name": name}
+        return {"ok": True, "name": name, "templates": merged_templates()}
 
 
 def parse_post_from_topic(topic: dict) -> dict:
@@ -535,6 +547,13 @@ def ai_draft_plan(payload: dict) -> dict:
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     history = draft_templates.check_opening_history(history, project_tracking.stage_history(topic_id))
     opening = draft_templates.opening_text(structure, history, post.get("author") or "")
+    ending_key, ending = draft_templates.reply_ending(structure, history)
+    reference, _ = draft_templates.body_reference(structure, template_text)
+    signature = ""
+    if kind != "report":
+        signature = structure["sections"].get("closing", "")
+        if ending and not signature:
+            _, signature = draft_templates.split_legacy_signature(reference)
     proposal_excerpt = ""
     if kind != "pre_review" and (not resolution_info or kind == "report" or sources):
         proposal_excerpt = str(post.get("content") or "")
@@ -543,16 +562,16 @@ def ai_draft_plan(payload: dict) -> dict:
         price, _ = get_ckb_usd_rate()
         if price:
             materials["ckb_price_usd"] = f"{price:.8g}"
-    if kind == "reply" and structure["sections"].get("closing"):
-        materials["closing"] = structure["sections"]["closing"]
+    if signature:
+        materials["closing"] = signature
     context = {"kind": kind, "history": history, "opening": opening, "knowledge_mode": mode,
-               "sources": sources, "materials": materials}
+               "sources": sources, "materials": materials, "ending": ending, "ending_key": ending_key}
     draft_basis = {**(draft_basis or {}), "draft_context": context}
 
     # A selected persona supplies style; otherwise only legacy text templates
     # use a short excerpt of the workspace-wide wording guidance.
     style = str((character or {}).get("content") or "").strip()[:800]
-    if not style and not structure["sections"]:
+    if not style and not any(key in structure["sections"] for key in ("decision", "reasons", "next_steps")):
         style = str(data.get("reply_tone_knowledge") or "").strip()[:800]
     if kind == "pre_review":
         stages = [{"name": "分析", "prompt": _pre_review_analysis_prompt(
@@ -563,15 +582,17 @@ def ai_draft_plan(payload: dict) -> dict:
         stages = [{"name": "生成", "prompt": _standard_prompt(
             template_name, template_text, post,
             resolution_info=resolution_info, supplement_content=supplement_content,
-            structure=structure, opening=opening, sources=sources, style=style,
+            structure=structure, opening=opening, ending=ending, signature=signature,
+            sources=sources, style=style,
             proposal_excerpt=proposal_excerpt, ckb_price_usd=materials.get("ckb_price_usd", ""))}]
 
     return {
         "provider": provider, "model": model, "stages": stages,
-        "template_name": template_name, "template_text": template_text,
+        "template_name": template_name, "template_text": reference,
         "post": {key: post.get(key, "") for key in ("title", "author", "full_url", "budget_amount")},
         "meeting_date": meeting_date, "is_pre_review": kind == "pre_review",
         "topic_id": topic_id, "opening": opening, "style": style,
+        "ending": ending, "signature": signature,
         "resolution_index": resolution_index, "draft_basis": draft_basis,
         "draft_context": context,
     }
@@ -579,12 +600,18 @@ def ai_draft_plan(payload: dict) -> dict:
 
 def pre_review_format_prompt(template_name: str, template_text: str, analysis: str,
                              post: dict, tone_knowledge: str = "", supplement_content: str = "",
-                             opening: str = "") -> str:
+                             opening: str = "", ending: str = "", signature: str = "") -> str:
     """预审阶段二：把分析报告严格按预审反馈模板格式化为 Markdown 回复。"""
     extra = ""
     if opening:
         template_text = draft_templates.without_opening(template_text)
         extra += "\n工作台会添加称呼和致谢。省略模板中的称呼和致谢，直接从个人预审说明开始。\n"
+    if ending:
+        template_text = draft_templates.without_ending(template_text)
+        extra += "\n工作台会在正文后添加收尾。正文保留已有的具体行动要求，省略结尾寒暄和署名。\n"
+    elif signature:
+        template_text, _ = draft_templates.split_legacy_signature(template_text)
+        extra += "\n工作台会添加署名，请省略模板中的署名。\n"
     if tone_knowledge:
         extra += f"\n## 措辞参考\n{tone_knowledge}\n"
     if supplement_content:
@@ -613,7 +640,7 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 - **检测到的申请金额（原帖核实币种）**: {post.get('budget_amount') or '未检测到'}
 
 ## 输出要求
-1. 严格按模板的章节与顺序输出：**1. Format & Completeness → 2. Funding Standards → 3. Content Logic → Suggestions**，保持模板中的小标题文字不变
+1. 严格按模板的章节与顺序输出，保持模板中的小标题文字不变
 2. 使用标准 Markdown：**加粗**章节标题、`-` 列表逐条列意见、编号列表列建议（Nervos Talk 支持 Markdown 渲染）
 3. 每个必需章节只保留申请人必须处理的关键发现；已包含且充实的章节用一句话带过，不重复背景或逐项复述帖子
 4. Funding Standards 与 Content Logic 中的金额、档位、技术判断和证据必须能在分析报告中找到；不得新增分析报告之外的意见、承诺、日期或后续安排
@@ -735,30 +762,40 @@ def format_knowledge(sources) -> str:
 
 def _standard_prompt(template_name: str, template_text: str,
                      post: dict, resolution_info: str = "", supplement_content: str = "", *,
-                     structure: dict | None = None, opening: str = "", sources=(), style: str = "",
+                     structure: dict | None = None, opening: str = "", ending: str = "",
+                     signature: str = "", sources=(), style: str = "",
                      proposal_excerpt: str = "", ckb_price_usd: str = "") -> str:
     structure = structure or draft_templates.defaults(template_name)
-    outline = (draft_templates.section_outline(structure["sections"])
-               if structure["kind"] == "reply" and structure["sections"] else "")
+    reference, structured_body = draft_templates.body_reference(structure, template_text)
     sections = [
         "# Spark Program 回复起草",
         "只能忠实压缩、整理和格式化已有委员会意见。正式结论、理由、金额、比例、"
         "日期和安排来自本次决议；提案和知识库只用于事实核对。缺失的必要字段用【】标记。"
         "未关联会议时，仅可根据人工补充中明确记录的决定写正式结论。",
         "以本次事实和决议决定各段内容，模板示例仅供格式参考。"
-        "省略没有依据的可选段，保留模板约定的语言和署名。仅输出正文。",
+        "省略没有依据的可选段，保留模板约定的语言。仅输出正文。",
     ]
     if structure["kind"] == "report":
         sections.append("按报告模板逐节整理已核实的材料，区分申请人自述、验证情况和委员会结论。")
     else:
         sections.append("常规回帖写简短结论、最多三条已确认的理由和明确的下一步。")
-    if outline and structure["opening"] in ("en", "zh"):
+    if structured_body and structure["opening"] in ("en", "zh"):
         sections.append("正文使用英文。" if structure["opening"] == "en" else "正文使用中文。")
     if opening:
         sections.append("工作台已根据公开回复生成称呼和致谢。正文从本次事项开始，省略所有称呼、"
                         "致谢和推测的沟通历史。旧模板中的开场示例不适用于本次。")
-    reference = outline or (draft_templates.without_opening(template_text) if opening else template_text)
-    sections.append(f"## {'模板段落' if outline else '格式参考'} · {template_name}\n{reference}")
+    if opening and not structured_body:
+        reference = draft_templates.without_opening(reference)
+    if ending:
+        sections.append("工作台会按委员会公开回复历史添加收尾及相应署名。"
+                        "正文保留有依据的行动要求，省略结尾寒暄、署名和未确认的后续承诺。")
+        if not structured_body:
+            reference = draft_templates.without_ending(reference)
+    elif signature:
+        sections.append("工作台会在正文后添加模板署名，请勿重复输出。")
+        if not structured_body:
+            reference, _ = draft_templates.split_legacy_signature(reference)
+    sections.append(f"## {'模板段落' if structured_body else '格式参考'} · {template_name}\n{reference}")
     facts = [f"项目：{post.get('title', '')}", f"申请人：{post.get('author', '')}",
              f"主帖：{post.get('full_url', '')}"]
     if proposal_excerpt:

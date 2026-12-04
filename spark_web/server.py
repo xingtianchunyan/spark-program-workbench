@@ -1629,7 +1629,8 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                         stage2 = legacy.pre_review_format_prompt(
                             plan["template_name"], plan["template_text"], analysis, plan["post"],
-                            tone_knowledge=plan["style"], opening=plan["opening"])
+                            tone_knowledge=plan["style"], opening=plan["opening"],
+                            ending=plan["ending"], signature=plan["signature"])
                         content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)
                         if error or not content:
                             # 保底：阶段二失败时返回分析报告，便于人工使用，不作为最终草稿入队
@@ -1641,7 +1642,7 @@ class Handler(BaseHTTPRequestHandler):
                             return
                         if not content.strip():
                             raise RuntimeError("AI 返回空草稿")
-                        content = draft_templates.format_reply(content, plan["opening"])
+                        content = draft_templates.format_reply(content, plan["opening"], plan["ending"], plan["signature"])
                         draft_id = _cache_review_draft(plan, content, analysis)
                         if not draft_id:
                             raise RuntimeError("草稿未进入审阅队列")
@@ -1657,7 +1658,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise RuntimeError(error)
                     if not content or not content.strip():
                         raise RuntimeError("AI 返回空草稿")
-                    content = draft_templates.format_reply(content, plan["opening"])
+                    content = draft_templates.format_reply(content, plan["opening"], plan["ending"], plan["signature"])
                     draft_id = _cache_review_draft(plan, content)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")

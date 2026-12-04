@@ -97,6 +97,23 @@ class TunnelAccessTests(unittest.TestCase):
         popen.assert_not_called()
         self.assertIn("工作台未启用团队服务", output.getvalue())
 
+    def test_launcher_tunnel_needs_public_health_before_issuing_access_codes(self):
+        process = _FakeTunnelProcess()
+        process.pid = 1234
+        url = "https://review.trycloudflare.com"
+        deadline = tunnel.time.monotonic() + 30
+        with patch.object(tunnel.config, "setting", return_value="fixture-session-secret"), \
+             patch.object(tunnel, "wait_for_team_server"), \
+             patch.object(tunnel, "launch_quick_tunnel", return_value=(process, url)), \
+             patch.object(tunnel, "wait_for_public_server", side_effect=RuntimeError("unreachable")) as probe, \
+             patch.object(tunnel.access_codes, "issue_batch") as issue, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tunnel.main(deadline, "new-instance"), 1)
+        probe.assert_called_once_with(url, "new-instance", process, deadline - 3)
+        issue.assert_not_called()
+        self.assertTrue(process.terminated)
+        self.assertFalse(tunnel.URL_FILE.exists())
+
     def test_tunnel_updates_origin_and_issues_codes_without_printing_secrets(self):
         log = self.root / "tunnel.log"
         url = "https://review.trycloudflare.com"
@@ -137,6 +154,9 @@ class TunnelAccessTests(unittest.TestCase):
 class _FakeProcess:
     def __init__(self, pid):
         self.pid = pid
+
+    def poll(self):
+        return None
 
 
 class LauncherAccessTests(unittest.TestCase):
@@ -230,19 +250,20 @@ class LauncherAccessTests(unittest.TestCase):
         lines = [f"域名：{self.url}"]
         with patch.object(launcher, "ROOT", self.root), \
              patch.object(launcher.runtime_control, "stop_existing",
-                          side_effect=lambda root: events.append("stop") or []), \
+                          side_effect=lambda root, **kwargs: events.append("stop") or []), \
              patch.object(launcher, "port_in_use", return_value=False), \
              patch.object(launcher, "start_team_server",
-                          side_effect=lambda open_page: events.append("service") or service), \
+                          side_effect=lambda **kwargs: events.append("service") or service), \
+             patch.object(launcher, "wait_for_service",
+                          side_effect=lambda *args: events.append("health")), \
              patch.object(launcher, "start_tunnel",
-                          side_effect=lambda: events.append("tunnel") or tunnel_process), \
-             patch.object(launcher, "read_tunnel_url",
-                          side_effect=lambda **kwargs: events.append("url") or self.url), \
-             patch.object(launcher, "wait_for_access_bundle", return_value=lines), \
+                          side_effect=lambda **kwargs: events.append("tunnel") or tunnel_process), \
+             patch.object(launcher, "wait_for_tunnel",
+                          side_effect=lambda *args: events.append("bundle") or lines), \
              patch.object(launcher, "start_keepalive", return_value=_FakeProcess(999)) as keepalive, \
              patch.object(launcher.runtime_control, "write_pid") as write_pid:
             self.assertEqual(launcher.restart_workflow("team", False, True), lines)
-        self.assertEqual(events, ["stop", "service", "tunnel", "url"])
+        self.assertEqual(events, ["stop", "service", "health", "tunnel", "bundle"])
         keepalive.assert_called_once_with()
         self.assertFalse(any(call.args and call.args[0] == "keepalive"
                              for call in write_pid.call_args_list),
@@ -254,6 +275,7 @@ class LauncherAccessTests(unittest.TestCase):
              patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
              patch.object(launcher, "port_in_use", return_value=False), \
              patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+             patch.object(launcher, "wait_for_service"), \
              patch.object(launcher, "start_tunnel") as start, \
              patch.object(launcher.runtime_control, "write_pid"):
             self.assertEqual(launcher.restart_workflow("team", False, False), [])
@@ -274,12 +296,36 @@ class LauncherAccessTests(unittest.TestCase):
              patch.object(launcher.runtime_control, "stop_existing", return_value=[]) as stop, \
              patch.object(launcher, "port_in_use", return_value=False), \
              patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+             patch.object(launcher, "wait_for_service"), \
              patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)), \
-             patch.object(launcher, "read_tunnel_url", side_effect=RuntimeError("no url")), \
+             patch.object(launcher, "wait_for_tunnel", side_effect=RuntimeError("no url")), \
              patch.object(launcher.runtime_control, "write_pid"):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(launcher.PublicRestartError):
                 launcher.restart_workflow("team", False, True)
         self.assertEqual(stop.call_args_list[1].kwargs["roles"], {"tunnel", "cloudflared"})
+        self.assertEqual(launcher.read_restart_state(self.root)["state"], "local_ready")
+
+    def test_restart_shares_one_deadline_for_tunnel_and_bundle(self):
+        clock = unittest.mock.MagicMock()
+        clock.now = 100.0
+
+        def pending(_process, deadline):
+            self.assertEqual(deadline, 154.0)
+            clock.now = deadline
+            raise RuntimeError("timeout")
+
+        with patch.object(launcher, "ROOT", self.root), \
+             patch.object(launcher.time, "monotonic", side_effect=lambda: clock.now), \
+             patch.object(launcher.runtime_control, "stop_existing") as stop, \
+             patch.object(launcher, "port_in_use", return_value=False), \
+             patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+             patch.object(launcher, "wait_for_service"), \
+             patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)) as start, \
+             patch.object(launcher, "wait_for_tunnel", side_effect=pending):
+            with self.assertRaises(launcher.PublicRestartError):
+                launcher.restart_workflow("team", False, True)
+        self.assertEqual(start.call_args.kwargs["deadline"], 154.0)
+        self.assertEqual(stop.call_args.kwargs["deadline"], 158.0)
 
     def test_shutdown_stops_current_project_before_clearing_runtime_access(self):
         events = []
@@ -499,6 +545,7 @@ class RestartStateTests(unittest.TestCase):
                  patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
                  patch.object(launcher, "port_in_use", return_value=False), \
                  patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+                 patch.object(launcher, "wait_for_service"), \
                  patch.object(launcher.runtime_control, "write_pid"), \
                  patch.object(launcher, "write_restart_state") as write_state:
                 self.assertEqual(launcher.restart_workflow("team", False, False), [])
@@ -586,10 +633,10 @@ class PublicAutoLoginTests(unittest.TestCase):
                  patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
                  patch.object(launcher, "port_in_use", return_value=False), \
                  patch.object(launcher, "start_team_server",
-                              side_effect=lambda open_page: events.append(("service", open_page)) or service), \
+                              side_effect=lambda open_page, **kwargs: events.append(("service", open_page)) or service), \
+                 patch.object(launcher, "wait_for_service"), \
                  patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)), \
-                 patch.object(launcher, "read_tunnel_url", return_value=self.url), \
-                 patch.object(launcher, "wait_for_access_bundle", return_value=self.lines), \
+                 patch.object(launcher, "wait_for_tunnel", return_value=self.lines), \
                  patch.object(launcher, "start_keepalive",
                               side_effect=lambda: events.append("keepalive") or _FakeProcess(999)), \
                  patch.object(launcher, "open_public_workbench",
@@ -607,6 +654,7 @@ class PublicAutoLoginTests(unittest.TestCase):
             common = [patch.object(launcher, "ROOT", root),
                       patch.object(launcher.runtime_control, "stop_existing", return_value=[]),
                       patch.object(launcher, "port_in_use", return_value=False),
+                      patch.object(launcher, "wait_for_service"),
                       patch.object(launcher.runtime_control, "write_pid"),
                       patch.object(launcher, "write_restart_state")]
             for item in common:
@@ -615,13 +663,12 @@ class PublicAutoLoginTests(unittest.TestCase):
                 with patch.object(launcher, "open_public_workbench") as open_public:
                     with patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)) as start:
                         self.assertEqual(launcher.restart_workflow("team", True, False), [])
-                    start.assert_called_once_with(open_page=True)
+                    start.assert_called_once_with(open_page=True, nonce=unittest.mock.ANY)
                     open_public.assert_not_called()
 
                     with patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
                          patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)), \
-                         patch.object(launcher, "read_tunnel_url", return_value=self.url), \
-                         patch.object(launcher, "wait_for_access_bundle", return_value=self.lines), \
+                         patch.object(launcher, "wait_for_tunnel", return_value=self.lines), \
                          patch.object(launcher, "start_keepalive", return_value=_FakeProcess(999)):
                         self.assertEqual(launcher.restart_workflow("team", False, True), self.lines)
                     open_public.assert_not_called()
@@ -636,9 +683,9 @@ class PublicAutoLoginTests(unittest.TestCase):
                  patch.object(launcher.runtime_control, "stop_existing", return_value=[]), \
                  patch.object(launcher, "port_in_use", return_value=False), \
                  patch.object(launcher, "start_team_server", return_value=_FakeProcess(321)), \
+                 patch.object(launcher, "wait_for_service"), \
                  patch.object(launcher, "start_tunnel", return_value=_FakeProcess(654)), \
-                 patch.object(launcher, "read_tunnel_url", return_value=self.url), \
-                 patch.object(launcher, "wait_for_access_bundle", return_value=self.lines), \
+                 patch.object(launcher, "wait_for_tunnel", return_value=self.lines), \
                  patch.object(launcher, "start_keepalive", return_value=_FakeProcess(999)), \
                  patch.object(launcher, "open_public_workbench",
                               side_effect=RuntimeError("BBBB-BBBB-BBBB-BBBB")), \
@@ -709,6 +756,16 @@ class QuickTunnelRetryTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(process.terminated for process in calls))
         self.assertEqual(sleeps, [15])
+
+    def test_restart_deadline_skips_backoff_when_no_retry_can_fit(self):
+        calls, sleeps = [], []
+        with patch.object(tunnel.time, "monotonic", return_value=100):
+            with self.assertRaisesRegex(RuntimeError, "429"):
+                tunnel.launch_quick_tunnel(popen=self._popen(["fail"], calls),
+                                            sleep=sleeps.append, attempts=4, deadline=110)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].terminated)
+        self.assertEqual(sleeps, [])
 
     def test_slow_success_waits_for_url_without_retry(self):
         calls, sleeps = [], []

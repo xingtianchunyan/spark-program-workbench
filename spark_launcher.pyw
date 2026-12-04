@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -19,10 +20,13 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
+from urllib.request import ProxyHandler, build_opener
 
 
 ROOT = Path(__file__).resolve().parent
 PORT = 8765
+RESTART_SECONDS = 58
+LOCAL_URL = f"http://127.0.0.1:{PORT}/"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from spark_web import legacy, runtime_control
@@ -83,19 +87,19 @@ def run_notion_setup(parent: tk.Misc | None = None) -> bool:
     return False
 
 
-def start_team_server(open_page: bool, console: bool = True) -> subprocess.Popen:
+def start_team_server(open_page: bool, console: bool = True, *, nonce: str = "") -> subprocess.Popen:
     args = [sys.executable, "-m", "spark_web.server", "--runtime-file",
             str(runtime_control.team_runtime_path(ROOT))]
     if not open_page:
         args.append("--no-browser")
     flags = subprocess.CREATE_NEW_CONSOLE if console else 0
-    env = dict(os.environ, SPARK_TEAM_MODE="1")
+    env = dict(os.environ, SPARK_TEAM_MODE="1", SPARK_LAUNCH_NONCE=nonce)
     return subprocess.Popen(args, cwd=str(ROOT), creationflags=flags, env=env)
 
 
-def start_local_server(open_page: bool, console: bool = True) -> subprocess.Popen:
+def start_local_server(open_page: bool, console: bool = True, *, nonce: str = "") -> subprocess.Popen:
     flags = subprocess.CREATE_NEW_CONSOLE if console else 0
-    env = dict(os.environ, SPARK_TEAM_MODE="0")
+    env = dict(os.environ, SPARK_TEAM_MODE="0", SPARK_LAUNCH_NONCE=nonce)
     env.setdefault("PYTHONUTF8", "1")
     args = [sys.executable, str(ROOT / "Launch-Web.pyw")]
     if not open_page:
@@ -103,9 +107,10 @@ def start_local_server(open_page: bool, console: bool = True) -> subprocess.Pope
     return subprocess.Popen(args, cwd=str(ROOT), creationflags=flags, env=env)
 
 
-def start_tunnel(console: bool = True) -> subprocess.Popen:
+def start_tunnel(console: bool = True, *, deadline: float, nonce: str) -> subprocess.Popen:
     flags = subprocess.CREATE_NEW_CONSOLE if console else 0
-    return subprocess.Popen([sys.executable, str(ROOT / "tools" / "cloudflared_tunnel.py")],
+    return subprocess.Popen([sys.executable, str(ROOT / "tools" / "cloudflared_tunnel.py"),
+                             "--deadline", str(deadline), "--nonce", nonce],
                             cwd=str(ROOT), creationflags=flags)
 
 
@@ -132,32 +137,24 @@ def existing_tunnel_url(max_age: float = 7200) -> str:
         return ""
 
 
-def read_tunnel_url(timeout: float = 150, since: float | None = None) -> str:
-    """读取本次快速隧道的公网地址，不接受启动前遗留的文件。"""
-    url_file = ROOT / "tunnel.url"
-    log_file = ROOT / "tunnel.log"
-    deadline = time.monotonic() + timeout
-    pattern = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
-
-    def _fresh(path: Path) -> bool:
-        if since is None:
-            return path.exists()
-        try:
-            return path.stat().st_mtime >= since
-        except OSError:
-            return False
-
+def wait_for_service(process: subprocess.Popen, mode: str, nonce: str, deadline: float) -> None:
+    opener = build_opener(ProxyHandler({}))
     while time.monotonic() < deadline:
-        if _fresh(url_file):
-            url = url_file.read_text(encoding="utf-8", errors="replace").strip()
-            if url:
-                return url
-        if _fresh(log_file):
-            match = pattern.search(log_file.read_text(encoding="utf-8", errors="replace"))
-            if match:
-                return match.group(0)
-        time.sleep(2)
-    return ""
+        if process.poll() is not None:
+            raise RuntimeError("工作台进程已退出，请查看启动窗口或 launch-web.log。")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            with opener.open(LOCAL_URL + "api/health", timeout=min(1, remaining)) as response:
+                health = json.load(response)
+            if (isinstance(health, dict) and health.get("ok") is True
+                    and health.get("team_mode") is (mode == "team") and health.get("launch_nonce") == nonce):
+                return
+        except (OSError, ValueError):
+            pass
+        time.sleep(max(0, min(0.2, deadline - time.monotonic())))
+    raise RuntimeError("本机工作台未在时限内就绪，请查看启动窗口或 launch-web.log。")
 
 
 def update_https_origin(url: str, env_path: Path | None = None) -> None:
@@ -192,17 +189,6 @@ def read_access_bundle(path: Path, url: str, since: float | None = None) -> list
         raise ValueError("无法读取本次访问文件") from exc
 
 
-def wait_for_access_bundle(url: str, since: float, timeout: float = 150) -> list[str]:
-    deadline = time.monotonic() + timeout
-    path = ROOT / "current_access.txt"
-    while time.monotonic() < deadline:
-        try:
-            return read_access_bundle(path, url, since=since)
-        except ValueError:
-            time.sleep(1)
-    raise RuntimeError("隧道已取得地址，但本次四把访问密钥未就绪")
-
-
 def restore_access_lines(root: Path = ROOT) -> list[str]:
     """恢复最近签发的五条信息；文件缺失、过期或域名不匹配时不展示。"""
     try:
@@ -212,6 +198,22 @@ def restore_access_lines(root: Path = ROOT) -> list[str]:
         return read_access_bundle(root / "current_access.txt", url)
     except (OSError, UnicodeError, ValueError):
         return []
+
+
+def wait_for_tunnel(process: subprocess.Popen, deadline: float) -> list[str]:
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            try:
+                if "429" in (ROOT / "tunnel.log").read_text(encoding="utf-8", errors="replace"):
+                    raise RuntimeError("Cloudflare 公网隧道被限流（429），请稍后重试。")
+            except OSError:
+                pass
+            raise RuntimeError("公网隧道进程已退出，请查看隧道窗口或 tunnel.log。")
+        lines = restore_access_lines(ROOT)
+        if lines:
+            return lines
+        time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+    raise RuntimeError("公网隧道和访问密钥未在重启时限内就绪，可能遇到网络问题或 Cloudflare 限流。")
 
 
 def public_login_url(url: str, lines: list[str], member: str = "xingtianchunyan") -> str:
@@ -234,10 +236,14 @@ def restart_state_path(root: Path = ROOT) -> Path:
     return root / ".runtime" / "launcher-restart.json"
 
 
+class PublicRestartError(RuntimeError):
+    """The new local service is ready, but the public tunnel did not start."""
+
+
 def write_restart_state(state: str, root: Path = ROOT, *,
                         owner_pid: int | None = None, error: str = "") -> None:
     """原子记录重启进度；访问域名和密钥仍只保存在既有专用文件中。"""
-    if state not in {"restarting", "ready", "failed"}:
+    if state not in {"restarting", "ready", "local_ready", "failed"}:
         raise ValueError("无效的启动器重启状态")
     path = restart_state_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -258,7 +264,7 @@ def read_restart_state(root: Path = ROOT) -> dict:
     except (OSError, UnicodeError, ValueError):
         return {}
     return value if isinstance(value, dict) and value.get("state") in {
-        "restarting", "ready", "failed"} else {}
+        "restarting", "ready", "local_ready", "failed"} else {}
 
 
 def restart_owner_alive(state: dict) -> bool:
@@ -280,38 +286,52 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
         raise ValueError("未知服务启动模式")
     if tunnel_enabled and mode != "team":
         raise ValueError("公网隧道需要启用团队服务。")
+    deadline = time.monotonic() + RESTART_SECONDS
+    ready_deadline = deadline - 4
     write_restart_state("restarting", root=ROOT)
     try:
-        runtime_control.stop_existing(ROOT)
+        runtime_control.stop_existing(ROOT, deadline=min(ready_deadline, time.monotonic() + 12))
         for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
             (ROOT / name).unlink(missing_ok=True)
         runtime_control.team_runtime_path(ROOT).unlink(missing_ok=True)
         if port_in_use():
             raise RuntimeError(f"端口 {PORT} 仍被其他程序占用；未启动新服务，也未强制结束该程序。")
         service_open_page = open_page and not tunnel_enabled
+        nonce = secrets.token_hex(16)
         if mode == "team":
-            service = start_team_server(open_page=service_open_page)
+            service = start_team_server(open_page=service_open_page, nonce=nonce)
         else:
-            service = start_local_server(open_page=service_open_page)
+            service = start_local_server(open_page=service_open_page, nonce=nonce)
         runtime_control.write_pid("service", service.pid, ROOT)
+        try:
+            wait_for_service(service, mode, nonce, min(ready_deadline, time.monotonic() + 12))
+        except RuntimeError:
+            if service.poll() is None:
+                service.terminate()
+            raise
         if not tunnel_enabled:
             write_restart_state("ready", root=ROOT)
             return []
 
-        started_at = time.time()
+        tunnel_process = None
         try:
-            tunnel_process = start_tunnel()
+            tunnel_process = start_tunnel(deadline=ready_deadline, nonce=nonce)
             runtime_control.write_pid("tunnel", tunnel_process.pid, ROOT)
-            url = read_tunnel_url(timeout=480, since=started_at)
-            if not url:
-                raise RuntimeError("未能获取新公网地址（已自动重试多次）。若是 429 限流，请稍后重试；详见 tunnel.log。")
-            lines = wait_for_access_bundle(url, started_at, timeout=150)
+            lines = wait_for_tunnel(tunnel_process, ready_deadline)
             # 保活脚本在单例检查后自行记录真实子进程 PID。
             # 这里若记录 Popen 的 Python 外层 PID，子进程会误判已有实例并退出。
             start_keepalive()
-        except Exception:
-            runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"})
-            raise
+        except Exception as exc:
+            if tunnel_process is not None:
+                try:
+                    runtime_control.stop_existing(ROOT, roles={"tunnel", "cloudflared"}, deadline=deadline)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                    if tunnel_process.poll() is None:
+                        tunnel_process.terminate()
+            for name in ("tunnel.url", "current_access.txt"):
+                (ROOT / name).unlink(missing_ok=True)
+            raise PublicRestartError(str(exc)) from exc
+        url = lines[0].removeprefix("域名：")
         if open_page:
             try:
                 if not open_public_workbench(url, lines):
@@ -326,6 +346,9 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
                     pass
         write_restart_state("ready", root=ROOT)
         return lines
+    except PublicRestartError as exc:
+        write_restart_state("local_ready", ROOT, error=str(exc))
+        raise
     except Exception as exc:
         write_restart_state("failed", ROOT, error=str(exc))
         raise
@@ -439,6 +462,8 @@ class LauncherApp:
             self.status.config(text="上次重启被中断；请重新执行完全重启。")
         elif state.get("state") == "ready":
             self.status.config(text="上次重启未留下有效访问信息；请重新执行完全重启。")
+        elif state.get("state") == "local_ready":
+            self.status.config(text=f"本机工作台已就绪：{LOCAL_URL}。上次重启未能开放公网访问。")
 
     def keep_running(self) -> None:
         """只关闭窗口；非守护重启线程会继续到本次流程结束。"""
@@ -521,7 +546,7 @@ class LauncherApp:
         self.launch_btn.config(state="disabled")
         self.shutdown_btn.config(state="disabled")
         self.copy_btn.config(state="disabled")
-        self.status.config(text="正在关闭旧服务和旧隧道，然后完全重启；请稍候…")
+        self.status.config(text="正在完全重启，最多等待约 1 分钟…")
         self._show_access_lines([])
         mode = self.mode.get()
         options = (mode, self.open_page.get(), mode == "team" and self.tunnel.get())
@@ -560,6 +585,8 @@ class LauncherApp:
         try:
             lines = restart_workflow(mode, open_page, tunnel_enabled)
             self._dispatch(self._restart_succeeded, lines, tunnel_enabled)
+        except PublicRestartError as exc:
+            self._dispatch(self._restart_local_only, str(exc))
         except Exception as exc:
             self._log_exception()
             self._dispatch(self._restart_failed, str(exc))
@@ -579,6 +606,12 @@ class LauncherApp:
         self._show_access_lines([])
         self.status.config(text="完全重启失败；未展示任何旧密钥。")
         messagebox.showerror("完全重启", message, parent=self.root)
+
+    def _restart_local_only(self, message: str) -> None:
+        self.launch_btn.config(state="normal")
+        self.shutdown_btn.config(state="normal")
+        self._show_access_lines([])
+        self.status.config(text=f"本机团队服务已启动：{LOCAL_URL}。{message}")
 
     def run(self) -> None:
         self.root.mainloop()

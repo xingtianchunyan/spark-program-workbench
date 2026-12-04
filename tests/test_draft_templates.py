@@ -84,6 +84,25 @@ class OpeningTests(unittest.TestCase):
         self.assertEqual(drafts.opening_text(report, history, "alice"), "")
         self.assertEqual(drafts.opening_text({**report, "kind": "reply", "opening": "off"}, history, "alice"), "")
 
+    def test_ending_distinguishes_liaison_from_prior_committee_replies(self):
+        structure = drafts.defaults("Pending (打回待完善)")
+        cases = [
+            (topic(post(2, "hanssen", "Personal pre-review feedback.")), "first"),
+            (topic(post(2, "hanssen", "Please clarify.")), "follow_up"),
+            (topic(post(2, "hanssen", "Please clarify."), post(3, "alice", "Here are the details.")), "reply"),
+            (topic(posts_count=2), "neutral"),
+        ]
+        for value, key in cases:
+            history = self.get_history(value)
+            self.assertEqual(drafts.reply_ending(structure, history), (key, drafts.ENDINGS["en"][key]))
+        self.assertEqual(drafts.reply_ending(drafts.defaults("结项报告模板"), self.get_history(topic())),
+                         ("", ""))
+
+    def test_suffix_replacement_preserves_action_and_separates_signature(self):
+        body = "Pending.\n\nPlease add a demo link. Looking forward to the updated version!\n\nBest,\nOld signer"
+        self.assertEqual(drafts.format_reply(body, "", "We appreciate your time.", "New signer"),
+                         "Pending.\n\nPlease add a demo link.\n\nWe appreciate your time.\n\nNew signer")
+
 
 class KnowledgeSelectionTests(unittest.TestCase):
     def setUp(self):

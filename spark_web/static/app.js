@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.14.2";
+const CLIENT_BUILD="2.14.3";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
@@ -89,38 +89,45 @@ async function refreshTimelinePosts(){const b=$("#refreshTimelinePosts");try{if(
 async function importTrackingZip(file){if(!file)return;if(!/\.zip$/i.test(file.name)||file.size>50_000_000){toast('请选择不超过 50 MB 的 Notion ZIP 导出文件',true);return}const b=$("#importTrackingZip");try{b.disabled=true;b.textContent='正在导入 ZIP…';const v=await api('/api/project-tracking/import-zip',{method:'POST',body:file,headers:{'Content-Type':'application/zip'}});state.project_tracking=v;renderProjectTracking();toast(`已从 ZIP 导入并匹配 ${v.imported||0} 行；扫描 ${v.csv_scanned||0} 个 CSV${v.skipped?.length?`\n${v.skipped.length} 个 CSV 解析失败`:''}`,!!v.skipped?.length);syncTrackingFunding(true)}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='拖入 Notion ZIP 导出';$("#trackingZipFile").value=''}}
 
 /* ============================== 回复模板 ============================== */
-let templateEditing=false,templateCreating=false;
+let templateEditing=false,templateCreating=false,templateSaving=false;
 const templateSectionFields={
+  format:['templateFormat','正文格式'],
   decision:['templateDecision','本次结论'],reasons:['templateReasons','理由与核查'],
-  next_steps:['templateNextSteps','下一步'],closing:['templateClosing','结尾与署名']
+  next_steps:['templateNextSteps','下一步'],closing:['templateClosing','署名']
 };
+const templateEndingFields={first:'templateEndingFirst',reply:'templateEndingReply',
+  follow_up:'templateEndingFollowUp',neutral:'templateEndingNeutral'};
 function templateFields(){
-  const isReport=$('#templateKind').value==='report';
-  const isReply=$('#templateKind').value==='reply';
-  const structured=isReply&&$('#templateStructured').checked;
-  $('#templateOpening').disabled=!templateEditing||isReport;
-  $('#templateStructuredLabel').hidden=!isReply;
-  $('#templateSections').hidden=!structured;
-  $('#templateContentLabel').hidden=structured;
+  const kind=$('#templateKind').value, isReport=kind==='report';
+  $('#templateOpening').disabled=!templateEditing||templateSaving||isReport;
+  $('#templateReplySections').hidden=kind!=='reply';
+  $('#templateReplyEnding').hidden=isReport;
+  $('#templateFormatLabel').hidden=kind==='reply'&&!$('#templateFormat').value;
+  $('#templateEndingFields').hidden=$('#templateEndingLanguage').value==='off';
 }
 function templateMode(editing,creating=false){
   templateEditing=editing;templateCreating=creating;
-  for(const id of ['templateName','templateDesc','templateContent',...Object.values(templateSectionFields).map(([id])=>id)])
-    $('#'+id).readOnly=!editing;
-  for(const id of ['templateKind','templateKnowledge','templateStructured'])$('#'+id).disabled=!editing;
+  const editable=editing&&!templateSaving;
+  for(const id of ['templateName','templateDesc','templateContent',
+    ...Object.values(templateSectionFields).map(([id])=>id),...Object.values(templateEndingFields)])
+    $('#'+id).readOnly=!editable;
+  for(const id of ['templateKind','templateKnowledge','templateEndingLanguage'])$('#'+id).disabled=!editable;
   $('#templateModeTitle').textContent=creating?'新增模板':editing?'编辑模板':'查看模板';
   $('#saveTemplate').hidden=!editing;$('#cancelTemplate').hidden=!editing;
+  $('#saveTemplate').disabled=templateSaving;$('#cancelTemplate').disabled=templateSaving;
   $('#editTemplate').hidden=editing||!currentTemplate||state.session?.role==='viewer';
-  $('#newTemplate').disabled=state.session?.role==='viewer';templateFields();
+  $('#newTemplate').disabled=templateSaving||state.session?.role==='viewer';templateFields();
 }
 function fillTemplateFields(name,t={}){
   const structure=t.structure||{},sections=structure.sections||{};
   $('#templateName').value=name;$('#templateDesc').value=t.desc||'';
-  $('#templateContent').value=t.template||'';
+  $('#templateContent').value=t.source_text??t.template??'';
+  $('#templateOriginal').open=false;
   $('#templateKind').value=structure.kind||'reply';$('#templateOpening').value=structure.opening||'en';
   $('#templateKnowledge').value=structure.knowledge||'auto';
-  $('#templateStructured').checked=Object.keys(sections).length>0||!name;
+  $('#templateEndingLanguage').value=structure.ending_language||(structure.opening==='zh'?'zh':'en');
   for(const [key,[id]] of Object.entries(templateSectionFields))$('#'+id).value=sections[key]||'';
+  for(const [key,id] of Object.entries(templateEndingFields))$('#'+id).value=structure.endings?.[key]||'';
 }
 function renderTemplates(){
   const names=Object.keys(state.templates||{});
@@ -128,6 +135,7 @@ function renderTemplates(){
   $('#templateList').innerHTML=names.map(n=>'<button data-template="'+esc(n)+'" class="'+
     (n===currentTemplate&&!templateCreating?'active':'')+'">'+esc(n)+'</button>').join('')||empty('暂无模板');
   $$('[data-template]').forEach(x=>x.onclick=()=>{
+    if(templateSaving)return;
     if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
     templateMode(false);currentTemplate=x.dataset.template;renderTemplates();
   });
@@ -135,33 +143,44 @@ function renderTemplates(){
   templateMode(templateEditing,templateCreating);
 }
 function newTemplate(){
+  if(templateSaving)return;
   if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
   currentTemplate='';fillTemplateFields('');templateMode(true,true);renderTemplates();$('#templateName').focus();
 }
 function cancelTemplate(){templateMode(false);renderTemplates()}
 function templateStructure(){
   const kind=$('#templateKind').value;
-  const sections=kind==='reply'&&$('#templateStructured').checked
-    ?Object.fromEntries(Object.entries(templateSectionFields).map(([key,[id]])=>[key,$('#'+id).value.trim()]).filter(([,value])=>value)):{};
-  return {kind,sections,opening:$('#templateOpening').value,knowledge:$('#templateKnowledge').value};
+  const keys=kind==='reply'?Object.keys(templateSectionFields):kind==='pre_review'?['format','closing']:['format'];
+  const sections=Object.fromEntries(keys.map(key=>[key,$('#'+templateSectionFields[key][0]).value.trim()])
+    .filter(([,value])=>value));
+  const endings=Object.fromEntries(Object.entries(templateEndingFields)
+    .map(([key,id])=>[key,$('#'+id).value.trim()]).filter(([,value])=>value));
+  return {kind,sections,opening:$('#templateOpening').value,knowledge:$('#templateKnowledge').value,
+    ending_language:$('#templateEndingLanguage').value,endings};
 }
 async function saveTemplate(){
-  if(!templateEditing)return;
+  if(!templateEditing||templateSaving)return;
   const original=templateCreating?'':currentTemplate,name=$('#templateName').value.trim();
   if(!name)return toast('模板名称不能为空',true);
   const content=$('#templateContent').value,structure=templateStructure();
-  if(structure.kind==='reply'&&$('#templateStructured').checked&&!Object.keys(structure.sections).length)
-    return toast('请填写至少一个模板段落',true);
-  if(!content.trim()&&!Object.keys(structure.sections).length)return toast('模板内容不能为空',true);
-  const saved=await api('/api/templates/save',{method:'POST',body:JSON.stringify({
-    original,name,desc:$('#templateDesc').value,template:content,structure
-  })});
-  currentTemplate=saved.name;templateMode(false);await load();toast('模板已保存');
+  if(!content.trim()&&!Object.keys(structure.sections).some(key=>key!=='closing'))
+    return toast('请填写至少一个正文段落',true);
+  templateSaving=true;templateMode(true,templateCreating);
+  try{
+    const saved=await api('/api/templates/save',{method:'POST',body:JSON.stringify({
+      original,name,desc:$('#templateDesc').value,template:content,structure
+    })});
+    state.templates=saved.templates||(await api('/api/templates')).templates;
+    currentTemplate=saved.name;templateEditing=false;templateCreating=false;
+    renderTemplates();renderDraftOptions();toast('模板已保存');
+  }finally{
+    templateSaving=false;templateMode(templateEditing,templateCreating);
+  }
 }
 function copyTemplateText(){
-  if($('#templateSections').hidden)return $('#templateContent').value;
-  return Object.values(templateSectionFields).map(([id,label])=>[$('#'+id).value.trim(),label])
-    .filter(([value])=>value).map(([value,label])=>'【'+label+'】\n'+value).join('\n\n');
+  const {sections}=templateStructure();
+  return Object.entries(sections).map(([key,value])=>key==='format'?value:
+    '【'+templateSectionFields[key][1]+'】\n'+value).join('\n\n')||$('#templateContent').value;
 }
 
 
@@ -258,6 +277,7 @@ function draftContextLines(context){
     lines.push(context.opening);
   }
   const sources=context.sources||[];
+  if(context.ending)lines.push('收尾 · '+context.ending);
   lines.push(sources.length?'技术知识 · '+sources.map(item=>item.file+' / '+item.heading).join('、'):
     '本次未引用 CKB 技术知识条目');
   return lines;
@@ -377,7 +397,7 @@ $("#trackingRows").onchange=e=>{const select=e.target.closest('.tracking-weekday
 $("#timelineRows").onclick=e=>{const row=e.target.closest('.timeline-track-row');if(row&&!e.target.closest('a,button,input,select'))jumpToTracking(row.dataset.topic)};
 document.addEventListener('click',e=>{const button=e.target.closest('.jump-tracking');if(button)jumpToTracking(button.dataset.topic)});
 $("#saveTemplate").onclick=()=>saveTemplate().catch(e=>toast(e.message,true));$("#copyTemplate").onclick=()=>navigator.clipboard.writeText(copyTemplateText()).then(()=>toast('已复制'));
-$('#templateKind').onchange=templateFields;$('#templateStructured').onchange=templateFields;
+$('#templateKind').onchange=templateFields;$('#templateEndingLanguage').onchange=templateFields;
 $("#newTemplate").onclick=newTemplate;$("#editTemplate").onclick=()=>{if(!currentTemplate)return;templateMode(true);$("#templateName").focus()};$("#cancelTemplate").onclick=cancelTemplate;
 $("#draftFromTemplate").onclick=()=>{if(!currentTemplate)return toast('请先选择模板',true);switchView('draft');$("#draftTemplate").value=currentTemplate;toast(`已选择模板「${currentTemplate}」，填写帖子 URL 后生成`)};
 $("#taskFromTemplate").onclick=async()=>{if(!currentTemplate)return toast('请先选择模板',true);const title=`使用【${currentTemplate}】模板回帖/发帖`;try{await api('/api/tasks',{method:'POST',body:JSON.stringify({title,type:quickTaskType(title),project:'',deadline:'',note:'',link:''})});await load();toast(`已添加任务：${title}`)}catch(e){toast(e.message,true)}};
@@ -778,6 +798,13 @@ function renderReviewBasis(value){
   if(value.source_url||referenceText){
     addSection('事实核查',references.length?'Talk 主帖 · '+references.length+' 条技术参考':'Talk 主帖',
       referenceText||'核对项目事实可打开提案主帖。',[['打开提案主帖',value.source_url]]);
+  }
+  if(context?.ending){
+    const labels={first:preReview?'首次预审反馈':'首次委员会回复',reply:'后续回复 · 申请人已回复',
+      follow_up:'后续跟进 · 无申请人新回复',neutral:'历史不完整或有冲突'};
+    const count=Number.isInteger(context.history?.committee_replies)
+      ?'\n起草时看到 '+context.history.committee_replies+' 条委员会公开回复':'';
+    addSection('收尾',labels[context.ending_key]||'Talk 公开回复',context.ending+count);
   }
   if(materials.closing)addSection('署名',value.template||'起草模板',materials.closing);
 }
