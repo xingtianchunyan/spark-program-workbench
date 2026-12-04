@@ -27,11 +27,18 @@ def _normalized(value: str | Path) -> str:
     return os.path.normcase(str(value)).replace("\\", "/").strip().strip('"')
 
 
-def _run_json(command: str, allow_empty_failure: bool = False) -> object:
+def time_budget(deadline: float | None, limit: float) -> float:
+    remaining = limit if deadline is None else min(limit, deadline - time.monotonic())
+    if remaining <= 0:
+        raise RuntimeError("等待进程状态超时")
+    return remaining
+
+
+def _run_json(command: str, allow_empty_failure: bool = False, *, deadline: float | None = None) -> object:
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        creationflags=NO_WINDOW,
+        creationflags=NO_WINDOW, timeout=time_budget(deadline, 6),
     )
     empty_failure = allow_empty_failure and not result.stdout.strip() and not result.stderr.strip()
     if result.returncode != 0 and not empty_failure:
@@ -40,13 +47,14 @@ def _run_json(command: str, allow_empty_failure: bool = False) -> object:
     return json.loads(output) if output else []
 
 
-def list_processes() -> list[ProcessInfo]:
+def list_processes(*, deadline: float | None = None) -> list[ProcessInfo]:
     if os.name != "nt":
         return []
     data = _run_json(
         "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); "
         "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,"
-        "Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
+        "Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress",
+        deadline=deadline,
     )
     if isinstance(data, dict):
         data = [data]
@@ -62,7 +70,7 @@ def list_processes() -> list[ProcessInfo]:
     ]
 
 
-def listening_pids(port: int = PORT) -> set[int]:
+def listening_pids(port: int = PORT, *, deadline: float | None = None) -> set[int]:
     if os.name != "nt":
         return set()
     data = _run_json(
@@ -70,7 +78,7 @@ def listening_pids(port: int = PORT) -> set[int]:
         f"Get-NetTCPConnection -State Listen -LocalPort {int(port)} "
         "-ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess "
         "| ConvertTo-Json -Compress",
-        allow_empty_failure=True,
+        allow_empty_failure=True, deadline=deadline,
     )
     if data is None:
         return set()
@@ -117,12 +125,18 @@ def _identity_roles(process: ProcessInfo, root: Path, listeners: set[int],
     return roles
 
 
-def find_project_processes(root: Path = ROOT, roles: set[str] | None = None) -> list[ProcessInfo]:
+def find_project_processes(root: Path = ROOT, roles: set[str] | None = None,
+                           *, deadline: float | None = None) -> list[ProcessInfo]:
     root = Path(os.path.abspath(root))
-    listeners = listening_pids()
     recorded = _recorded_roles(root)
+    processes = list_processes(deadline=deadline)
+    has_legacy_service = any("service" in recorded.get(process.pid, ()) and
+                             "spark_web.server" in process.command.lower() and
+                             "--runtime-file" not in process.command.lower() for process in processes)
+    listeners = listening_pids(deadline=deadline) if has_legacy_service and (
+        roles is None or "service" in roles) else set()
     selected: list[ProcessInfo] = []
-    for process in list_processes():
+    for process in processes:
         if process.pid == os.getpid():
             continue
         identity = _identity_roles(process, root, listeners, recorded)
@@ -148,18 +162,22 @@ def clear_pid(role: str, pid: int, root: Path = ROOT) -> None:
         pass
 
 
-def kill_process_tree(pid: int) -> None:
+def kill_process_tree(pid: int, *, deadline: float | None = None) -> None:
     result = subprocess.run(
         ["taskkill", "/PID", str(pid), "/T", "/F"],
         capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW,
+        timeout=time_budget(deadline, 5),
     )
     if result.returncode != 0:
         details = result.stderr.strip() or result.stdout.strip() or "进程拒绝停止"
         raise RuntimeError(f"无法停止进程 {pid}：{details}")
 
 
-def stop_existing(root: Path = ROOT, roles: set[str] | None = None) -> list[int]:
-    matched = find_project_processes(root, roles=roles)
+def stop_existing(root: Path = ROOT, roles: set[str] | None = None,
+                  *, deadline: float | None = None) -> list[int]:
+    matched = find_project_processes(root, roles=roles, deadline=deadline)
+    if not matched:
+        return []
     matched_pids = {process.pid for process in matched}
     roots = sorted(
         (process for process in matched if process.ppid not in matched_pids),
@@ -168,12 +186,16 @@ def stop_existing(root: Path = ROOT, roles: set[str] | None = None) -> list[int]
     errors: list[str] = []
     for process in roots:
         try:
-            kill_process_tree(process.pid)
-        except RuntimeError as exc:
+            if deadline is None:
+                kill_process_tree(process.pid)
+            else:
+                kill_process_tree(process.pid, deadline=deadline)
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
             errors.append(str(exc))
-    deadline = time.monotonic() + 10
+    if deadline is None:
+        deadline = time.monotonic() + 10
     while True:
-        remaining = find_project_processes(root, roles=roles)
+        remaining = find_project_processes(root, roles=roles, deadline=deadline)
         if not remaining:
             return [process.pid for process in roots]
         if time.monotonic() >= deadline:

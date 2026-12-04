@@ -29,14 +29,29 @@
         <label>开场<select id="templateOpening"><option value="en">按公开回复生成英文开场</option><option value="zh">按公开回复生成中文开场</option><option value="off">由模板处理开场</option></select></label>
         <label>技术知识<select id="templateKnowledge"><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label>
       </div>
-      <label id="templateStructuredLabel" class="inline-check"><input id="templateStructured" class="check" type="checkbox"> 分段编辑项目回帖</label>
-      <div id="templateSections" hidden>
+      <div id="templateSections">
+        <label id="templateFormatLabel">正文格式 <small class="muted">填写 Markdown 标题、顺序或格式要求</small><textarea id="templateFormat" class="medium"></textarea></label>
+        <div id="templateReplySections">
         <label>本次结论 <small class="muted">根据当前单项决议</small><textarea id="templateDecision" class="short"></textarea></label>
         <label>理由与核查 <small class="muted">根据决议原有理由和相关证据</small><textarea id="templateReasons" class="short"></textarea></label>
         <label>下一步 <small class="muted">根据已明确的要求或安排</small><textarea id="templateNextSteps" class="short"></textarea></label>
-        <label>结尾与署名 <small class="muted">根据发信人和本模板约定</small><textarea id="templateClosing" class="short"></textarea></label>
+        </div>
+        <div id="templateReplyEnding">
+          <label>收尾<select id="templateEndingLanguage"><option value="en">按回复历史生成英文收尾</option><option value="zh">按回复历史生成中文收尾</option><option value="off">关闭自动收尾</option></select></label>
+          <div id="templateEndingFields" class="form-row">
+            <label>首次回复<input id="templateEndingFirst" placeholder="留空使用默认措辞" maxlength="500"></label>
+            <label>后续回复，申请人已回复<input id="templateEndingReply" placeholder="留空使用默认措辞" maxlength="500"></label>
+            <label>后续跟进，无申请人新回复<input id="templateEndingFollowUp" placeholder="留空使用默认措辞" maxlength="500"></label>
+            <label>历史不完整或有冲突<input id="templateEndingNeutral" placeholder="留空使用中性措辞" maxlength="500"></label>
+          </div>
+          <label>署名<textarea id="templateClosing" class="short"></textarea></label>
+        </div>
       </div>
-      <label id="templateContentLabel">模板原文<textarea id="templateContent" readonly></textarea></label>
+      <details id="templateOriginal" class="template-original">
+        <summary>模板原文</summary>
+        <p class="muted">供对照。起草优先采用上面的分段规则。</p>
+        <textarea id="templateContent" aria-label="模板原文" class="medium" readonly></textarea>
+      </details>
       <div class="actions"><button id="saveTemplate" class="primary" hidden>保存模板</button><button id="cancelTemplate" hidden>取消</button><button id="draftFromTemplate">🤖 去起草</button><button id="taskFromTemplate">📝 创建任务</button><button id="copyTemplate">复制内容</button></div>
     </section>
   </div>

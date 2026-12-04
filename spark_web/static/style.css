@@ -145,6 +145,9 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 .meeting-draft-table td:nth-child(8){min-width:220px;max-width:340px}
 .meeting-draft-note{min-width:220px;max-width:360px;white-space:pre-wrap;overflow-wrap:anywhere}
 .meeting-draft-template{min-width:175px;padding:6px;font-size:12px}
+.template-original{margin-top:12px;padding:10px 0;border-top:1px solid var(--line)}
+.template-original summary{cursor:pointer;color:var(--muted)}
+#templateEndingFields[hidden],#templateFormatLabel[hidden]{display:none}
 .meeting-draft-warning{color:var(--amber)}
 .meeting-draft-status{font-weight:650;white-space:nowrap}
 .status-success .meeting-draft-status{color:var(--green)}

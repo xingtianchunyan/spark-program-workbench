@@ -13,8 +13,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import spark_web.server as server
-from spark_web import meeting_drafts
+from spark_web import draft_templates, meeting_drafts
 from spark_web.storage import Store
+
+
+read_local_data = server.legacy.load_data
 
 
 class MeetingDraftApiTests(unittest.TestCase):
@@ -185,16 +188,44 @@ class MeetingDraftApiTests(unittest.TestCase):
         ]:
             with self.subTest(template=template), \
                  patch.object(server.legacy, "fetch_topic", side_effect=lambda topic_id: thread(topic_id, replied)), \
-                 patch.object(self.tracker, "call_ai_api", return_value=(old_opening + "\n\n本次决定。", None)):
+                 patch.object(self.tracker, "call_ai_api", return_value=(
+                     old_opening + "\n\n本次决定。\n\nThank you for submitting.\n\nBest,\nOld signer", None)):
                 status, result = self.call("/api/ai/draft", {
                     "template": template, "topic_id": "101",
                     "supplement": "按记录说明本次决定", "knowledge_mode": "off"})
                 self.assertEqual(status, 200, result)
-                self.assertEqual(result["content"], f"Hi @alice,\n\n{new_opening}\n\n本次决定。")
+                ending_key = "reply" if replied else "first"
+                ending = draft_templates.ENDINGS["en"][ending_key]
+                self.assertEqual(result["content"],
+                                 f"Hi @alice,\n\n{new_opening}\n\n本次决定。\n\n{ending}\n\n"
+                                 + draft_templates.LIAISON_SIGNATURE)
                 self.assertNotIn(old_opening, result["prompt"])
                 self.assertEqual(result["draft_context"]["history"]["committee_replies"], int(replied))
+                self.assertEqual(result["draft_context"]["ending_key"], ending_key)
                 saved = self.store.review_document(result["draft_id"])
                 self.assertEqual(saved["basis"]["draft_context"], result["draft_context"])
+
+    def test_template_sections_save_without_original_and_survive_reload(self):
+        path = Path(self.tmp.name) / "template-data.json"
+        template_name = "分段测试"
+        structure = {"kind": "reply", "opening": "en", "knowledge": "off",
+                     "sections": {"decision": "只能写本轮决定"}, "ending_language": "en",
+                     "endings": {"first": "Thank you for considering Spark."}}
+        with patch.object(server.legacy, "DATA_PATH", path), \
+             patch.object(server.legacy, "load_data", read_local_data):
+            status, result = self.call("/api/templates/save", {
+                "name": template_name, "original": "", "desc": "", "template": "", "structure": structure})
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["templates"][template_name]["structure"], structure)
+            self.assertEqual(result["templates"][template_name]["source_text"], "")
+            status, templates = self.call("/api/templates")
+            self.assertEqual(status, 200)
+            self.assertEqual(templates["templates"][template_name], result["templates"][template_name])
+            structure["sections"]["decision"] = "只写已明确的本轮决定和金额"
+            status, result = self.call("/api/templates/save", {
+                "name": template_name, "original": template_name, "template": "", "structure": structure})
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["templates"][template_name]["structure"], structure)
 
     def test_tracking_evidence_is_scoped_to_topic_and_stored_with_generated_draft(self):
         actual_topic = {

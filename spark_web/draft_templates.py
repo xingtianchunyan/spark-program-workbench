@@ -8,10 +8,11 @@ from .forum import clean_html
 
 
 SECTIONS = {
+    "format": "正文格式",
     "decision": "本次结论",
     "reasons": "理由 / 核查",
     "next_steps": "下一步",
-    "closing": "结尾 / 署名",
+    "closing": "署名",
 }
 KINDS = ("reply", "pre_review", "report")
 KNOWLEDGE_MODES = ("auto", "off", "topic")
@@ -29,6 +30,35 @@ OPENINGS = {
         "neutral": "感谢你分享这项工作。",
     },
 }
+ENDINGS = {
+    "en": {
+        "first": "We appreciate your interest in the Spark Program.",
+        "reply": "We appreciate your time throughout this review.",
+        "follow_up": "We appreciate the time you’ve put into this proposal.",
+        "neutral": "We appreciate the work you’ve shared.",
+    },
+    "zh": {
+        "first": "感谢你对星火计划的关注。",
+        "reply": "感谢你在这次评审中投入的时间。",
+        "follow_up": "感谢你为这份提案投入的时间。",
+        "neutral": "感谢你分享这项工作。",
+    },
+}
+PRE_REVIEW_ENDINGS = {
+    "en": {
+        "first": "I appreciate your interest in the Spark Program.",
+        "reply": "I appreciate the time you’ve taken to discuss the proposal.",
+        "follow_up": "I appreciate your time in considering this feedback.",
+        "neutral": "I appreciate the work you’ve shared.",
+    },
+    "zh": {
+        "first": "感谢你关注星火计划。",
+        "reply": "感谢你花时间讨论这份提案。",
+        "follow_up": "感谢你抽时间阅读这些反馈。",
+        "neutral": "感谢你分享这项工作。",
+    },
+}
+LANGUAGES = ("en", "zh", "off")
 ZZ_SIGNATURE = "Best,\nHongzhou\nOn behalf of Spark committee\ncc @Hanssen @yixiu.ckbfans.bit @xingtianchunyan"
 LIAISON_SIGNATURE = "Best,\nxingtian\nOn behalf of the Spark Program Committee"
 
@@ -88,18 +118,39 @@ def validate_structure(value: dict) -> dict:
     opening = value.get("opening")
     knowledge = value.get("knowledge")
     sections = value.get("sections", {})
-    if kind not in KINDS or opening not in ("en", "zh", "off") or knowledge not in KNOWLEDGE_MODES:
+    if kind not in KINDS or opening not in LANGUAGES or knowledge not in KNOWLEDGE_MODES:
         raise ValueError("模板类型、开场语言或知识检索方式无效")
     if not isinstance(sections, dict) or any(key not in SECTIONS for key in sections):
         raise ValueError("模板包含未知段落")
-    if any(not isinstance(text, str) or len(text) > 10000 for text in sections.values()):
-        raise ValueError("每个模板段落不能超过 10000 字")
-    return {"kind": kind, "opening": opening, "knowledge": knowledge,
-            "sections": {key: text.strip() for key, text in sections.items() if text.strip()}}
+    if any(not isinstance(text, str) or len(text) > (100_000 if key == "format" else 10_000)
+           for key, text in sections.items()):
+        raise ValueError("正文格式最多 100000 字，其他模板段落最多 10000 字")
+    result = {"kind": kind, "opening": opening, "knowledge": knowledge,
+              "sections": {key: text.strip() for key, text in sections.items() if text.strip()}}
+    if "ending_language" in value:
+        if value["ending_language"] not in LANGUAGES:
+            raise ValueError("收尾语言无效")
+        result["ending_language"] = value["ending_language"]
+    endings = value.get("endings", {})
+    if (not isinstance(endings, dict) or any(key not in ENDINGS["en"] for key in endings)
+            or any(not isinstance(text, str) or len(text) > 500 or len(text.splitlines()) > 1
+                   for text in endings.values())):
+        raise ValueError("每种收尾最多填写一行、500 字")
+    if endings:
+        result["endings"] = {key: text.strip() for key, text in endings.items() if text.strip()}
+    return result
 
 
 def section_outline(sections: dict) -> str:
     return "\n\n".join(f"【{label}】\n{sections[key]}" for key, label in SECTIONS.items() if sections.get(key))
+
+
+def body_reference(structure: dict, original: str) -> tuple[str, bool]:
+    sections = structure["sections"]
+    body_sections = {key: sections[key] for key in ("decision", "reasons", "next_steps") if key in sections}
+    if structure["kind"] == "reply" and body_sections:
+        return section_outline(body_sections), True
+    return sections.get("format") or original, False
 
 
 def reply_history(topic: dict, members: set[str]) -> dict:
@@ -195,6 +246,24 @@ def opening_text(structure: dict, history: dict, author: str) -> str:
     return f"{greeting}\n\n{line}"
 
 
+def reply_ending(structure: dict, history: dict) -> tuple[str, str]:
+    language = structure.get("ending_language", structure["opening"] if structure["opening"] != "off" else "en")
+    if structure["kind"] == "report" or language == "off":
+        return "", ""
+    tracking = history.get("tracking_check") or {}
+    if structure["kind"] == "pre_review":
+        key = history["opening_key"]
+        return key, structure.get("endings", {}).get(key) or PRE_REVIEW_ENDINGS[language][key]
+    if not history["history_complete"] or tracking.get("unconfirmed") or (
+            tracking.get("tag_only") and not history["committee_replies"]):
+        key = "neutral"
+    elif not history["committee_replies"]:
+        key = "first"
+    else:
+        key = "reply" if history["applicant_reply"] else "follow_up"
+    return key, structure.get("endings", {}).get(key) or ENDINGS[language][key]
+
+
 def without_opening(content: str) -> str:
     """Remove a greeting and an opening acknowledgement, keeping the substantive body."""
     body = re.sub(r"(?i)^(?:hi|hello|dear)(?:[ \t]+[^\n,，!?。！？]*)?[,，!！]\s*", "",
@@ -204,13 +273,38 @@ def without_opening(content: str) -> str:
                   r"(?:[.!?。！？]|\n|$)(?:\*\*)?\s*", "", body, count=1)
 
 
-def format_reply(content: str, opening: str) -> str:
-    if not opening or not content.strip():
-        return content.strip()
-    body = without_opening(content)
+_SIGN_OFF = re.compile(
+    r"(?:^|\n)[ \t]*(?:best(?: regards| wishes)?|kind regards|warm regards|regards|sincerely|cheers|thanks|此致|祝好)"
+    r"[,，！!：:]?[ \t]*\n(?:[ \t]*[^\n]+\n?){1,5}\s*\Z", re.I)
+_COURTESY = re.compile(
+    r"(?:^|(?<=[.!?。！？])\s+|\n)[ \t]*(?:(?:thank you|thanks|we appreciate|i appreciate|"
+    r"(?:we |i )?look(?:ing)? forward|keep building|feel free to reach out)\b|(?:再次)?(?:感谢|谢谢)|期待)"
+    r"[^\n.!?。！？]*(?:[.!?。！？]|\Z)\s*\Z", re.I)
+
+
+def split_legacy_signature(content: str) -> tuple[str, str]:
+    match = _SIGN_OFF.search(content)
+    if not match:
+        return content.strip(), ""
+    return content[:match.start()].strip(), match[0].strip()
+
+
+def without_ending(content: str) -> str:
+    body, _ = split_legacy_signature(content)
+    while match := _COURTESY.search(body):
+        body = body[:match.start()].strip()
+    return body
+
+
+def format_reply(content: str, opening: str, ending: str = "", signature: str = "") -> str:
+    body = without_opening(content) if opening else content.strip()
+    if ending:
+        body = without_ending(body)
+    elif signature:
+        body, _ = split_legacy_signature(body)
     if not body:
         raise ValueError("AI 未返回可用的回复正文")
-    return f"{opening}\n\n{body}"
+    return "\n\n".join(part for part in (opening, body, ending, signature) if part)
 
 
 TECH_TERMS = (
