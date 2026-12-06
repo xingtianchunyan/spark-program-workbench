@@ -255,7 +255,11 @@ class MeetingDraftApiTests(unittest.TestCase):
 
     def test_review_item_shows_original_inputs_for_all_body_sections(self):
         row = self.plan()["items"][0]
-        with patch.object(server.legacy, "get_ckb_usd_rate", return_value=(0.01, 100)):
+        reply = ("The proposal is approved.\n[[basis:D,FX]]\n\n"
+                 "This fills an existing gap.\n\n[[basis:N1,UNDECLARED]]\n\n"
+                 "Please follow the agreed plan.[[basis:S1]]")
+        with (patch.object(server.legacy, "get_ckb_usd_rate", return_value=(0.01, 100)),
+              patch.object(self.tracker, "call_ai_api", return_value=(reply, None))):
             status, generated = self.call("/api/ai/draft", {
                 **self.draft_payload(row), "supplement": "保留本轮原有要求", "knowledge_mode": "off"})
         self.assertEqual(status, 200, generated)
@@ -271,6 +275,17 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(materials["ckb_price_usd"], "0.01")
         self.assertIn("1 CKB = 0.01 USD", generated["prompt"])
         self.assertNotIn("ALPHA_ONLY_REASON", saved["draft_content"])
+        self.assertNotIn("[[basis:", generated["content"])
+        self.assertEqual(generated["content"], saved["draft_content"])
+        evidence = saved["basis"]["paragraph_evidence"]
+        self.assertEqual(evidence["paragraphs"], [
+            {"text": "The proposal is approved.", "source_ids": ["D", "FX"]},
+            {"text": "This fills an existing gap.", "source_ids": ["N1"]},
+            {"text": "Please follow the agreed plan.", "source_ids": ["S1"]},
+        ])
+        self.assertEqual(evidence["sources"]["N1"]["text"], "ALPHA_ONLY_REASON")
+        self.assertEqual(evidence["sources"]["S1"]["text"], "保留本轮原有要求")
+        self.assertNotIn("UNDECLARED", evidence["sources"])
 
     def test_pre_review_routes_knowledge_only_into_analysis_stage(self):
         from spark_web import legacy
@@ -290,8 +305,15 @@ class MeetingDraftApiTests(unittest.TestCase):
             ]},
         }
         parsed = {**self.parse_post(topic), "title": "Fiber workflow"}
+        def call_ai(provider, api_key, prompt, model, timeout=0):
+            self.ai_calls.append(prompt)
+            if len(self.ai_calls) == 1:
+                return "格式方面没有实质缺项。\n\n请补充可验证的交付方式。", None
+            return "Please include reproducible validation steps.\n[[basis:A2]]", None
+
         with (patch.object(legacy, "fetch_topic", return_value=topic),
-              patch.object(legacy, "parse_post_from_topic", return_value=parsed)):
+              patch.object(legacy, "parse_post_from_topic", return_value=parsed),
+              patch.object(self.tracker, "call_ai_api", side_effect=call_ai)):
             status, result = self.call("/api/ai/draft", {"template": "预审反馈", "topic_id": "10485"})
         self.assertEqual(status, 200, result)
         analysis_prompt, final_prompt = self.ai_calls
@@ -313,7 +335,12 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(result["draft_context"]["kind"], "pre_review")
         status, saved = self.call(f"/api/drafts/item?id={result['draft_id']}&proposal=0")
         self.assertEqual(status, 200, saved)
-        self.assertEqual(saved["analysis"], "测试草稿正文")
+        self.assertEqual(saved["analysis"], "格式方面没有实质缺项。\n\n请补充可验证的交付方式。")
+        evidence = saved["basis"]["paragraph_evidence"]
+        self.assertEqual(evidence["paragraphs"], [
+            {"text": "Please include reproducible validation steps.", "source_ids": ["A2"]},
+        ])
+        self.assertEqual(evidence["sources"]["A2"]["text"], "请补充可验证的交付方式。")
         self.assertEqual(saved["basis"]["draft_context"]["sources"][0]["content"], "Fiber RELEVANT_FACT")
 
     def test_stale_plan_and_empty_ai_response_never_write_drafts(self):

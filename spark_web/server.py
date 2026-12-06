@@ -23,7 +23,7 @@ from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN
 from . import access_codes, chain
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
-from . import draft_templates, legacy, meeting_drafts, project_tracking, review_import
+from . import legacy, meeting_drafts, project_tracking, review_basis, review_import
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
 from .storage import PhraseConflict, ReviewConflict, Store, utcnow
@@ -1631,6 +1631,8 @@ class Handler(BaseHTTPRequestHandler):
                             plan["template_name"], plan["template_text"], analysis, plan["post"],
                             tone_knowledge=plan["style"], opening=plan["opening"],
                             ending=plan["ending"], signature=plan["signature"])
+                        sources = review_basis.generation_sources(plan, analysis)
+                        stage2 = review_basis.annotate_prompt(stage2, sources)
                         content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)
                         if error or not content:
                             # 保底：阶段二失败时返回分析报告，便于人工使用，不作为最终草稿入队
@@ -1642,7 +1644,7 @@ class Handler(BaseHTTPRequestHandler):
                             return
                         if not content.strip():
                             raise RuntimeError("AI 返回空草稿")
-                        content = draft_templates.format_reply(content, plan["opening"], plan["ending"], plan["signature"])
+                        content = review_basis.finish_draft(plan, content, sources)
                         draft_id = _cache_review_draft(plan, content, analysis)
                         if not draft_id:
                             raise RuntimeError("草稿未进入审阅队列")
@@ -1652,19 +1654,21 @@ class Handler(BaseHTTPRequestHandler):
                                         "draft_id": draft_id, "draft_basis": plan.get("draft_basis"),
                                         "draft_context": plan["draft_context"]})
                         return
-                    content, error = tracker.call_ai_api(provider, api_key, plan["stages"][0]["prompt"],
+                    sources = review_basis.generation_sources(plan)
+                    prompt = review_basis.annotate_prompt(plan["stages"][0]["prompt"], sources)
+                    content, error = tracker.call_ai_api(provider, api_key, prompt,
                                                          plan["model"], timeout=timeout)
                     if error:
                         raise RuntimeError(error)
                     if not content or not content.strip():
                         raise RuntimeError("AI 返回空草稿")
-                    content = draft_templates.format_reply(content, plan["opening"], plan["ending"], plan["signature"])
+                    content = review_basis.finish_draft(plan, content, sources)
                     draft_id = _cache_review_draft(plan, content)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")
                     STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
                                 audit_details(draft_id=draft_id))
-                    self.json(200, {"content": content, "prompt": plan["stages"][0]["prompt"],
+                    self.json(200, {"content": content, "prompt": prompt,
                                     "draft_id": draft_id, "draft_basis": plan.get("draft_basis"),
                                     "draft_context": plan["draft_context"]})
                     return

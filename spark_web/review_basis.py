@@ -1,0 +1,103 @@
+"""Keep draft paragraph references separate from the publishable reply."""
+
+import re
+from collections import Counter
+
+from .draft_templates import format_reply
+
+
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
+_SOURCE_BREAK = re.compile(r"\n[ \t]*\n|\n(?=[ \t]*(?:[-*]\s|\d+[.)、]\s*|#{1,6}\s))")
+_MARKER = re.compile(r"\[\[basis:([^\]\n]*)\]\]", re.IGNORECASE)
+_MARKER_LINE = re.compile(r"^[ \t]*" + _MARKER.pattern + r"[ \t]*(?:\n|$)", re.I | re.M)
+
+
+def generation_sources(plan, analysis=""):
+    """Expose only the inputs used for this draft, in citable units."""
+    basis = plan.get("draft_basis") or {}
+    context = basis.get("draft_context") or {}
+    decision = basis.get("resolution") or {}
+    materials = context.get("materials") or {}
+    sources = {}
+
+    def add(key, label, text, url=""):
+        text = str(text or "").strip()
+        if text:
+            sources[key] = {"label": label, "text": text, "url": url}
+
+    def add_parts(prefix, label, text):
+        parts = [part.strip() for part in _SOURCE_BREAK.split(str(text or "")) if part.strip()]
+        # The final entry retains the tail when someone supplies lengthy notes.
+        if len(parts) > 16:
+            parts[15:] = ["\n\n".join(parts[15:])]
+        for number, part in enumerate(parts, 1):
+            add(f"{prefix}{number}", label, part)
+
+    if plan["is_pre_review"]:
+        add_parts("A", "预审分析", analysis)
+    else:
+        if decision:
+            add("D", "会议决议", "\n".join(
+                f"{label}：{decision[key]}" for key, label in
+                (("decision", "结论"), ("round", "轮次"), ("budget", "预算")) if decision.get(key)),
+                decision.get("talk_url") or "")
+            add_parts("N", "本轮决议备注", decision.get("note"))
+        if price := materials.get("ckb_price_usd"):
+            add("FX", "起草时换算参考", f"1 CKB = {price} USD")
+        post = plan.get("post") or {}
+        add("P", "提案主帖", materials.get("proposal_excerpt") or post.get("title"), post.get("full_url") or "")
+        for number, item in enumerate(context.get("sources") or [], 1):
+            add(f"K{number}", "技术参考 · " + (item.get("heading") or "知识库"),
+                item.get("content"))
+        add_parts("S", "起草人补充", materials.get("supplement"))
+    return sources
+
+
+def annotate_prompt(prompt, sources):
+    if not sources:
+        return prompt
+    index = "\n".join(f"- {key} {item['label']} · {' '.join(item['text'].split())[:100]}"
+                      for key, item in sources.items())
+    return (
+        prompt + "\n\n## 草稿段落与依据标记\n"
+        "保持规定的正文格式，用空行分隔段落。每个实质段落末另起一行写 "
+        "[[basis:编号1,编号2]]，用实际支撑该段的编号。只标注直接相关的依据；"
+        "仅作过渡、没有对应依据的段落省略标记。工作台会移除标记，对外正文不得解释编号。\n"
+        + index
+    )
+
+
+def finish_draft(plan, content, sources):
+    """Strip internal markings and attach only exact, unambiguous paragraph matches."""
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    body_parts = []
+    for block in _PARAGRAPH_BREAK.split(content):
+        cited = dict.fromkeys(
+            key.strip().upper() for marker in _MARKER.findall(block) for key in re.split("[,，、]", marker)
+        )
+        ids = [key for key in cited if key in sources]
+        text = _MARKER.sub("", block).strip("\n")
+        if text.strip():
+            body_parts.append((text, ids))
+        elif ids and body_parts:
+            body_parts[-1][1].extend(ids)
+
+    clean_body = _MARKER.sub("", _MARKER_LINE.sub("", content))
+    if not clean_body.strip():
+        raise ValueError("AI 未返回可用的回复正文")
+    formatted = format_reply(clean_body, plan["opening"], plan["ending"], plan["signature"])
+    counts = Counter(part.strip() for part in _PARAGRAPH_BREAK.split(formatted))
+    input_counts = Counter(part.strip() for part, _ in body_parts)
+    paragraphs = [
+        {"text": text.strip(), "source_ids": list(dict.fromkeys(ids))}
+        for text, ids in body_parts
+        if ids and counts[text.strip()] == 1 and input_counts[text.strip()] == 1
+    ]
+    used = {key for item in paragraphs for key in item["source_ids"]}
+    basis = plan.get("draft_basis")
+    if basis is not None:
+        basis["paragraph_evidence"] = {
+            "sources": {key: item for key, item in sources.items() if key in used},
+            "paragraphs": paragraphs,
+        }
+    return formatted

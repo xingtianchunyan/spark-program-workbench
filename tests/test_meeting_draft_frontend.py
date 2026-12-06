@@ -47,7 +47,12 @@ class MeetingDraftFrontendContractTests(unittest.TestCase):
         self.assertIn("renderReviewBasis(value)", self.javascript)
         self.assertIn("renderReviewBasis(null)", self.javascript)
         self.assertNotIn("basisContent.innerHTML", self.javascript)
-        self.assertIn(".review-basis", self.css)
+        self.assertIn("row.append(left,body)", self.javascript)
+        self.assertIn("basis.paragraph_evidence", self.javascript)
+        self.assertIn("ids=counts.get(key)===1?byText.get(key):null", self.javascript)
+        self.assertIn('id="reviewSharedBasisDialog"', self.html)
+        self.assertIn('id="reviewEditMode"', self.html)
+        self.assertIn(".review-basis-row", self.css)
 
     def test_plan_controls_lock_and_stale_results_are_cleared(self):
         self.assertIn("meetingDraftBusy=true;button.textContent='正在读取并匹配…';renderMeetingDraftPlan();", self.javascript)
