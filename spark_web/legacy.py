@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import CACHE_PATH, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import clean_html, fetch_topic, fetch_topic_posts
-from . import draft_templates, meeting_drafts, project_tracking
+from . import draft_templates, meeting_drafts, pre_review, project_tracking
 
 
 _LOCK = threading.RLock()
@@ -576,7 +576,7 @@ def ai_draft_plan(payload: dict) -> dict:
     if kind == "pre_review":
         stages = [{"name": "分析", "prompt": _pre_review_analysis_prompt(
             post,
-            supplement_content=supplement_content, sources=sources)},
+            supplement_content=supplement_content, sources=sources, topic=topic_full)},
                   {"name": "格式化", "prompt": None}]
     else:
         stages = [{"name": "生成", "prompt": _standard_prompt(
@@ -644,7 +644,7 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 2. 使用标准 Markdown：**加粗**章节标题、`-` 列表逐条列意见、编号列表列建议（Nervos Talk 支持 Markdown 渲染）
 3. 每个必需章节只保留申请人必须处理的关键发现；已包含且充实的章节用一句话带过，不重复背景或逐项复述帖子
 4. Funding Standards 与 Content Logic 中的金额、档位、技术判断和证据必须能在分析报告中找到；不得新增分析报告之外的意见、承诺、日期或后续安排
-5. Suggestions 只保留与分析报告关键发现直接对应、可立即执行的动作，按优先级排序
+5. Suggestions 只保留与分析报告关键发现直接对应、可立即执行的动作，按优先级排序。内部处理建议和等级不对外引用；待核实事项写成具体问题，历史案例仅在报告已验证与提案有直接关系时才引用
 6. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
 7. 以联络员个人口吻撰写，专业、礼貌、有建设性；无需为了完整而保留重复寒暄或亮点复述
 8. 全英文输出（专有名词、章节名保留模板原文），不要使用中文
@@ -653,107 +653,12 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 请直接输出最终回复正文（Markdown），不要输出内部分析过程，不要任何额外解释。"""
 
 
-def _pre_review_analysis_prompt(post: dict, supplement_content: str = "", sources=()) -> str:
+def _pre_review_analysis_prompt(post: dict, supplement_content: str = "", sources=(), *,
+                                topic: dict | None = None) -> str:
     tracker = tracker_module()
-    ref = tracker.fetch_pre_review_reference()
-    ref_note = ""
-    if ref.get("error"):
-        ref_note = f"\n> ⚠️ 参考内容获取提示：{ref['error']}\n"
-    headings = post.get("headings", [])
-    headings_text = "\n".join(f"- {h}" for h in headings) if headings else "（未检测到任何小标题，提案可能完全没有按模板格式化）"
-    content = post.get("content_full") or post.get("content", "")
-    if len(content) > 16000:
-        content = content[:16000] + "\n...（内容过长已截断）"
-    extra = ""
-    if supplement_content:
-        extra += f"\n## 补充内容（分析时必须考虑）\n{supplement_content}\n"
-    funding_rules = tracker.load_funding_rules_text()
-    review_knowledge = format_knowledge(sources)
-    knowledge_section = ""
-    if review_knowledge:
-        knowledge_section = f"""
-## 参考三：与提案直接相关的技术知识
-```
-{review_knowledge}
-```
-"""
-    return f"""# Spark Program 提案预审分析任务（阶段一：深度分析）
-
-## 背景
-你是 Spark Program 联络员（行天春彦 / xingtianchunyan），正在对一份新提案帖子做预审。
-本阶段只输出**内部分析报告**（中文），不需要起草给申请人的回复——回复将在下一阶段基于你的分析生成。
-分析必须具体、有证据、可落地，禁止笼统表述（"建议完善提案""内容不够详细"这类空话一律禁止）。
-{extra}
-## 参考一：官方提案模板帖（格式与内容要求基准）
-> 来源: https://talk.nervos.org/t/spark-program-mini-grant-initiative/8752 主帖下的"提案模板：各章节内容详细说明"回复
-{ref_note}
-```
-{ref.get('template_post', '')}
-```
-
-## 参考二：现行资助口径（优先于旧版提案模板中的档位）
-> 公开规则及更新：https://talk.nervos.org/t/spark-program-mini-grant-initiative/8752
-```
-{funding_rules}
-```
-{knowledge_section}
-## 目标提案帖子
-- **帖子标题**: {post.get('title', '')}
-- **申请人**: {post.get('author', '')}
-- **帖子链接**: {post.get('full_url', '')}
-- **检测到的申请金额（原帖核实币种）**: {post.get('budget_amount') or '未检测到，请从正文中确认'}
-
-### 帖子中的小标题结构:
-{headings_text}
-
-### 帖子正文:
-```
-{content}
-```
-
-## 分析步骤（必须按顺序完整执行，每步都要引用帖子原文作为证据）
-
-### 第一步：格式完整性比对
-以【参考一】为基准逐项核对模板并输出清单。提交位置按现行规则核查 Spark Program 子区，旧标签要求已取消。清单每行包含：
-- 章节编号与名称（按模板原文，如 "§6 执行计划 / To-Do List"）
-- 状态：✅ 已包含且充实 / ⚠️ 已包含但敷衍或不满足内容要求 / ❌ 缺失
-- 说明：缺失或敷衍的具体原因，引用帖子中的相关内容（或指出完全没有对应内容）
-- 标题与标签格式（§0）按现行要求核对提交位置，并检查标题是否符合 "Spark Program | The Project Title" 格式
-
-### 第二步：资金标准比对
-按【参考二】核对：
-1. 判断项目类型（纯技术 / 纯社区 / 技术+社区综合），说明判断理由
-2. 找出帖子中的申请金额（若正文与检测值不一致，以正文为准并说明），与对应档位的常规标准比对
-3. 明确区分超过总上限、在上限以内但需要进一步论证、以及满足常规口径。不得把需要论证直接写成超标。
-4. 评估预算明细质量：是否有资金分配明细？各项支出是否对应交付？如含工时计价，单独标注。
-
-### 第三步：内容逻辑分析
-对提案内容进行逻辑与真实性分析，逐项给出判断和证据（涉及技术可行性、协议能力、重复造轮子、生态已有同类时，优先使用已有证据。参考三缺失或未提供可用资料时，写明待核实的事实）：
-1. 问题真实性：提案描述的问题是否真实存在？是否夸大了痛点？
-2. 方案匹配度：技术方案能否真正解决该问题？有没有更简单的替代方案被忽略？
-3. 可行性：技术方案、时间线、里程碑是否合理？团队能力与交付计划是否匹配？
-4. 团队可信度：团队宣称的经验/背景是否有可验证的证据（GitHub、历史项目、社区贡献）？
-5. 验证方式：验收方式是否满足"非代码审查、低成本、可复现"的要求？是否具体到可执行的步骤？
-6. 矛盾与风险：是否存在自相矛盾、与公开事实不符、或明显不可信的表述？
-7. 重复性检查：与生态已有项目/工具是否重复？与 Spark 历史资助项目是否撞车？若有差异化，差异是否成立？
-
-### 最后：亮点清单
-列出提案中做得好的 3-5 个方面（用于回复中先给予肯定），每条都要具体。
-
-## 输出格式
-用中文 Markdown 输出分析报告，结构为：
-## 一、格式完整性比对
-（章节核对清单）
-## 二、资金标准比对
-（类型判断 / 金额比对结论 / 预算明细评估）
-## 三、内容逻辑分析
-（按 7 个维度逐项分析）
-## 四、亮点清单
-（3-5 条）
-## 五、核心结论
-（3-5 句话总结：这份提案最主要的问题是什么、最优先需要申请人补充什么）
-
-请直接输出分析报告，不要输出给申请人的回复，不要额外寒暄。"""
+    return pre_review.build_analysis_prompt(
+        post, tracker.fetch_pre_review_reference(), tracker.load_funding_rules_text(),
+        review_knowledge=format_knowledge(sources), supplement=supplement_content, topic=topic)
 
 
 def format_knowledge(sources) -> str:

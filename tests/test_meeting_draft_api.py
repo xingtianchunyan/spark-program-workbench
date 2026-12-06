@@ -281,16 +281,35 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.tracker.load_knowledge_chunks = lambda: [
             {"file": "ckb/dev-stack.md", "heading": "Fiber", "content": "Fiber RELEVANT_FACT"},
         ]
-        parsed = {**self.parse_post(self.fetch_topic("101")), "title": "Fiber workflow"}
-        with patch.object(legacy, "parse_post_from_topic", return_value=parsed):
-            status, result = self.call("/api/ai/draft", {"template": "预审反馈", "topic_id": "101"})
+        topic = {
+            **self.fetch_topic("10485"), "category_id": 77,
+            "post_stream": {"posts": [
+                {"post_number": 1, "username": "alice", "cooked": "<p>主帖</p>"},
+                {"post_number": 5, "username": "xingtianchunyan", "cooked": "<p>COMMITTEE_RESULT</p>"},
+                {"post_number": 6, "username": "Alice", "cooked": "<p>REVISED_DELIVERABLE &amp; DEMO</p>"},
+            ]},
+        }
+        parsed = {**self.parse_post(topic), "title": "Fiber workflow"}
+        with (patch.object(legacy, "fetch_topic", return_value=topic),
+              patch.object(legacy, "parse_post_from_topic", return_value=parsed)):
+            status, result = self.call("/api/ai/draft", {"template": "预审反馈", "topic_id": "10485"})
         self.assertEqual(status, 200, result)
         analysis_prompt, final_prompt = self.ai_calls
         self.assertIn("FORMAT_BASELINE", analysis_prompt)
         self.assertIn("CURRENT_RULES", analysis_prompt)
         self.assertIn("RELEVANT_FACT", analysis_prompt)
+        for criterion in ("真实需求与增量", "社区新玩法与价值", "可用 MVP 与复用性"):
+            self.assertIn(criterion, analysis_prompt)
+        self.assertIn("提交位置：Spark Program 子区", analysis_prompt)
+        self.assertIn("https://talk.nervos.org/t/10485/6", analysis_prompt)
+        self.assertIn("REVISED_DELIVERABLE & DEMO", analysis_prompt)
+        self.assertNotIn("COMMITTEE_RESULT", analysis_prompt)
+        self.assertNotIn("Fiber Pay Studio", analysis_prompt)
+        self.assertIn("SkillPass Care", analysis_prompt)
         self.assertNotIn("LEGACY_RULES", analysis_prompt)
         self.assertNotIn("RELEVANT_FACT", final_prompt)
+        self.assertNotIn("内部处理建议**：", final_prompt)
+        self.assertIn("内部处理建议和等级不对外引用", final_prompt)
         self.assertEqual(result["draft_context"]["kind"], "pre_review")
         status, saved = self.call(f"/api/drafts/item?id={result['draft_id']}&proposal=0")
         self.assertEqual(status, 200, saved)
