@@ -23,7 +23,7 @@ from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN
 from . import access_codes, chain
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
-from . import legacy, meeting_drafts, project_tracking, review_basis, review_import
+from . import legacy, meeting_drafts, project_tracking, review_basis, review_import, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
 from .storage import PhraseConflict, ReviewConflict, Store, utcnow
@@ -211,6 +211,11 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "") -> int | N
     url = str((plan.get("post") or {}).get("full_url") or f"https://talk.nervos.org/t/{topic_id}")
     return STORE.save_review_draft(topic_id, title, url, str(plan.get("template_name") or ""),
                                    content, analysis or "", basis=plan.get("draft_basis"))
+
+
+def _current_forum_weekly() -> dict | None:
+    value = STORE.get_meta(weekly_report.META_KEY)
+    return json.loads(value) if value else None
 
 
 ASR_VENV = ROOT / "asr_venv"
@@ -1105,10 +1110,10 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("请求体过大")
         return payload_from_json(self.rfile.read(length) if length else b"{}")
 
-    def body_bytes(self, max_bytes: int) -> bytes:
+    def body_bytes(self, max_bytes: int, file_label: str = "ZIP 文件") -> bytes:
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0 or length > max_bytes:
-            raise ValueError("ZIP 文件为空或请求体过大")
+            raise ValueError(f"{file_label}为空或请求体过大")
         return self.rfile.read(length)
 
     def require_auth(self) -> dict:
@@ -1359,6 +1364,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.json(200, legacy.meeting_items_get())
             return
+        if path == "/api/forum-weekly":
+            if not self._session():
+                self.json(401, {"error": "请先登录"})
+                return
+            self.json(200, {"report": _current_forum_weekly()})
+            return
         if path == "/api/knowledge/index":
             if not self._session():
                 self.json(401, {"error": "请先登录"})
@@ -1430,6 +1441,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             session = self.require_auth()
             self.require_csrf(session)
+            if path == "/api/forum-weekly":
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能导入论坛巡查周报")
+                report = weekly_report.parse_docx(self.body_bytes(weekly_report.MAX_UPLOAD_BYTES, "Word 周报"))
+                report["imported_at"] = utcnow()
+                STORE.set_meta(weekly_report.META_KEY, json.dumps(report, ensure_ascii=False))
+                STORE.audit(session["username"], "forum_weekly_imported", report["period"] or report["title"],
+                            {"entries": len(report["entries"])})
+                self.json(200, {"report": report})
+                return
             if path == "/api/refresh":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能触发同步")
@@ -1603,7 +1624,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ai/draft":
                 data = self.body_json()
                 try:
-                    plan = legacy.ai_draft_plan(data)
+                    if data.get("use_weekly_report") is True:
+                        plan = legacy.ai_draft_plan(data, forum_weekly=_current_forum_weekly())
+                    else:
+                        plan = legacy.ai_draft_plan(data)
                     env = load_env()
                     provider = plan["provider"]
                     api_key = env.get("SPARK_KIMI_API_KEY") if provider == "kimi" else env.get("SPARK_AI_API_KEY")

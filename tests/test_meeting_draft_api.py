@@ -8,9 +8,11 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import spark_web.server as server
 from spark_web import draft_templates, meeting_drafts
@@ -106,14 +108,17 @@ class MeetingDraftApiTests(unittest.TestCase):
 
     def call(self, path, payload=None, *, authenticated=True, csrf=True):
         headers = {"Content-Type": "application/json"}
+        if isinstance(payload, bytes):
+            headers["Content-Type"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         if authenticated:
             headers["Cookie"] = f"spark_session={self.token}"
         if csrf is True:
             headers["X-CSRF-Token"] = self.csrf
         elif isinstance(csrf, str):
             headers["X-CSRF-Token"] = csrf
+        body = payload if isinstance(payload, bytes) or payload is None else json.dumps(payload).encode()
         request = urllib.request.Request(
-            self.base + path, data=json.dumps(payload).encode() if payload is not None else None,
+            self.base + path, data=body,
             headers=headers, method="POST" if payload is not None else "GET")
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
@@ -286,6 +291,53 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(evidence["sources"]["N1"]["text"], "ALPHA_ONLY_REASON")
         self.assertEqual(evidence["sources"]["S1"]["text"], "保留本轮原有要求")
         self.assertNotIn("UNDECLARED", evidence["sources"])
+
+    def test_word_roundup_import_and_draft_use_only_match_current_topic(self):
+        document = """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <w:body>
+                <w:p><w:r><w:t>论坛巡查周报</w:t></w:r></w:p>
+                <w:p><w:r><w:t>2026 年 11 月 24 日至 11 月 30 日</w:t></w:r></w:p>
+                <w:p><w:r><w:t>优先级 2：子区主帖</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Beta：BETA_WEEKLY https://talk.nervos.org/t/beta/202</w:t></w:r></w:p>
+                <w:p><w:r><w:t>优先级 4：子区跟帖</w:t></w:r></w:p>
+                <w:p><w:hyperlink r:id="rId1"><w:r><w:t>Alpha</w:t></w:r></w:hyperlink>
+                    <w:r><w:t>：ALPHA_WEEKLY</w:t></w:r></w:p>
+            </w:body></w:document>"""
+        relationships = """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                          Target="https://talk.nervos.org/t/101/12" TargetMode="External"/>
+            </Relationships>"""
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("word/document.xml", document)
+            archive.writestr("word/_rels/document.xml.rels", relationships)
+        self.assertEqual(self.call("/api/forum-weekly", buffer.getvalue(), csrf=False)[0], 403)
+        status, value = self.call("/api/forum-weekly", buffer.getvalue())
+        self.assertEqual(status, 200, value)
+        self.assertEqual(
+            [(item["topic_id"], item["priority"], item["links"][0]["floor"]) for item in value["report"]["entries"]],
+            [("202", 2, None), ("101", 4, 12)])
+        self.assertEqual(self.call("/api/forum-weekly", b"invalid file")[0], 400)
+        self.assertEqual(self.call("/api/forum-weekly"), (200, value))
+
+        payload = self.draft_payload(self.plan()["items"][0])
+        with patch.object(self.tracker, "call_ai_api",
+                          return_value=("We have noted your recent progress.\n[[basis:W1]]", None)):
+            status, generated = self.call("/api/ai/draft", {**payload, "use_weekly_report": True})
+        self.assertEqual(status, 200, generated)
+        self.assertIn("ALPHA_ONLY_REASON", generated["prompt"])
+        self.assertIn("ALPHA_WEEKLY", generated["prompt"])
+        self.assertNotIn("BETA_WEEKLY", generated["prompt"])
+        saved = self.store.review_document(generated["draft_id"])
+        weekly = saved["basis"]["draft_context"]["materials"]["forum_weekly"]
+        self.assertEqual(weekly["entries"][0]["topic_id"], "101")
+        self.assertEqual(saved["basis"]["paragraph_evidence"]["sources"]["W1"]["url"],
+                         "https://talk.nervos.org/t/101/12")
+
+        status, excluded = self.call("/api/ai/draft", {**payload, "use_weekly_report": False})
+        self.assertEqual(status, 200, excluded)
+        self.assertNotIn("ALPHA_WEEKLY", excluded["prompt"])
 
     def test_pre_review_routes_knowledge_only_into_analysis_stage(self):
         from spark_web import legacy

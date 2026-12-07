@@ -24,6 +24,17 @@
 .res-talk{display:flex;gap:4px;align-items:center}.res-talk button{padding:5px 8px;font-size:13px}
 .res-talk small{white-space:nowrap}
 .mi-layout{display:grid;grid-template-columns:1fr 380px;gap:18px;align-items:start}
+.forum-weekly-panel .panel-head{gap:12px;flex-wrap:wrap}
+.forum-weekly-tools{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin:8px 0}
+.forum-weekly-tools p{margin:0}
+#forumWeeklySearch{width:min(100%,330px);margin-left:auto}
+.forum-weekly-group{margin-top:6px;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
+.forum-weekly-group summary{cursor:pointer;padding:8px 10px;font-weight:650;color:var(--text)}
+.forum-weekly-item{border-top:1px solid var(--line);padding:8px 10px;overflow-wrap:anywhere}
+.forum-weekly-item strong{color:var(--text)}
+.forum-weekly-item p{margin:3px 0 5px;white-space:pre-wrap}
+.forum-weekly-actions{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;font-size:12px}
+.forum-weekly-actions button{padding:3px 7px;font-size:12px}
 .mi-lists{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 .mi-col h3{font-size:13px;margin:0 0 8px;color:var(--blue)}
 .mi-list{display:grid;gap:6px;max-height:60vh;overflow:auto}

@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import CACHE_PATH, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import clean_html, fetch_topic, fetch_topic_posts
-from . import draft_templates, meeting_drafts, pre_review, project_tracking
+from . import draft_templates, meeting_drafts, pre_review, project_tracking, weekly_report
 
 
 _LOCK = threading.RLock()
@@ -465,7 +465,7 @@ def build_ai_prompt(payload: dict) -> tuple[str, str, str]:
     return plan["provider"], plan["model"], plan["stages"][0]["prompt"]
 
 
-def ai_draft_plan(payload: dict) -> dict:
+def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None) -> dict:
     """Build the draft from one Talk topic and, when supplied, one verified decision."""
     data = load_data()
     settings = ai_settings()
@@ -480,6 +480,7 @@ def ai_draft_plan(payload: dict) -> dict:
         raise ValueError("请选择有效模板")
 
     topic_id = topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
+    weekly_material = weekly_report.for_topic(forum_weekly, topic_id)
     topic_full = fetch_topic(topic_id)
     post = parse_post_from_topic(topic_full)
     slug = str(topic_full.get("slug") or "")
@@ -558,6 +559,8 @@ def ai_draft_plan(payload: dict) -> dict:
     if kind != "pre_review" and (not resolution_info or kind == "report" or sources):
         proposal_excerpt = str(post.get("content") or "")
     materials = {"supplement": supplement_content, "proposal_excerpt": proposal_excerpt}
+    if weekly_material:
+        materials["forum_weekly"] = weekly_material
     if kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
         price, _ = get_ckb_usd_rate()
         if price:
@@ -585,6 +588,8 @@ def ai_draft_plan(payload: dict) -> dict:
             structure=structure, opening=opening, ending=ending, signature=signature,
             sources=sources, style=style,
             proposal_excerpt=proposal_excerpt, ckb_price_usd=materials.get("ckb_price_usd", ""))}]
+    if weekly_material:
+        stages[0]["prompt"] += "\n\n" + weekly_report.prompt_material(weekly_material)
 
     return {
         "provider": provider, "model": model, "stages": stages,

@@ -50,6 +50,9 @@ def generation_sources(plan, analysis=""):
             add(f"K{number}", "技术参考 · " + (item.get("heading") or "知识库"),
                 item.get("content"))
         add_parts("S", "起草人补充", materials.get("supplement"))
+        weekly = materials.get("forum_weekly") or {}
+        for number, item in enumerate(weekly.get("entries") or [], 1):
+            add(f"W{number}", f"巡查周报 · {item['title']}", item["summary"], item["links"][0]["url"])
     return sources
 
 
