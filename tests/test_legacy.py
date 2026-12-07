@@ -54,6 +54,32 @@ class LegacyDraftTests(unittest.TestCase):
         board = {"all_posts": {}, "classified": {"spark_program": {"pre_review": [light]}}}
         self.assertEqual([post["id"] for post in legacy.timeline(board)], [11062])
 
+    def test_meeting_items_use_untagged_pre_review_bucket_without_repeating_decided_topics(self):
+        def post(topic_id):
+            return {"id": topic_id, "title": f"Proposal {topic_id}",
+                    "url": f"https://talk.nervos.org/t/{topic_id}", "tags": []}
+
+        board = {"classified": {
+            "pending": [post(102)],
+            "rejection": [post(103)],
+            "spark_program": {"pre_review": [post(101), post("102"), post(103), post(104)],
+                              "non_proposal": [post(105)], "official": [post(106)]},
+        }}
+
+        def posts(topic_id):
+            result = [{"post_number": 1, "username": "builder", "cooked": "<p>Proposal details</p>"}]
+            if topic_id == "104":
+                result.append({"post_number": 2, "username": "Hanssen", "cooked": "<p>Committee reply</p>"})
+            return result
+
+        with (patch.object(legacy, "_MEETING_ITEMS", {}),
+              patch.object(legacy, "load_cache", return_value=board),
+              patch.object(legacy, "fetch_topic_posts", side_effect=posts) as fetch):
+            items = legacy.meeting_items_refresh()["items"]
+        self.assertEqual([item["post_id"] for item in items["pre_review"]], [101])
+        self.assertEqual([item["post_id"] for item in items["pending"]], [102])
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], ["102", "101", "104"])
+
     def test_whitelist_cache_retains_target_for_related_posts(self):
         post = {"id": 10101, "author": "builder", "tags": [], "title": "开发心得"}
         board = {"all_posts": {"spark": [post]}, "classified": {"submitted": [post], "spark_program": {}}}

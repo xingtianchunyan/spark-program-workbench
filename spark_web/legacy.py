@@ -1266,7 +1266,9 @@ def generate_tone_knowledge() -> str:
 
 COMMITTEE_MEMBERS = {"zz_tovarishch", "xingtianchunyan", "yixiu.ckbfans.bit", "hanssen"}
 
-_MEETING_ITEMS: dict = {"items": {"in_progress": [], "pending": [], "submitted": []}, "updated_at": ""}
+_MEETING_STATUS_BUCKETS = ("in_progress", "pending", "submitted")
+_MEETING_BUCKETS = (*_MEETING_STATUS_BUCKETS, "pre_review")
+_MEETING_ITEMS: dict = {"items": {key: [] for key in _MEETING_BUCKETS}, "updated_at": ""}
 
 
 def _parse_talk_time(value: str) -> dt.datetime | None:
@@ -1284,16 +1286,18 @@ def meeting_items_refresh() -> dict:
     """刷新上会项目列表：获取帖子详情、判断是否需要上会。结果带时间戳缓存。"""
     cache = load_cache()
     classified = (cache or {}).get("classified") or {}
-    all_posts = []
-    for key in ["in_progress", "pending", "submitted"]:
-        for post in classified.get(key, []):
-            all_posts.append((key, post))
+    all_posts = [(key, post) for key in _MEETING_STATUS_BUCKETS for post in classified.get(key, [])]
+    spark = classified.get("spark_program") or {}
+    with_status = {
+        str(post.get("id")) for key in (*_MEETING_STATUS_BUCKETS, "rejection", "completion", "closure")
+        for post in classified.get(key, [])
+    }
+    all_posts.extend(
+        ("pre_review", post) for post in spark.get("pre_review", [])
+        if str(post.get("id")) not in with_status
+    )
 
-    meeting_items: dict[str, list] = {"in_progress": [], "pending": [], "submitted": []}
-    if not all_posts:
-        _MEETING_ITEMS["items"] = meeting_items
-        _MEETING_ITEMS["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
-        return dict(_MEETING_ITEMS)
+    meeting_items: dict[str, list] = {key: [] for key in _MEETING_BUCKETS}
 
     for cat_key, post in all_posts:
         post_id = post.get("id")
@@ -1404,7 +1408,7 @@ def meeting_items_summarize() -> dict:
         return {"summarized": 0, "error": "无法加载本地工具模块的 AI 接口"}
 
     summarized = 0
-    for cat_key in ["in_progress", "pending", "submitted"]:
+    for cat_key in _MEETING_BUCKETS:
         for item in items.get(cat_key, []):
             if item.get("ai_summary"):
                 continue

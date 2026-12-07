@@ -35,10 +35,10 @@
 .forum-weekly-item p{margin:3px 0 5px;white-space:pre-wrap}
 .forum-weekly-actions{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;font-size:12px}
 .forum-weekly-actions button{padding:3px 7px;font-size:12px}
-.mi-lists{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.mi-lists{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .mi-col h3{font-size:13px;margin:0 0 8px;color:var(--blue)}
 .mi-list{display:grid;gap:6px;max-height:60vh;overflow:auto}
-.mi-item{border:1px solid var(--line);background:var(--panel2);border-radius:9px;padding:8px 10px;cursor:pointer}
+.mi-item{border:1px solid var(--line);background:var(--panel2);border-radius:9px;padding:8px 10px;text-align:left;overflow-wrap:anywhere}
 .mi-item:hover{border-color:#596276}.mi-item strong{display:block;font-size:12px}.mi-item small{color:var(--muted);font-size:11px}
 .mi-empty{padding:10px;color:var(--muted);font-size:12px}
 .mi-detail{position:sticky;top:110px;max-height:70vh;overflow:auto}

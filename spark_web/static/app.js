@@ -431,9 +431,33 @@ $('#forumWeeklyUpload').onclick=()=>$('#forumWeeklyFile').click();
 $('#forumWeeklyFile').onchange=importForumWeekly;
 $('#forumWeeklySearch').oninput=renderForumWeekly;
 
-function renderMeetingItems(){if(!lastMeetingItems){$("#mi-in_progress").innerHTML=empty('点击「刷新上会项目」开始分析');$("#mi-pending").replaceChildren();$("#mi-submitted").replaceChildren();return}const items=lastMeetingItems.items||{};for(const key of['in_progress','pending','submitted']){const list=items[key]||[];$("#miCount-"+key).textContent=`(${list.length})`;$("#mi-"+key).innerHTML=list.map((it,i)=>{const mark=`${it.overdue_7d?'[超7天] ':''}${it.irrelevant_mark||''}`;return `<div class="mi-item" data-key="${key}" data-i="${i}"><strong>${esc(mark)}${esc(it.title)}</strong><small>${esc(it.author||'')} ${it.ai_summary?`· ${esc(it.ai_summary)}`:''}</small></div>`}).join('')||`<p class="muted mi-empty">无需上会</p>`;$$("#mi-"+key+" .mi-item").forEach(el=>{el.onclick=()=>showMiDetail(items[el.dataset.key][Number(el.dataset.i)]);el.ondblclick=()=>{const it=items[el.dataset.key][Number(el.dataset.i)];if(it.url)window.open(it.url,'_blank')}})}$("#miStatus").textContent=lastMeetingItems.updated_at?`最后分析：${fmtDate(lastMeetingItems.updated_at)}`:''
+const MEETING_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',submitted:'Submitted',pre_review:'预审项目'};
+function renderMeetingItems(){
+  const items=lastMeetingItems?.items||{};
+  for(const [key,label] of Object.entries(MEETING_BUCKET_LABELS)){
+    const list=items[key]||[],pane=$('#mi-'+key);
+    $('#miCount-'+key).textContent=lastMeetingItems?'('+list.length+')':'';
+    pane.replaceChildren();
+    if(!list.length){
+      const emptyNotice=document.createElement('p');emptyNotice.className='muted mi-empty';
+      emptyNotice.textContent=lastMeetingItems?'暂无项目':key==='in_progress'?'点击「刷新上会项目」开始分析':'';
+      if(emptyNotice.textContent)pane.append(emptyNotice);
+    }
+    for(const item of list){
+      const row=document.createElement('button');row.type='button';row.className='mi-item';
+      const title=document.createElement('strong');
+      title.textContent=(item.overdue_7d?'[超7天] ':'')+(item.irrelevant_mark||'')+item.title;
+      const summary=document.createElement('small');
+      summary.textContent=[item.author,item.ai_summary].filter(Boolean).join(' · ');
+      row.append(title,summary);
+      row.onclick=()=>showMiDetail(item,label);
+      row.ondblclick=()=>{if(item.url)window.open(item.url,'_blank','noopener')};
+      pane.append(row);
+    }
+  }
+  $('#miStatus').textContent=lastMeetingItems?.updated_at?'最后分析：'+fmtDate(lastMeetingItems.updated_at):'';
 }
-function showMiDetail(it){if(!it)return;const status=[];if(it.overdue_7d)status.push('委员会回复超7天未收到发帖人回应');else status.push('委员会未回复发帖人最新消息');if(it.irrelevant_mark)status.push('含无关回复');$("#miDetail").innerHTML=`<h2>${esc(it.title||'Unknown')}</h2><p class="muted">作者: ${esc(it.author||'Unknown')} · 分类: ${esc(it.category||'')}</p><p>${esc(status.join('　'))}</p><p><strong>AI 总结:</strong> ${esc(it.ai_summary||'—')}</p><h3>发帖人最新回复</h3><p class="pre-wrap">${esc(it.latest_op_content||'无内容')}</p><div class="actions"><a class="button-link" href="${esc(it.url)}" target="_blank" rel="noreferrer">打开帖子 ↗</a></div>`}
+function showMiDetail(it,label){if(!it)return;const status=[];if(it.overdue_7d)status.push('委员会回复超7天未收到发帖人回应');else status.push('委员会未回复发帖人最新消息');if(it.irrelevant_mark)status.push('含无关回复');$("#miDetail").innerHTML=`<h2>${esc(it.title||'Unknown')}</h2><p class="muted">作者: ${esc(it.author||'Unknown')} · 分类: ${esc(label)}</p><p>${esc(status.join('　'))}</p><p><strong>AI 总结:</strong> ${esc(it.ai_summary||'—')}</p><h3>发帖人最新回复</h3><p class="pre-wrap">${esc(it.latest_op_content||'无内容')}</p><div class="actions"><a class="button-link" href="${esc(it.url)}" target="_blank" rel="noreferrer">打开帖子 ↗</a></div>`}
 async function refreshMeetingItems(){const b=$("#miRefresh");try{b.disabled=true;b.textContent='正在分析…';$("#miStatus").textContent='正在获取帖子详情，帖子较多时可能需要几分钟…';const v=await api('/api/meeting-items/refresh',{method:'POST',body:'{}'});lastMeetingItems=v;renderMeetingItems();$("#miStatus").textContent='正在生成 AI 总结…';try{const s=await api('/api/meeting-items/summarize',{method:'POST',body:'{}'});if(s.items){lastMeetingItems.items=s.items;lastMeetingItems.updated_at=s.updated_at}renderMeetingItems()}catch(e){/* 无 API Key 时跳过 */}}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='🔄 刷新上会项目'}}
 
 /* ============================== Notion / 设置 / 审计 ============================== */
