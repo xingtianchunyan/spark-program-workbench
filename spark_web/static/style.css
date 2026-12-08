@@ -61,6 +61,14 @@
 .mi-detail-head{position:sticky;top:-18px;z-index:1;background:var(--panel);margin:-18px -18px 0;padding:12px 18px 9px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .mi-detail-head[hidden]{display:none}
 .mi-detail-head .actions{flex-wrap:wrap;font-size:12px}
+.mi-detail-floors,.mi-follow-control{flex-basis:100%;display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:0;font-size:12px}
+.mi-detail-floors{max-height:58px;overflow:auto}
+.mi-detail-floors[hidden],.mi-follow-control[hidden]{display:none}
+.mi-detail-floors a{white-space:nowrap}
+.mi-current-floor{font-weight:700}
+.mi-follow-control .check{width:16px;height:16px;margin:0}
+.mi-follow-control span{flex:1}
+
 .mi-detail-head [role="status"]{flex-basis:100%;font-size:12px}
 .mi-floating-detail .mi-detail{max-height:100dvh;height:100dvh;margin:0;border:0;border-radius:0}
 .chain-preview{display:grid;gap:6px;max-height:340px;overflow:auto;margin-top:10px}

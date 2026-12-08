@@ -1,0 +1,27 @@
+(() => {
+  if (!document.querySelector('meta[name="spark-workbench"][content="talk-follow-v1"]')) return false;
+
+  const toPage = (type, details = {}) => {
+    window.postMessage({source: 'spark-talk-extension', type, ...details}, window.location.origin);
+  };
+  if (!globalThis.sparkTalkFollowBridge) {
+    globalThis.sparkTalkFollowBridge = true;
+    chrome.runtime.onMessage.addListener(message => {
+      if (message.type === 'active-topic') toPage('active-topic', {topic: message.topic});
+    });
+    window.addEventListener('message', async event => {
+      if (event.source !== window || event.origin !== window.location.origin ||
+          event.data?.source !== 'spark-workbench') return;
+      const {type, enabled, url} = event.data;
+      if (!['subscribe', 'open-topic'].includes(type)) return;
+      try {
+        const result = await chrome.runtime.sendMessage({type, enabled, url});
+        if (!result?.ok) toPage('failed', {request: type});
+      } catch {
+        toPage('unavailable');
+      }
+    });
+  }
+  toPage('available');
+  return true;
+})();

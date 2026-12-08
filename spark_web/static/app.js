@@ -455,6 +455,113 @@ const miDetailSlot=$('#miDetailSlot'),miDetailPanel=$('#miDetail'),miDetailBody=
 const miDetailHeader=$('#miDetailHeader'),miDetailTitle=$('#miDetailTitle'),miDetailTopic=$('#miDetailTopic');
 const miDetailFloat=$('#miDetailFloat'),miDetailDetached=$('#miDetailDetached'),miDetailWindowStatus=$('#miDetailWindowStatus');
 let miDetailWindow=null,miPreferPictureInPicture=typeof window.documentPictureInPicture?.requestWindow==='function';
+const miFollowControl=$('#miFollowControl'),miFollowToggle=$('#miFollowTalk'),miFollowStatus=$('#miFollowStatus');
+const miDetailFloors=$('#miDetailFloors'),miDetailsByTopic=new Map();
+let miFollowAvailable=false,miFollowTopic=null,miDetailSelection='';
+let miKnownFloors=[];
+const TALK_ORIGIN='https://talk.nervos.org';
+
+function talkFollowMessage(type,details={}){
+  window.postMessage({source:'spark-workbench',type,...details},window.location.origin);
+}
+function miFollowingTalk(){
+  return Boolean(miDetailWindow&&miFollowAvailable&&miFollowToggle.checked);
+}
+function updateMiFollow(){
+  miFollowControl.hidden=!miDetailWindow;
+  miFollowToggle.disabled=!miFollowAvailable;
+  miFollowStatus.textContent=miFollowAvailable?
+    (miFollowToggle.checked?'等待切换到 Talk 帖子':'已暂停跟随'):'请在工作台标签页点击 Talk 跟随扩展';
+  if(miFollowAvailable)talkFollowMessage('subscribe',{enabled:miFollowingTalk()});
+  if(!miFollowingTalk())miFollowTopic=null;
+  renderMiFloorLinks();
+}
+miFollowToggle.onchange=updateMiFollow;
+window.addEventListener('message',event=>{
+  if(event.source!==window||event.origin!==window.location.origin||
+    event.data?.source!=='spark-talk-extension')return;
+  const {type,topic,request}=event.data;
+  if(type==='available'||type==='unavailable'){
+    miFollowAvailable=type==='available';updateMiFollow();return;
+  }
+  if(type==='failed'&&request==='open-topic'){
+    setMiDetailWindowStatus('浏览器未能打开新标签页，请重试。');return;
+  }
+  if(type==='failed'&&request==='subscribe'){
+    miFollowStatus.textContent='连接中断，请在工作台标签页再次点击扩展';return;
+  }
+  if(type!=='active-topic'||!miFollowingTalk())return;
+  miFollowTopic=topic&&typeof topic.topicId==='string'&&/^\d{1,15}$/.test(topic.topicId)&&
+    typeof topic.floor==='string'&&/^[1-9]\d{0,14}$/.test(topic.floor)?topic:null;
+  applyMiFollowTopic();
+});
+function handleMiTalkLink(event){
+  if(!miDetailWindow||event.defaultPrevented)return;
+  event.preventDefault();
+  const url=event.currentTarget.href;
+  if(miFollowAvailable){talkFollowMessage('open-topic',{url});return}
+  // Open from the normal workbench tab, which can have other tabs alongside it.
+  const tab=window.open('','_blank');
+  if(!tab){setMiDetailWindowStatus('浏览器拦截了新标签页，请允许此站点打开弹出窗口。');return}
+  tab.opener=null;
+  tab.location.replace(url);
+}
+miDetailTopic.onclick=handleMiTalkLink;
+function miTalkLink(url,text){
+  const link=document.createElement('a');
+  link.textContent=text;link.href=url;link.target='_blank';link.rel='noopener noreferrer';
+  link.onclick=handleMiTalkLink;
+  return link;
+}
+function renderMiFloorLinks(){
+  const floors=miKnownFloors.map(source=>miTalkLink(source.url,'查看跟帖 #'+source.floor));
+  if(miFollowTopic&&miFollowingTalk()){
+    const {topicId,floor}=miFollowTopic;
+    const current=miTalkLink(TALK_ORIGIN+'/t/'+topicId+'/'+floor,'当前楼层 #'+floor);
+    current.className='mi-current-floor';floors.unshift(current);
+  }
+  miDetailFloors.replaceChildren(...floors);
+  miDetailFloors.hidden=!floors.length;
+}
+function showMiTopicHeader(title,url,floors=[]){
+  miDetailTitle.textContent=title;
+  miDetailHeader.hidden=!title&&!miDetailWindow;
+  miDetailTopic.hidden=!url;
+  if(url)miDetailTopic.href=url;
+  if(miDetailWindow)miDetailWindow.document.title=title||'上会项目';
+  miKnownFloors=floors;
+  renderMiFloorLinks();
+}
+function applyMiFollowTopic(){
+  if(!miFollowingTalk())return;
+  if(!miFollowTopic){
+    miFollowStatus.textContent='等待切换到 Talk 帖子';
+    renderMiFloorLinks();return;
+  }
+  const {topicId}=miFollowTopic;
+  const detail=miDetailsByTopic.get(topicId);
+  if(detail){
+    const {item,label,weekly,decision}=detail;
+    miFollowStatus.textContent='正在跟随 Topic #'+topicId;
+    if(miDetailSelection!==miSelectionKey(item,label,weekly,decision)){
+      showMiDetail(item,label,weekly,decision);
+      return;
+    }
+  }else{
+    miFollowStatus.textContent='Topic #'+topicId+' 未列入所选周次的上会项目';
+    const key='unlisted:'+topicId;
+    if(miDetailSelection!==key){
+      miDetailSelection=key;
+      delete miDetailBody.dataset.preReview;
+      showMiTopicHeader('Topic #'+topicId,TALK_ORIGIN+'/t/'+topicId);
+      miDetailBody.textContent='可切换预审周次，或到项目看板核对该帖。';
+      miDetailPanel.scrollTop=0;
+      return;
+    }
+  }
+  renderMiFloorLinks();
+}
+
 
 function updateMiDetailWindowButton(){
   miDetailFloat.textContent=miDetailWindow?'收回浮窗':miPreferPictureInPicture?'浮窗查看':'打开独立窗口';
@@ -471,7 +578,7 @@ function restoreMiDetailWindow(child){
   miDetailDetached.hidden=true;
   miDetailHeader.hidden=!miDetailTitle.textContent;
   miDetailPanel.scrollTop=scrollTop;
-  updateMiDetailWindowButton();
+  updateMiDetailWindowButton();updateMiFollow();
 }
 function closeMiDetailWindow(){
   if(!miDetailWindow)return;
@@ -507,6 +614,7 @@ async function openMiDetailWindow(){
     childDocument.body.append(miDetailPanel);
     miDetailPanel.scrollTop=scrollTop;
     miDetailDetached.hidden=false;
+    updateMiFollow();
   }catch{
     if(child){
       restoreMiDetailWindow(child);
@@ -660,11 +768,10 @@ function renderPreReviewWeek(){
 $('#miPreReviewWeek').onchange=event=>{
   preReviewWeek=event.target.value;
   renderMeetingItems();
-  if(miDetailBody.dataset.preReview==='true'){
+  if(miDetailBody.dataset.preReview==='true'&&!(miFollowingTalk()&&miFollowTopic)){
     delete miDetailBody.dataset.preReview;
-    miDetailTitle.textContent='';
-    miDetailTopic.hidden=true;
-    miDetailHeader.hidden=!miDetailWindow;
+    miDetailSelection='';
+    showMiTopicHeader('','');
     miDetailBody.textContent='请选择该周的预审项目';
     miDetailPanel.scrollTop=0;
   }
@@ -672,6 +779,7 @@ $('#miPreReviewWeek').onchange=event=>{
 
 function renderMeetingItems(){
   renderPreReviewWeek();
+  miDetailsByTopic.clear();
   const decisions=new Map(preReviewDecisions.filter(item=>item.week===preReviewWeek).map(item=>[item.topic_id,item]));
   const items=lastMeetingItems?.items||{},filter=$('#forumWeeklySearch').value.trim().toLowerCase();
   const weeklyById=new Map(forumWeeklyAgenda.filter(item=>item.topic_id).map(item=>[item.topic_id,item]));
@@ -697,13 +805,22 @@ function renderMeetingItems(){
       }
     }
     const decisionFor=item=>key==='pre_review'?decisions.get(String(item.post_id)):null;
+    const detailFor=item=>{
+      const weekly=weeklyFor(item),decision=decisionFor(item);
+      const url=decision?.url||item.url||(item.post_id?TALK_ORIGIN+'/t/'+item.post_id:'');
+      return {item:{...item,url},label,weekly,decision};
+    };
+    for(const item of list){
+      const id=String(item.post_id||'');
+      if(id&&!miDetailsByTopic.has(id))miDetailsByTopic.set(id,detailFor(item));
+    }
     const shown=list.filter(item=>!filter||[item.title,item.post_id,decisionFor(item)?.outcome,
       decisionFor(item)?.reason,...(weeklyFor(item)?.entries||[]).map(entry=>entry.summary)]
       .join(' ').toLowerCase().includes(filter));
     const pane=$('#mi-'+key);
     pane.replaceChildren();$('#miCount-'+key).textContent=hasItems?'('+shown.length+')':'';
     const makeRow=item=>{
-      const weekly=weeklyFor(item),decision=decisionFor(item);
+      const detail=detailFor(item),{weekly,decision}=detail;
       const row=document.createElement('button');row.type='button';row.className='mi-item';
       const title=document.createElement('strong');
       title.textContent=(item.overdue_7d?'[超7天] ':'')+(item.irrelevant_mark||'')+item.title;
@@ -711,10 +828,10 @@ function renderMeetingItems(){
       summary.textContent=decision?decision.reason:
         [item.author,weekly?'本期周报':'',item.ai_summary||weekly?.entries[0]?.summary.slice(0,90)]
           .filter(Boolean).join(' · ');
-      const url=decision?.url||item.url||(item.post_id?'https://talk.nervos.org/t/'+item.post_id:'');
+      const {url}=detail.item;
       row.append(title,summary);
       row.onclick=()=>{
-        showMiDetail({...item,url},label,weekly,decision);
+        showMiDetail(detail.item,label,weekly,decision);
         if(!miDetailWindow&&window.matchMedia('(max-width:1200px)').matches)
           miDetailSlot.scrollIntoView({block:'start'});
       };
@@ -738,6 +855,7 @@ function renderMeetingItems(){
     }
   }
   $('#miStatus').textContent=lastMeetingItems?.updated_at?'最后分析：'+fmtDate(lastMeetingItems.updated_at):'';
+  if(miFollowTopic)applyMiFollowTopic();
 }
 const MEETING_OPINIONS=['通过','待定','拒绝'];
 function renderMeetingOpinions(pane,topicId,week){
@@ -811,22 +929,33 @@ function renderMeetingOpinions(pane,topicId,week){
   reload.onclick=loadOpinions;save.onclick=()=>saveOpinion(ownDecision);
   loadOpinions();
 }
+function miDetailWeek(label,weekly,decision){
+  if(decision)return decision.week;
+  if(label===MEETING_BUCKET_LABELS.pre_review)return preReviewWeek;
+  if(weekly&&weeklyAgendaWeek)return weeklyAgendaWeek;
+  return currentAgendaWeek||reviewWeekKey(new Date().toISOString());
+}
+function miSelectionKey(item,label,weekly,decision){
+  return [item.post_id||item.topic_id,label,miDetailWeek(label,weekly,decision),decision?.id].join(':');
+}
 function showMiDetail(item,label,weekly,decision){
   const pane=miDetailBody;
   pane.replaceChildren();
-  const preReview=label===MEETING_BUCKET_LABELS.pre_review;
+  const preReview=label===MEETING_BUCKET_LABELS.pre_review,topicId=item.post_id||item.topic_id;
   pane.dataset.preReview=String(preReview);
-  miDetailTitle.textContent=item.title;
-  miDetailHeader.hidden=false;
-  miDetailTopic.hidden=!item.url;
-  if(item.url)miDetailTopic.href=item.url;
-  if(miDetailWindow)miDetailWindow.document.title=item.title;
+  miDetailSelection=miSelectionKey(item,label,weekly,decision);
+  const floors=new Map();
+  for(const entry of weekly?.entries||[]){
+    for(const source of entry.links)if(source.floor>1)floors.set(String(source.floor),source);
+  }
+  if(topicId&&item.latest_op_floor>1){
+    const floor=item.latest_op_floor;
+    if(!floors.has(String(floor)))floors.set(String(floor),{floor,url:TALK_ORIGIN+'/t/'+topicId+'/'+floor});
+  }
+  showMiTopicHeader(item.title,item.url,[...floors.values()].sort((a,b)=>a.floor-b.floor));
   miDetailPanel.scrollTop=0;
   const line=(tag,text)=>{
     const node=document.createElement(tag);node.textContent=text;pane.append(node);return node;
-  };
-  const link=(url,text)=>{
-    const node=line('a',text);node.href=url;node.target='_blank';node.rel='noopener noreferrer';return node;
   };
   line('p',['分类：'+label,item.author?'作者：'+item.author:''].filter(Boolean).join(' · ')).className='muted';
   if(decision){
@@ -843,10 +972,8 @@ function showMiDetail(item,label,weekly,decision){
     details.append(summary,analysis);
   }
 
-  const topicId=item.post_id||item.topic_id;
   if(topicId&&label!==MEETING_BUCKET_LABELS.other)
-    renderMeetingOpinions(pane,String(topicId),decision?.week||(preReview?preReviewWeek:
-      weekly&&weeklyAgendaWeek?weeklyAgendaWeek:currentAgendaWeek||reviewWeekKey(new Date().toISOString())));
+    renderMeetingOpinions(pane,String(topicId),miDetailWeek(label,weekly,decision));
   if(item.latest_op_content){
     line('p',item.overdue_7d?'委员会回复超 7 天未收到发帖人回应':'委员会未回复发帖人最新消息');
     if(item.ai_summary)line('p',item.ai_summary);
@@ -857,7 +984,8 @@ function showMiDetail(item,label,weekly,decision){
     for(const entry of weekly.entries){
       line('p',entry.summary).className='pre-wrap';
       for(const source of entry.links){
-        link(source.url,source.floor?'查看跟帖 #'+source.floor:'查看主帖').className='review-basis-link';
+        const node=miTalkLink(source.url,source.floor?'查看跟帖 #'+source.floor:'查看主帖');
+        node.className='review-basis-link';pane.append(node);
       }
     }
   }

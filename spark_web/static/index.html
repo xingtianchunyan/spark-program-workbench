@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="spark-workbench" content="talk-follow-v1">
   <title>Spark Program Workbench</title><link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -100,6 +101,11 @@
         <a id="miDetailTopic" target="_blank" rel="noopener noreferrer" hidden>打开原帖 ↗</a>
         <button id="miDetailFloat" type="button">浮窗查看</button>
       </div>
+      <div id="miDetailFloors" class="mi-detail-floors" role="group" aria-label="相关楼层" hidden></div>
+      <label id="miFollowControl" class="inline-check mi-follow-control" hidden>
+        <input id="miFollowTalk" class="check" type="checkbox" checked> 跟随 Talk
+        <span id="miFollowStatus" role="status"></span>
+      </label>
       <span id="miDetailWindowStatus" class="muted" role="status" hidden></span>
     </div>
     <div id="miDetailBody"><p class="muted">单击左侧条目查看详情，双击直接打开帖子</p></div>

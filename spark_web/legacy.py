@@ -1399,6 +1399,7 @@ def meeting_items_refresh() -> dict:
                 "author": post.get("original_poster_username") or post.get("author", ""),
                 "url": url,
                 "latest_op_content": latest_op_content[:300] if latest_op_content else "",
+                "latest_op_floor": last_op_post_number,
                 "irrelevant_mark": irrelevant_mark,
                 "last_op_time": last_op_time,
                 "overdue_7d": overdue_7d,
