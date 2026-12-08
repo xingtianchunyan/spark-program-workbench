@@ -4,6 +4,7 @@ import http.cookiejar
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -106,12 +107,12 @@ class MeetingDraftApiTests(unittest.TestCase):
                 "full_url": f"https://talk.nervos.org/t/{topic['title'].lower()}/{topic_id}",
                 "budget_amount": 500}
 
-    def call(self, path, payload=None, *, authenticated=True, csrf=True):
+    def call(self, path, payload=None, *, authenticated=True, csrf=True, token=None):
         headers = {"Content-Type": "application/json"}
         if isinstance(payload, bytes):
             headers["Content-Type"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         if authenticated:
-            headers["Cookie"] = f"spark_session={self.token}"
+            headers["Cookie"] = f"spark_session={token or self.token}"
         if csrf is True:
             headers["X-CSRF-Token"] = self.csrf
         elif isinstance(csrf, str):
@@ -375,7 +376,7 @@ class MeetingDraftApiTests(unittest.TestCase):
             decision = result["decision"]
             self.assertEqual(decision["outcome"], "建议优化")
             self.assertEqual(decision["reason"], "申请人缺少验证步骤。")
-            self.assertEqual(self.call("/api/meeting-items/pre-review"), (200, {"items": [decision]}))
+            self.assertEqual(self.call("/api/meeting-items/pre-review")[1]["items"], [decision])
             self.assertEqual(self.call("/api/meeting-items/pre-review", authenticated=False)[0], 401)
             self.assertEqual(self.store.review_drafts(), [])
             self.tracker.load_funding_rules_text = lambda: self.fail("不应再次读取资助规则")
@@ -417,7 +418,7 @@ class MeetingDraftApiTests(unittest.TestCase):
                     "summary": "申请 700 美元，以端到端测试验证交付。",
                     "links": [{"url": "https://talk.nervos.org/t/" + topic_id, "floor": floor}]}
 
-        report = {"title": "巡查", "period": "本周", "imported_at": "week-version",
+        report = {"title": "巡查", "period": "本周", "imported_at": "2026-12-08T02:00:00+00:00",
                   "entries": [entry("101", 2), entry("202", 2), entry("303", 4, 2)]}
         self.store.set_meta(weekly_report.META_KEY, json.dumps(report))
         self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Personal pre-review feedback."}
@@ -429,7 +430,7 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertEqual(status, 200, plan)
             self.assertEqual([(row["topic_id"], row["action"]) for row in plan["items"]],
                              [("101", "generate"), ("202", "skip")])
-            draft = {"template": "预审反馈", "topic_id": "101", "weekly_pre_review": "week-version",
+            draft = {"template": "预审反馈", "topic_id": "101", "weekly_pre_review": report["imported_at"],
                      "knowledge_mode": "off"}
             status, _ = self.call("/api/ai/pre-review/decision", {**draft, "weekly_pre_review": "stale"})
             self.assertEqual(status, 400)
@@ -463,7 +464,7 @@ class MeetingDraftApiTests(unittest.TestCase):
         payload = {"template": "预审反馈", "topic_id": "101", "knowledge_mode": "off"}
         with patch.object(self.tracker, "call_ai_api", return_value=("模型未返回决议", None)):
             self.assertEqual(self.call("/api/ai/pre-review/decision", payload)[0], 400)
-            self.assertEqual(self.call("/api/meeting-items/pre-review"), (200, {"items": []}))
+            self.assertEqual(self.call("/api/meeting-items/pre-review")[1]["items"], [])
         with patch.object(self.tracker, "call_ai_api", side_effect=[
             ("预审决议：直接拒绝\n决议依据：计划完全复刻现有交付。", None),
             ("I do not recommend moving this proposal forward.", None),
@@ -480,6 +481,103 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertIn("不把个人预审写成委员会正式拒绝", ai.call_args.args[2])
             self.assertEqual(ai.call_count, 2)
         self.assertEqual(len(self.store.review_drafts()), 1)
+
+    def pre_review_fixture(self):
+        self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Personal pre-review feedback."}
+        self.tracker.load_funding_rules_text = lambda: "现行资助规则"
+        self.tracker.load_knowledge_chunks = lambda: []
+        return {"id": 101, "title": "Alpha", "tags": [], "post_stream": {"posts": [
+            {"post_number": 1, "username": "alice", "cooked": "Project plan"},
+        ]}}
+
+    def wait_for_import(self, source):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            status, data = self.call("/api/meeting-items/pre-review")
+            self.assertEqual(status, 200, data)
+            job = data["imports"][source]
+            if job and not job["running"]:
+                return job
+            time.sleep(0.03)
+        self.fail("预审导入在测试时间内未完成")
+
+    def test_weekly_upload_generates_before_importing_and_can_retry(self):
+        topic = self.pre_review_fixture()
+        report = {"title": "巡查", "period": "2026 年 12 月 2 日（周三）至 12 月 8 日（周二）",
+                  "entries": [{"topic_id": "101", "title": "Alpha", "priority": 2,
+                               "summary": "测试资助预算 500 美元", "links": [
+                                   {"url": "https://talk.nervos.org/t/101", "floor": None}]}]}
+        with (patch.object(weekly_report, "parse_docx", return_value=report),
+              patch.object(server.legacy, "load_cache", return_value={}),
+              patch.object(server.legacy, "fetch_topic", return_value=topic),
+              patch.object(server.legacy, "ai_credentials", return_value=("kimi", "", "test-model")),
+              patch.object(self.tracker, "call_ai_api", side_effect=[
+                  (None, "临时故障"), ("预审决议：建议优化\n决议依据：验证方式待补。", None)]) as ai):
+            status, value = self.call("/api/forum-weekly", b"report")
+            self.assertEqual(status, 200, value)
+            self.assertEqual(value["report"]["agenda_week"], "2026-12-02")
+            job = self.wait_for_import("weekly")
+            self.assertEqual(job["items"][0]["status"], "failed")
+            self.assertEqual(self.call("/api/meeting-items/pre-review")[1]["items"], [])
+            self.assertEqual(self.call("/api/meeting-items/pre-review/retry", {"source": "weekly"})[0], 202)
+            job = self.wait_for_import("weekly")
+            self.assertEqual(job["items"][0]["status"], "saved")
+            items = self.call("/api/meeting-items/pre-review")[1]["items"]
+            self.assertEqual([(item["topic_id"], item["source"], item["week"], item["outcome"]) for item in items],
+                             [("101", "weekly", "2026-12-02", "建议优化")])
+            self.assertIn("测试资助预算 500 美元", ai.call_args.args[2])
+        self.assertEqual(self.store.review_drafts(), [])
+
+    def test_board_import_uses_beijing_operation_week_and_deduplicates_within_week(self):
+        topic = self.pre_review_fixture()
+        board = {"classified": {"spark_program": {"pre_review": [{"id": 101, "title": "Alpha"}],
+                                                  "non_proposal": [{"id": 202, "title": "Beta"}]}}}
+        payload = {"ids": ["101", "101"]}
+        path = "/api/meeting-items/pre-review/import"
+        with (patch.object(server.legacy, "load_cache", return_value=board),
+              patch.object(server.legacy, "fetch_topic", return_value=topic),
+              patch.object(self.tracker, "call_ai_api", return_value=(
+                  "预审决议：直接上会\n决议依据：验证与交付已说明。", None)) as ai,
+              patch.object(server, "utcnow", return_value="2026-12-08T02:00:00+00:00") as clock):
+            self.assertEqual(self.call(path, {"ids": ["202"]})[0], 400)
+            self.assertEqual(self.call(path, payload), (202, {"week": "2026-12-02"}))
+            self.assertEqual(self.wait_for_import("board")["items"][0]["status"], "saved")
+            self.assertEqual(self.call(path, payload)[0], 202)
+            self.assertEqual(self.wait_for_import("board")["items"][0]["status"], "reused")
+            clock.return_value = "2026-12-08T16:00:00+00:00"
+            self.assertEqual(self.call(path, payload), (202, {"week": "2026-12-09"}))
+            self.assertEqual(self.wait_for_import("board")["items"][0]["status"], "saved")
+            self.assertEqual(ai.call_count, 2)
+        items = self.call("/api/meeting-items/pre-review")[1]["items"]
+        self.assertEqual({(item["topic_id"], item["week"]) for item in items},
+                         {("101", "2026-12-02"), ("101", "2026-12-09")})
+
+    def test_committee_opinions_are_shared_and_bound_to_member_and_week(self):
+        token = "second-committee-user"
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
+                       ("second", "unused", "viewer", "Hanssen", 1, server.utcnow()))
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
+                       (server._team_token_hash(token), "second", self.csrf,
+                        "9999-01-01T00:00:00+00:00", server.utcnow()))
+        path = "/api/meeting-items/opinions"
+        payload = {"topic_id": "101", "week": "2026-12-02"}
+        self.assertEqual(self.call(path, {**payload, "decision": "通过"}, csrf=False)[0], 403)
+        self.assertEqual(self.call(path, {**payload, "decision": "完成"})[0], 400)
+        self.assertEqual(self.call(path, {**payload, "week": "2026-12-08", "decision": "通过"})[0], 400)
+        self.assertEqual(self.call(path, {**payload, "decision": "通过", "note": "认可验证方式"})[0], 200)
+        self.assertEqual(self.call(path, {**payload, "decision": "待定", "note": "请核对预算",
+                                         "username": "xingtianchunyan"}, token=token)[0], 200)
+        self.assertEqual(self.call(path, {**payload, "decision": "拒绝", "note": "验收不清楚"}, token=token)[0], 200)
+        url = path + "?topic_id=101&week=2026-12-02"
+        self.assertEqual(self.call(url, authenticated=False)[0], 401)
+        status, data = self.call(url)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["username"], "xingtianchunyan")
+        self.assertEqual({row["username"]: (row["decision"], row["note"]) for row in data["items"]},
+                         {"xingtianchunyan": ("通过", "认可验证方式"), "hanssen": ("拒绝", "验收不清楚")})
+        self.assertEqual(self.call(path + "?topic_id=101&week=2026-12-09")[1]["items"], [])
+        self.assertEqual(self.store.review_drafts(), [])
 
     def test_stale_plan_and_empty_ai_response_never_write_drafts(self):
         row = self.plan()["items"][0]

@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS access_codes (
   revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_access_codes_batch ON access_codes(batch_id);
+CREATE TABLE IF NOT EXISTS meeting_opinions (
+  topic_id TEXT NOT NULL,
+  week TEXT NOT NULL,
+  username TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  note TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(topic_id, week, username)
+);
 CREATE TABLE IF NOT EXISTS review_drafts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   topic_id TEXT NOT NULL,
@@ -312,6 +321,17 @@ class Store:
         finally:
             conn.close()
 
+    def meeting_opinions(self, topic_id: str, week: str) -> list[dict]:
+        return self.query("""SELECT username, decision, note, updated_at FROM meeting_opinions
+                          WHERE topic_id=? AND week=? ORDER BY username""", (topic_id, week))
+
+    def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str) -> None:
+        with self.transaction() as conn:
+            conn.execute("""INSERT INTO meeting_opinions VALUES(?,?,?,?,?,?)
+                          ON CONFLICT(topic_id, week, username) DO UPDATE
+                          SET decision=excluded.decision, note=excluded.note, updated_at=excluded.updated_at""",
+                         (topic_id, week, username, decision, note, utcnow()))
+
     def review_regeneration_guard(self, topic_id: str, template: str) -> dict:
         """Describe whether generation replaces an untouched draft or creates a protected duplicate."""
         existing = self.query(
@@ -341,7 +361,7 @@ class Store:
             decision = basis.get("pre_review_decision")
             if decision:
                 current = conn.execute("SELECT value FROM meta WHERE key=?",
-                                       (PRE_REVIEW_META_PREFIX + topic_id,)).fetchone()
+                                       (PRE_REVIEW_META_PREFIX + decision.get("storage_id", topic_id),)).fetchone()
                 if not current or json.loads(current["value"])["id"] != decision["id"]:
                     raise ReviewConflict("预审决议已变更，请从上会项目重新打开")
             existing = None

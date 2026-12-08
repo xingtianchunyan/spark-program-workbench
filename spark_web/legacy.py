@@ -552,12 +552,13 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     sources = (saved_pre_review["sources"] if saved_pre_review else
                draft_templates.select_knowledge(tracker, mode, kind, post, notes))
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
-    if payload.get("weekly_pre_review"):
+    routine_pre_review = payload.get("weekly_pre_review")
+    if routine_pre_review or payload.get("board_pre_review"):
         if kind != "pre_review" or meeting:
             raise ValueError("周报预审须使用个人预审模板")
         if any(tag.casefold() in weekly_report.STATUS_BUCKETS for tag in meeting_drafts.topic_tags(topic_full)):
             raise weekly_report.PreReviewSkip("Talk 已有项目状态，请查看原帖后按该状态处理")
-        if history["committee_posts"] or history["liaison_posts"]:
+        if routine_pre_review and (history["committee_posts"] or history["liaison_posts"]):
             raise weekly_report.PreReviewSkip("已发现委员会或联络员公开回复，请查看原帖")
         if not history["history_complete"]:
             raise ValueError("未能核实完整的 Talk 回复历史，请人工核对")
@@ -1412,9 +1413,9 @@ def meeting_items_refresh() -> dict:
     return dict(_MEETING_ITEMS)
 
 
-def meeting_items_get() -> dict:
-    """读取缓存的上会项目列表（无缓存时触发一次刷新）。"""
-    if not _MEETING_ITEMS.get("updated_at"):
+def meeting_items_get(*, refresh_if_empty: bool = True) -> dict:
+    """读取缓存的上会项目列表。"""
+    if refresh_if_empty and not _MEETING_ITEMS.get("updated_at"):
         return meeting_items_refresh()
     return dict(_MEETING_ITEMS)
 

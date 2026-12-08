@@ -23,7 +23,7 @@ from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN
 from . import access_codes, chain
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
-from . import legacy, meeting_drafts, pre_review, project_tracking, review_basis, review_import, weekly_report
+from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
 from .storage import PhraseConflict, ReviewConflict, Store, utcnow
@@ -222,22 +222,45 @@ def _forum_weekly_payload(report):
     return {"report": report, "agenda": weekly_report.agenda(report, legacy.load_cache())}
 
 
-def _pre_review_decisions() -> list[dict]:
-    return [json.loads(row["value"]) for row in STORE.query(
-        "SELECT value FROM meta WHERE key GLOB ?", (pre_review.META_PREFIX + "*",)
-    )]
+def _agenda_decision(row: dict) -> dict:
+    record = json.loads(row["value"])
+    record["storage_id"] = row["key"][len(pre_review.META_PREFIX):]
+    if "week" not in record:
+        timestamp = record["report_version"] or record["created_at"]
+        record["week"] = meeting_agenda.report_week({"period": record["report_period"],
+                                                    "imported_at": timestamp})
+    return record
 
 
-def _pre_review_decision(topic_id: str) -> dict | None:
-    value = STORE.get_meta(pre_review.META_PREFIX + topic_id)
-    return json.loads(value) if value else None
+def _pre_review_decisions(topic_id: str = "") -> list[dict]:
+    prefix = pre_review.META_PREFIX
+    if topic_id:
+        rows = STORE.query("SELECT key,value FROM meta WHERE key=? OR key GLOB ? ORDER BY key",
+                           (prefix + topic_id, prefix + "????-??-??:" + topic_id))
+    else:
+        rows = STORE.query("SELECT key,value FROM meta WHERE key GLOB ? ORDER BY key", (prefix + "*",))
+    records = {}
+    for row in rows:
+        record = _agenda_decision(row)
+        key = (record["week"], record["topic_id"])
+        if key not in records or ":" in record["storage_id"]:
+            records[key] = record
+    return list(records.values())
+
+
+def _pre_review_decision(topic_id: str, *, week: str = "", decision_id: str = "") -> dict | None:
+    return next((record for record in _pre_review_decisions(topic_id)
+                 if (not week or record["week"] == week)
+                 and (not decision_id or record["id"] == decision_id)), None)
 
 
 def _weekly_pre_review_plan(report) -> dict:
     if not report:
         raise ValueError("请先到上会项目导入周报")
     template = weekly_report.PRE_REVIEW_TEMPLATE
-    already_decided = {record["topic_id"]: record for record in _pre_review_decisions()}
+    week = meeting_agenda.report_week(report)
+    already_decided = {record["topic_id"]: record for record in _pre_review_decisions()
+                       if record["week"] == week}
     rows = []
     for item in _forum_weekly_payload(report)["agenda"]:
         if not item["new_main"]:
@@ -265,9 +288,10 @@ def _weekly_pre_review_plan(report) -> dict:
             "period": report["period"], "total": len(rows), "ready": ready, "skipped": len(rows) - ready}
 
 
-def _generate_pre_review_decision(payload: dict, actor: str) -> dict:
+def _generate_pre_review_decision(payload: dict, actor: str, *, week: str = "", source: str = "manual") -> dict:
     if payload.get("meeting_id"):
         raise ValueError("个人预审决议请直接选择提案主帖")
+    started_at = utcnow()
     weekly_version = str(payload.get("weekly_pre_review") or "")
     report = _current_forum_weekly() if weekly_version or payload.get("use_weekly_report") is True else None
     topic_id = legacy.topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
@@ -279,7 +303,8 @@ def _generate_pre_review_decision(payload: dict, actor: str) -> dict:
             raise weekly_report.PreReviewSkip("该帖已有预审决议，或已不在本期预审清单")
         if payload.get("template") != weekly_report.PRE_REVIEW_TEMPLATE:
             raise ValueError("周报预审须使用个人预审模板")
-    plan = legacy.ai_draft_plan(payload, forum_weekly=report)
+    week = week or (meeting_agenda.report_week(report) if weekly_version else meeting_agenda.week_start(started_at))
+    plan = legacy.ai_draft_plan({**payload, "board_pre_review": source == "board"}, forum_weekly=report)
     if not plan["is_pre_review"]:
         raise ValueError("请使用预审模板生成预审决议")
     provider = plan["provider"]
@@ -297,23 +322,112 @@ def _generate_pre_review_decision(payload: dict, actor: str) -> dict:
         "id": secrets.token_urlsafe(18), "topic_id": topic_id,
         "title": plan["post"]["title"], "url": plan["post"]["full_url"], "author": plan["post"]["author"],
         "template": plan["template_name"], "outcome": outcome, "reason": reason[:800], "analysis": analysis,
-        "created_at": utcnow(), "report_version": weekly_version,
+        "created_at": utcnow(), "week": week, "source": source, "report_version": weekly_version,
         "report_period": report["period"] if weekly_version else "",
         "sources": basis_context["sources"], "materials": basis_context["materials"],
         "knowledge_mode": basis_context["knowledge_mode"],
     }
-    meta_key = pre_review.META_PREFIX + topic_id
+    record["storage_id"] = f"{week}:{topic_id}"
+    meta_key = pre_review.META_PREFIX + record["storage_id"]
     with STORE.transaction() as conn:
         if weekly_version:
             current = conn.execute("SELECT value FROM meta WHERE key=?", (weekly_report.META_KEY,)).fetchone()
             if not current or json.loads(current["value"])["imported_at"] != weekly_version:
                 raise ValueError("周报已更新，请重新读取本周预审")
-            if conn.execute("SELECT 1 FROM meta WHERE key=?", (meta_key,)).fetchone():
+        if (source != "manual" or weekly_version) and conn.execute(
+                "SELECT 1 FROM meta WHERE key=?", (meta_key,)).fetchone():
+            raise weekly_report.PreReviewSkip("该帖已有预审决议")
+        old_key = pre_review.META_PREFIX + topic_id
+        old_row = conn.execute("SELECT key,value FROM meta WHERE key=?", (old_key,)).fetchone()
+        if old_row and _agenda_decision(old_row)["week"] == week:
+            if source != "manual" or weekly_version:
                 raise weekly_report.PreReviewSkip("该帖已有预审决议")
+            conn.execute("DELETE FROM meta WHERE key=?", (old_key,))
         conn.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (meta_key, json.dumps(record, ensure_ascii=False)))
     STORE.audit(actor, "pre_review_decision_generated", topic_id, {"outcome": outcome, "decision_id": record["id"]})
     return record
+
+
+_PRE_REVIEW_IMPORT_PREFIX = "pre_review_import:"
+_PRE_REVIEW_IMPORT_LOCK = threading.RLock()
+_PRE_REVIEW_GENERATION_LOCK = threading.Lock()
+_ACTIVE_PRE_REVIEW_IMPORTS = set()
+
+
+def _pre_review_import(source: str) -> dict | None:
+    with _PRE_REVIEW_IMPORT_LOCK:
+        value = STORE.get_meta(_PRE_REVIEW_IMPORT_PREFIX + source)
+        if not value:
+            return None
+        job = json.loads(value)
+        job["running"] = source in _ACTIVE_PRE_REVIEW_IMPORTS
+        if not job["running"]:
+            for item in job["items"]:
+                if item["status"] == "pending":
+                    item.update(status="failed", error="导入中断，请重试未完成的提案")
+        return job
+
+
+def _save_pre_review_import(job: dict) -> None:
+    STORE.set_meta(_PRE_REVIEW_IMPORT_PREFIX + job["source"], json.dumps(job, ensure_ascii=False))
+
+
+def _run_pre_review_import(job: dict, actor: str) -> None:
+    source = job["source"]
+    try:
+        for item in job["items"]:
+            if item["status"] != "pending":
+                continue
+            topic_id = item["topic_id"]
+            try:
+                with _PRE_REVIEW_GENERATION_LOCK:
+                    if _pre_review_decision(topic_id, week=job["week"]):
+                        item["status"] = "reused"
+                    else:
+                        payload = {"template": weekly_report.PRE_REVIEW_TEMPLATE, "topic_id": topic_id,
+                                   "weekly_pre_review": job["report_version"]}
+                        _generate_pre_review_decision(payload, actor, week=job["week"], source=source)
+                        item["status"] = "saved"
+            except weekly_report.PreReviewSkip as exc:
+                item.update(status="skipped", error=str(exc))
+            except Exception as exc:
+                item.update(status="failed", error=str(exc)[:500] or "生成预审决议失败")
+            _save_pre_review_import(job)
+    finally:
+        with _PRE_REVIEW_IMPORT_LOCK:
+            _ACTIVE_PRE_REVIEW_IMPORTS.discard(source)
+
+
+def _start_pre_review_import(job: dict, actor: str, *, report: dict | None = None) -> None:
+    source = job["source"]
+    if report is None:
+        _save_pre_review_import(job)
+    else:
+        with STORE.transaction() as conn:
+            conn.executemany("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [
+                (weekly_report.META_KEY, json.dumps(report, ensure_ascii=False)),
+                (_PRE_REVIEW_IMPORT_PREFIX + source, json.dumps(job, ensure_ascii=False)),
+            ])
+    if any(item["status"] == "pending" for item in job["items"]):
+        _ACTIVE_PRE_REVIEW_IMPORTS.add(source)
+        try:
+            threading.Thread(target=_run_pre_review_import, args=(job, actor), daemon=True).start()
+        except RuntimeError:
+            _ACTIVE_PRE_REVIEW_IMPORTS.discard(source)
+            raise
+
+
+def _new_pre_review_import(source: str, started_at: str, week: str, candidates: dict,
+                           report_version: str = "") -> dict:
+    return {"source": source, "started_at": started_at, "week": week, "report_version": report_version,
+            "items": [{"topic_id": topic_id, "title": title, "status": "pending"}
+                      for topic_id, title in candidates.items()]}
+
+
+def _meeting_opinion_identity(session: dict) -> str:
+    name = _committee_talk_name(session["forum_username"])
+    return name if name in legacy.COMMITTEE_MEMBERS else session["username"]
 
 
 ASR_VENV = ROOT / "asr_venv"
@@ -576,7 +690,9 @@ def auto_shutdown_monitor(server: ThreadingHTTPServer) -> None:
             should_stop = CLIENT_EVER_CONNECTED and not CLIENTS and empty_for >= AUTO_SHUTDOWN_EMPTY_GRACE
             no_page_timeout = not CLIENT_EVER_CONNECTED and now - started >= 120.0
             active = ACTIVE_REQUESTS
-        if (should_stop or no_page_timeout) and active == 0:
+        with _PRE_REVIEW_IMPORT_LOCK:
+            importing = bool(_ACTIVE_PRE_REVIEW_IMPORTS)
+        if (should_stop or no_page_timeout) and active == 0 and not importing:
             print("No active browser pages; stopping local service.", flush=True)
             server.shutdown()
             return
@@ -1460,13 +1576,31 @@ class Handler(BaseHTTPRequestHandler):
             if not self._session():
                 self.json(401, {"error": "请先登录"})
                 return
-            self.json(200, {"items": _pre_review_decisions()})
+            self.json(200, {"items": _pre_review_decisions(),
+                            "current_week": meeting_agenda.week_start(utcnow()),
+                            "imports": {source: _pre_review_import(source) for source in ("weekly", "board")}})
+            return
+        if path == "/api/meeting-items/opinions":
+            session = self._session()
+            if not session:
+                self.json(401, {"error": "请先登录"})
+                return
+            query = urllib.parse.parse_qs(parsed.query)
+            try:
+                topic_id, week = meeting_agenda.opinion_key((query.get("topic_id") or [""])[0],
+                                                           (query.get("week") or [""])[0])
+            except ValueError as exc:
+                self.json(400, {"error": str(exc)})
+                return
+            self.json(200, {"items": STORE.meeting_opinions(topic_id, week),
+                            "username": _meeting_opinion_identity(session)})
             return
         if path == "/api/meeting-items":
             if not self._session():
                 self.json(401, {"error": "请先登录"})
                 return
-            self.json(200, legacy.meeting_items_get())
+            cached_only = urllib.parse.parse_qs(parsed.query).get("cached") == ["1"]
+            self.json(200, legacy.meeting_items_get(refresh_if_empty=not cached_only))
             return
         if path == "/api/forum-weekly":
             if not self._session():
@@ -1548,6 +1682,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/forum-weekly":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能导入论坛巡查周报")
+                started_at = utcnow()
                 report = weekly_report.parse_docx(self.body_bytes(weekly_report.MAX_UPLOAD_BYTES, "Word 周报"))
                 provider, key, model = legacy.ai_credentials()
                 if key:
@@ -1559,11 +1694,65 @@ class Handler(BaseHTTPRequestHandler):
                             return ""
 
                     report["topic_kinds"] = weekly_report.classify_new_topics(report, classify)
-                report["imported_at"] = utcnow()
-                STORE.set_meta(weekly_report.META_KEY, json.dumps(report, ensure_ascii=False))
+                report["imported_at"] = started_at
+                report["agenda_week"] = meeting_agenda.report_week(report)
+                value = _forum_weekly_payload(report)
+                candidates = {item["topic_id"]: item["title"] for item in value["agenda"]
+                              if item["topic_id"] and item["new_main"] and item["bucket"] == "pre_review"}
+                with _PRE_REVIEW_IMPORT_LOCK:
+                    if "weekly" in _ACTIVE_PRE_REVIEW_IMPORTS:
+                        raise ReviewConflict("上一次周报仍在生成预审决议")
+                    job = _new_pre_review_import("weekly", started_at, report["agenda_week"], candidates, started_at)
+                    _start_pre_review_import(job, session["username"], report=report)
                 STORE.audit(session["username"], "forum_weekly_imported", report["period"] or report["title"],
-                            {"entries": len(report["entries"])})
-                self.json(200, _forum_weekly_payload(report))
+                            {"entries": len(report["entries"]), "proposals": len(candidates)})
+                self.json(200, value)
+                return
+            if path == "/api/meeting-items/pre-review/import":
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能导入预审项目")
+                started_at = utcnow()
+                data = self.body_json()
+                ids = data.get("ids")
+                if not isinstance(ids, list) or not ids:
+                    raise ValueError("请从看板选择要导入的提案")
+                board = (legacy.load_cache().get("classified") or {}).get("spark_program") or {}
+                proposals = {str(item["id"]): str(item["title"]) for item in board.get("pre_review") or []}
+                ids = list(dict.fromkeys(str(value) for value in ids))
+                if any(topic_id not in proposals for topic_id in ids):
+                    raise ValueError("部分提案已移出看板的 Pre-review，请刷新看板后重试")
+                candidates = {topic_id: proposals[topic_id] for topic_id in ids}
+                with _PRE_REVIEW_IMPORT_LOCK:
+                    if "board" in _ACTIVE_PRE_REVIEW_IMPORTS:
+                        raise ReviewConflict("上一次看板导入仍在生成预审决议")
+                    job = _new_pre_review_import("board", started_at, meeting_agenda.week_start(started_at), candidates)
+                    _start_pre_review_import(job, session["username"])
+                self.json(202, {"week": job["week"]})
+                return
+            if path == "/api/meeting-items/pre-review/retry":
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能重新生成预审决议")
+                source = self.body_json().get("source")
+                if source not in ("weekly", "board"):
+                    raise ValueError("无效的导入来源")
+                with _PRE_REVIEW_IMPORT_LOCK:
+                    job = _pre_review_import(source)
+                    if not job or job["running"] or not any(item["status"] == "failed" for item in job["items"]):
+                        raise ReviewConflict("当前没有可重试的提案")
+                    for item in job["items"]:
+                        if item["status"] == "failed":
+                            item.update(status="pending", error="")
+                    _start_pre_review_import(job, session["username"])
+                self.json(202, {"week": job["week"]})
+                return
+            if path == "/api/meeting-items/opinions":
+                data = self.body_json()
+                topic_id, week = meeting_agenda.opinion_key(str(data.get("topic_id") or ""), str(data.get("week") or ""))
+                decision, note = meeting_agenda.validate_opinion(data.get("decision", ""), data.get("note", ""))
+                username = _meeting_opinion_identity(session)
+                STORE.save_meeting_opinion(topic_id, week, username, decision, note)
+                STORE.audit(username, "meeting_opinion_saved", topic_id, {"week": week, "decision": decision})
+                self.json(200, {"items": STORE.meeting_opinions(topic_id, week), "username": username})
                 return
             if path == "/api/refresh":
                 if session["role"] == "viewer":
@@ -1753,14 +1942,15 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("本周批量预审请先生成内部预审决议")
                     if data.get("pre_review_decision_id"):
                         topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
-                        decision = _pre_review_decision(topic_id)
-                        if not decision or decision["id"] != data["pre_review_decision_id"]:
+                        decision = _pre_review_decision(topic_id, decision_id=data["pre_review_decision_id"])
+                        if not decision:
                             raise ValueError("预审决议已变更，请从上会项目重新打开")
                         if decision["outcome"] not in pre_review.REPLY_OUTCOMES:
                             raise ValueError("直接上会的提案交由委员会判断，无需起草对外预审意见")
                         if data.get("meeting_id") or data.get("template") != decision["template"]:
                             raise ValueError("请使用该预审决议对应的个人预审模板")
-                        draft_input = {**data, "weekly_pre_review": decision["report_version"]}
+                        draft_input = {**data, "weekly_pre_review": decision["report_version"],
+                                       "board_pre_review": decision.get("source") == "board"}
                         plan = legacy.ai_draft_plan(draft_input, saved_pre_review=decision)
                     elif data.get("use_weekly_report") is True:
                         plan = legacy.ai_draft_plan(data, forum_weekly=_current_forum_weekly())
@@ -1785,7 +1975,7 @@ class Handler(BaseHTTPRequestHandler):
                         context = plan["draft_context"]
                         context["pre_review_recommendation"] = decision["outcome"]
                         plan["draft_basis"]["pre_review_decision"] = {
-                            field: decision[field] for field in ("id", "outcome", "reason", "created_at")}
+                            field: decision[field] for field in ("id", "outcome", "reason", "created_at", "storage_id", "week")}
                         stage2 = legacy.pre_review_format_prompt(
                             plan["template_name"], plan["template_text"], analysis, plan["post"],
                             tone_knowledge=plan["style"], opening=plan["opening"], ending=plan["ending"],
