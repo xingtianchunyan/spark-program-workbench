@@ -3,6 +3,8 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import io
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +34,18 @@ class AccessCodeTests(unittest.TestCase):
             self.url, store=self.store, secret=self.secret,
             root=self.root, ttl_minutes=ttl_minutes,
         )
+
+    def test_access_codes_import_with_an_older_pre_review_module(self):
+        script = """
+from spark_web import pre_review
+vars(pre_review).pop("META_PREFIX", None)
+from spark_web.access_codes import refresh_member
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+            capture_output=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_issue_batch_creates_four_unique_member_codes_and_hash_only(self):
         issued = self.issue()

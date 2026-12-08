@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .config import DATA_PATH, DB_PATH
-from .pre_review import META_PREFIX as PRE_REVIEW_META_PREFIX
 
+
+PRE_REVIEW_META_PREFIX = "pre_review_decision:"
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;

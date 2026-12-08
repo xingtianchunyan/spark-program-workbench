@@ -26,7 +26,7 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
-from .storage import PhraseConflict, ReviewConflict, Store, utcnow
+from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
 
@@ -224,7 +224,7 @@ def _forum_weekly_payload(report):
 
 def _agenda_decision(row: dict) -> dict:
     record = json.loads(row["value"])
-    record["storage_id"] = row["key"][len(pre_review.META_PREFIX):]
+    record["storage_id"] = row["key"][len(PRE_REVIEW_META_PREFIX):]
     if "week" not in record:
         timestamp = record["report_version"] or record["created_at"]
         record["week"] = meeting_agenda.report_week({"period": record["report_period"],
@@ -233,7 +233,7 @@ def _agenda_decision(row: dict) -> dict:
 
 
 def _pre_review_decisions(topic_id: str = "") -> list[dict]:
-    prefix = pre_review.META_PREFIX
+    prefix = PRE_REVIEW_META_PREFIX
     if topic_id:
         rows = STORE.query("SELECT key,value FROM meta WHERE key=? OR key GLOB ? ORDER BY key",
                            (prefix + topic_id, prefix + "????-??-??:" + topic_id))
@@ -331,7 +331,7 @@ def _generate_pre_review_decision(payload: dict, actor: str, *, week: str = "", 
                                            "label": outcome, "source": "本次个人预审"}}
     }
     record["storage_id"] = f"{week}:{topic_id}"
-    meta_key = pre_review.META_PREFIX + record["storage_id"]
+    meta_key = PRE_REVIEW_META_PREFIX + record["storage_id"]
     with STORE.transaction() as conn:
         if weekly_version:
             current = conn.execute("SELECT value FROM meta WHERE key=?", (weekly_report.META_KEY,)).fetchone()
@@ -340,7 +340,7 @@ def _generate_pre_review_decision(payload: dict, actor: str, *, week: str = "", 
         if (source != "manual" or weekly_version) and conn.execute(
                 "SELECT 1 FROM meta WHERE key=?", (meta_key,)).fetchone():
             raise weekly_report.PreReviewSkip("该帖已有预审决议")
-        old_key = pre_review.META_PREFIX + topic_id
+        old_key = PRE_REVIEW_META_PREFIX + topic_id
         old_row = conn.execute("SELECT key,value FROM meta WHERE key=?", (old_key,)).fetchone()
         if old_row and _agenda_decision(old_row)["week"] == week:
             if source != "manual" or weekly_version:

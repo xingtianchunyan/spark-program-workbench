@@ -27,7 +27,6 @@ _CALIBRATION = (
 
 OUTCOMES = ("直接上会", "建议优化", "直接拒绝")
 REPLY_OUTCOMES = OUTCOMES[1:]
-META_PREFIX = "pre_review_decision:"
 
 
 def github_links(cooked):
