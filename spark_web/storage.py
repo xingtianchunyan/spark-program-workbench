@@ -220,6 +220,11 @@ def _review_view(row, reviews, username: str, now: str | None = None) -> dict:
             "pending_since": pending_since, "review_due_at": due_at, "basis": basis}
 
 
+# Existing drafts without a stored sender remain eligible for the first re-draft.
+_SAME_DRAFT_SIGNER = """CASE WHEN json_valid(d.basis_json)
+    THEN COALESCE(json_extract(d.basis_json, '$.draft_context.signer.account'), '') ELSE '' END IN ('', ?)"""
+
+
 class Store:
     def __init__(self, path: Path = DB_PATH):
         self.path = path
@@ -332,18 +337,20 @@ class Store:
                           SET decision=excluded.decision, note=excluded.note, updated_at=excluded.updated_at""",
                          (topic_id, week, username, decision, note, utcnow()))
 
-    def review_regeneration_guard(self, topic_id: str, template: str) -> dict:
+    def review_regeneration_guard(self, topic_id: str, template: str, signer_account: str = "") -> dict:
         """Describe whether generation replaces an untouched draft or creates a protected duplicate."""
         existing = self.query(
-            "SELECT id FROM review_drafts WHERE topic_id=? AND template=?", (topic_id, template))
+            f"SELECT d.id FROM review_drafts d WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER}",
+            (topic_id, template, signer_account))
         if not existing:
             return {"selected": True, "requires_confirmation": False, "warnings": []}
-        replaceable = self.query("""SELECT d.id FROM review_drafts d
-            WHERE d.topic_id=? AND d.template=? AND d.status='pending' AND d.edited_at IS NULL
+        replaceable = self.query(f"""SELECT d.id FROM review_drafts d
+            WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER}
+            AND d.status='pending' AND d.edited_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
             AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
                             WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
-            ORDER BY d.id DESC LIMIT 1""", (topic_id, template))
+            ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account))
         if replaceable:
             return {"selected": True, "requires_confirmation": False,
                     "warnings": ["将替换同 Topic 与模板下未修改、未批注、未审阅的待审稿"]}
@@ -357,6 +364,7 @@ class Store:
         content = review_text(content)
         basis = basis or {}
         basis_json = json.dumps(basis, ensure_ascii=False, sort_keys=True)
+        signer_account = ((basis.get("draft_context") or {}).get("signer") or {}).get("account", "")
         with self.transaction() as conn:
             decision = basis.get("pre_review_decision")
             if decision:
@@ -366,12 +374,13 @@ class Store:
                     raise ReviewConflict("预审决议已变更，请从上会项目重新打开")
             existing = None
             if replace_untouched:
-                existing = conn.execute("""SELECT d.id FROM review_drafts d
-                    WHERE d.topic_id=? AND d.template=? AND d.status='pending' AND d.edited_at IS NULL
+                existing = conn.execute(f"""SELECT d.id FROM review_drafts d
+                    WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER}
+                    AND d.status='pending' AND d.edited_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
                     AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
                                     WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
-                    ORDER BY d.id DESC LIMIT 1""", (topic_id, template)).fetchone()
+                    ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account)).fetchone()
             if existing:
                 conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
                              analysis=?, basis_json=?, created_at=? WHERE id=?""",

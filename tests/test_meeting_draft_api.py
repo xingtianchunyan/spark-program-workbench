@@ -16,7 +16,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import spark_web.server as server
-from spark_web import draft_templates, meeting_drafts, weekly_report
+from spark_web import access_codes, draft_templates, drafting_characters, meeting_drafts, weekly_report
 from spark_web.storage import Store
 
 
@@ -68,6 +68,7 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.patches = [
             patch.object(server, "STORE", self.store),
             patch.object(server, "TEAM_MODE", True),
+            patch.object(server, "_LOGIN_ATTEMPTS", {}),
             patch.object(server, "tracker_module", return_value=self.tracker),
             patch.object(server, "load_env", return_value={}),
             patch.object(server.legacy, "load_data", side_effect=lambda: self.data),
@@ -151,6 +152,77 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["current_tags"], ["Pending"])
         self.assertEqual(self.ai_calls, [])
         self.assertEqual(self.store.review_drafts(), [])
+
+    def test_member_keys_choose_default_style_and_keep_distinct_signed_drafts(self):
+        batch = access_codes.issue_batch("https://example.test", store=self.store, secret=server.SESSION_SECRET,
+                                         root=Path(self.tmp.name))
+        self.data["characters"] = drafting_characters.reconcile_profiles(None)
+        payload = {"template": "Approved (通过通知)", "topic_id": "101", "knowledge_mode": "off",
+                   "supplement": "按确认的决议说明本次批准", "forum_username": "someone-else"}
+        examples = {
+            "xingtianchunyan": ("xingtianchunyan", "xingtian", "预审联络员"),
+            "zz_tovarishch": ("zz_tovarishch", "Hongzhou", "已批准待付"),
+            "hanssen": ("Hanssen", "Hanssen", "协议、SDK、应用、演示"),
+            "yixiu.ckbfans.bit": ("yixiu.ckbfans.bit", "Yixiu", "参与方式"),
+        }
+        draft_ids = set()
+        for account, (character, name, style) in examples.items():
+            with self.subTest(account=account):
+                jar = http.cookiejar.CookieJar()
+                client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+                login = urllib.request.Request(self.base + "/api/login",
+                                               data=json.dumps({"access_code": batch["codes"][account]}).encode(),
+                                               headers={"Content-Type": "application/json"}, method="POST")
+                with client.open(login, timeout=5) as response:
+                    csrf = json.load(response)["csrf_token"]
+                token = next(cookie.value for cookie in jar if cookie.name == "spark_session")
+                status, workbench = self.call("/api/workbench", token=token)
+                self.assertEqual(status, 200, workbench)
+                self.assertEqual(workbench["session"]["draft_identity"],
+                                 {"account": account, "character_id": character, "name": name})
+                status, result = self.call("/api/ai/draft", payload, token=token, csrf=csrf)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["draft_context"]["style_character"], character)
+                self.assertTrue(result["content"].endswith(f"Best,\n{name}\nOn behalf of the Spark Program Committee"))
+                self.assertIn(style, result["prompt"])
+                self.assertNotIn("### 公开样本与观察", result["prompt"])
+                draft_ids.add(result["draft_id"])
+                if account == "hanssen":
+                    status, revised = self.call("/api/ai/draft", {**payload, "character": "zz_tovarishch"},
+                                                token=token, csrf=csrf)
+                    self.assertEqual(status, 200, revised)
+                    self.assertEqual(revised["draft_id"], result["draft_id"])
+                    self.assertEqual(revised["draft_context"]["style_character"], "zz_tovarishch")
+                    self.assertTrue(revised["content"].endswith("Best,\nHanssen\nOn behalf of the Spark Program Committee"))
+        self.assertEqual(len(draft_ids), 4)
+        self.assertEqual(len(self.store.review_drafts()), 4)
+
+    def test_pre_review_uses_the_current_signer_for_a_shared_decision(self):
+        self.pre_review_fixture()
+        token = "hanssen-session-token"
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
+                       ("committee-viewer", "unused", "viewer", "Hanssen", 1, server.utcnow()))
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
+                       (server._team_token_hash(token), "committee-viewer", self.csrf,
+                        "9999-01-01T00:00:00+00:00", server.utcnow()))
+        self.tracker.TEMPLATES["预审反馈"]["template"] = (
+            "I’m sharing this as personal pre-review feedback in my role as the program liaison.")
+        payload = {"template": "预审反馈", "topic_id": "101", "knowledge_mode": "off"}
+        with patch.object(self.tracker, "call_ai_api", side_effect=[
+            ("预审决议：建议优化\n决议依据：没有演示入口。", None),
+            ("Please share the current demo.\n\nBest,\nWrong signer", None),
+        ]):
+            status, generated = self.call("/api/ai/pre-review/decision", payload)
+            self.assertEqual(status, 200, generated)
+            status, reply = self.call("/api/ai/draft", {
+                **payload, "pre_review_decision_id": generated["decision"]["id"]}, token=token)
+        self.assertEqual(status, 200, reply)
+        self.assertIn("Hanssen（@hanssen）", reply["prompt"])
+        self.assertNotIn("program liaison", reply["prompt"])
+        self.assertNotIn("Wrong signer", reply["content"])
+        self.assertTrue(reply["content"].endswith("Best,\nHanssen"))
+        self.assertEqual(reply["draft_context"]["materials"]["closing"], "Best,\nHanssen")
 
     def test_sequential_partial_failure_preserves_success_and_audits_errors(self):
         rows = self.plan()["items"]

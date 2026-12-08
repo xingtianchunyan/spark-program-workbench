@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env
-from . import access_codes, chain
+from . import access_codes, chain, drafting_characters
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, weekly_report
@@ -1386,7 +1386,8 @@ class Handler(BaseHTTPRequestHandler):
             value["project_tracking"] = project_tracking.load()
             value["session"] = {"username": session["username"], "role": session["role"],
                                 "csrf_token": session["csrf_token"],
-                                "forum_username": session.get("forum_username")}
+                                "forum_username": session.get("forum_username"),
+                                "draft_identity": drafting_characters.identity(session.get("forum_username"))}
             value["config"] = {"version": BUILD_VERSION, "team_mode": TEAM_MODE, "notion_configured": bool(NOTION_TOKEN),
                                "auto_notion": AUTO_NOTION}
             self.json(200, value)
@@ -1913,11 +1914,13 @@ class Handler(BaseHTTPRequestHandler):
                                 if str(item.get("id")) == meeting_id), None)
                 if not meeting:
                     raise KeyError("会议不存在")
+                signer = drafting_characters.identity(session.get("forum_username"))
                 result = meeting_drafts.plan_meeting_drafts(
                     meeting, templates=legacy.merged_templates(),
                     topic_loader=legacy.fetch_topic,
                     post_matcher=legacy.find_post_by_project_name,
-                    draft_guard=STORE.review_regeneration_guard,
+                    draft_guard=lambda topic_id, template: STORE.review_regeneration_guard(
+                        topic_id, template, signer["account"] if signer else ""),
                     committee_members=legacy.COMMITTEE_MEMBERS)
                 STORE.audit(session["username"], "ai_meeting_draft_planned", meeting_id,
                             {"total": result["total"], "ready": result["ready"],
@@ -1936,6 +1939,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/draft":
                 data = self.body_json()
+                forum_username = session.get("forum_username")
                 try:
                     decision = None
                     if data.get("weekly_pre_review"):
@@ -1951,11 +1955,13 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("请使用该预审决议对应的个人预审模板")
                         draft_input = {**data, "weekly_pre_review": decision["report_version"],
                                        "board_pre_review": decision.get("source") == "board"}
-                        plan = legacy.ai_draft_plan(draft_input, saved_pre_review=decision)
+                        plan = legacy.ai_draft_plan(draft_input, saved_pre_review=decision,
+                                                    forum_username=forum_username)
                     elif data.get("use_weekly_report") is True:
-                        plan = legacy.ai_draft_plan(data, forum_weekly=_current_forum_weekly())
+                        plan = legacy.ai_draft_plan(data, forum_weekly=_current_forum_weekly(),
+                                                    forum_username=forum_username)
                     else:
-                        plan = legacy.ai_draft_plan(data)
+                        plan = legacy.ai_draft_plan(data, forum_username=forum_username)
                     env = load_env()
                     provider = plan["provider"]
                     api_key = env.get("SPARK_KIMI_API_KEY") if provider == "kimi" else env.get("SPARK_AI_API_KEY")
@@ -1979,7 +1985,7 @@ class Handler(BaseHTTPRequestHandler):
                         stage2 = legacy.pre_review_format_prompt(
                             plan["template_name"], plan["template_text"], analysis, plan["post"],
                             tone_knowledge=plan["style"], opening=plan["opening"], ending=plan["ending"],
-                            signature=plan["signature"], outcome=decision["outcome"])
+                            signature=plan["signature"], outcome=decision["outcome"], signer=context["signer"])
                         sources = review_basis.generation_sources(plan, analysis)
                         stage2 = review_basis.annotate_prompt(stage2, sources)
                         content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)

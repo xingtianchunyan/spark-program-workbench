@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import CACHE_PATH, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import clean_html, fetch_topic, fetch_topic_posts
-from . import draft_templates, meeting_drafts, pre_review, project_tracking, weekly_report
+from . import draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking, weekly_report
 
 
 _LOCK = threading.RLock()
@@ -39,7 +39,7 @@ def load_data() -> dict:
             data.pop(field, None)
         data.setdefault("templates", {})
         data.setdefault("meetings", [])
-        data.setdefault("characters", [])
+        data["characters"] = drafting_characters.reconcile_profiles(data.get("characters"))
         data.setdefault("board_whitelist", {})
         data.setdefault("reply_tone_knowledge", "")
         return data
@@ -467,7 +467,7 @@ def build_ai_prompt(payload: dict) -> tuple[str, str, str]:
 
 
 def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
-                  saved_pre_review: dict | None = None) -> dict:
+                  saved_pre_review: dict | None = None, forum_username: str | None = None) -> dict:
     """Build the draft from one Talk topic and, when supplied, one verified decision."""
     data = load_data()
     settings = ai_settings()
@@ -489,8 +489,13 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     topic_path = f"{urllib.parse.quote(slug, safe='')}/{topic_id}" if slug else topic_id
     post["full_url"] = post.get("full_url") or f"https://talk.nervos.org/t/{topic_path}"
 
-    character_id = str(payload.get("character") or "")
-    character = next((x for x in data.get("characters", []) if str(x.get("id")) == character_id and x.get("enabled")), None)
+    signer = drafting_characters.identity(forum_username)
+    characters = {item["id"]: item for item in drafting_characters.reconcile_profiles(data.get("characters"))}
+    requested = characters.get(str(payload.get("character") or ""))
+    if requested and requested.get("enabled"):
+        character = requested
+    else:
+        character = characters[signer["character_id"]] if signer else None
     meeting_id = str(payload.get("meeting_id") or "")
     meeting = next((x for x in data.get("meetings", []) if str(x.get("id")) == meeting_id), None)
     if meeting_id and not meeting:
@@ -537,7 +542,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             raise ValueError("单项决议参数必须关联有效会议")
         resolution_info, meeting_date = "", ""
     structure = template["structure"]
-    if (character and character_id == "zz_tovarishch"
+    if (not signer and character and character["id"] == "zz_tovarishch"
             and structure["sections"].get("closing") == draft_templates.LIAISON_SIGNATURE):
         structure = {**structure, "sections": {**structure["sections"], "closing": draft_templates.ZZ_SIGNATURE}}
     kind = structure["kind"]
@@ -569,8 +574,13 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     signature = ""
     if kind != "report":
         signature = structure["sections"].get("closing", "")
-        if ending and not signature:
+        if not signature and (ending or signer):
             _, signature = draft_templates.split_legacy_signature(reference)
+        if signer:
+            language = structure.get("ending_language")
+            if language not in ("en", "zh"):
+                language = structure["opening"]
+            signature = drafting_characters.reply_signature(signer, language, signature, kind)
     proposal_excerpt = ""
     if kind != "pre_review" and (not resolution_info or kind == "report" or sources):
         proposal_excerpt = str(post.get("content") or "")
@@ -582,15 +592,17 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         price, _ = get_ckb_usd_rate()
         if price:
             materials["ckb_price_usd"] = f"{price:.8g}"
+    materials.pop("closing", None)
     if signature:
         materials["closing"] = signature
     context = {"kind": kind, "history": history, "opening": opening, "knowledge_mode": mode,
-               "sources": sources, "materials": materials, "ending": ending, "ending_key": ending_key}
+               "sources": sources, "materials": materials, "ending": ending, "ending_key": ending_key,
+               "signer": signer, "style_character": character["id"] if character else ""}
     draft_basis = {**(draft_basis or {}), "draft_context": context}
 
     # A selected persona supplies style; otherwise only legacy text templates
     # use a short excerpt of the workspace-wide wording guidance.
-    style = str((character or {}).get("content") or "").strip()[:800]
+    style = drafting_characters.prompt_style(character)
     if not style and not any(key in structure["sections"] for key in ("decision", "reasons", "next_steps")):
         style = str(data.get("reply_tone_knowledge") or "").strip()[:800]
     if saved_pre_review:
@@ -625,9 +637,13 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
 def pre_review_format_prompt(template_name: str, template_text: str, analysis: str,
                              post: dict, tone_knowledge: str = "", supplement_content: str = "",
                              opening: str = "", ending: str = "", signature: str = "",
-                             outcome: str = "") -> str:
+                             outcome: str = "", signer: dict | None = None) -> str:
     """预审阶段二：把分析报告严格按预审反馈模板格式化为 Markdown 回复。"""
     extra = ""
+    speaker = "你是 Spark Program 联络员（行天春彦 / xingtianchunyan）。"
+    if signer:
+        speaker = f"你在为 Spark Program 委员 {signer['name']}（@{signer['account']}）起草个人预审意见。"
+        template_text = re.sub(r" in my role as the program liaison\b", "", template_text, flags=re.IGNORECASE)
     if opening:
         template_text = draft_templates.without_opening(template_text)
         extra += "\n工作台会添加称呼和致谢。省略模板中的称呼和致谢，直接从个人预审说明开始。\n"
@@ -648,7 +664,7 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
     return f"""# Spark Program 预审反馈格式化输出任务（阶段二：按模板输出最终回复）
 
 ## 背景
-你是 Spark Program 联络员（行天春彦 / xingtianchunyan）。
+{speaker}
 你已完成对一份提案帖子的预审分析（见下方分析报告）。现在需要将分析结果转化为一份**发给申请人的预审反馈回复**。
 回复以**个人名义**发出，只说明需要核实的实质事项或已经看到的具体证据，不涉及任何提案状态判定，不使用 Pending / Rejection / Approved 等委员会结论性措辞。
 {extra}
@@ -675,7 +691,7 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 4. 金额、档位、技术判断和证据必须能在分析报告中找到；不得新增分析报告之外的意见、承诺、日期或后续安排
 5. Suggestions 只保留与分析报告关键发现直接对应、可立即执行的动作，按优先级排序。内部处理建议和等级不对外引用；待核实事项写成具体问题，历史案例仅在报告已验证与提案有直接关系时才引用。申请人的邮箱和联系方式不在公开回复中复述
 6. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
-7. 以联络员个人口吻撰写，专业、礼貌、有建设性；无需为了完整而保留重复寒暄或亮点复述
+7. 用发言者的个人口吻，专业、礼貌、有建设性。省略身份自我介绍、署名、重复寒暄和亮点复述
 8. 全英文输出（专有名词、章节名保留模板原文），不要使用中文
 9. 每条意见不超过 1 句，整篇不超过 350 英文单词；只压缩和格式化已有分析，不扩写
 
@@ -722,11 +738,11 @@ def _standard_prompt(template_name: str, template_text: str,
         reference = draft_templates.without_opening(reference)
     if ending:
         sections.append("工作台会按委员会公开回复历史添加收尾及相应署名。"
-                        "正文保留有依据的行动要求，省略结尾寒暄、署名和未确认的后续承诺。")
+                        "正文保留有依据的行动要求，省略身份自我介绍、结尾寒暄、署名和未确认的后续承诺。")
         if not structured_body:
             reference = draft_templates.without_ending(reference)
     elif signature:
-        sections.append("工作台会在正文后添加模板署名，请勿重复输出。")
+        sections.append("工作台会在正文后添加署名，请省略身份自我介绍和落款。")
         if not structured_body:
             reference, _ = draft_templates.split_legacy_signature(reference)
     sections.append(f"## {'模板段落' if structured_body else '格式参考'} · {template_name}\n{reference}")

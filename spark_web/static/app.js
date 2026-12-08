@@ -264,7 +264,30 @@ function copyTemplateText(){
 const AI_MODELS={"kimi":["moonshot-v1-8k","moonshot-v1-32k","moonshot-v1-128k","moonshot-v1-auto"],"siliconflow":["deepseek-ai/DeepSeek-V4-Flash","deepseek-ai/DeepSeek-V3","deepseek-ai/DeepSeek-R1","Qwen/Qwen3.6-27B","Qwen/Qwen3-235B-A22B","Qwen/QwQ-32B","Pro/moonshotai/Kimi-K2.6","Pro/Qwen/Qwen3-235B-A22B","zai-org/GLM-5.2","Pro/MiniMaxAI/MiniMax-M2.5"]};
 const DRAFT_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',submitted:'Submitted',pre_review:'Pre-review'};
 function draftProjects(){const c=boardClassified(),byId=new Map(),put=(p,bucket)=>{const labels=[DRAFT_BUCKET_LABELS[bucket],...(p.tags||[])].filter((x,i,a)=>x&&a.indexOf(x)===i);byId.set(String(p.id),{id:p.id,title:p.title,url:p.url,labels})};for(const bucket of['in_progress','pending','submitted'])for(const p of c[bucket]||[])put(p,bucket);for(const p of preReview())put(p,'pre_review');return [...byId.values()]}
-function renderDraftOptions(){const t=$("#draftTemplate").value,c=$("#draftCharacter").value,m=$("#draftMeeting").value,u=$("#draftUrl").value,mo=$("#draftModel").value;$("#draftTemplate").innerHTML=Object.keys(state.templates||{}).map(x=>`<option>${esc(x)}</option>`).join('');$("#draftCharacter").innerHTML='<option value="">默认联络员风格</option>'+ (state.characters||[]).filter(x=>x.enabled).map(x=>`<option value="${esc(x.id)}">${esc(x.display_name||x.name)}</option>`).join('');$("#draftMeeting").innerHTML='<option value="">不关联</option>'+(state.meetings||[]).map(x=>`<option value="${esc(x.id)}">${esc(x.date)} · ${esc(x.title)}</option>`).join('');const provider=state.ai?.provider||'siliconflow';$("#draftModel").innerHTML=(AI_MODELS[provider]||AI_MODELS.siliconflow).map(x=>`<option>${esc(x)}</option>`).join('');$("#draftProject").innerHTML='<option value="">手动输入 URL</option>'+draftProjects().map(p=>`<option value="${esc(p.url)}">${esc(p.labels.map(x=>`[${x}]`).join(' '))} #${esc(String(p.id))} ${esc(p.title)}</option>`).join('');if(t)$("#draftTemplate").value=t;if(c)$("#draftCharacter").value=c;if(m)$("#draftMeeting").value=m;if(u)$("#draftUrl").value=u;if(mo)$("#draftModel").value=mo;updateDraftAction()}
+function renderDraftOptions(){
+  const type=$("#draftTemplate"),character=$("#draftCharacter"),meeting=$("#draftMeeting"),model=$("#draftModel");
+  const selected={type:type.value,character:character.value,meeting:meeting.value,model:model.value};
+  const signer=state.session?.draft_identity;
+  const profiles=state.characters||[];
+  const ownProfile=profiles.find(profile=>profile.id===signer?.character_id);
+  type.innerHTML=Object.keys(state.templates||{}).map(name=>`<option>${esc(name)}</option>`).join('');
+  const defaultLabel=signer?'默认 · '+(ownProfile?.display_name||signer.name):'默认联络员风格';
+  character.innerHTML=`<option value="">${esc(defaultLabel)}</option>`+
+    profiles.filter(profile=>profile.enabled).map(profile=>`<option value="${esc(profile.id)}">${esc(profile.display_name||profile.name)}</option>`).join('');
+  $('#draftSigner').hidden=!signer;
+  $('#draftSigner').textContent=signer?'署名按当前登录身份 · '+signer.name+' (@'+signer.account+')':'';
+  meeting.innerHTML='<option value="">不关联</option>'+(state.meetings||[]).map(item=>
+    `<option value="${esc(item.id)}">${esc(item.date)} · ${esc(item.title)}</option>`).join('');
+  const provider=state.ai?.provider||'siliconflow';
+  model.innerHTML=(AI_MODELS[provider]||AI_MODELS.siliconflow).map(name=>`<option>${esc(name)}</option>`).join('');
+  $("#draftProject").innerHTML='<option value="">手动输入 URL</option>'+draftProjects().map(project=>
+    `<option value="${esc(project.url)}">${esc(project.labels.map(label=>`[${label}]`).join(' '))} #${esc(String(project.id))} ${esc(project.title)}</option>`).join('');
+  for(const [key,select] of Object.entries({type,character,meeting,model})){
+    if(selected[key]&&[...select.options].some(option=>option.value===selected[key]))select.value=selected[key];
+  }
+  updateDraftAction();
+}
+
 function isPreReviewTemplate(name){return state?.templates?.[name]?.structure?.kind==='pre_review'}
 function updateDraftAction(){
   const button=$('#generateDraft');
@@ -368,6 +391,8 @@ function draftContextLines(context){
     if(history.applicant_reply)lines.push('申请人最近回复 · #'+history.applicant_reply);
     lines.push(context.opening);
   }
+  if(context.signer&&context.materials?.closing)lines.push('署名 · '+context.signer.name);
+  if(context.style_character)lines.push('人物风格 · '+context.style_character);
   const sources=context.sources||[];
   if(context.pre_review_recommendation)lines.push('内部预审决议 · '+context.pre_review_recommendation);
   const weekly=context.materials?.forum_weekly;
@@ -426,7 +451,7 @@ async function generateDraft(decision=null){
 function renderLinks(){$("#linkGrid").innerHTML=Object.entries(state.links||{}).map(([n,u])=>`<a class="link-card" href="${esc(u)}" target="_blank" rel="noreferrer"><strong>${esc(n)}</strong><span>${esc(u)}</span></a>`).join('')||empty('暂无链接')}
 
 /* ============================== 知识库 ============================== */
-function renderKnowledge(){const files=state.knowledge||[];$("#knowledgeList").innerHTML=files.map(x=>`<button data-kb="${esc(x.path)}" class="${x.path===currentKnowledge?'active':''}">${esc(x.path)}<br><small>${x.size} bytes</small></button>`).join('')||empty('未找到 knowledge 目录');$$('[data-kb]').forEach(x=>x.onclick=()=>loadKnowledge(x.dataset.kb));$("#toneContent").value=state.tone||'';$("#characterGrid").innerHTML=(state.characters||[]).map((x,i)=>`<article class="card"><label><input class="character-enabled" data-i="${i}" type="checkbox" ${x.enabled?'checked':''}> 启用 ${esc(x.display_name||x.name)}</label><p>${esc(x.description||'')}</p><details><summary>人物档案</summary><textarea class="character-content medium" data-i="${i}">${esc(x.content||'')}</textarea></details></article>`).join('')||empty('暂无人物角色')}
+function renderKnowledge(){const files=state.knowledge||[];$("#knowledgeList").innerHTML=files.map(x=>`<button data-kb="${esc(x.path)}" class="${x.path===currentKnowledge?'active':''}">${esc(x.path)}<br><small>${x.size} bytes</small></button>`).join('')||empty('未找到 knowledge 目录');$$('[data-kb]').forEach(x=>x.onclick=()=>loadKnowledge(x.dataset.kb));$("#toneContent").value=state.tone||'';$("#characterGrid").innerHTML=(state.characters||[]).map((x,i)=>`<article class="card"><label><input class="character-enabled" data-i="${i}" type="checkbox" ${x.enabled?'checked':''}> ${esc(x.display_name||x.name)} 可手动选择</label><p>${esc(x.description||'')}</p><details><summary>人物档案</summary><textarea class="character-content medium" data-i="${i}">${esc(x.content||'')}</textarea></details></article>`).join('')||empty('暂无人物角色')}
 async function loadKnowledge(path){try{const v=await api(`/api/knowledge?path=${encodeURIComponent(path)}`);currentKnowledge=path;$("#knowledgeTitle").textContent=path;$("#knowledgeContent").value=v.content;renderKnowledge()}catch(e){toast(e.message,true)}}
 async function ensureKbChunks(){if(kbChunks.length)return renderKbChunks();try{const idx=await api('/api/knowledge/index');const tags=(idx.tags||[]).map(x=>x.tag);const cur=$("#kbTagFilter").value;$("#kbTagFilter").innerHTML='<option value="">全部标签</option>'+tags.map(t=>`<option>${esc(t)}</option>`).join('');if(cur)$("#kbTagFilter").value=cur;const v=await api('/api/knowledge/chunks');kbChunks=v.chunks||[];renderKbChunks()}catch(e){toast(e.message,true)}}
 function renderKbChunks(){const tag=$("#kbTagFilter").value;const rows=kbChunks.filter(c=>!tag||(c.tags||[]).includes(tag));$("#kbChunkList").innerHTML=rows.map(c=>`<button data-chunk="${esc(c.id)}">${esc(c.heading||c.id)}<br><small>${esc(c.file)} · ${c.chars} 字 · ${(c.tags||[]).join(', ')}</small></button>`).join('')||empty('没有匹配的知识块');$$('[data-chunk]').forEach(x=>x.onclick=()=>loadChunk(x.dataset.chunk))}

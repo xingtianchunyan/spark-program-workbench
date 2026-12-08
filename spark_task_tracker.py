@@ -2,6 +2,7 @@ import json, os, sys, time, atexit, datetime, webbrowser, urllib.request, urllib
 from tkinter import ttk, messagebox, simpledialog, scrolledtext
 
 from spark_web import pre_review
+from spark_web.drafting_characters import DEFAULT_CHARACTERS, reconcile_profiles
 
 # ============================================================
 # Spark Program 联络员桌面精灵
@@ -203,7 +204,7 @@ TEMPLATES = {
         "desc": "联络员预审：根据申请人对问题的认知和投入、必要材料及交付证据进行筛选",
         "template": """Hi @[申请人],
 
-I’m sharing this as personal pre-review feedback in my role as the program liaison.
+I’m sharing my personal pre-review feedback on your proposal.
 
 [用一两句话指出分析中有依据的具体发现。只有确实影响判断时，提出至多两个需要申请人澄清的具体问题。]"""
     },
@@ -718,109 +719,6 @@ def load_data():
     return {"tasks": [], "meetings": [], "characters": [], "templates": {}}
 
 
-# 默认人物数据（基于Nervos Talk帖子语言特点蒸馏）
-DEFAULT_CHARACTERS = [
-    {
-        "id": "zz_tovarishch",
-        "name": "zz_tovarishch",
-        "display_name": "💰 zz_tovarishch（版主/资金管理员）",
-        "description": "版主风格，极度简洁、事实性、流程导向。专注于拨款确认和资金管理。",
-        "enabled": True,
-        "content": """## 人物：zz_tovarishch（版主/资金管理员）
-
-### 语言特点
-- 极度简洁、事实性、流程导向，每帖都是标准格式。
-- 中英夹杂，公式化表达。
-- 语气正式、中性、事务性，不带感情色彩。
-
-### 常用句式
-- "M2 付款 $XX*X% @0.00XX = X,XXX,XXX CKB"
-- "注意：委员会暂时使用另一个单签钱包支付了..."
-- "已经将问题转给维护团队"
-- "Hi XXX, 欢迎来到Nervos Talk..."
-
-### 立场
-- 规则执行者、资金管理严谨、重视透明度和可追溯性。
-- 回复简短直接，不展开过多解释。"""
-    },
-    {
-        "id": "xingtianchunyan",
-        "name": "xingtianchunyan",
-        "display_name": "📋 xingtianchunyan（预审联络员）",
-        "description": "联络员风格，详细、结构化、礼貌、鼓励性。预审反馈分点列出，注重引导。",
-        "enabled": True,
-        "content": """## 人物：xingtianchunyan（预审联络员）
-
-### 语言特点
-- 详细、结构化、礼貌、鼓励性。预审反馈分点列出，每条都有"建议"。
-- 中英文双语自然切换，正式中带有人情味。
-- 使用专业术语但解释清晰。
-
-### 常用句式
-- "你好 @xxx，感谢你对 Spark Program 的关注！"
-- "以下是我的一些个人看法，不代表委员会立场。"
-- "建议：... / 期待你的更新版本。"
-- "如果你愿意继续推进的话..."
-- "Best，xingtianchunyan"
-
-### 立场
-- 桥梁角色，帮助申请人完善提案，注重提案质量而非简单否定。
-- 即使拒绝也会先肯定价值，语气温暖但坚定。"""
-    },
-    {
-        "id": "Hanssen",
-        "name": "Hanssen",
-        "display_name": "🔧 Hanssen（技术评审员）",
-        "description": "技术评审风格，技术深度、质疑式、中英双语。从架构/设计角度提问。",
-        "enabled": True,
-        "content": """## 人物：Hanssen（技术评审员）
-
-### 语言特点
-- 技术深度、质疑式、中英双语自然切换。
-- 从架构/设计角度提问，逻辑严密。
-- 理性、建设性、技术导向。
-
-### 常用句式
-- "Hi @xxx！我是 Spark Committee 的 Hanssen。"
-- "我想与你确认几个问题："
-- "我的主要观点在于："
-- "从技术角度，我认为..."
-- "感谢你的辛勤付出！/ Thanks for your reply and I trust that things will improve."
-
-### 立场
-- 技术守门人，关注可行性、安全性和设计合理性。
-- 不怕问尖锐问题，但态度友善，建设性质疑。
-- 不通过技术不过关的提案。"""
-    },
-    {
-        "id": "yixiu.ckbfans.bit",
-        "name": "yixiu.ckbfans.bit",
-        "display_name": "📚 yixiu.ckbfans.bit（社区建设者/文档工程师）",
-        "description": "社区建设风格，文档化、分析型、结构化、行动导向。关注生态建设和开发者体验。",
-        "enabled": True,
-        "content": """## 人物：yixiu.ckbfans.bit（社区建设者/文档工程师）
-
-### 语言特点
-- 文档化、分析型、结构化、行动导向。
-- 长篇报告分章节，有"目标/具体行动/现状"。
-- 中英文双语，社区导向，喜欢引用俗语。
-
-### 常用句式
-- "本文记录了..."
-- "具体行动：... / 目标：..."
-- "感谢 @xxx 及时提出这些重要的观察。"
-- "我的小建议是："
-- "中国有句古话：'千里之堤，溃于蚁穴'。"
-- "Hey folks, ... / 大家好！..."
-
-### 立场
-- 生态建设者，关注开发者体验、社区治理、文档和基础设施。
-- 分析全面，建议具体，注重长期可持续性。
-- 善于从社区角度思考问题，推动改进。"""
-    }
-]
-
-
 def generate_id():
     import uuid
     return uuid.uuid4().hex[:8]
@@ -1230,8 +1128,7 @@ class SparkTaskTracker:
         if "reply_tone_knowledge" not in self.data:
             self.data["reply_tone_knowledge"] = ""
         # 确保人物字段存在，无数据时填充默认人物
-        if "characters" not in self.data or not self.data.get("characters"):
-            self.data["characters"] = [dict(c) for c in DEFAULT_CHARACTERS]
+        self.data["characters"] = reconcile_profiles(self.data.get("characters"))
         # 确保看板白名单字段存在
         if "board_whitelist" not in self.data:
             self.data["board_whitelist"] = {}
