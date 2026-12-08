@@ -407,6 +407,7 @@ def parse_post_from_topic(topic: dict) -> dict:
         "content": text[:3000] if len(text) > 3000 else text,
         "content_full": text,
         "headings": headings,
+        "github_links": pre_review.github_links(cooked),
         "full_url": topic.get("url", ""),
         "budget_amount": budget_amount,
     }
@@ -546,6 +547,15 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None) -> dict:
     notes = f"{(resolution or {}).get('note', '')}\n{supplement_content}"
     sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes)
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
+    if payload.get("weekly_pre_review"):
+        if kind != "pre_review" or meeting:
+            raise ValueError("周报预审须使用个人预审模板")
+        if any(tag.casefold() in weekly_report.STATUS_BUCKETS for tag in meeting_drafts.topic_tags(topic_full)):
+            raise weekly_report.PreReviewSkip("Talk 已有项目状态，请查看原帖后按该状态处理")
+        if history["committee_posts"] or history["liaison_posts"]:
+            raise weekly_report.PreReviewSkip("已发现委员会或联络员公开回复，请查看原帖")
+        if not history["history_complete"]:
+            raise ValueError("未能核实完整的 Talk 回复历史，请人工核对")
     history = draft_templates.check_opening_history(history, project_tracking.stage_history(topic_id))
     opening = draft_templates.opening_text(structure, history, post.get("author") or "")
     ending_key, ending = draft_templates.reply_ending(structure, history)
@@ -626,9 +636,9 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 ## 背景
 你是 Spark Program 联络员（行天春彦 / xingtianchunyan）。
 你已完成对一份提案帖子的预审分析（见下方分析报告）。现在需要将分析结果转化为一份**发给申请人的预审反馈回复**。
-回复以**个人名义**发出，仅提供提案优化意见，不涉及任何提案状态判定，不使用 Pending / Rejection / Approved 等委员会结论性措辞。
+回复以**个人名义**发出，只说明需要核实的实质事项或已经看到的具体证据，不涉及任何提案状态判定，不使用 Pending / Rejection / Approved 等委员会结论性措辞。
 {extra}
-## 输出模板（必须严格遵循其章节结构、标题层级与顺序，Markdown 格式，不得增删章节、不得改变小标题文字）
+## 输出模板（沿用适用的语言和措辞，无实质内容的小节可以省略）
 ```markdown
 {template_text}
 ```
@@ -645,10 +655,10 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 - **检测到的申请金额（原帖核实币种）**: {post.get('budget_amount') or '未检测到'}
 
 ## 输出要求
-1. 严格按模板的章节与顺序输出，保持模板中的小标题文字不变
+1. 简短、具体。只保留会影响判断的关键问题，不逐节审格式，不要求申请人按模板改写。已有充分证据时可简短确认，无须硬凑建议
 2. 使用标准 Markdown：**加粗**章节标题、`-` 列表逐条列意见、编号列表列建议（Nervos Talk 支持 Markdown 渲染）
-3. 每个必需章节只保留申请人必须处理的关键发现；已包含且充实的章节用一句话带过，不重复背景或逐项复述帖子
-4. Funding Standards 与 Content Logic 中的金额、档位、技术判断和证据必须能在分析报告中找到；不得新增分析报告之外的意见、承诺、日期或后续安排
+3. 至多提出两个能改变判断的核实问题。证据不足时如实指出，避免承诺修完即可进入评审或默认邀请修改重提
+4. 金额、档位、技术判断和证据必须能在分析报告中找到；不得新增分析报告之外的意见、承诺、日期或后续安排
 5. Suggestions 只保留与分析报告关键发现直接对应、可立即执行的动作，按优先级排序。内部处理建议和等级不对外引用；待核实事项写成具体问题，历史案例仅在报告已验证与提案有直接关系时才引用
 6. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
 7. 以联络员个人口吻撰写，专业、礼貌、有建设性；无需为了完整而保留重复寒暄或亮点复述
@@ -662,7 +672,7 @@ def _pre_review_analysis_prompt(post: dict, supplement_content: str = "", source
                                 topic: dict | None = None) -> str:
     tracker = tracker_module()
     return pre_review.build_analysis_prompt(
-        post, tracker.fetch_pre_review_reference(), tracker.load_funding_rules_text(),
+        post, tracker.load_funding_rules_text(),
         review_knowledge=format_knowledge(sources), supplement=supplement_content, topic=topic)
 
 

@@ -28,14 +28,7 @@
 .forum-weekly-tools{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin:8px 0}
 .forum-weekly-tools p{margin:0}
 #forumWeeklySearch{width:min(100%,330px);margin-left:auto}
-.forum-weekly-group{margin-top:6px;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
-.forum-weekly-group summary{cursor:pointer;padding:8px 10px;font-weight:650;color:var(--text)}
-.forum-weekly-item{border-top:1px solid var(--line);padding:8px 10px;overflow-wrap:anywhere}
-.forum-weekly-item strong{color:var(--text)}
-.forum-weekly-item p{margin:3px 0 5px;white-space:pre-wrap}
-.forum-weekly-actions{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;font-size:12px}
-.forum-weekly-actions button{padding:3px 7px;font-size:12px}
-.mi-lists{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.mi-lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
 .mi-col h3{font-size:13px;margin:0 0 8px;color:var(--blue)}
 .mi-list{display:grid;gap:6px;max-height:60vh;overflow:auto}
 .mi-item{border:1px solid var(--line);background:var(--panel2);border-radius:9px;padding:8px 10px;text-align:left;overflow-wrap:anywhere}
@@ -149,6 +142,7 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 #reviewDraft[readonly]{background:#11151b;color:#c6cdd8}
 @media(max-width:670px){.review-queue-tabs .muted{width:100%;margin-left:0}.review-peers{max-height:120px;overflow:auto}}
 .meeting-draft-plan{margin-top:16px}
+.meeting-draft-plan[data-kind=weekly_pre_review] :is(th,td):is(:nth-child(5),:nth-child(6)){display:none}
 .meeting-draft-table{max-height:58vh;overflow:auto}
 .meeting-draft-table table{min-width:1480px}
 .meeting-draft-table thead th{position:sticky;top:0;z-index:1;background:var(--panel)}

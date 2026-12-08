@@ -200,24 +200,12 @@ NOTION_ALL_STEPS = {
 
 TEMPLATES = {
     "预审反馈": {
-        "desc": "联络员预审：比对官方模板格式、主帖资金标准、内容逻辑，提供优化意见",
-        "template": """Hi @[申请人], thanks for submitting the [项目名称] proposal.
-Before we move to committee review, I'd like to share some personal pre-review feedback (as the program liaison, not a committee decision) to help strengthen your proposal:
+        "desc": "联络员预审：根据申请人对问题的认知和投入、必要材料及交付证据进行筛选",
+        "template": """Hi @[申请人],
 
-**1. Format & Completeness** (checked against the official proposal template):
-- [缺失或不符合格式要求的部分，逐条列出并注明属于模板哪一节]
+I’m sharing this as personal pre-review feedback in my role as the program liaison.
 
-**2. Funding Standards**:
-- [申请金额与主帖资助标准的比对结果；如超标请指出并给出建议档位与理由]
-
-**3. Content Logic**:
-- [提案内容的真实性与可行性分析：问题是否真实、方案能否解决问题、计划是否合理]
-
-**Suggestions**:
-1. [具体优化建议 1]
-2. [具体优化建议 2]
-
-Please revise and reply in this thread. Looking forward to the updated version!"""
+[用一两句话指出分析中有依据的具体发现。只有确实影响判断时，提出至多两个需要申请人澄清的具体问题。]"""
     },
     "Pending (打回待完善)": {
         "desc": "提案有潜力但需修改，给出具体修改方向",
@@ -6217,7 +6205,7 @@ class SparkTaskTracker:
                             break
                     except ValueError:
                         continue
-            # 提取小标题（h1-h6），用于预审的格式完整性比对
+            # 提取小标题和身份核对用的仓库链接。
             import html as _html
             headings = []
             for hm in re.finditer(r'<h[1-6][^>]*>(.*?)</h[1-6]>', cooked, re.IGNORECASE | re.DOTALL):
@@ -6231,6 +6219,7 @@ class SparkTaskTracker:
                 "content": text[:3000] if len(text) > 3000 else text,
                 "content_full": text,
                 "headings": headings,
+                "github_links": pre_review.github_links(cooked),
                 "category_id": data.get("category_id"),
                 "topic_id": data.get("id"),
                 "full_url": data.get("url", ""),
@@ -6372,55 +6361,16 @@ class SparkTaskTracker:
     def _build_pre_review_prompt(self, template_name, template_desc, template_text, post, tone_knowledge="", supplement_content=""):
         """预审阶段一：输出内部分析报告。"""
         return pre_review.build_analysis_prompt(
-            post, fetch_pre_review_reference(), load_funding_rules_text(),
+            post, load_funding_rules_text(),
             review_knowledge=retrieve_knowledge_context("预审", post, max_chars=7000),
             supplement=supplement_content)
 
     def _build_pre_review_format_prompt(self, analysis, template_name, template_text, post, tone_knowledge="", supplement_content=""):
-        """预审【阶段二】Prompt：把分析报告严格按预审反馈模板格式化为 Markdown 回复。"""
-        extra = ""
-        if tone_knowledge:
-            extra += f"\n## 回复措辞知识库（必须遵循）\n{tone_knowledge}\n"
-        if supplement_content:
-            extra += f"\n## 补充内容（必须参考并体现）\n{supplement_content}\n"
+        """构建桌面版预审反馈提示词。"""
+        from spark_web.legacy import pre_review_format_prompt
 
-        prompt = f"""# Spark Program 预审反馈格式化输出任务（阶段二：按模板输出最终回复）
-
-## 背景
-你是 Spark Program 联络员（行天春彦 / xingtianchunyan）。
-你已完成对一份提案帖子的预审分析（见下方分析报告）。现在需要将分析结果转化为一份**发给申请人的预审反馈回复**。
-回复以**个人名义**发出，仅提供提案优化意见，不涉及任何提案状态判定，不使用 Pending / Rejection / Approved 等委员会结论性措辞。
-{extra}
-## 输出模板（必须严格遵循其章节结构、标题层级与顺序，Markdown 格式，不得增删章节、不得改变小标题文字）
-```markdown
-{template_text}
-```
-
-## 预审分析报告（回复中的所有意见必须来自此报告，不得凭空新增）
-```markdown
-{analysis}
-```
-
-## 帖子基本信息
-- **帖子标题**: {post.get('title', '')}
-- **申请人**: {post.get('author', '')}
-- **帖子链接**: {post.get('full_url', '')}
-- **检测到的申请金额**: {post.get('budget_amount') or '未检测到'} USD
-
-## 输出要求
-1. 严格按模板的章节与顺序输出：**1. Format & Completeness → 2. Funding Standards → 3. Content Logic → Suggestions**，保持模板中的小标题文字不变
-2. 使用标准 Markdown：**加粗**章节标题、`-` 列表逐条列意见、编号列表列建议（Nervos Talk 支持 Markdown 渲染）
-3. Format & Completeness：每条意见注明模板章节号（如 §6 To-Do List），并引用分析报告中对应的具体缺失/敷衍说明；已包含且充实的章节不要逐条罗列，可用一句话带过
-4. Funding Standards：给出项目类型判断、金额与档位的比对结论；如超标给出建议档位与金额；如金额合规但预算明细缺失，指出需要补充明细
-5. Content Logic：可简要指出有证据的亮点，保留有依据的关键发现。内部处理建议和等级不对外引用；待核实事项写成具体问题，历史案例仅在报告已验证与提案有直接关系时才引用
-6. Suggestions：编号列表，每条都是可立即执行的动作，与分析报告的发现一一对应，按优先级排序
-7. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
-8. 以联络员个人口吻撰写（如 "Before we move to committee review..." / "as the program liaison, not a committee decision"），先肯定价值再指出问题，专业、礼貌、有建设性
-9. 全英文输出（专有名词、章节名保留模板原文），不要使用中文
-10. 每条意见 1-2 句话，整篇不超过 600 英文单词，保持申请人可读
-
-请直接输出最终回复正文（Markdown），不要输出分析过程，不要任何额外解释。"""
-        return prompt
+        return pre_review_format_prompt(template_name, template_text, analysis, post,
+                                        tone_knowledge=tone_knowledge, supplement_content=supplement_content)
 
     def _load_project_cache_display(self):
         """启动时加载缓存的看板数据，仅显示，不自动刷新。"""

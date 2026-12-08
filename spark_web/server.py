@@ -23,7 +23,7 @@ from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN
 from . import access_codes, chain
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
-from . import legacy, meeting_drafts, project_tracking, review_basis, review_import, weekly_report
+from . import legacy, meeting_drafts, pre_review, project_tracking, review_basis, review_import, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
 from .storage import PhraseConflict, ReviewConflict, Store, utcnow
@@ -210,12 +210,47 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "") -> int | N
     title = str((plan.get("post") or {}).get("title") or "")
     url = str((plan.get("post") or {}).get("full_url") or f"https://talk.nervos.org/t/{topic_id}")
     return STORE.save_review_draft(topic_id, title, url, str(plan.get("template_name") or ""),
-                                   content, analysis or "", basis=plan.get("draft_basis"))
+                                   content, analysis or "", basis=plan.get("draft_basis"),
+                                   require_new=plan.get("weekly_pre_review", False))
 
 
 def _current_forum_weekly() -> dict | None:
     value = STORE.get_meta(weekly_report.META_KEY)
     return json.loads(value) if value else None
+
+
+def _forum_weekly_payload(report):
+    return {"report": report, "agenda": weekly_report.agenda(report, legacy.load_cache())}
+
+
+def _weekly_pre_review_plan(report) -> dict:
+    if not report:
+        raise ValueError("请先到上会项目导入周报")
+    template = weekly_report.PRE_REVIEW_TEMPLATE
+    already_drafted = {row["topic_id"] for row in STORE.query(
+        "SELECT topic_id FROM review_drafts WHERE template=?", (template,))}
+    rows = []
+    for item in _forum_weekly_payload(report)["agenda"]:
+        if not item["new_main"]:
+            continue
+        topic_id = item["topic_id"]
+        ready = bool(topic_id and item["bucket"] == "pre_review" and topic_id not in already_drafted)
+        if ready:
+            reason = "本期新提案，生成前核对 Talk 最新状态和公开回复"
+        elif topic_id in already_drafted:
+            reason = "已有预审草稿"
+        else:
+            reason = "上会分类未列为待预审"
+        rows.append({
+            "topic_id": topic_id, "project": item["title"], "template": template,
+            "main_post_url": f"https://talk.nervos.org/t/{topic_id}" if topic_id else "",
+            "action": "generate" if ready else "skip", "status": "pending" if ready else "skipped",
+            "selected": ready, "match_reason": reason,
+            "note": next((entry["summary"] for entry in item["entries"] if entry["priority"] in (1, 2)), ""),
+        })
+    ready = sum(row["selected"] for row in rows)
+    return {"kind": "weekly_pre_review", "report_version": report["imported_at"], "items": rows,
+            "period": report["period"], "total": len(rows), "ready": ready, "skipped": len(rows) - ready}
 
 
 ASR_VENV = ROOT / "asr_venv"
@@ -1368,7 +1403,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._session():
                 self.json(401, {"error": "请先登录"})
                 return
-            self.json(200, {"report": _current_forum_weekly()})
+            self.json(200, _forum_weekly_payload(_current_forum_weekly()))
             return
         if path == "/api/knowledge/index":
             if not self._session():
@@ -1445,11 +1480,21 @@ class Handler(BaseHTTPRequestHandler):
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能导入论坛巡查周报")
                 report = weekly_report.parse_docx(self.body_bytes(weekly_report.MAX_UPLOAD_BYTES, "Word 周报"))
+                provider, key, model = legacy.ai_credentials()
+                if key:
+                    def classify(prompt):
+                        try:
+                            answer, error = tracker_module().call_ai_api(provider, key, prompt, model, timeout=20)
+                            return answer if not error else ""
+                        except Exception:
+                            return ""
+
+                    report["topic_kinds"] = weekly_report.classify_new_topics(report, classify)
                 report["imported_at"] = utcnow()
                 STORE.set_meta(weekly_report.META_KEY, json.dumps(report, ensure_ascii=False))
                 STORE.audit(session["username"], "forum_weekly_imported", report["period"] or report["title"],
                             {"entries": len(report["entries"])})
-                self.json(200, {"report": report})
+                self.json(200, _forum_weekly_payload(report))
                 return
             if path == "/api/refresh":
                 if session["role"] == "viewer":
@@ -1621,10 +1666,26 @@ class Handler(BaseHTTPRequestHandler):
                              "skipped": result["skipped"], "blocked": result["blocked"]})
                 self.json(200, result)
                 return
+            if path == "/api/ai/weekly-pre-review/plan":
+                self.json(200, _weekly_pre_review_plan(_current_forum_weekly()))
+                return
             if path == "/api/ai/draft":
                 data = self.body_json()
                 try:
-                    if data.get("use_weekly_report") is True:
+                    if data.get("weekly_pre_review"):
+                        if data.get("template") != weekly_report.PRE_REVIEW_TEMPLATE or data.get("meeting_id"):
+                            raise ValueError("周报预审须使用个人预审模板")
+                        report = _current_forum_weekly()
+                        candidates = _weekly_pre_review_plan(report)
+                        if data["weekly_pre_review"] != candidates["report_version"]:
+                            raise ValueError("周报已更新，请重新读取本周预审")
+                        topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
+                        if not any(row["topic_id"] == topic_id and row["action"] == "generate"
+                                   for row in candidates["items"]):
+                            raise weekly_report.PreReviewSkip("该帖已生成预审，或已不在本期预审清单")
+                        plan = legacy.ai_draft_plan(data, forum_weekly=report)
+                        plan["weekly_pre_review"] = True
+                    elif data.get("use_weekly_report") is True:
                         plan = legacy.ai_draft_plan(data, forum_weekly=_current_forum_weekly())
                     else:
                         plan = legacy.ai_draft_plan(data)
@@ -1647,6 +1708,9 @@ class Handler(BaseHTTPRequestHandler):
                         if error:
                             raise RuntimeError(error)
                         analysis = analysis or ""
+                        recommendation = pre_review.recommendation(analysis)
+                        if recommendation:
+                            plan["draft_context"]["pre_review_recommendation"] = recommendation
                         try:
                             (ROOT / "pre_review_analysis_last.md").write_text(analysis, encoding="utf-8")
                         except Exception:
@@ -1695,6 +1759,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(200, {"content": content, "prompt": prompt,
                                     "draft_id": draft_id, "draft_basis": plan.get("draft_basis"),
                                     "draft_context": plan["draft_context"]})
+                    return
+                except weekly_report.PreReviewSkip as exc:
+                    self.json(200, {"weekly_skipped": str(exc)})
                     return
                 except Exception as exc:
                     if data.get("meeting_id"):

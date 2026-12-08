@@ -15,7 +15,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import spark_web.server as server
-from spark_web import draft_templates, meeting_drafts
+from spark_web import draft_templates, meeting_drafts, weekly_report
 from spark_web.storage import Store
 
 
@@ -369,7 +369,9 @@ class MeetingDraftApiTests(unittest.TestCase):
             status, result = self.call("/api/ai/draft", {"template": "预审反馈", "topic_id": "10485"})
         self.assertEqual(status, 200, result)
         analysis_prompt, final_prompt = self.ai_calls
-        self.assertIn("FORMAT_BASELINE", analysis_prompt)
+        self.assertNotIn("FORMAT_BASELINE", analysis_prompt)
+        self.assertIn("认知与投入", analysis_prompt)
+        self.assertIn("不以工时计价的预算计划", analysis_prompt)
         self.assertIn("CURRENT_RULES", analysis_prompt)
         self.assertIn("RELEVANT_FACT", analysis_prompt)
         for criterion in ("真实需求与增量", "社区新玩法与价值", "可用 MVP 与复用性"):
@@ -394,6 +396,46 @@ class MeetingDraftApiTests(unittest.TestCase):
         ])
         self.assertEqual(evidence["sources"]["A2"]["text"], "请补充可验证的交付方式。")
         self.assertEqual(saved["basis"]["draft_context"]["sources"][0]["content"], "Fiber RELEVANT_FACT")
+
+    def test_weekly_pre_review_uses_pinned_report_and_checks_live_topic(self):
+        def entry(topic_id, priority, floor=None):
+            return {"topic_id": topic_id, "title": "Topic " + topic_id, "priority": priority,
+                    "summary": "申请 700 美元，以端到端测试验证交付。",
+                    "links": [{"url": "https://talk.nervos.org/t/" + topic_id, "floor": floor}]}
+
+        report = {"title": "巡查", "period": "本周", "imported_at": "week-version",
+                  "entries": [entry("101", 2), entry("202", 2), entry("303", 4, 2)]}
+        self.store.set_meta(weekly_report.META_KEY, json.dumps(report))
+        self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Personal pre-review feedback."}
+        self.tracker.load_funding_rules_text = lambda: "现行资助规则"
+        self.tracker.load_knowledge_chunks = lambda: []
+        board = {"classified": {"pending": [{"id": 202}]}}
+        with patch.object(server.legacy, "load_cache", return_value=board):
+            status, plan = self.call("/api/ai/weekly-pre-review/plan", {})
+            self.assertEqual(status, 200, plan)
+            self.assertEqual([(row["topic_id"], row["action"]) for row in plan["items"]],
+                             [("101", "generate"), ("202", "skip")])
+            draft = {"template": "预审反馈", "topic_id": "101", "weekly_pre_review": "week-version",
+                     "knowledge_mode": "off"}
+            status, _ = self.call("/api/ai/draft", {**draft, "weekly_pre_review": "stale"})
+            self.assertEqual(status, 400)
+            result = self.call("/api/ai/draft", draft)
+            self.assertEqual(result[0], 200, result)
+            self.assertIn("Talk 已有项目状态", result[1]["weekly_skipped"])
+            self.assertEqual(self.ai_calls, [])
+            live_topic = {"id": 101, "title": "Alpha", "tags": [], "post_stream": {"posts": [
+                {"post_number": 1, "username": "alice", "cooked": "Project plan"},
+            ]}}
+            with (patch.object(server.legacy, "fetch_topic", return_value=live_topic),
+                  patch.object(self.tracker, "call_ai_api", side_effect=[
+                      ("预审建议：先核对关键问题\n请贴出可核对的仓库。", None),
+                      ("Could you share the project repository?", None)])):
+                status, generated = self.call("/api/ai/draft", draft)
+            self.assertEqual(status, 200, generated)
+            self.assertEqual(generated["draft_context"]["pre_review_recommendation"], "先核对关键问题")
+            self.assertEqual(self.call("/api/ai/weekly-pre-review/plan", {})[1]["ready"], 0)
+            self.assertIn("该帖已生成预审", self.call("/api/ai/draft", draft)[1]["weekly_skipped"])
+            self.assertEqual(len(self.store.review_drafts()), 1)
 
     def test_stale_plan_and_empty_ai_response_never_write_drafts(self):
         row = self.plan()["items"][0]

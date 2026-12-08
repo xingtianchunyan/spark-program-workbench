@@ -331,11 +331,15 @@ class Store:
 
     def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
                           content: str, analysis: str = "", basis: dict | None = None,
-                          replace_untouched: bool = True) -> int:
+                          replace_untouched: bool = True, require_new: bool = False) -> int:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
         content = review_text(content)
         basis_json = json.dumps(basis or {}, ensure_ascii=False, sort_keys=True)
         with self.transaction() as conn:
+            if require_new and conn.execute(
+                "SELECT 1 FROM review_drafts WHERE topic_id=? AND template=?", (topic_id, template)
+            ).fetchone():
+                raise ReviewConflict("已有该帖的预审草稿，请直接在审阅队列查看")
             existing = None
             if replace_untouched:
                 existing = conn.execute("""SELECT d.id FROM review_drafts d
