@@ -38,7 +38,7 @@
 #boardPreReviewTools[hidden]{display:none}
 #boardPreReviewTools .inline-check{margin:0}
 #miPreReviewWeek{width:auto}
-#miDetail{scroll-margin-top:95px}
+.mi-detail-slot{position:sticky;top:110px;min-width:0;scroll-margin-top:95px}
 .import-progress-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px}
 .import-progress-row+.import-progress-row{margin-top:8px}
 .import-progress-row details{flex-basis:100%;color:var(--muted)}
@@ -57,7 +57,12 @@
 .mi-item{border:1px solid var(--line);background:var(--panel2);border-radius:9px;padding:8px 10px;text-align:left;overflow-wrap:anywhere}
 .mi-item:hover{border-color:#596276}.mi-item strong{display:block;font-size:12px}.mi-item small{color:var(--muted);font-size:11px}
 .mi-empty{padding:10px;color:var(--muted);font-size:12px}
-.mi-detail{position:sticky;top:110px;max-height:70vh;overflow:auto}
+.mi-detail{max-height:70vh;overflow:auto;overflow-wrap:anywhere}
+.mi-detail-head{position:sticky;top:-18px;z-index:1;background:var(--panel);margin:-18px -18px 0;padding:12px 18px 9px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.mi-detail-head[hidden]{display:none}
+.mi-detail-head .actions{flex-wrap:wrap;font-size:12px}
+.mi-detail-head [role="status"]{flex-basis:100%;font-size:12px}
+.mi-floating-detail .mi-detail{max-height:100dvh;height:100dvh;margin:0;border:0;border-radius:0}
 .chain-preview{display:grid;gap:6px;max-height:340px;overflow:auto;margin-top:10px}
 .chain-row{border:1px solid var(--line);background:var(--panel2);border-radius:9px;padding:8px 10px;font-size:12px}
 .chain-row strong{font-size:12px}
