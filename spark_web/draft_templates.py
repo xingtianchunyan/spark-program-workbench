@@ -202,6 +202,7 @@ def reply_history(topic: dict, members: set[str]) -> dict:
         opening_key = "first"
     return {"committee_replies": len(committee), "committee_posts": committee, "liaison_posts": liaison,
             "history_complete": complete, "applicant_reply": applicant_reply if last_contact else None,
+            "latest_applicant_floor": applicant_reply if complete else None,
             "opening_key": opening_key}
 
 

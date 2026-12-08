@@ -8,6 +8,7 @@ import re
 from typing import Callable
 
 from .draft_templates import reply_history
+from . import draft_situations, role_reply_templates
 
 
 SIMPLE_TEMPLATE = "简洁决议通知"
@@ -126,7 +127,7 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
                         topic_loader: Callable[[str], dict],
                         post_matcher: Callable[[str], str],
                         draft_guard: Callable[[str, str], dict] | None = None,
-                        committee_members: set[str] | None = None) -> dict:
+                        committee_members: set[str] | None = None, role_author: str = "") -> dict:
     items = []
     for index, resolution in enumerate(meeting.get("resolutions") or []):
         item = _new_item(meeting, index, resolution)
@@ -181,6 +182,17 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
             continue
         item["title"] = str(topic.get("title") or item["project"])
         item["current_tags"] = topic_tags(topic)
+        template_kind = templates.get(template, {}).get("structure", {}).get("kind", "reply")
+        situation = draft_situations.build(item["current_tags"], resolution=resolution, kind=template_kind)
+        item["draft_situation"] = situation
+        choice = role_reply_templates.match(templates, role_author, situation, template_kind) if role_author else ""
+        if choice:
+            template = item["template"] = choice
+            item["match_reason"] = "按项目阶段、诉求和结论匹配当前委员的模板"
+        elif (role_author and situation["project_stage"]["id"] == "in_progress"
+                and template == DECISION_TEMPLATES["待定"] and SIMPLE_TEMPLATE in templates):
+            template = item["template"] = SIMPLE_TEMPLATE
+            item["match_reason"] = "项目仍在执行，采用简洁通知说明本轮暂缓的事项"
         if committee_members is not None:
             item["reply_history"] = reply_history(topic, committee_members)
         if "tags" not in topic:

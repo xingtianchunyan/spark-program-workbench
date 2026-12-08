@@ -16,7 +16,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import spark_web.server as server
-from spark_web import access_codes, draft_templates, drafting_characters, meeting_drafts, weekly_report
+from spark_web import access_codes, draft_templates, drafting_characters, meeting_drafts, role_reply_templates, weekly_report
 from spark_web.storage import Store
 
 
@@ -223,6 +223,75 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertNotIn("Wrong signer", reply["content"])
         self.assertTrue(reply["content"].endswith("Best,\nHanssen"))
         self.assertEqual(reply["draft_context"]["materials"]["closing"], "Best,\nHanssen")
+
+    def test_active_funding_waits_without_applying_the_proposal_pending_template(self):
+        old_name = "Pending (打回待完善)"
+        status, catalog = self.call("/api/templates")
+        self.assertEqual(status, 200)
+        original = catalog["templates"][old_name]
+        self.meeting["resolutions"][0].update(decision="待定", note="M2 拨款申请暂缓，请补复现记录。")
+        with patch.object(server.legacy, "fetch_topic", return_value={
+                "id": 101, "title": "Alpha", "tags": ["In-Progress"]}):
+            status, planned = self.call("/api/ai/meeting-drafts/plan",
+                                        {"meeting_id": "m1", "use_role_templates": True, "role_author": "hanssen"})
+            self.assertEqual(status, 200, planned)
+            row = planned["items"][0]
+            self.assertIn("xingtianchunyan", row["template"])
+            self.assertIn("拨款批准或暂缓", row["template"])
+            expected = row["draft_situation"]
+            self.assertEqual(expected["project_stage"]["id"], "in_progress")
+            self.assertEqual(expected["request"]["ids"], ["funding"])
+            self.assertEqual(expected["conclusion"]["id"], "deferred")
+            for template in (role_reply_templates.AUTO_TEMPLATE, row["template"], old_name):
+                status, reply = self.call("/api/ai/draft", {**self.draft_payload(row), "template": template})
+                self.assertEqual(status, 200, reply)
+                self.assertEqual(reply["draft_context"]["draft_situation"], expected)
+                self.assertEqual(reply["draft_context"]["selected_template"],
+                                 row["template"] if template == role_reply_templates.AUTO_TEMPLATE else template)
+                self.assertNotIn(original["structure"]["sections"]["decision"], reply["prompt"])
+                saved = self.store.review_document(reply["draft_id"])
+                self.assertEqual(saved["basis"]["draft_context"]["draft_situation"], expected)
+        self.assertEqual(self.call("/api/templates")[1]["templates"][old_name], original)
+
+    def test_applicant_reply_helps_identify_a_funding_request_without_deciding_it(self):
+        topic = {"id": 101, "title": "Alpha", "tags": ["In-Progress"], "post_stream": {"posts": [
+            {"id": 1, "post_number": 1, "username": "alice", "cooked": "Proposal"},
+            {"id": 2, "post_number": 2, "username": "alice", "cooked": "Could you approve the M2 funding request?"},
+        ]}}
+        with patch.object(server.legacy, "fetch_topic", return_value=topic):
+            status, result = self.call("/api/ai/draft", {
+                "template": role_reply_templates.AUTO_TEMPLATE, "topic_id": "101", "knowledge_mode": "off"})
+        self.assertEqual(status, 200, result)
+        context = result["draft_context"]
+        self.assertEqual(context["draft_situation"]["request"]["ids"], ["funding"])
+        self.assertEqual(context["draft_situation"]["request"]["floor"], 2)
+        self.assertEqual(context["draft_situation"]["conclusion"]["id"], "unknown")
+        self.assertEqual(context["selected_template"], meeting_drafts.SIMPLE_TEMPLATE)
+        self.assertIn("M2 funding request", result["prompt"])
+
+    def test_auto_pre_review_matches_the_current_members_template_and_language(self):
+        self.pre_review_fixture()
+        token = "yixiu-session-token"
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
+                       ("committee-yixiu", "unused", "viewer", "yixiu.ckbfans.bit", 1, server.utcnow()))
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
+                       (server._team_token_hash(token), "committee-yixiu", self.csrf,
+                        "9999-01-01T00:00:00+00:00", server.utcnow()))
+        payload = {"template": "预审反馈", "topic_id": "101", "knowledge_mode": "off"}
+        with patch.object(self.tracker, "call_ai_api", side_effect=[
+            ("预审决议：建议优化\n决议依据：没有演示入口。", None), ("请补充现有演示的入口。", None),
+        ]):
+            status, generated = self.call("/api/ai/pre-review/decision", payload)
+            self.assertEqual(status, 200, generated)
+            status, result = self.call("/api/ai/draft", {
+                **payload, "template": role_reply_templates.AUTO_TEMPLATE,
+                "pre_review_decision_id": generated["decision"]["id"]}, token=token)
+        self.assertEqual(status, 200, result)
+        self.assertIn("yixiu.ckbfans.bit", result["draft_context"]["selected_template"])
+        self.assertIn("正文使用中文", result["prompt"])
+        self.assertEqual(result["draft_context"]["draft_situation"]["conclusion"]["detail"], "建议优化")
+        self.assertTrue(result["content"].endswith("祝好，\nYixiu"))
 
     def test_sequential_partial_failure_preserves_success_and_audits_errors(self):
         rows = self.plan()["items"]

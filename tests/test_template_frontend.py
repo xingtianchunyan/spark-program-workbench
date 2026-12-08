@@ -20,7 +20,8 @@ const path = require('node:path');
 const html = fs.readFileSync(path.join(process.argv[1], 'index.html'), 'utf8');
 const source = fs.readFileSync(path.join(process.argv[1], 'app.js'), 'utf8');
 const nodes = new Map([...html.matchAll(/<[^>]+ id="([^"]+)"[^>]*>/g)]
-  .map(([tag, id]) => ['#' + id, {value:'', hidden:/\shidden[\s>]/.test(tag), open:false, focus(){}}]));
+  .map(([tag, id]) => ['#' + id, {value:'', hidden:/\shidden[\s>]/.test(tag), open:false, focus(){},
+    setAttribute(name, value){this[name]=value;}}]));
 assert.match(html, /<details id="templateOriginal"[^>]*>/);
 const state = {templates:{}, session:{role:'operator'}};
 let posted, fail = true, optionsUpdated = false;
@@ -43,6 +44,8 @@ const test = `
   newTemplate();
   assert.equal($('#templateReplySections').hidden, false);
   assert.equal($('#templateOriginal').open, false);
+  assert.equal($('#legacyTemplateTab')['aria-pressed'], 'true');
+  assert.equal($('#roleTemplateTab').hidden, true);
   $('#templateName').value='新模板';
   $('#templateDecision').value='只写本次决定';
   $('#templateEndingReply').value='感谢本轮讨论。';

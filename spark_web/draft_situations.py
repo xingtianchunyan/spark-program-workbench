@@ -1,0 +1,139 @@
+"""Separate the project's current stage from the request and its decision."""
+
+from __future__ import annotations
+
+import re
+
+
+STAGES = {
+    "pre_review": "预审", "submitted": "已提交", "pending": "立项待定", "in_progress": "执行中",
+    "rejection": "已拒绝", "completion": "已结项", "closure": "已关闭", "unknown": "待核实",
+}
+MATTERS = {
+    "application": "立项申请", "pre_review": "个人预审", "milestone": "里程碑验收",
+    "funding": "拨款申请", "payment": "打款确认", "change": "预算、范围或计划变更",
+    "progress": "项目跟进", "completion": "结项评审", "closure": "项目或资助关停",
+    "technical": "技术澄清", "process": "流程与沟通", "unknown": "待核实",
+}
+OUTCOMES = {
+    "approved": "通过", "deferred": "暂缓／待复核", "rejected": "本项拒绝",
+    "confirmed": "已有事实或安排获确认", "follow_up": "跟进／请补充信息",
+    "completed": "通过结项", "closed": "终止／关闭", "unknown": "未确认",
+    "itemized": "按单项记录分别核对",
+}
+MEETING_OUTCOMES = {"通过": "approved", "待定": "deferred", "拒绝": "rejected",
+                    "完成": "completed", "关闭": "closed"}
+PRE_REVIEW_OUTCOMES = {"直接上会": "follow_up", "建议优化": "follow_up", "直接拒绝": "rejected"}
+
+# Match the scope of the requested action, not isolated words such as “budget” in the proposal.
+_MATTER_PATTERNS = {
+    "application": r"立项|资助申请本身|proposal\s+(?:review|approval|revision)|grant application",
+    "milestone": r"里程碑.{0,8}(?:验收|审核|评审)|\bm[1-9]\d*\s*(?:验收|审核|评审|复核|verification|review)|(?:验收|审核|验证).{0,8}(?:m[1-9]|交付|里程碑)|milestone\s+(?:approval|review|verification)|acceptance test",
+    "funding": r"拨款|请款|放款|资助申请金额|付款申请|资金申请|分批发放|disbursement|funding request|payment request",
+    "payment": r"已(?:打款|付款|汇出|支付|发放)|交易哈希|确认收款|(?:has been|was) paid|transaction hash|payment sent",
+    "change": r"预算调整|调整预算|变更预算|改.{0,3}预算|延(?:期|长)|范围调整|调整范围|重排里程碑|budget (?:change|revision|adjustment)|scope change|time extension",
+    "progress": r"催更|催促|周报|周更|进度提醒|进展跟进|询问进展|weekly update|progress update|follow.up on progress",
+    "completion": r"结项|completion (?:report|review)|final review",
+    "closure": r"关停|终止项目|中止项目|终止资助|关闭(?:项目|提案|帖子)|(?:terminate|discontinue) the project|project closure",
+    "technical": r"技术澄清|架构澄清|技术疑问|兼容性核对|technical clarification|architecture question",
+    "process": r"迁移帖子|移到子区|沟通安排|流程说明|交流安排|thread (?:moved|recategorized)|communication arrangements",
+}
+_MATTER_PATTERNS = {key: re.compile(pattern, re.I) for key, pattern in _MATTER_PATTERNS.items()}
+_OUTCOME_PATTERNS = {
+    "deferred": re.compile(r"暂缓|暂(?:时)?不(?:予)?(?:通过|批准|发放)|待(?:复核|审核|验收|补充)|hold off|\bdeferred\b|pending review", re.I),
+    "rejected": re.compile(r"决定拒绝|本轮拒绝|本次拒绝|已拒绝|(?:decided|agreed) to reject", re.I),
+    "confirmed": re.compile(r"委员会(?:已经|已|现已)确认|已经打款|已支付|已发放|committee (?:has )?confirmed|has been paid", re.I),
+    "approved": re.compile(r"委员会(?:已经|已|决定|一致同意)(?:通过|批准|同意)|committee (?:has )?approved", re.I),
+    "completed": re.compile(r"通过结项|批准结项|approved for completion", re.I),
+    "closed": re.compile(r"决定终止|已确认关停|decided to discontinue", re.I),
+}
+
+
+def _field(key: str, labels: dict, source: str, detail: str = "") -> dict:
+    record = {"id": key, "label": labels[key], "source": source}
+    if detail:
+        record["detail"] = detail
+    return record
+
+
+def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outcome="",
+          pre_review_outcome="", applicant_reply=None) -> dict:
+    if matter and matter not in MATTERS:
+        raise ValueError("无效的本次诉求")
+    if outcome and outcome not in OUTCOMES.keys() - {"itemized"}:
+        raise ValueError("无效的本次结论")
+    known = {tag.strip().casefold().replace("-", "_") for tag in tags} & (STAGES.keys() - {"unknown", "pre_review"})
+    if len(known) == 1:
+        stage = _field(next(iter(known)), STAGES, "当前 Talk 标签")
+    elif len(known) > 1:
+        stage = _field("unknown", STAGES, "当前 Talk 标签存在冲突", "、".join(sorted(known)))
+    elif kind == "pre_review":
+        stage = _field("pre_review", STAGES, "当前预审流程，原帖未标记项目阶段")
+    else:
+        stage = _field("unknown", STAGES, "当前原帖未提供阶段标签")
+
+    note = str((resolution or {}).get("note") or "")
+    text = note if resolution else supplement
+    source = "本议项会议备注" if resolution else "本次人工补充"
+    using_applicant_reply = not resolution and not text.strip() and bool(applicant_reply)
+    if using_applicant_reply:
+        text = applicant_reply["text"]
+        source = f"申请人公开跟帖 #{applicant_reply['floor']}"
+    meeting_result = str((resolution or {}).get("decision") or "")
+    if kind == "pre_review":
+        subjects = ["pre_review"]
+        matter_source = "个人预审入口"
+    elif matter:
+        subjects = [matter]
+        matter_source = "委员指定"
+    else:
+        subjects = [key for key, pattern in _MATTER_PATTERNS.items() if pattern.search(text)]
+        if "payment" in subjects and "funding" in subjects and not re.search(
+                r"(?:资金|拨款|付款)申请|funding request|payment request", text, re.I):
+            subjects.remove("funding")
+        if meeting_result == "关闭" and "closure" not in subjects:
+            subjects.append("closure")
+        if meeting_result == "完成" and not subjects:
+            subjects.append("completion")
+        if not subjects and stage["id"] in {"submitted", "pending"} and meeting_result:
+            subjects = ["application"]
+            matter_source = "立项阶段与本议项决议"
+        else:
+            matter_source = source if subjects else "已有依据未指明具体诉求"
+    subjects = subjects or ["unknown"]
+    request = {"ids": subjects, "label": "、".join(MATTERS[key] for key in subjects), "source": matter_source}
+    if using_applicant_reply and matter_source == source:
+        request["floor"] = applicant_reply["floor"]
+
+    if kind == "pre_review":
+        conclusion = _field(PRE_REVIEW_OUTCOMES.get(pre_review_outcome, "unknown"), OUTCOMES,
+                            "已保存的个人预审决议" if pre_review_outcome else "待生成个人预审决议",
+                            pre_review_outcome)
+    elif len(subjects) > 1:
+        conclusion = _field("itemized", OUTCOMES, source, meeting_result)
+    elif resolution:
+        conclusion = _field(MEETING_OUTCOMES.get(meeting_result, "unknown"), OUTCOMES,
+                            "已匹配的委员会单项决议", meeting_result)
+        if outcome and outcome != conclusion["id"]:
+            raise ValueError("本次结论与已关联的会议决议不一致")
+    elif outcome:
+        conclusion = _field(outcome, OUTCOMES, "委员指定")
+    else:
+        matches = [key for key, pattern in _OUTCOME_PATTERNS.items() if pattern.search(supplement)]
+        conclusion = (_field(matches[0], OUTCOMES, "本次人工补充") if len(matches) == 1 else
+                      _field("unknown", OUTCOMES, "未提供明确的本次决定"))
+    return {"project_stage": stage, "request": request, "conclusion": conclusion}
+
+
+def prompt_context(basis: dict) -> str:
+    fields = (("项目阶段", basis["project_stage"]), ("本次诉求", basis["request"]), ("本次结论", basis["conclusion"]))
+    lines = [f"{index}. {heading}：{value['label']}（依据：{value['source']}）" +
+             (f" · {value['detail']}" if value.get("detail") else "")
+             for index, (heading, value) in enumerate(fields, 1)]
+    return "## 三项起草依据\n" + "\n".join(lines) + (
+        "\n项目阶段仅说明当前背景。结论落到本次诉求；涉及多项时逐项采用已经确认的决定。"
+        "申请人的公开跟帖用于核对其诉求，不作为委员会结论。"
+        "本次款项或验收暂缓时，正文写明哪笔款项或哪项交付待复核。"
+        "只有本轮明确决定改变项目状态时才描述新的阶段，勿根据 Pending 模板或案例推定标签变更。"
+        "不明的阶段、诉求或结论保持待核实，勿把任何模板范例当作事实或决议。"
+    )

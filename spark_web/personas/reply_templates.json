@@ -1,0 +1,1248 @@
+[
+  {
+    "author": "xingtianchunyan",
+    "title": "预审 · 发往申请人的建议",
+    "matter": "pre_review",
+    "outcomes": [
+      "follow_up",
+      "rejected"
+    ],
+    "description": "以联络员个人口吻给出预审意见。",
+    "sources": [
+      {
+        "topic_id": 10528,
+        "floor": 2,
+        "label": "Corven — Cloud Development Platform for the CKB Ecosystem"
+      }
+    ],
+    "sections": {
+      "format": "以联络员个人口吻给出预审意见。\n\n选出一两处影响上会判断的实质问题，交代援引的提案细节。\n\n只写原分析支持的事实、问题或不建议推荐的理由。"
+    },
+    "example": "I’d like to share my personal pre-review feedback. [What the current materials support.] [One specific clarification, where relevant.]",
+    "language": "en",
+    "committee": false,
+    "kind": "pre_review"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "立项 · 待补材料",
+    "matter": "application",
+    "outcomes": [
+      "deferred"
+    ],
+    "description": "交代本轮立项评审的待定结果及正在核对的范围。",
+    "sources": [
+      {
+        "topic_id": 10212,
+        "floor": 4,
+        "label": "Dular"
+      },
+      {
+        "topic_id": 11308,
+        "floor": 5,
+        "label": "CellCat（暖暖猫舍）：能熔回 CKB 的链上基因猫"
+      },
+      {
+        "topic_id": 11218,
+        "floor": 4,
+        "label": "ShareCut: referral payouts for small shops over Fiber (testnet)"
+      },
+      {
+        "topic_id": 11218,
+        "floor": 7,
+        "label": "ShareCut: referral payouts for small shops over Fiber (testnet)"
+      }
+    ],
+    "sections": {
+      "decision": "交代本轮立项评审的待定结果及正在核对的范围。",
+      "reasons": "说明已有进步与缺项，写出可复核的使用路径或材料。",
+      "next_steps": "只请补已有决议确认的内容，并写核对方法。"
+    },
+    "example": "The proposal is still under review. To assess [deliverable], could you share [material] and show how the committee can verify [user result]?",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "立项 · 通过与有条件通过",
+    "matter": "application",
+    "outcomes": [
+      "approved"
+    ],
+    "description": "写出本次批准的项目范围及已确认的条件。",
+    "sources": [
+      {
+        "topic_id": 10045,
+        "floor": 9,
+        "label": "fiber-checkout — A \"Stripe-Style\" React Payment Library for Fiber Network"
+      },
+      {
+        "topic_id": 10644,
+        "floor": 9,
+        "label": "Tranfr — Programmable Recovery for CKB"
+      },
+      {
+        "topic_id": 11308,
+        "floor": 9,
+        "label": "CellCat（暖暖猫舍）：能熔回 CKB 的链上基因猫"
+      }
+    ],
+    "sections": {
+      "decision": "写出本次批准的项目范围及已确认的条件。",
+      "reasons": "从本次决议选一项可核查的生态价值，金额、币种、触发条件有记录才列。",
+      "next_steps": "如有条件先列条件，再列已确认的收款、联系方式或验收基线。"
+    },
+    "example": "The committee has approved [proposal], subject to [confirmed conditions, if any]. The agreed scope is [scope]. Please confirm [agreed action].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "立项 · 拒绝或维持拒绝",
+    "matter": "application",
+    "outcomes": [
+      "rejected"
+    ],
+    "description": "说明本次拒绝的对象及是否沿用此前决定。",
+    "sources": [
+      {
+        "topic_id": 10528,
+        "floor": 6,
+        "label": "Corven — Cloud Development Platform for the CKB Ecosystem"
+      },
+      {
+        "topic_id": 11300,
+        "floor": 4,
+        "label": "FiberVPN: Pay-Per-Hour WireGuard Tunnels over Fiber"
+      },
+      {
+        "topic_id": 11253,
+        "floor": 2,
+        "label": "SkillPass Care — Transferable Warranty Pilot for Second-Hand Products on C"
+      }
+    ],
+    "sections": {
+      "decision": "说明本次拒绝的对象及是否沿用此前决定。",
+      "reasons": "列出本轮确立的关键理由，必要时区分与现有项目的交集和实际验收结果。",
+      "next_steps": "仅在明确同意时附转向、重新申请或沟通安排。"
+    },
+    "example": "The committee has reviewed the current application and decided not to approve it. The deciding issue was [verified gap].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "执行 · 里程碑验收与补证",
+    "matter": "milestone",
+    "outcomes": [
+      "approved",
+      "deferred",
+      "rejected",
+      "follow_up"
+    ],
+    "description": "说明本轮验收覆盖的里程碑和结果。",
+    "sources": [
+      {
+        "topic_id": 10098,
+        "floor": 25,
+        "label": "CKB-UGMP —— A Universal Spore/DOB Seamless Minting Infrastructure Prototyp"
+      },
+      {
+        "topic_id": 11041,
+        "floor": 13,
+        "label": "MeterNet: Pay-per-MB Wi-Fi Hotspots Metered by Fiber Payments"
+      },
+      {
+        "topic_id": 10644,
+        "floor": 45,
+        "label": "Tranfr — Programmable Recovery for CKB"
+      }
+    ],
+    "sections": {
+      "decision": "说明本轮验收覆盖的里程碑和结果。",
+      "reasons": "对照约定交付和实际核验，写清卡在哪一步，区分申请人自述与已复现。",
+      "next_steps": "列出要补的材料或复现路径，按本次决定安排下一步。"
+    },
+    "example": "For [milestone], we were able to check [verified item]. [Remaining item] still needs [evidence]. Please share [agreed verification material].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "执行 · 拨款批准或暂缓",
+    "matter": "funding",
+    "outcomes": [
+      "approved",
+      "deferred",
+      "rejected"
+    ],
+    "description": "把本轮结论落到某期拨款申请，写明批准、暂缓或明确拒绝。",
+    "sources": [
+      {
+        "topic_id": 10131,
+        "floor": 17,
+        "label": "CKB Developer Onboarding Guide"
+      },
+      {
+        "topic_id": 11041,
+        "floor": 13,
+        "label": "MeterNet: Pay-per-MB Wi-Fi Hotspots Metered by Fiber Payments"
+      }
+    ],
+    "sections": {
+      "decision": "把本轮结论落到某期拨款申请，写明批准、暂缓或明确拒绝。",
+      "reasons": "从已核对的验收或支出材料说明原因，区分验收结果和付款执行。",
+      "next_steps": "按记录写明复核所需材料。实际付款和交易号须另有凭据。"
+    },
+    "example": "The committee is holding [installment] for review. [Confirmed reason.] Please provide [agreed evidence] so we can reassess this funding request.",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "执行 · 已打款与查收",
+    "matter": "payment",
+    "outcomes": [
+      "confirmed",
+      "approved"
+    ],
+    "description": "确认哪一期已经发放，写清实际金额和币种。",
+    "sources": [
+      {
+        "topic_id": 10807,
+        "floor": 13,
+        "label": "Proposal: Corven cloud-native IDE"
+      },
+      {
+        "topic_id": 11041,
+        "floor": 16,
+        "label": "MeterNet: Pay-per-MB Wi-Fi Hotspots Metered by Fiber Payments"
+      },
+      {
+        "topic_id": 10212,
+        "floor": 30,
+        "label": "Dular"
+      }
+    ],
+    "sections": {
+      "decision": "确认哪一期已经发放，写清实际金额和币种。",
+      "reasons": "有核验的交易证据才附交易号，涉及资金来源或差额时照记录写。",
+      "next_steps": "仅在有依据时请求确认收款或衔接下一个动作。"
+    },
+    "example": "The payment for [installment] has been sent. Amount: [verified amount]. Transaction: [verified link]. Please confirm receipt.",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "执行 · 预算、范围或工期变更",
+    "matter": "change",
+    "outcomes": [
+      "approved",
+      "deferred",
+      "rejected",
+      "confirmed"
+    ],
+    "description": "写出申请改动的对象、本轮是否同意，以及受影响的原约定。",
+    "sources": [
+      {
+        "topic_id": 10212,
+        "floor": 26,
+        "label": "Dular"
+      },
+      {
+        "topic_id": 11308,
+        "floor": 11,
+        "label": "CellCat（暖暖猫舍）：能熔回 CKB 的链上基因猫"
+      },
+      {
+        "topic_id": 11041,
+        "floor": 13,
+        "label": "MeterNet: Pay-per-MB Wi-Fi Hotspots Metered by Fiber Payments"
+      }
+    ],
+    "sections": {
+      "decision": "写出申请改动的对象、本轮是否同意，以及受影响的原约定。",
+      "reasons": "区分原基线、新范围、触发条件和仍未核实的差异。",
+      "next_steps": "请确认修订后的可执行事项。以本次已有记录为准。"
+    },
+    "example": "We reviewed your request to adjust [scope]. The committee agreed to [confirmed change], with [conditions]. Please confirm the updated [document or plan].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "执行 · 周报回应与进度追问",
+    "matter": "progress",
+    "outcomes": [
+      "follow_up",
+      "confirmed",
+      "unknown"
+    ],
+    "description": "先回应最近一次已知的进展或已核实的更新间隔。",
+    "sources": [
+      {
+        "topic_id": 10045,
+        "floor": 13,
+        "label": "fiber-checkout — A \"Stripe-Style\" React Payment Library for Fiber Network"
+      },
+      {
+        "topic_id": 10045,
+        "floor": 16,
+        "label": "fiber-checkout — A \"Stripe-Style\" React Payment Library for Fiber Network"
+      },
+      {
+        "topic_id": 10212,
+        "floor": 20,
+        "label": "Dular"
+      },
+      {
+        "topic_id": 10448,
+        "floor": 14,
+        "label": "zk-Lock for CKB"
+      }
+    ],
+    "sections": {
+      "decision": "先回应最近一次已知的进展或已核实的更新间隔。",
+      "reasons": "预计成果和已经提交的交付分开讲。逾期情况写清已确认的日期。",
+      "next_steps": "请分享最新进展、阻碍或可核验入口。期限、升级提醒和后果须已确认。"
+    },
+    "example": "We saw [confirmed progress] in the last update. Could you share the current status of [remaining milestone] and note any blockers?",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "结项 · 尚需验收材料",
+    "matter": "completion",
+    "outcomes": [
+      "deferred",
+      "follow_up"
+    ],
+    "description": "说明现在处于结项评审及当前还有哪些事项待核。",
+    "sources": [
+      {
+        "topic_id": 10045,
+        "floor": 25,
+        "label": "fiber-checkout — A \"Stripe-Style\" React Payment Library for Fiber Network"
+      },
+      {
+        "topic_id": 10448,
+        "floor": 20,
+        "label": "zk-Lock for CKB"
+      },
+      {
+        "topic_id": 10448,
+        "floor": 22,
+        "label": "zk-Lock for CKB"
+      }
+    ],
+    "sections": {
+      "decision": "说明现在处于结项评审及当前还有哪些事项待核。",
+      "reasons": "对照结项要求，写清哪份材料或哪段用户操作尚不足。",
+      "next_steps": "指定已沟通的补充方式和证据，避免先宣布结项或尾款。"
+    },
+    "example": "For final review, [item] still needs [specific evidence]. Please show [agreed proof] so the committee can complete that part of verification.",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "结项 · 通过与后续安排",
+    "matter": "completion",
+    "outcomes": [
+      "completed",
+      "approved"
+    ],
+    "description": "说明项目通过结项，并点出已确认交付。",
+    "sources": [
+      {
+        "topic_id": 10212,
+        "floor": 41,
+        "label": "Dular"
+      },
+      {
+        "topic_id": 10448,
+        "floor": 30,
+        "label": "zk-Lock for CKB"
+      }
+    ],
+    "sections": {
+      "decision": "说明项目通过结项，并点出已确认交付。",
+      "reasons": "简要对照核心交付清单与核验结果。",
+      "next_steps": "尾款、归档、后续合作分别按已确定的记录说明。"
+    },
+    "example": "The committee has completed its final review. [Verified deliverables] meet [agreed criteria]. The confirmed follow-up is [arrangement].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "结项 · 公开验收报告",
+    "matter": "completion",
+    "outcomes": [
+      "completed",
+      "approved"
+    ],
+    "description": "按项目概述、结项评价、交付结果和核验事实排列。",
+    "sources": [
+      {
+        "topic_id": 10045,
+        "floor": 27,
+        "label": "fiber-checkout — A \"Stripe-Style\" React Payment Library for Fiber Network"
+      },
+      {
+        "topic_id": 10098,
+        "floor": 34,
+        "label": "CKB-UGMP —— A Universal Spore/DOB Seamless Minting Infrastructure Prototyp"
+      },
+      {
+        "topic_id": 10212,
+        "floor": 43,
+        "label": "Dular"
+      }
+    ],
+    "sections": {
+      "format": "按项目概述、结项评价、交付结果和核验事实排列。\n\n按承诺逐项区分符合、部分符合和待核；补充有依据的生态价值和项目复盘。\n\n写明已确认的资金、维护与后续安排。"
+    },
+    "example": "# [项目]结项报告\n\n## 结项评价\n[已确认的评审结论]\n\n## 交付与核验\n[核查结果]\n\n## 后续安排\n[明确记录]",
+    "language": "zh",
+    "committee": false,
+    "kind": "report"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "关停 · 项目或资助终止通知",
+    "matter": "closure",
+    "outcomes": [
+      "closed"
+    ],
+    "description": "写明决议涉及项目、资助、某期申请或论坛主题中的哪些对象。",
+    "sources": [
+      {
+        "topic_id": 10131,
+        "floor": 19,
+        "label": "CKB Developer Onboarding Guide"
+      }
+    ],
+    "sections": {
+      "format": "写明决议涉及项目、资助、某期申请或论坛主题中的哪些对象。\n\n以实际时间线归纳提出问题、补证与复审结果。\n\n按决议分别交代已拨与待拨处理，其他安排仅在有依据时写。"
+    },
+    "example": "# [项目]处理通知\n\n## 本次决定\n[实际关停范围]\n\n## 判断依据\n[已核对的事实]\n\n## 后续安排\n[经确认的事项]",
+    "language": "zh",
+    "committee": false,
+    "kind": "report"
+  },
+  {
+    "author": "xingtianchunyan",
+    "title": "沟通 · 流程和联络安排",
+    "matter": "process",
+    "outcomes": [
+      "follow_up",
+      "confirmed",
+      "unknown"
+    ],
+    "description": "交代此次回复的流程、会议或沟通安排。",
+    "sources": [
+      {
+        "topic_id": 10131,
+        "floor": 8,
+        "label": "CKB Developer Onboarding Guide"
+      },
+      {
+        "topic_id": 10131,
+        "floor": 12,
+        "label": "CKB Developer Onboarding Guide"
+      },
+      {
+        "topic_id": 10807,
+        "floor": 15,
+        "label": "Proposal: Corven cloud-native IDE"
+      }
+    ],
+    "sections": {
+      "decision": "交代此次回复的流程、会议或沟通安排。",
+      "reasons": "区分已经确认的程序与可选做法。",
+      "next_steps": "给一个明确的可执行接口，例如回复时段或指定更新入口。"
+    },
+    "example": "The agreed update channel is [channel]. Please confirm [date or preference] if it has not yet been recorded.",
+    "language": "en",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "预审 · 已有工作与查证入口",
+    "matter": "pre_review",
+    "outcomes": [
+      "follow_up",
+      "rejected"
+    ],
+    "description": "以个人身份提炼进入正式评审前需要核对的事项。",
+    "sources": [
+      {
+        "topic_id": 10326,
+        "floor": 2,
+        "label": "Cell Sandbox — A Visual Playground for the CKB Cell Model"
+      },
+      {
+        "topic_id": 10008,
+        "floor": 2,
+        "label": "Ckb-probe: Deep Observability Tool for CKB Nodes Based on Aya Kernel eBPF/"
+      },
+      {
+        "topic_id": 9995,
+        "floor": 3,
+        "label": "Nervos Brain - A Global Developer Onboarding Engine and Cross-Language Hub"
+      }
+    ],
+    "sections": {
+      "format": "以个人身份提炼进入正式评审前需要核对的事项。\n\n优先指出范围、实际使用者与可验收交付的实质问题。\n\n仅列本轮的可执行核查问题。"
+    },
+    "example": "One point before formal review: [specific question]. A small working example of [flow] would make the proposed scope easier to assess.",
+    "language": "en",
+    "committee": false,
+    "kind": "pre_review"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "立项 · 范围与交付待澄清",
+    "matter": "application",
+    "outcomes": [
+      "deferred",
+      "follow_up"
+    ],
+    "description": "点明本轮立项讨论和待核问题。",
+    "sources": [
+      {
+        "topic_id": 9995,
+        "floor": 10,
+        "label": "Nervos Brain - A Global Developer Onboarding Engine and Cross-Language Hub"
+      },
+      {
+        "topic_id": 10008,
+        "floor": 7,
+        "label": "Ckb-probe: Deep Observability Tool for CKB Nodes Based on Aya Kernel eBPF/"
+      }
+    ],
+    "sections": {
+      "decision": "点明本轮立项讨论和待核问题。",
+      "reasons": "先提已见价值，再写实际还缺的交付边界、顺序或验证方式。",
+      "next_steps": "写明应补什么和在哪里核对。"
+    },
+    "example": "The work addresses [gap]. Before the committee can decide on the application, please clarify [scope] and provide [verification].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "立项 · 批准范围与资助条件",
+    "matter": "application",
+    "outcomes": [
+      "approved"
+    ],
+    "description": "开门见山给出已批准范围、金额和已同意的条件。",
+    "sources": [
+      {
+        "topic_id": 9995,
+        "floor": 14,
+        "label": "Nervos Brain - A Global Developer Onboarding Engine and Cross-Language Hub"
+      },
+      {
+        "topic_id": 10448,
+        "floor": 7,
+        "label": "zk-Lock for CKB"
+      },
+      {
+        "topic_id": 10562,
+        "floor": 2,
+        "label": "CKB-VM Sail Validation Sprint：可复现的 RISC-V 语义差分工具、Lean 4 证明与 Rocq/Coq 兼容性 S"
+      }
+    ],
+    "sections": {
+      "decision": "开门见山给出已批准范围、金额和已同意的条件。",
+      "reasons": "用具体验收成果支撑本轮判断，币值换算仅用已核对数据。",
+      "next_steps": "只列明确的执行步骤，例如确认收款入口与交付基线。"
+    },
+    "example": "The committee approved [scope] for [verified amount and currency]. The agreed deliverable is [deliverable]. The next confirmed step is [action].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "立项 · 拒绝及决定性理由",
+    "matter": "application",
+    "outcomes": [
+      "rejected"
+    ],
+    "description": "说明本轮对申请对象的结论。",
+    "sources": [
+      {
+        "topic_id": 9958,
+        "floor": 7,
+        "label": "Scryve: Structured Expert Testing Program"
+      }
+    ],
+    "sections": {
+      "decision": "说明本轮对申请对象的结论。",
+      "reasons": "按可核实的交付、使用者和复用价值分点解释差距，认可已改进的部分。",
+      "next_steps": "以克制的语气交代已确认的后续选择。"
+    },
+    "example": "After this round of review, the committee did not approve [application]. The key issue is [gap] and its effect on [verification or reuse].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "执行 · 功能复核与修正",
+    "matter": "milestone",
+    "outcomes": [
+      "deferred",
+      "approved",
+      "follow_up"
+    ],
+    "description": "先点出本次通过验证的核心功能，再列影响验收的问题。",
+    "sources": [
+      {
+        "topic_id": 9824,
+        "floor": 17,
+        "label": "HashThis Project"
+      },
+      {
+        "topic_id": 9700,
+        "floor": 7,
+        "label": "WarSpore · Saga"
+      }
+    ],
+    "sections": {
+      "decision": "先点出本次通过验证的核心功能，再列影响验收的问题。",
+      "reasons": "用短标题区分已核实结果和必须修正的具体环节。",
+      "next_steps": "按已商定的优先级提出复核步骤。"
+    },
+    "example": "The core flow [verified flow] works. Before [milestone] can be cleared, please address [issue] and show [verification].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "执行 · 付款确认",
+    "matter": "payment",
+    "outcomes": [
+      "confirmed",
+      "approved"
+    ],
+    "description": "简明说明期次、已付金额和币种。",
+    "sources": [
+      {
+        "topic_id": 9995,
+        "floor": 17,
+        "label": "Nervos Brain - A Global Developer Onboarding Engine and Cross-Language Hub"
+      },
+      {
+        "topic_id": 10385,
+        "floor": 21,
+        "label": "CKB Builder Lab: Interactive Developer Onboarding Infrastructure for the C"
+      },
+      {
+        "topic_id": 10448,
+        "floor": 9,
+        "label": "zk-Lock for CKB"
+      }
+    ],
+    "sections": {
+      "decision": "简明说明期次、已付金额和币种。",
+      "reasons": "放入本次已核实的链上凭据，按需区分多种币种。",
+      "next_steps": "如有记录，补上收款确认或当期沟通安排。"
+    },
+    "example": "[Installment] was paid: [verified amount and currency]. Transaction: [verified URL].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "执行 · 分期付款安排",
+    "matter": "funding",
+    "outcomes": [
+      "approved",
+      "confirmed",
+      "deferred"
+    ],
+    "description": "区分已批准的资助安排、执行中的拨付和仍未执行的期次。",
+    "sources": [
+      {
+        "topic_id": 9995,
+        "floor": 14,
+        "label": "Nervos Brain - A Global Developer Onboarding Engine and Cross-Language Hub"
+      },
+      {
+        "topic_id": 10562,
+        "floor": 4,
+        "label": "CKB-VM Sail Validation Sprint：可复现的 RISC-V 语义差分工具、Lean 4 证明与 Rocq/Coq 兼容性 S"
+      },
+      {
+        "topic_id": 9995,
+        "floor": 48,
+        "label": "Nervos Brain - A Global Developer Onboarding Engine and Cross-Language Hub"
+      }
+    ],
+    "sections": {
+      "decision": "区分已批准的资助安排、执行中的拨付和仍未执行的期次。",
+      "reasons": "按现有记录列金额、条件与确认状态。",
+      "next_steps": "写明当期付款触发条件或等候核验的具体事项。"
+    },
+    "example": "For [installment], the agreed arrangement is [terms]. The payment status is [verified status]. Please confirm [recorded action].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "执行 · 调整时间表与条件",
+    "matter": "change",
+    "outcomes": [
+      "approved",
+      "confirmed",
+      "deferred"
+    ],
+    "description": "说明收到的调整申请及委员会对调整范围的回应。",
+    "sources": [
+      {
+        "topic_id": 9824,
+        "floor": 7,
+        "label": "HashThis Project"
+      },
+      {
+        "topic_id": 8955,
+        "floor": 3,
+        "label": "CKB Eco Fund | Spark Program Announcement for SoMo - Pixel Territory"
+      }
+    ],
+    "sections": {
+      "decision": "说明收到的调整申请及委员会对调整范围的回应。",
+      "reasons": "简述已确认的原因、日期与受影响的交付。",
+      "next_steps": "按实际商定的日期或验收标准列后续安排。"
+    },
+    "example": "The committee agreed to [confirmed schedule adjustment]. The revised checkpoint is [date], with [agreed conditions].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "执行 · 更新确认与核查",
+    "matter": "progress",
+    "outcomes": [
+      "confirmed",
+      "follow_up",
+      "unknown"
+    ],
+    "description": "回应本周已经提交的工作和需要继续核查的一项内容。",
+    "sources": [
+      {
+        "topic_id": 10385,
+        "floor": 19,
+        "label": "CKB Builder Lab: Interactive Developer Onboarding Infrastructure for the C"
+      },
+      {
+        "topic_id": 10008,
+        "floor": 10,
+        "label": "Ckb-probe: Deep Observability Tool for CKB Nodes Based on Aya Kernel eBPF/"
+      }
+    ],
+    "sections": {
+      "decision": "回应本周已经提交的工作和需要继续核查的一项内容。",
+      "reasons": "采用申请人给出的证据链接，区分成果和下一步计划。",
+      "next_steps": "以一个具体更新点或核查入口收尾。"
+    },
+    "example": "Thank you for the update on [work]. Can you include [specific evidence] in the next progress report?",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "结项 · 最终审核与确认",
+    "matter": "completion",
+    "outcomes": [
+      "completed",
+      "approved",
+      "deferred"
+    ],
+    "description": "说明此次确认的是单个交付、结项评审还是结项完成。",
+    "sources": [
+      {
+        "topic_id": 9700,
+        "floor": 9,
+        "label": "WarSpore · Saga"
+      },
+      {
+        "topic_id": 9700,
+        "floor": 10,
+        "label": "WarSpore · Saga"
+      },
+      {
+        "topic_id": 9824,
+        "floor": 17,
+        "label": "HashThis Project"
+      }
+    ],
+    "sections": {
+      "decision": "说明此次确认的是单个交付、结项评审还是结项完成。",
+      "reasons": "列出依然待完成的公开材料或复核条件。",
+      "next_steps": "交付公开、归档和最后付款按已确认的状态分别写。"
+    },
+    "example": "The committee has reviewed [final deliverables]. [Verified decision.] The remaining agreed action is [item].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "结项 · 公开评审报告",
+    "matter": "completion",
+    "outcomes": [
+      "completed",
+      "approved"
+    ],
+    "description": "按公开结项报告整理已完成的交付、验证和评审意见。",
+    "sources": [
+      {
+        "topic_id": 9700,
+        "floor": 13,
+        "label": "WarSpore · Saga"
+      }
+    ],
+    "sections": {
+      "format": "按公开结项报告整理已完成的交付、验证和评审意见。\n\n用验证记录说明边界、复盘和社区可复用的结果。\n\n历史案例的资金、时间和使用数据仅作写法参考。"
+    },
+    "example": "# [项目]结项报告\n\n## 结项评价\n[已确认的结论]\n\n## 交付核查\n[验证结果]\n\n## 复盘\n[本轮实证]",
+    "language": "zh",
+    "committee": false,
+    "kind": "report"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "关停 · 原因、资金与复议",
+    "matter": "closure",
+    "outcomes": [
+      "closed"
+    ],
+    "description": "交代终止涉及的对象，准确衔接此前决定和本轮回复。",
+    "sources": [
+      {
+        "topic_id": 10326,
+        "floor": 24,
+        "label": "Cell Sandbox — A Visual Playground for the CKB Cell Model"
+      },
+      {
+        "topic_id": 10326,
+        "floor": 26,
+        "label": "Cell Sandbox — A Visual Playground for the CKB Cell Model"
+      },
+      {
+        "topic_id": 9863,
+        "floor": 5,
+        "label": "Termination of Funding for AirFi Project"
+      }
+    ],
+    "sections": {
+      "decision": "交代终止涉及的对象，准确衔接此前决定和本轮回复。",
+      "reasons": "把已确认的交付差距及影响、申请人异议与适用规则分开。",
+      "next_steps": "明确约定的资金及帖子处理。保持时间与阶段准确。"
+    },
+    "example": "After reviewing [criteria] and [evidence], the committee decided to discontinue [scope]. The confirmed follow-up is [arrangement].",
+    "language": "en",
+    "committee": true,
+    "kind": "reply"
+  },
+  {
+    "author": "zz_tovarishch",
+    "title": "沟通 · 归类或评审程序说明",
+    "matter": "process",
+    "outcomes": [
+      "confirmed",
+      "follow_up",
+      "unknown"
+    ],
+    "description": "简短说明当前处理节点和已采取的动作。",
+    "sources": [
+      {
+        "topic_id": 10426,
+        "floor": 2,
+        "label": "ckb-joyid-failure-explainer"
+      },
+      {
+        "topic_id": 10448,
+        "floor": 3,
+        "label": "zk-Lock for CKB"
+      },
+      {
+        "topic_id": 9995,
+        "floor": 8,
+        "label": "Nervos Brain - A Global Developer Onboarding Engine and Cross-Language Hub"
+      }
+    ],
+    "sections": {
+      "decision": "简短说明当前处理节点和已采取的动作。",
+      "reasons": "提到归类或排期原因时采用已确认事实。",
+      "next_steps": "给出已有记录的下一步，时间未确认时留待核对。"
+    },
+    "example": "这份申请已经[当前处理动作]。接下来会按[已确认的流程]处理。",
+    "language": "zh",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "hanssen",
+    "title": "立项 · 逐项核对技术承诺",
+    "matter": "application",
+    "outcomes": [
+      "deferred",
+      "follow_up",
+      "unknown"
+    ],
+    "description": "以个人技术审阅的口吻点出要厘清的实现边界。",
+    "sources": [
+      {
+        "topic_id": 10487,
+        "floor": 11,
+        "label": "Fiber RGB++ Swap"
+      },
+      {
+        "topic_id": 10492,
+        "floor": 6,
+        "label": "Cellar — A Capacity Leasing Market for CKB Cells"
+      },
+      {
+        "topic_id": 10598,
+        "floor": 3,
+        "label": "Spark Verify - Reproducible Acceptance Checks for CKB Projects"
+      }
+    ],
+    "sections": {
+      "decision": "以个人技术审阅的口吻点出要厘清的实现边界。",
+      "reasons": "逐项核对协议、应用、已有实现和预计交付的接口。",
+      "next_steps": "每次只提少量能形成具体答案的问题。"
+    },
+    "example": "I’d like to confirm two aspects of the current design: [technical boundary] and [how the intended user completes the flow].",
+    "language": "en",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "hanssen",
+    "title": "技术 · 架构分层与互操作",
+    "matter": "technical",
+    "outcomes": [
+      "follow_up",
+      "unknown",
+      "confirmed"
+    ],
+    "description": "先承接申请人明确的设计假设，再询问未知边界。",
+    "sources": [
+      {
+        "topic_id": 10212,
+        "floor": 14,
+        "label": "Dular"
+      },
+      {
+        "topic_id": 10212,
+        "floor": 19,
+        "label": "Dular"
+      },
+      {
+        "topic_id": 10998,
+        "floor": 4,
+        "label": "RGB++ Resume — Recover Interrupted RGB++ Transfers"
+      }
+    ],
+    "sections": {
+      "decision": "先承接申请人明确的设计假设，再询问未知边界。",
+      "reasons": "区分协议可做到的事与应用已支持的事，指出哪一方负责运行和发起操作。",
+      "next_steps": "请说明阶段末可复现的一条完整路径。"
+    },
+    "example": "I understand [current limitation]. By the end of [scope], will users be able to [specific external flow], and who will operate [dependency]?",
+    "language": "en",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "hanssen",
+    "title": "执行 · 现场复现与验证结果",
+    "matter": "milestone",
+    "outcomes": [
+      "approved",
+      "confirmed",
+      "deferred",
+      "follow_up"
+    ],
+    "description": "声明核查覆盖的版本、入口、角色及验证结果，明确个人观察。",
+    "sources": [
+      {
+        "topic_id": 10562,
+        "floor": 32,
+        "label": "CKB-VM Sail Validation Sprint：可复现的 RISC-V 语义差分工具、Lean 4 证明与 Rocq/Coq 兼容性 S"
+      },
+      {
+        "topic_id": 10644,
+        "floor": 33,
+        "label": "Tranfr — Programmable Recovery for CKB"
+      },
+      {
+        "topic_id": 10644,
+        "floor": 36,
+        "label": "Tranfr — Programmable Recovery for CKB"
+      },
+      {
+        "topic_id": 10483,
+        "floor": 7,
+        "label": "CellMint, No-Code Token Creation & Management Platform for Nervos CKB"
+      }
+    ],
+    "sections": {
+      "decision": "声明核查覆盖的版本、入口、角色及验证结果，明确个人观察。",
+      "reasons": "区分已跑通、阻碍用户和待独立验证三项。",
+      "next_steps": "请提供最短复现、可访问演示或开发方解释。"
+    },
+    "example": "I tested [version/entry]. [Verified step] worked, while [blocked step] did not. Could you share [reproduction or demo]?",
+    "language": "en",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "hanssen",
+    "title": "结项 · 检查 Demo 与用户入口",
+    "matter": "completion",
+    "outcomes": [
+      "deferred",
+      "follow_up",
+      "unknown"
+    ],
+    "description": "回顾原来明确的协议要求，再写本次对 Demo 的核验范围。",
+    "sources": [
+      {
+        "topic_id": 10644,
+        "floor": 38,
+        "label": "Tranfr — Programmable Recovery for CKB"
+      },
+      {
+        "topic_id": 10644,
+        "floor": 41,
+        "label": "Tranfr — Programmable Recovery for CKB"
+      }
+    ],
+    "sections": {
+      "decision": "回顾原来明确的协议要求，再写本次对 Demo 的核验范围。",
+      "reasons": "说明完整演示需要覆盖的用户角色和实际操作。准确区分旧要求与新建议。",
+      "next_steps": "提出一项有助于项目结项后继续使用的具体核查。"
+    },
+    "example": "The earlier discussion covered [agreed scope]. This demo check looks at [user flow], where [observed issue] still affects [user role].",
+    "language": "en",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "hanssen",
+    "title": "关停讨论 · 技术意见与委员会结论",
+    "matter": "closure",
+    "outcomes": [
+      "closed",
+      "follow_up"
+    ],
+    "description": "以个人技术审阅者身份说明自己可以确证的范围。",
+    "sources": [
+      {
+        "topic_id": 9863,
+        "floor": 8,
+        "label": "Termination of Funding for AirFi Project"
+      }
+    ],
+    "sections": {
+      "decision": "以个人技术审阅者身份说明自己可以确证的范围。",
+      "reasons": "分开观察、技术取舍和委员会已经公开的结论。",
+      "next_steps": "只提供有依据的说明或反思。"
+    },
+    "example": "From my part of the technical review, [observed issue]. The recorded committee decision covers [scope].",
+    "language": "en",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "yixiu.ckbfans.bit",
+    "title": "预审 · 请申请人用自己的话说明",
+    "matter": "pre_review",
+    "outcomes": [
+      "follow_up",
+      "rejected"
+    ],
+    "description": "用简短中文提出最影响本轮判断的问题。",
+    "sources": [
+      {
+        "topic_id": 10558,
+        "floor": 2,
+        "label": "ckb-lint: A Static Security Linter for CKB Lock and Type Scripts"
+      },
+      {
+        "topic_id": 10558,
+        "floor": 4,
+        "label": "ckb-lint: A Static Security Linter for CKB Lock and Type Scripts"
+      },
+      {
+        "topic_id": 10577,
+        "floor": 2,
+        "label": "[ \"JoyID Connect\" — Portable Session Auth Across CKB dApps]"
+      }
+    ],
+    "sections": {
+      "format": "用简短中文提出最影响本轮判断的问题。\n\n优先问真实需求、目标使用者如何用和申请人亲手做过什么。\n\n需要时请给一个可核验的项目、代码或实验链接。"
+    },
+    "example": "请用几句话说明你遇到的具体问题、谁会用这个工具，以及你自己试过哪些方案。可以贴一个最能说明的链接。",
+    "language": "zh",
+    "committee": false,
+    "kind": "pre_review"
+  },
+  {
+    "author": "yixiu.ckbfans.bit",
+    "title": "立项 · 从体验与真实问题出发",
+    "matter": "application",
+    "outcomes": [
+      "deferred",
+      "follow_up",
+      "unknown"
+    ],
+    "description": "聚焦申请人亲历的场景及具体受众。",
+    "sources": [
+      {
+        "topic_id": 10558,
+        "floor": 2,
+        "label": "ckb-lint: A Static Security Linter for CKB Lock and Type Scripts"
+      },
+      {
+        "topic_id": 10577,
+        "floor": 2,
+        "label": "[ \"JoyID Connect\" — Portable Session Auth Across CKB dApps]"
+      },
+      {
+        "topic_id": 10789,
+        "floor": 4,
+        "label": "DAO Cycle Alerts: Telegram reminders before your Nervos DAO cycle ends"
+      }
+    ],
+    "sections": {
+      "decision": "聚焦申请人亲历的场景及具体受众。",
+      "reasons": "请对方简要说明当前做法与期望改变，分开观察和推测。",
+      "next_steps": "要求一个能核对的使用案例或实现入口。"
+    },
+    "example": "这个需求来自你自己遇到的哪一步问题？请讲一个真实的使用场景，说清现有做法和你的方案具体差在哪一步。",
+    "language": "zh",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "yixiu.ckbfans.bit",
+    "title": "技术 · 复用与生态适配",
+    "matter": "technical",
+    "outcomes": [
+      "follow_up",
+      "unknown",
+      "confirmed"
+    ],
+    "description": "从用户能否在现有生态中真正使用提出技术问题。",
+    "sources": [
+      {
+        "topic_id": 11308,
+        "floor": 3,
+        "label": "CellCat（暖暖猫舍）：能熔回 CKB 的链上基因猫"
+      },
+      {
+        "topic_id": 10577,
+        "floor": 2,
+        "label": "[ \"JoyID Connect\" — Portable Session Auth Across CKB dApps]"
+      },
+      {
+        "topic_id": 10789,
+        "floor": 4,
+        "label": "DAO Cycle Alerts: Telegram reminders before your Nervos DAO cycle ends"
+      }
+    ],
+    "sections": {
+      "decision": "从用户能否在现有生态中真正使用提出技术问题。",
+      "reasons": "具体比较现有标准、连接入口、用户门槛和新实现带来的兼容影响。",
+      "next_steps": "请给出复用判断或一个真实的验证场景。"
+    },
+    "example": "可以先列一下哪些功能能复用[现有组件]，哪些需要新实现吗？也请说明普通用户进入[流程]时会遇到的前置条件。",
+    "language": "zh",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "yixiu.ckbfans.bit",
+    "title": "执行 · 实际体验与验收核查",
+    "matter": "milestone",
+    "outcomes": [
+      "approved",
+      "confirmed",
+      "deferred",
+      "follow_up"
+    ],
+    "description": "描述本人已经体验的版本、用户路径和卡点。",
+    "sources": [
+      {
+        "topic_id": 10326,
+        "floor": 20,
+        "label": "Cell Sandbox — A Visual Playground for the CKB Cell Model"
+      }
+    ],
+    "sections": {
+      "decision": "描述本人已经体验的版本、用户路径和卡点。",
+      "reasons": "对照立项时的可用性要求写明实际看到的差距，逐项附例子。",
+      "next_steps": "列出下一轮可以直接核验的一到两步。"
+    },
+    "example": "我体验了当前版本。在[入口]这一步，[已观察到的结果]仍会影响[目标用户]完成[核心操作]。请给一个可复核的路径。",
+    "language": "zh",
+    "committee": false,
+    "kind": "reply"
+  },
+  {
+    "author": "yixiu.ckbfans.bit",
+    "title": "沟通 · 用原有渠道低摩擦更新",
+    "matter": "process",
+    "outcomes": [
+      "confirmed",
+      "follow_up",
+      "unknown"
+    ],
+    "description": "说明现在可用的沟通渠道或形式。",
+    "sources": [
+      {
+        "topic_id": 10098,
+        "floor": 15,
+        "label": "CKB-UGMP —— A Universal Spore/DOB Seamless Minting Infrastructure Prototyp"
+      }
+    ],
+    "sections": {
+      "decision": "说明现在可用的沟通渠道或形式。",
+      "reasons": "交代该变化对项目方的直接影响，不推定其他资助规则。",
+      "next_steps": "给出一个无需重复操作的可执行做法。"
+    },
+    "example": "论坛现在支持[已确认功能]。后续在[渠道]用你最方便的方式更新即可。",
+    "language": "zh",
+    "committee": false,
+    "kind": "reply"
+  }
+]

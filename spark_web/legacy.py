@@ -11,7 +11,8 @@ from typing import Any
 
 from .config import CACHE_PATH, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import clean_html, fetch_topic, fetch_topic_posts
-from . import draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking, weekly_report
+from . import draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
+from . import role_reply_templates, weekly_report
 
 
 _LOCK = threading.RLock()
@@ -307,6 +308,7 @@ def merged_templates() -> dict:
         "template": "Decision: [本次决议]", "source_text": "Decision: [本次决议]",
         "structure": simple,
     })
+    merged.update(role_reply_templates.library())
     for name, custom in (data.get("templates") or {}).items():
         info = custom if isinstance(custom, dict) else {"template": str(custom)}
         original = merged.get(name, {})
@@ -323,6 +325,8 @@ def merged_templates() -> dict:
             resolved["sections"]["format"] = text
         merged[name] = {"desc": info.get("desc", original.get("desc", "")), "template": text,
                         "source_text": info.get("source_text", text), "structure": resolved}
+        if original.get("role_template"):
+            merged[name]["role_template"] = original["role_template"]
     return merged
 
 
@@ -341,6 +345,8 @@ def save_template(name: str, original: str, desc: str, content: str,
             raise ValueError("原模板不存在，请刷新页面后重试")
         if name != original and name in merged:
             raise ValueError("模板名称已存在")
+        if name != original and merged.get(original, {}).get("role_template"):
+            raise ValueError("角色模板名称用于固定匹配，可编辑模板内容")
         data = load_data()
         custom = data.setdefault("templates", {})
         source_text = content
@@ -475,7 +481,14 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     provider = str(payload.get("provider") or settings["provider"])
     model = str(payload.get("model") or settings["model"])
     template_name = str(payload.get("template") or "")
+    automatic = template_name == role_reply_templates.AUTO_TEMPLATE
     templates = merged_templates()
+    signer = drafting_characters.identity(forum_username)
+    if automatic:
+        template_name = saved_pre_review["template"] if saved_pre_review else meeting_drafts.SIMPLE_TEMPLATE
+        author = templates.get(template_name, {}).get("role_template", {}).get("author")
+        if saved_pre_review and author and author != (signer or {}).get("account"):
+            template_name = weekly_report.PRE_REVIEW_TEMPLATE
     template = templates.get(template_name, {})
     template_text = template.get("template", "")
     if not template_text:
@@ -489,7 +502,6 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     topic_path = f"{urllib.parse.quote(slug, safe='')}/{topic_id}" if slug else topic_id
     post["full_url"] = post.get("full_url") or f"https://talk.nervos.org/t/{topic_path}"
 
-    signer = drafting_characters.identity(forum_username)
     characters = {item["id"]: item for item in drafting_characters.reconcile_profiles(data.get("characters"))}
     requested = characters.get(str(payload.get("character") or ""))
     if requested and requested.get("enabled"):
@@ -542,6 +554,35 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             raise ValueError("单项决议参数必须关联有效会议")
         resolution_info, meeting_date = "", ""
     structure = template["structure"]
+    supplement_content = str(payload.get("supplement") or "").strip()
+    history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
+    applicant_reply = None
+    floor = history.get("latest_applicant_floor")
+    if not meeting and not supplement_content and floor and structure["kind"] == "reply":
+        latest = next((post for post in (topic_full.get("post_stream") or {}).get("posts", [])
+                       if str(post.get("post_number")) == str(floor)), {})
+        applicant_reply = {"floor": floor, "text": clean_html(latest.get("cooked") or latest.get("raw") or "")[:1800]}
+    basis = draft_situations.build(
+        meeting_drafts.topic_tags(topic_full), resolution=resolution,
+        supplement=supplement_content, kind=structure["kind"],
+        matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
+        pre_review_outcome=(saved_pre_review or {}).get("outcome", ""), applicant_reply=applicant_reply,
+    )
+    if automatic and signer:
+        choice = role_reply_templates.match(templates, signer["account"], basis, structure["kind"])
+        if choice:
+            template_name = choice
+            template = templates[choice]
+            template_text = template["template"]
+            structure = template["structure"]
+
+    # Narrow the generation-only copy of old Pending sections for execution requests.
+    if (basis["project_stage"]["id"] == "in_progress" and basis["request"]["ids"] != ["application"]
+            and template_name in ("Pending (打回待完善)", "[zz] 待定与澄清")):
+        structure = {**structure, "sections": {
+            **structure["sections"],
+            "decision": "说明本轮哪项诉求仍待确认。只写已确认的本轮处理结果。",
+        }}
     if (not signer and character and character["id"] == "zz_tovarishch"
             and structure["sections"].get("closing") == draft_templates.LIAISON_SIGNATURE):
         structure = {**structure, "sections": {**structure["sections"], "closing": draft_templates.ZZ_SIGNATURE}}
@@ -552,11 +593,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             str(payload.get("knowledge_mode") or structure["knowledge"]))
     if mode not in draft_templates.KNOWLEDGE_MODES:
         raise ValueError("知识检索方式无效")
-    supplement_content = str(payload.get("supplement") or "").strip()
     notes = f"{(resolution or {}).get('note', '')}\n{supplement_content}"
     sources = (saved_pre_review["sources"] if saved_pre_review else
                draft_templates.select_knowledge(tracker, mode, kind, post, notes))
-    history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     routine_pre_review = payload.get("weekly_pre_review")
     if routine_pre_review or payload.get("board_pre_review"):
         if kind != "pre_review" or meeting:
@@ -588,6 +627,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                  {"supplement": supplement_content, "proposal_excerpt": proposal_excerpt})
     if weekly_material:
         materials["forum_weekly"] = weekly_material
+    if basis["request"].get("floor"):
+        materials["applicant_reply"] = applicant_reply
     if kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
         price, _ = get_ckb_usd_rate()
         if price:
@@ -596,8 +637,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     if signature:
         materials["closing"] = signature
     context = {"kind": kind, "history": history, "opening": opening, "knowledge_mode": mode,
+               "language": structure["opening"],
                "sources": sources, "materials": materials, "ending": ending, "ending_key": ending_key,
-               "signer": signer, "style_character": character["id"] if character else ""}
+               "signer": signer, "style_character": character["id"] if character else "",
+               "draft_situation": basis, "selected_template": template_name,
+               "template_automatic": automatic}
     draft_basis = {**(draft_basis or {}), "draft_context": context}
 
     # A selected persona supplies style; otherwise only legacy text templates
@@ -610,7 +654,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     elif kind == "pre_review":
         stages = [{"name": "分析", "prompt": _pre_review_analysis_prompt(
             post,
-            supplement_content=supplement_content, sources=sources, topic=topic_full)},
+            supplement_content=supplement_content, sources=sources, topic=topic_full)
+            + "\n\n" + draft_situations.prompt_context(basis)},
                   {"name": "格式化", "prompt": None}]
     else:
         stages = [{"name": "生成", "prompt": _standard_prompt(
@@ -618,7 +663,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             resolution_info=resolution_info, supplement_content=supplement_content,
             structure=structure, opening=opening, ending=ending, signature=signature,
             sources=sources, style=style,
-            proposal_excerpt=proposal_excerpt, ckb_price_usd=materials.get("ckb_price_usd", ""))}]
+            proposal_excerpt=proposal_excerpt, ckb_price_usd=materials.get("ckb_price_usd", ""),
+            applicant_reply=materials.get("applicant_reply"),
+            situation=basis)}]
     if weekly_material:
         stages[0]["prompt"] += "\n\n" + weekly_report.prompt_material(weekly_material)
 
@@ -637,7 +684,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
 def pre_review_format_prompt(template_name: str, template_text: str, analysis: str,
                              post: dict, tone_knowledge: str = "", supplement_content: str = "",
                              opening: str = "", ending: str = "", signature: str = "",
-                             outcome: str = "", signer: dict | None = None) -> str:
+                             outcome: str = "", signer: dict | None = None,
+                             situation: dict | None = None, language: str = "en") -> str:
     """预审阶段二：把分析报告严格按预审反馈模板格式化为 Markdown 回复。"""
     extra = ""
     speaker = "你是 Spark Program 联络员（行天春彦 / xingtianchunyan）。"
@@ -653,6 +701,8 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
     elif signature:
         template_text, _ = draft_templates.split_legacy_signature(template_text)
         extra += "\n工作台会添加署名，请省略模板中的署名。\n"
+    if situation:
+        extra += "\n" + draft_situations.prompt_context(situation) + "\n"
     if tone_knowledge:
         extra += f"\n## 措辞参考\n{tone_knowledge}\n"
     if supplement_content:
@@ -661,6 +711,9 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
         extra += "\n本次回复仅提出分析中会影响判断的优化项，最多两项。\n"
     elif outcome == "直接拒绝":
         extra += "\n以个人预审口吻说明本轮不建议提交委员会评议的具体依据，不邀请为了过审而修改，不把个人预审写成委员会正式拒绝。\n"
+    language_rule = ("正文使用中文，技术专有名词沿用原文" if language == "zh" else
+                     "全英文输出（专有名词、章节名保留模板原文），不要使用中文")
+    max_length = "600 个汉字" if language == "zh" else "350 英文单词"
     return f"""# Spark Program 预审反馈格式化输出任务（阶段二：按模板输出最终回复）
 
 ## 背景
@@ -692,8 +745,8 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 5. Suggestions 只保留与分析报告关键发现直接对应、可立即执行的动作，按优先级排序。内部处理建议和等级不对外引用；待核实事项写成具体问题，历史案例仅在报告已验证与提案有直接关系时才引用。申请人的邮箱和联系方式不在公开回复中复述
 6. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
 7. 用发言者的个人口吻，专业、礼貌、有建设性。省略身份自我介绍、署名、重复寒暄和亮点复述
-8. 全英文输出（专有名词、章节名保留模板原文），不要使用中文
-9. 每条意见不超过 1 句，整篇不超过 350 英文单词；只压缩和格式化已有分析，不扩写
+8. {language_rule}
+9. 每条意见不超过 1 句，整篇不超过 {max_length}；只压缩和格式化已有分析，不扩写
 
 请直接输出最终回复正文（Markdown），不要输出内部分析过程，不要任何额外解释。"""
 
@@ -714,7 +767,8 @@ def _standard_prompt(template_name: str, template_text: str,
                      post: dict, resolution_info: str = "", supplement_content: str = "", *,
                      structure: dict | None = None, opening: str = "", ending: str = "",
                      signature: str = "", sources=(), style: str = "",
-                     proposal_excerpt: str = "", ckb_price_usd: str = "") -> str:
+                     proposal_excerpt: str = "", ckb_price_usd: str = "", applicant_reply: dict | None = None,
+                     situation: dict | None = None) -> str:
     structure = structure or draft_templates.defaults(template_name)
     reference, structured_body = draft_templates.body_reference(structure, template_text)
     sections = [
@@ -745,11 +799,15 @@ def _standard_prompt(template_name: str, template_text: str,
         sections.append("工作台会在正文后添加署名，请省略身份自我介绍和落款。")
         if not structured_body:
             reference, _ = draft_templates.split_legacy_signature(reference)
+    if situation:
+        sections.append(draft_situations.prompt_context(situation))
     sections.append(f"## {'模板段落' if structured_body else '格式参考'} · {template_name}\n{reference}")
     facts = [f"项目：{post.get('title', '')}", f"申请人：{post.get('author', '')}",
              f"主帖：{post.get('full_url', '')}"]
     if proposal_excerpt:
         facts.append(proposal_excerpt)
+    if applicant_reply:
+        facts.append(f"申请人跟帖 #{applicant_reply['floor']}（仅用于核对诉求）：\n{applicant_reply['text']}")
     sections.append("## 项目事实\n" + "\n".join(facts))
     if resolution_info:
         sections.append(f"## 本项目单项决议\n{resolution_info}")

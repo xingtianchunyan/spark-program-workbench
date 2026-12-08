@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env
-from . import access_codes, chain, drafting_characters
+from . import access_codes, chain, draft_situations, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, weekly_report
@@ -326,6 +326,9 @@ def _generate_pre_review_decision(payload: dict, actor: str, *, week: str = "", 
         "report_period": report["period"] if weekly_version else "",
         "sources": basis_context["sources"], "materials": basis_context["materials"],
         "knowledge_mode": basis_context["knowledge_mode"],
+        "draft_situation": {**basis_context["draft_situation"],
+                            "conclusion": {"id": draft_situations.PRE_REVIEW_OUTCOMES[outcome],
+                                           "label": outcome, "source": "本次个人预审"}}
     }
     record["storage_id"] = f"{week}:{topic_id}"
     meta_key = pre_review.META_PREFIX + record["storage_id"]
@@ -1384,6 +1387,12 @@ class Handler(BaseHTTPRequestHandler):
             value.update(enrich_jobs_state(STORE.list_state()))
             value["timeline"] = legacy.timeline(value.get("board") or {})
             value["project_tracking"] = project_tracking.load()
+            value["draft_situation_options"] = {
+                "matters": {key: label for key, label in draft_situations.MATTERS.items()
+                            if key not in {"unknown", "pre_review"}},
+                "outcomes": {key: label for key, label in draft_situations.OUTCOMES.items()
+                             if key not in {"unknown", "itemized"}},
+            }
             value["session"] = {"username": session["username"], "role": session["role"],
                                 "csrf_token": session["csrf_token"],
                                 "forum_username": session.get("forum_username"),
@@ -1921,7 +1930,8 @@ class Handler(BaseHTTPRequestHandler):
                     post_matcher=legacy.find_post_by_project_name,
                     draft_guard=lambda topic_id, template: STORE.review_regeneration_guard(
                         topic_id, template, signer["account"] if signer else ""),
-                    committee_members=legacy.COMMITTEE_MEMBERS)
+                    committee_members=legacy.COMMITTEE_MEMBERS,
+                    role_author=signer["account"] if signer and data.get("use_role_templates") is True else "")
                 STORE.audit(session["username"], "ai_meeting_draft_planned", meeting_id,
                             {"total": result["total"], "ready": result["ready"],
                              "skipped": result["skipped"], "blocked": result["blocked"]})
@@ -1951,7 +1961,8 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("预审决议已变更，请从上会项目重新打开")
                         if decision["outcome"] not in pre_review.REPLY_OUTCOMES:
                             raise ValueError("直接上会的提案交由委员会判断，无需起草对外预审意见")
-                        if data.get("meeting_id") or data.get("template") != decision["template"]:
+                        if data.get("meeting_id") or data.get("template") not in {
+                                decision["template"], role_reply_templates.AUTO_TEMPLATE}:
                             raise ValueError("请使用该预审决议对应的个人预审模板")
                         draft_input = {**data, "weekly_pre_review": decision["report_version"],
                                        "board_pre_review": decision.get("source") == "board"}
@@ -1985,7 +1996,8 @@ class Handler(BaseHTTPRequestHandler):
                         stage2 = legacy.pre_review_format_prompt(
                             plan["template_name"], plan["template_text"], analysis, plan["post"],
                             tone_knowledge=plan["style"], opening=plan["opening"], ending=plan["ending"],
-                            signature=plan["signature"], outcome=decision["outcome"], signer=context["signer"])
+                            signature=plan["signature"], outcome=decision["outcome"], signer=context["signer"],
+                            situation=context["draft_situation"], language=context["language"])
                         sources = review_basis.generation_sources(plan, analysis)
                         stage2 = review_basis.annotate_prompt(stage2, sources)
                         content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)

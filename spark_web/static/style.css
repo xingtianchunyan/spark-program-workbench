@@ -265,3 +265,9 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .review-week-bar .muted{font-size:12px}
 
 .draft-context{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 0}
+
+.template-list-header,.template-list-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.template-list-tabs button[aria-pressed="true"]{border-color:var(--blue);color:var(--blue)}
+.role-template-sources{font-size:12px;margin-bottom:12px}
+.role-template-sources ul{margin:5px 0 0;padding-left:19px}
+.draft-situation-choices{margin:0 0 12px}

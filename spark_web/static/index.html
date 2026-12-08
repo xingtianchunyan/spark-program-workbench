@@ -25,13 +25,20 @@
 <section class="view" id="view-templates">
   <div class="split">
     <section class="panel list-pane">
-      <div class="panel-head"><h2>模板</h2><button id="newTemplate">＋ 新增模板</button></div>
+      <div class="panel-head template-list-header">
+        <div class="template-list-tabs" role="group" aria-label="模板分类">
+          <button id="legacyTemplateTab" type="button" aria-pressed="true">模板</button>
+          <button id="roleTemplateTab" type="button" aria-pressed="false" hidden></button>
+        </div>
+        <button id="newTemplate">＋ 新增模板</button>
+      </div>
       <div id="templateList" class="menu-list"></div>
     </section>
     <section class="panel editor-pane">
       <div class="panel-head"><h2 id="templateModeTitle">查看模板</h2><button id="editTemplate">编辑模板内容</button></div>
       <label>模板名称<input id="templateName" readonly></label>
       <label>说明<input id="templateDesc" readonly></label>
+      <section id="roleTemplateSources" class="role-template-sources" hidden aria-label="历史回帖依据"></section>
       <div class="form-row">
         <label>起草类型<select id="templateKind"><option value="reply">项目回帖</option><option value="pre_review">个人预审反馈</option><option value="report">报告 / 公告</option></select></label>
         <label>开场<select id="templateOpening"><option value="en">按公开回复生成英文开场</option><option value="zh">按公开回复生成中文开场</option><option value="off">由模板处理开场</option></select></label>
@@ -66,8 +73,8 @@
 </section>
 <section class="view" id="view-draft">
   <div class="grid-2 draft-grid">
-    <section class="panel"><label>起草模板<select id="draftTemplate"></select></label><div class="form-row"><label>人物风格<select id="draftCharacter"></select></label><label>AI 模型<select id="draftModel"></select></div><p id="draftSigner" class="muted" hidden></p><label>项目帖子<select id="draftProject"><option value="">手动输入 URL</option></select></label><label>项目帖子 URL<input id="draftUrl" placeholder="https://talk.nervos.org/t/.../12345"></label><label>关联会议<select id="draftMeeting"><option value="">不关联</option></select></label><div class="actions"><button id="loadResolution">📋 读取会议纪要并匹配</button><button id="openPreReviewAgenda" type="button">查看上会预审</button><span id="resolutionPreview" class="muted"></span></div><label>技术知识<select id="draftKnowledge"><option value="">按所选模板</option><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label><label class="inline-check"><input id="draftUseWeekly" class="check" type="checkbox" checked> 使用匹配的巡查周报</label><label>补充内容<textarea id="draftSupplement" class="short"></textarea></label><button id="generateDraft" class="primary wide">生成单帖草稿</button><div class="actions"><button id="refreshDraftPage">🔄 刷新本页</button><span id="draftStatus" class="muted"></span></div></section>
-    <section class="panel"><div class="panel-head"><h2>最终回复草稿</h2><div><button id="copyDraft">复制</button><button id="translateDraft">中英互译</button><button id="publishDraft" class="danger">正式发帖</button></div></div><textarea id="draftOutput" class="output"></textarea><details id="draftContext" hidden><summary>查看开场与知识来源</summary><div id="draftContextContent" class="draft-context"></div></details><details><summary>查看生成 Prompt</summary><textarea id="draftPrompt" class="short" readonly></textarea></details><details id="analysisDetails" hidden><summary>预审分析报告（阶段一）</summary><textarea id="draftAnalysis" class="medium" readonly></textarea></details></section>
+    <section class="panel"><label>起草模板<select id="draftTemplate"></select></label><div class="form-row"><label>人物风格<select id="draftCharacter"></select></label><label>AI 模型<select id="draftModel"></select></div><p id="draftSigner" class="muted" hidden></p><label>项目帖子<select id="draftProject"><option value="">手动输入 URL</option></select></label><label>项目帖子 URL<input id="draftUrl" placeholder="https://talk.nervos.org/t/.../12345"></label><label>关联会议<select id="draftMeeting"><option value="">不关联</option></select></label><div class="actions"><button id="loadResolution">📋 读取会议纪要并匹配</button><button id="openPreReviewAgenda" type="button">查看上会预审</button><span id="resolutionPreview" class="muted"></span></div><label>技术知识<select id="draftKnowledge"><option value="">按所选模板</option><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label><label class="inline-check"><input id="draftUseWeekly" class="check" type="checkbox" checked> 使用匹配的巡查周报</label><details class="draft-situation-choices"><summary>核对本次诉求与结论</summary><p class="muted">项目阶段取自 Talk 当前标签。</p><div class="form-row"><label>本次诉求<select id="draftMatter"></select></label><label>本次结论<select id="draftOutcome"></select></label></div></details><label>补充内容<textarea id="draftSupplement" class="short"></textarea></label><button id="generateDraft" class="primary wide">生成单帖草稿</button><div class="actions"><button id="refreshDraftPage">🔄 刷新本页</button><span id="draftStatus" class="muted"></span></div></section>
+    <section class="panel"><div class="panel-head"><h2>最终回复草稿</h2><div><button id="copyDraft">复制</button><button id="translateDraft">中英互译</button><button id="publishDraft" class="danger">正式发帖</button></div></div><textarea id="draftOutput" class="output"></textarea><details id="draftContext" hidden><summary>查看三项起草依据</summary><div id="draftContextContent" class="draft-context"></div></details><details><summary>查看生成 Prompt</summary><textarea id="draftPrompt" class="short" readonly></textarea></details><details id="analysisDetails" hidden><summary>预审分析报告（阶段一）</summary><textarea id="draftAnalysis" class="medium" readonly></textarea></details></section>
   </div>
   <section class="panel meeting-draft-plan" id="meetingDraftPlan" hidden>
     <div class="panel-head"><h2 id="meetingDraftPlanTitle">会议批量起草清单</h2><span id="meetingDraftSummary" class="muted"></span></div>

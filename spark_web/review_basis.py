@@ -46,6 +46,10 @@ def generation_sources(plan, analysis=""):
             add("FX", "起草时换算参考", f"1 CKB = {price} USD")
         post = plan.get("post") or {}
         add("P", "提案主帖", materials.get("proposal_excerpt") or post.get("title"), post.get("full_url") or "")
+        if applicant_reply := materials.get("applicant_reply"):
+            floor = applicant_reply["floor"]
+            add("F", f"申请人跟帖 #{floor}", applicant_reply["text"],
+                f"https://talk.nervos.org/t/{plan['topic_id']}/{floor}")
         for number, item in enumerate(context.get("sources") or [], 1):
             add(f"K{number}", "技术参考 · " + (item.get("heading") or "知识库"),
                 item.get("content"))
