@@ -25,7 +25,8 @@ from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parent
 PORT = 8765
-RESTART_SECONDS = 58
+# 快速隧道可能遇到 429，并需要 15/45/90 秒退避；为公网健康检查保留独立余量。
+RESTART_SECONDS = 320
 LOCAL_URL = f"http://127.0.0.1:{PORT}/"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -109,9 +110,12 @@ def start_local_server(open_page: bool, console: bool = True, *, nonce: str = ""
 
 def start_tunnel(console: bool = True, *, deadline: float, nonce: str) -> subprocess.Popen:
     flags = subprocess.CREATE_NEW_CONSOLE if console else 0
-    return subprocess.Popen([sys.executable, str(ROOT / "tools" / "cloudflared_tunnel.py"),
-                             "--deadline", str(deadline), "--nonce", nonce],
-                            cwd=str(ROOT), creationflags=flags)
+    # cloudflared 自身写 tunnel.log；这里另外保存 Python 健康检查和密钥签发错误。
+    with (ROOT / "tunnel-launch.log").open("w", encoding="utf-8") as output:
+        return subprocess.Popen([sys.executable, str(ROOT / "tools" / "cloudflared_tunnel.py"),
+                                 "--deadline", str(deadline), "--nonce", nonce],
+                                cwd=str(ROOT), creationflags=flags,
+                                stdout=output, stderr=subprocess.STDOUT)
 
 
 def start_keepalive() -> subprocess.Popen:
@@ -161,6 +165,18 @@ def update_https_origin(url: str, env_path: Path | None = None) -> None:
     """Compatibility wrapper; the shared implementation lives in spark_web.config."""
     from spark_web.config import update_https_origin as update
     update(url, env_path=env_path)
+
+
+def display_access_lines(lines: list[str]) -> list[str]:
+    """展示和复制时以固定入口为主地址，同时保留其实际指向的临时隧道。"""
+    if not lines:
+        return []
+    displayed = list(lines)
+    tunnel_url = displayed[0].removeprefix("域名：").strip()
+    if tunnel_url:
+        displayed[0] = ("域名：https://spark-program-workbench.netlify.app"
+                        f"（当前隧道：{tunnel_url}）")
+    return displayed
 
 
 def read_access_bundle(path: Path, url: str, since: float | None = None) -> list[str]:
@@ -406,7 +422,7 @@ class LauncherApp:
                                 foreground="#2a7", wraplength=600)
         self.status.grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 8))
 
-        self.access_text = tk.Text(frame, width=76, height=7, wrap="none", state="disabled")
+        self.access_text = tk.Text(frame, width=76, height=7, wrap="word", state="disabled")
         self.access_text.grid(row=8, column=0, columnspan=2, sticky="ew")
         self.copy_btn = ttk.Button(frame, text="复制全部五条信息", command=self.copy_access,
                                    state="disabled")
@@ -504,7 +520,7 @@ class LauncherApp:
         self.access_lines = lines
         self.access_text.config(state="normal")
         self.access_text.delete("1.0", "end")
-        self.access_text.insert("1.0", "\n".join(lines) if lines else
+        self.access_text.insert("1.0", "\n".join(display_access_lines(lines)) if lines else
                                 "完全重启并启用公网隧道后，这里会显示一个域名和四把成员密钥。")
         self.access_text.config(state="disabled")
         self.copy_btn.config(state="normal" if lines else "disabled")
@@ -542,7 +558,7 @@ class LauncherApp:
         if not self.access_lines:
             return
         self.root.clipboard_clear()
-        self.root.clipboard_append("\n".join(self.access_lines))
+        self.root.clipboard_append("\n".join(display_access_lines(self.access_lines)))
         self.root.update()
         self.status.config(text="已复制五条信息。请分别私下发送对应成员的域名和密钥，不要群发全部密钥。")
 

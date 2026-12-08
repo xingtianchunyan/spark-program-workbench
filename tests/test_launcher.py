@@ -208,11 +208,14 @@ class LauncherAccessTests(unittest.TestCase):
             item.start()
         try:
             app = launcher.LauncherApp()
+            text_widget = launcher.tk.Text
         finally:
             for item in reversed(patches):
                 item.stop()
         self.assertEqual(app.access_lines, lines)
         self.assertEqual(app.copy_btn.config.call_args.kwargs["state"], "normal")
+        self.assertEqual(text_widget.call_args.kwargs["wrap"], "word",
+                         "固定域名和临时隧道应在启动器可见区域内自动换行")
 
     def test_read_access_bundle_returns_exact_five_sorted_lines(self):
         self.write_bundle()
@@ -305,12 +308,31 @@ class LauncherAccessTests(unittest.TestCase):
         self.assertEqual(stop.call_args_list[1].kwargs["roles"], {"tunnel", "cloudflared"})
         self.assertEqual(launcher.read_restart_state(self.root)["state"], "local_ready")
 
+    def test_restart_budget_covers_rate_limit_retries_and_public_health_check(self):
+        local_start_budget = 12 + 12
+        tunnel_attempts_budget = 4 * 25 + sum(tunnel.BACKOFF_SECONDS)
+        public_health_budget = 30
+        self.assertGreaterEqual(
+            launcher.RESTART_SECONDS,
+            local_start_budget + tunnel_attempts_budget + public_health_budget,
+            "公网地址在退避重试后才返回时，仍须保留公网健康检查时间",
+        )
+
+    def test_tunnel_console_output_is_saved_for_failure_diagnosis(self):
+        process = _FakeProcess(654)
+        with patch.object(launcher, "ROOT", self.root), \
+             patch.object(launcher.subprocess, "Popen", return_value=process) as popen:
+            self.assertIs(launcher.start_tunnel(console=False, deadline=123.0, nonce="new-instance"), process)
+        self.assertEqual(Path(popen.call_args.kwargs["stdout"].name), self.root / "tunnel-launch.log")
+        self.assertIs(popen.call_args.kwargs["stderr"], launcher.subprocess.STDOUT)
+
     def test_restart_shares_one_deadline_for_tunnel_and_bundle(self):
         clock = unittest.mock.MagicMock()
         clock.now = 100.0
+        ready_deadline = 100.0 + launcher.RESTART_SECONDS - 4
 
         def pending(_process, deadline):
-            self.assertEqual(deadline, 154.0)
+            self.assertEqual(deadline, ready_deadline)
             clock.now = deadline
             raise RuntimeError("timeout")
 
@@ -324,8 +346,8 @@ class LauncherAccessTests(unittest.TestCase):
              patch.object(launcher, "wait_for_tunnel", side_effect=pending):
             with self.assertRaises(launcher.PublicRestartError):
                 launcher.restart_workflow("team", False, True)
-        self.assertEqual(start.call_args.kwargs["deadline"], 154.0)
-        self.assertEqual(stop.call_args.kwargs["deadline"], 158.0)
+        self.assertEqual(start.call_args.kwargs["deadline"], ready_deadline)
+        self.assertEqual(stop.call_args.kwargs["deadline"], 100.0 + launcher.RESTART_SECONDS)
 
     def test_shutdown_stops_current_project_before_clearing_runtime_access(self):
         events = []
@@ -398,6 +420,15 @@ class LauncherAccessTests(unittest.TestCase):
         self.assertIn("最长 5 天", app.status.kwargs["text"])
         self.assertNotIn("30 分钟", app.status.kwargs["text"])
 
+    def test_access_display_prefers_fixed_entry_and_identifies_current_tunnel(self):
+        lines = [f"域名：{self.url}", *[f"{n}：{c}" for n, c in sorted(self.codes.items())]]
+        displayed = launcher.display_access_lines(lines)
+        self.assertEqual(
+            displayed[0],
+            f"域名：https://spark-program-workbench.netlify.app（当前隧道：{self.url}）",
+        )
+        self.assertEqual(displayed[1:], lines[1:])
+
     def test_copy_access_copies_exactly_five_lines_without_exposing_status(self):
         class FakeRoot:
             def clipboard_clear(self):
@@ -418,7 +449,9 @@ class LauncherAccessTests(unittest.TestCase):
         app.root = FakeRoot()
         app.status = FakeLabel()
         app.copy_access()
-        self.assertEqual(app.root.clipboard, "\n".join(app.access_lines))
+        expected = [f"域名：https://spark-program-workbench.netlify.app（当前隧道：{self.url}）",
+                    *app.access_lines[1:]]
+        self.assertEqual(app.root.clipboard, "\n".join(expected))
         self.assertEqual(len(app.root.clipboard.splitlines()), 5)
         self.assertNotIn(app.root.clipboard, str(app.status.kwargs))
 
