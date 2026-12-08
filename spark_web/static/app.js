@@ -721,23 +721,28 @@ function reviewDecisionText(review){
   if(review.decision==='expired')return '超期自动已阅';
   return '完成审阅';
 }
-function reviewWeekKey(iso){
-  const parsed=new Date(iso);
+const reviewCalendar=new Intl.DateTimeFormat('en',{
+  timeZone:'Asia/Shanghai',year:'numeric',month:'numeric',day:'numeric'
+});
+function reviewWeekKey(value){
+  const iso=String(value||'').trim().replace(' ','T');
+  // Older drafts saved without a timezone also represent UTC, as in storage.py.
+  const naive=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(iso);
+  const parsed=new Date(naive?iso+'Z':iso);
   if(Number.isNaN(parsed.getTime()))return '';
-  const monday=new Date(parsed.getFullYear(),parsed.getMonth(),parsed.getDate());
-  monday.setDate(monday.getDate()-((monday.getDay()+6)%7));
-  const thursday=new Date(monday.getFullYear(),monday.getMonth(),monday.getDate()+3);
-  const first=new Date(thursday.getFullYear(),0,4);
-  first.setDate(first.getDate()-((first.getDay()+6)%7)+3);
-  const week=1+Math.round((thursday-first)/604800000);
-  return `${thursday.getFullYear()}-W${String(week).padStart(2,'0')}`;
+  const {year,month,day}=Object.fromEntries(reviewCalendar.formatToParts(parsed)
+    .map(part=>[part.type,part.value]));
+  const start=new Date(Date.UTC(Number(year),Number(month)-1,Number(day)));
+  start.setUTCDate(start.getUTCDate()-(start.getUTCDay()+4)%7);
+  return start.toISOString().slice(0,10);
 }
-function reviewWeekMonday(key){
-  const match=/^(\d{4})-W(\d{2})$/.exec(key||'');
-  if(!match)return null;
-  const monday=new Date(Number(match[1]),0,4);
-  monday.setDate(monday.getDate()-((monday.getDay()+6)%7)+(Number(match[2])-1)*7);
-  return monday;
+function reviewWeekLabel(key){
+  const start=new Date(key+'T00:00:00Z');
+  const end=new Date(start);
+  end.setUTCDate(end.getUTCDate()+6);
+  const dayLabel=date=>(date.getUTCMonth()+1)+'月'+date.getUTCDate()+'日';
+  const endYear=end.getUTCFullYear()===start.getUTCFullYear()?'':end.getUTCFullYear()+'年';
+  return start.getUTCFullYear()+'年'+dayLabel(start)+' 至 '+endYear+dayLabel(end);
 }
 function reviewWeeks(){
   const weeks=new Set([reviewWeekKey(new Date().toISOString())]);
@@ -754,22 +759,15 @@ function renderReviewWeekBar(weeks){
   select.replaceChildren();
   for(const week of weeks){
     const option=document.createElement('option');
-    option.value=week;option.textContent=week===current?`${week}（本周）`:week;
+    option.value=week;option.textContent=reviewWeekLabel(week)+(week===current?'（本周）':'');
     select.append(option);
   }
   select.value=reviewWeek;
   const index=weeks.indexOf(reviewWeek);
   $('#reviewWeekPrev').disabled=index<0||index>=weeks.length-1;
   $('#reviewWeekNext').disabled=index<=0;
-  const monday=reviewWeekMonday(reviewWeek);
-  let info='';
-  if(monday){
-    const sunday=new Date(monday);sunday.setDate(sunday.getDate()+6);
-    info=`${monday.getMonth()+1}月${monday.getDate()}日 – ${sunday.getMonth()+1}月${sunday.getDate()}日`;
-    const otherPending=reviewQueues.pending.length-reviewWeekCount('pending');
-    if(otherPending>0)info+=` · 其他周另有 ${otherPending} 份待审`;
-  }
-  $('#reviewWeekInfo').textContent=info;
+  const otherPending=reviewQueues.pending.length-reviewWeekCount('pending');
+  $('#reviewWeekInfo').textContent=otherPending>0?'其他周另有 '+otherPending+' 份待审':'';
 }
 function applyReviewWeekFilter(){
   const weeks=reviewWeeks();

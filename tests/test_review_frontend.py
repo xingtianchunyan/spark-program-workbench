@@ -83,7 +83,7 @@ class ReviewFrontendContractTests(unittest.TestCase):
         self.assertIn("window.reviewPhraseHost", self.javascript)
         self.assertIn(".phrase-card", self.css)
 
-    def test_review_queues_support_iso_week_navigation(self):
+    def test_review_queues_support_wednesday_to_tuesday_navigation(self):
         for element_id in ("reviewWeek", "reviewWeekPrev", "reviewWeekNext", "reviewWeekInfo"):
             self.assertIn(f'id="{element_id}"', self.html)
         self.assertIn("function reviewWeekKey(", self.javascript)
@@ -94,28 +94,33 @@ class ReviewFrontendContractTests(unittest.TestCase):
         self.assertIn("reviewPendingTab", filter_body)
         self.assertIn("reviewReviewedTab", filter_body)
         self.assertIn(".review-week-bar", self.css)
+        self.assertIn("周三至周二，北京时间", self.html)
 
-    def test_iso_week_key_matches_calendar_examples(self):
+    def test_review_week_matches_report_dates_across_timezone_and_year_boundaries(self):
+        import os
         import subprocess
         import tempfile
-        start = self.javascript.index("function reviewWeekKey(")
-        end = self.javascript.index("\nfunction ", start + 10)
+        start = self.javascript.index("const reviewCalendar=")
+        end = self.javascript.index("\nfunction reviewWeeks(", start)
         source = self.javascript[start:end]
         script = source + """
-const cases=[['2026-12-02T10:00:00','2026-W49'],['2026-11-30T09:00:00','2026-W49'],
- ['2026-12-07T09:00:00','2026-W50'],['2025-12-29T09:00:00','2026-W01'],
- ['2026-01-01T09:00:00','2026-W01'],['2027-01-01T09:00:00','2026-W53']];
+const cases=[['2026-12-01T15:59:59Z','2026-11-25'],['2026-12-01T16:00:00Z','2026-12-02'],
+ ['2026-12-08T15:59:59Z','2026-12-02'],['2026-12-08T16:00:00Z','2026-12-09'],
+ ['2026-12-08T16:00:00','2026-12-09'],['2026-12-09T00:00:00+09:00','2026-12-02'],
+ ['2027-01-01T09:00:00Z','2026-12-30'],['', '']];
 for(const [input,expected] of cases){
   const actual=reviewWeekKey(input);
   if(actual!==expected){console.error(input,actual,expected);process.exit(1)}
 }
+if(reviewWeekLabel('2026-12-02')!=='2026年12月2日 至 12月8日')process.exit(1);
+if(reviewWeekLabel('2026-12-30')!=='2026年12月30日 至 2027年1月5日')process.exit(1);
 console.log('WEEK_OK');"""
         result = None
         with tempfile.TemporaryDirectory() as tmp:
             script_path = Path(tmp) / "week_check.js"
             script_path.write_text(script, encoding="utf-8")
-            result = subprocess.run(f'node "{script_path}"', shell=True,
-                                    capture_output=True, text=True, timeout=30)
+            result = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=30,
+                                    env={**os.environ, "TZ": "America/Los_Angeles"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("WEEK_OK", result.stdout)
 
