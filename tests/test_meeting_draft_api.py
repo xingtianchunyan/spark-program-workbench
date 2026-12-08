@@ -357,16 +357,29 @@ class MeetingDraftApiTests(unittest.TestCase):
             ]},
         }
         parsed = {**self.parse_post(topic), "title": "Fiber workflow"}
+        analysis = "预审决议：建议优化\n决议依据：申请人缺少验证步骤。\n\n请补充可验证的交付方式。"
+
         def call_ai(provider, api_key, prompt, model, timeout=0):
             self.ai_calls.append(prompt)
             if len(self.ai_calls) == 1:
-                return "格式方面没有实质缺项。\n\n请补充可验证的交付方式。", None
+                return analysis, None
             return "Please include reproducible validation steps.\n[[basis:A2]]", None
 
         with (patch.object(legacy, "fetch_topic", return_value=topic),
               patch.object(legacy, "parse_post_from_topic", return_value=parsed),
               patch.object(self.tracker, "call_ai_api", side_effect=call_ai)):
-            status, result = self.call("/api/ai/draft", {"template": "预审反馈", "topic_id": "10485"})
+            payload = {"template": "预审反馈", "topic_id": "10485"}
+            self.assertEqual(self.call("/api/ai/draft", payload)[0], 400)
+            status, result = self.call("/api/ai/pre-review/decision", payload)
+            self.assertEqual(status, 200, result)
+            decision = result["decision"]
+            self.assertEqual(decision["outcome"], "建议优化")
+            self.assertEqual(decision["reason"], "申请人缺少验证步骤。")
+            self.assertEqual(self.call("/api/meeting-items/pre-review"), (200, {"items": [decision]}))
+            self.assertEqual(self.call("/api/meeting-items/pre-review", authenticated=False)[0], 401)
+            self.assertEqual(self.store.review_drafts(), [])
+            self.tracker.load_funding_rules_text = lambda: self.fail("不应再次读取资助规则")
+            status, result = self.call("/api/ai/draft", {**payload, "pre_review_decision_id": decision["id"]})
         self.assertEqual(status, 200, result)
         analysis_prompt, final_prompt = self.ai_calls
         self.assertNotIn("FORMAT_BASELINE", analysis_prompt)
@@ -389,7 +402,8 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(result["draft_context"]["kind"], "pre_review")
         status, saved = self.call(f"/api/drafts/item?id={result['draft_id']}&proposal=0")
         self.assertEqual(status, 200, saved)
-        self.assertEqual(saved["analysis"], "格式方面没有实质缺项。\n\n请补充可验证的交付方式。")
+        self.assertEqual(saved["analysis"], analysis)
+        self.assertEqual(saved["basis"]["pre_review_decision"]["id"], decision["id"])
         evidence = saved["basis"]["paragraph_evidence"]
         self.assertEqual(evidence["paragraphs"], [
             {"text": "Please include reproducible validation steps.", "source_ids": ["A2"]},
@@ -417,9 +431,9 @@ class MeetingDraftApiTests(unittest.TestCase):
                              [("101", "generate"), ("202", "skip")])
             draft = {"template": "预审反馈", "topic_id": "101", "weekly_pre_review": "week-version",
                      "knowledge_mode": "off"}
-            status, _ = self.call("/api/ai/draft", {**draft, "weekly_pre_review": "stale"})
+            status, _ = self.call("/api/ai/pre-review/decision", {**draft, "weekly_pre_review": "stale"})
             self.assertEqual(status, 400)
-            result = self.call("/api/ai/draft", draft)
+            result = self.call("/api/ai/pre-review/decision", draft)
             self.assertEqual(result[0], 200, result)
             self.assertIn("Talk 已有项目状态", result[1]["weekly_skipped"])
             self.assertEqual(self.ai_calls, [])
@@ -427,15 +441,45 @@ class MeetingDraftApiTests(unittest.TestCase):
                 {"post_number": 1, "username": "alice", "cooked": "Project plan"},
             ]}}
             with (patch.object(server.legacy, "fetch_topic", return_value=live_topic),
-                  patch.object(self.tracker, "call_ai_api", side_effect=[
-                      ("预审建议：先核对关键问题\n请贴出可核对的仓库。", None),
-                      ("Could you share the project repository?", None)])):
-                status, generated = self.call("/api/ai/draft", draft)
-            self.assertEqual(status, 200, generated)
-            self.assertEqual(generated["draft_context"]["pre_review_recommendation"], "先核对关键问题")
+                  patch.object(self.tracker, "call_ai_api", return_value=(
+                      "预审决议：直接上会\n决议依据：已给出最小使用路径和验证步骤。", None)) as ai):
+                status, generated = self.call("/api/ai/pre-review/decision", draft)
+                self.assertEqual(status, 200, generated)
+                decision = generated["decision"]
+                reply = {"template": "预审反馈", "topic_id": "101", "pre_review_decision_id": decision["id"]}
+                status, result = self.call("/api/ai/draft", reply)
+                self.assertEqual(status, 400, result)
+                self.assertIn("直接上会", result["error"])
+                ai.assert_called_once()
+            self.assertEqual(decision["outcome"], "直接上会")
             self.assertEqual(self.call("/api/ai/weekly-pre-review/plan", {})[1]["ready"], 0)
-            self.assertIn("该帖已生成预审", self.call("/api/ai/draft", draft)[1]["weekly_skipped"])
-            self.assertEqual(len(self.store.review_drafts()), 1)
+            duplicate = self.call("/api/ai/pre-review/decision", draft)
+            self.assertIn("已有预审决议", duplicate[1]["weekly_skipped"])
+            self.assertEqual(self.store.review_drafts(), [])
+
+    def test_rejection_opinion_uses_current_decision_and_avoids_committee_voice(self):
+        self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Personal pre-review feedback."}
+        self.tracker.load_funding_rules_text = lambda: "现行资助规则"
+        payload = {"template": "预审反馈", "topic_id": "101", "knowledge_mode": "off"}
+        with patch.object(self.tracker, "call_ai_api", return_value=("模型未返回决议", None)):
+            self.assertEqual(self.call("/api/ai/pre-review/decision", payload)[0], 400)
+            self.assertEqual(self.call("/api/meeting-items/pre-review"), (200, {"items": []}))
+        with patch.object(self.tracker, "call_ai_api", side_effect=[
+            ("预审决议：直接拒绝\n决议依据：计划完全复刻现有交付。", None),
+            ("I do not recommend moving this proposal forward.", None),
+        ]) as ai:
+            status, response = self.call("/api/ai/pre-review/decision", payload)
+            self.assertEqual(status, 200, response)
+            decision_id = response["decision"]["id"]
+            self.assertEqual(self.store.review_drafts(), [])
+            wrong_topic = self.call("/api/ai/draft", {
+                **payload, "topic_id": "202", "pre_review_decision_id": decision_id})
+            self.assertEqual(wrong_topic[0], 400, wrong_topic)
+            status, draft = self.call("/api/ai/draft", {**payload, "pre_review_decision_id": decision_id})
+            self.assertEqual(status, 200, draft)
+            self.assertIn("不把个人预审写成委员会正式拒绝", ai.call_args.args[2])
+            self.assertEqual(ai.call_count, 2)
+        self.assertEqual(len(self.store.review_drafts()), 1)
 
     def test_stale_plan_and_empty_ai_response_never_write_drafts(self):
         row = self.plan()["items"][0]

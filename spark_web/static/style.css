@@ -31,6 +31,8 @@
 .mi-lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
 .mi-col h3{font-size:13px;margin:0 0 8px;color:var(--blue)}
 .mi-list{display:grid;gap:6px;max-height:60vh;overflow:auto}
+.mi-pre-review-group{display:grid;gap:6px;margin-bottom:8px}
+.mi-pre-review-group h4{margin:0;font-size:12px;color:var(--muted)}
 .mi-item{border:1px solid var(--line);background:var(--panel2);border-radius:9px;padding:8px 10px;text-align:left;overflow-wrap:anywhere}
 .mi-item:hover{border-color:#596276}.mi-item strong{display:block;font-size:12px}.mi-item small{color:var(--muted);font-size:11px}
 .mi-empty{padding:10px;color:var(--muted);font-size:12px}

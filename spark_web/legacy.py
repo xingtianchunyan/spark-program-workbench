@@ -466,7 +466,8 @@ def build_ai_prompt(payload: dict) -> tuple[str, str, str]:
     return plan["provider"], plan["model"], plan["stages"][0]["prompt"]
 
 
-def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None) -> dict:
+def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
+                  saved_pre_review: dict | None = None) -> dict:
     """Build the draft from one Talk topic and, when supplied, one verified decision."""
     data = load_data()
     settings = ai_settings()
@@ -540,12 +541,16 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None) -> dict:
             and structure["sections"].get("closing") == draft_templates.LIAISON_SIGNATURE):
         structure = {**structure, "sections": {**structure["sections"], "closing": draft_templates.ZZ_SIGNATURE}}
     kind = structure["kind"]
-    mode = str(payload.get("knowledge_mode") or structure["knowledge"])
+    if saved_pre_review and kind != "pre_review":
+        raise ValueError("请使用个人预审模板")
+    mode = (saved_pre_review["knowledge_mode"] if saved_pre_review else
+            str(payload.get("knowledge_mode") or structure["knowledge"]))
     if mode not in draft_templates.KNOWLEDGE_MODES:
         raise ValueError("知识检索方式无效")
     supplement_content = str(payload.get("supplement") or "").strip()
     notes = f"{(resolution or {}).get('note', '')}\n{supplement_content}"
-    sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes)
+    sources = (saved_pre_review["sources"] if saved_pre_review else
+               draft_templates.select_knowledge(tracker, mode, kind, post, notes))
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     if payload.get("weekly_pre_review"):
         if kind != "pre_review" or meeting:
@@ -568,7 +573,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None) -> dict:
     proposal_excerpt = ""
     if kind != "pre_review" and (not resolution_info or kind == "report" or sources):
         proposal_excerpt = str(post.get("content") or "")
-    materials = {"supplement": supplement_content, "proposal_excerpt": proposal_excerpt}
+    materials = (dict(saved_pre_review["materials"]) if saved_pre_review else
+                 {"supplement": supplement_content, "proposal_excerpt": proposal_excerpt})
     if weekly_material:
         materials["forum_weekly"] = weekly_material
     if kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
@@ -586,7 +592,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None) -> dict:
     style = str((character or {}).get("content") or "").strip()[:800]
     if not style and not any(key in structure["sections"] for key in ("decision", "reasons", "next_steps")):
         style = str(data.get("reply_tone_knowledge") or "").strip()[:800]
-    if kind == "pre_review":
+    if saved_pre_review:
+        stages = []
+    elif kind == "pre_review":
         stages = [{"name": "分析", "prompt": _pre_review_analysis_prompt(
             post,
             supplement_content=supplement_content, sources=sources, topic=topic_full)},
@@ -615,7 +623,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None) -> dict:
 
 def pre_review_format_prompt(template_name: str, template_text: str, analysis: str,
                              post: dict, tone_knowledge: str = "", supplement_content: str = "",
-                             opening: str = "", ending: str = "", signature: str = "") -> str:
+                             opening: str = "", ending: str = "", signature: str = "",
+                             outcome: str = "") -> str:
     """预审阶段二：把分析报告严格按预审反馈模板格式化为 Markdown 回复。"""
     extra = ""
     if opening:
@@ -631,6 +640,10 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
         extra += f"\n## 措辞参考\n{tone_knowledge}\n"
     if supplement_content:
         extra += f"\n## 补充内容（必须参考并体现）\n{supplement_content}\n"
+    if outcome == "建议优化":
+        extra += "\n本次回复仅提出分析中会影响判断的优化项，最多两项。\n"
+    elif outcome == "直接拒绝":
+        extra += "\n以个人预审口吻说明本轮不建议提交委员会评议的具体依据，不邀请为了过审而修改，不把个人预审写成委员会正式拒绝。\n"
     return f"""# Spark Program 预审反馈格式化输出任务（阶段二：按模板输出最终回复）
 
 ## 背景
@@ -659,7 +672,7 @@ def pre_review_format_prompt(template_name: str, template_text: str, analysis: s
 2. 使用标准 Markdown：**加粗**章节标题、`-` 列表逐条列意见、编号列表列建议（Nervos Talk 支持 Markdown 渲染）
 3. 至多提出两个能改变判断的核实问题。证据不足时如实指出，避免承诺修完即可进入评审或默认邀请修改重提
 4. 金额、档位、技术判断和证据必须能在分析报告中找到；不得新增分析报告之外的意见、承诺、日期或后续安排
-5. Suggestions 只保留与分析报告关键发现直接对应、可立即执行的动作，按优先级排序。内部处理建议和等级不对外引用；待核实事项写成具体问题，历史案例仅在报告已验证与提案有直接关系时才引用
+5. Suggestions 只保留与分析报告关键发现直接对应、可立即执行的动作，按优先级排序。内部处理建议和等级不对外引用；待核实事项写成具体问题，历史案例仅在报告已验证与提案有直接关系时才引用。申请人的邮箱和联系方式不在公开回复中复述
 6. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
 7. 以联络员个人口吻撰写，专业、礼貌、有建设性；无需为了完整而保留重复寒暄或亮点复述
 8. 全英文输出（专有名词、章节名保留模板原文），不要使用中文

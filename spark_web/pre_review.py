@@ -25,6 +25,10 @@ _CALIBRATION = (
     "https://talk.nervos.org/t/10528/6 · https://talk.nervos.org/t/10807/11",
 )
 
+OUTCOMES = ("直接上会", "建议优化", "直接拒绝")
+REPLY_OUTCOMES = OUTCOMES[1:]
+META_PREFIX = "pre_review_decision:"
+
 
 def github_links(cooked):
     urls = re.findall(r"""\bhref=["'](https://github\.com/[^"' <>\s]+/[^"' <>\s]+)["']""", cooked or "", re.I)
@@ -33,8 +37,13 @@ def github_links(cooked):
 
 def recommendation(analysis):
     first = next((line.strip() for line in analysis.splitlines() if line.strip()), "")
-    match = re.fullmatch(r"[\s*#]*预审建议[：:]\s*(可推进评审|先核对关键问题|目前缺少推进依据)[\s*。]*", first)
+    match = re.fullmatch(r"[\s*#]*预审决议[：:]\s*(" + "|".join(OUTCOMES) + r")[\s*。]*", first)
     return match.group(1) if match else ""
+
+
+def rationale(analysis):
+    match = re.search(r"(?m)^[\s*#]*决议依据[：:]\s*([^\n]+)", analysis)
+    return match.group(1).strip("* ") if match else ""
 
 
 def build_analysis_prompt(post: dict, funding_rules: str, *,
@@ -103,12 +112,16 @@ def build_analysis_prompt(post: dict, funding_rules: str, *,
 
 ## 输出格式
 
-首行写「预审建议：可推进评审」「预审建议：先核对关键问题」或「预审建议：目前缺少推进依据」，只选一项。
+给委员会出具内部预审决议。首行严格使用「预审决议：直接上会」「预审决议：建议优化」或「预审决议：直接拒绝」，只选一项。第二行写「决议依据：」及最关键的证据或缺口，供委员快速阅读。
+
+- **直接上会**：申请人对工作及取舍有清楚认知，具体投入和必要材料足以让委员会评议。说明会上应关注的判断点。
+- **建议优化**：已经有可信的工作基础，关键材料或交付、验证方案还有明确且可补足的缺口。指出一至两个真正会改变判断的问题。
+- **直接拒绝**：现有材料显示核心工作与计划范围明显不符，或者关键证据不足以建立实质可行性，且无法通过少量澄清解决。引用证据说明原因，避免推测申请人的动机或态度。
 
 1. **认知与投入**：用一两项可核查的证据指出申请人是否说清问题、理由与取舍，区分实质线索和仍待核实。
 2. **委员会所需材料**：定位已给内容，仅突出影响判断的实质缺口。
 3. **三项实质判断**：保留需求与增量、社区玩法与价值、可用 MVP 与复用性。逐项用「有证据支持 / 需补证据 / 有明确缺口」之一，并引用楼层、原始链接或可观察结果。
-4. **内部处理建议**：给出「可推进评审 / 先核对关键问题 / 目前缺少推进依据」之一，写明决定性原因。只有一两个事实能改变判断时才提出具体问题。材料充足时可直接给出推进建议。
+4. **处理事项**：只写与所选决议直接相关的上会判断点、优化问题或不推进的依据。
 
 ## 参考 · 现行资助规则
 来源 https://talk.nervos.org/t/8752

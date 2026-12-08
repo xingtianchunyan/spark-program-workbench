@@ -2015,6 +2015,17 @@ class SparkTaskTracker:
                         f.write(f"# 预审分析报告：{post.get('title', '')}\n\n{analysis}")
                 except Exception:
                     pass
+                outcome = pre_review.recommendation(analysis)
+                if outcome not in pre_review.REPLY_OUTCOMES:
+                    def show_internal_decision():
+                        self.ai_result_text.config(state=tk.NORMAL)
+                        self.ai_result_text.delete("1.0", tk.END)
+                        self.ai_result_text.insert("1.0", analysis)
+                        status = "直接上会，由委员会判断" if outcome else "未得到有效的预审决议，请重试"
+                        self.ai_status_label.config(text=status, fg=THEME["success" if outcome else "warning"])
+                        self.ai_gen_btn.config(state=tk.NORMAL, text="🔄 重新生成")
+                    self.root.after(0, show_internal_decision)
+                    return
                 self.root.after(0, lambda: self.ai_status_label.config(
                     text="⏳ 分析完成，正在按预审反馈模板格式化输出（Markdown）..."))
                 format_prompt = self._build_pre_review_format_prompt(
@@ -6370,7 +6381,8 @@ class SparkTaskTracker:
         from spark_web.legacy import pre_review_format_prompt
 
         return pre_review_format_prompt(template_name, template_text, analysis, post,
-                                        tone_knowledge=tone_knowledge, supplement_content=supplement_content)
+                                        tone_knowledge=tone_knowledge, supplement_content=supplement_content,
+                                        outcome=pre_review.recommendation(analysis))
 
     def _load_project_cache_display(self):
         """启动时加载缓存的看板数据，仅显示，不自动刷新。"""

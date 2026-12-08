@@ -202,7 +202,7 @@ def _topic_text_cached(topic_id: str) -> dict:
 
 
 def _cache_review_draft(plan: dict, content: str, analysis: str = "") -> int | None:
-    """AI 草稿生成成功后自动存入审阅队列；同一 topic+模板 覆盖旧草稿。"""
+    """生成成功后保存草稿，保留已有的人工修改和审阅记录。"""
     topic_id = str(plan.get("topic_id") or "")
     content = (content or "").strip()
     if not topic_id or not content:
@@ -210,8 +210,7 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "") -> int | N
     title = str((plan.get("post") or {}).get("title") or "")
     url = str((plan.get("post") or {}).get("full_url") or f"https://talk.nervos.org/t/{topic_id}")
     return STORE.save_review_draft(topic_id, title, url, str(plan.get("template_name") or ""),
-                                   content, analysis or "", basis=plan.get("draft_basis"),
-                                   require_new=plan.get("weekly_pre_review", False))
+                                   content, analysis or "", basis=plan.get("draft_basis"))
 
 
 def _current_forum_weekly() -> dict | None:
@@ -223,34 +222,98 @@ def _forum_weekly_payload(report):
     return {"report": report, "agenda": weekly_report.agenda(report, legacy.load_cache())}
 
 
+def _pre_review_decisions() -> list[dict]:
+    return [json.loads(row["value"]) for row in STORE.query(
+        "SELECT value FROM meta WHERE key GLOB ?", (pre_review.META_PREFIX + "*",)
+    )]
+
+
+def _pre_review_decision(topic_id: str) -> dict | None:
+    value = STORE.get_meta(pre_review.META_PREFIX + topic_id)
+    return json.loads(value) if value else None
+
+
 def _weekly_pre_review_plan(report) -> dict:
     if not report:
         raise ValueError("请先到上会项目导入周报")
     template = weekly_report.PRE_REVIEW_TEMPLATE
-    already_drafted = {row["topic_id"] for row in STORE.query(
-        "SELECT topic_id FROM review_drafts WHERE template=?", (template,))}
+    already_decided = {record["topic_id"]: record for record in _pre_review_decisions()}
     rows = []
     for item in _forum_weekly_payload(report)["agenda"]:
         if not item["new_main"]:
             continue
         topic_id = item["topic_id"]
-        ready = bool(topic_id and item["bucket"] == "pre_review" and topic_id not in already_drafted)
+        decision = already_decided.get(topic_id)
+        ready = bool(topic_id and item["bucket"] == "pre_review" and not decision)
         if ready:
             reason = "本期新提案，生成前核对 Talk 最新状态和公开回复"
-        elif topic_id in already_drafted:
-            reason = "已有预审草稿"
+        elif decision:
+            reason = "已有委员会可见的预审决议"
         else:
             reason = "上会分类未列为待预审"
         rows.append({
             "topic_id": topic_id, "project": item["title"], "template": template,
             "main_post_url": f"https://talk.nervos.org/t/{topic_id}" if topic_id else "",
-            "action": "generate" if ready else "skip", "status": "pending" if ready else "skipped",
+            "action": "generate" if ready else "skip",
+            "status": "pending" if ready else ("success" if decision else "skipped"),
+            "decision": decision["outcome"] if decision else "",
             "selected": ready, "match_reason": reason,
             "note": next((entry["summary"] for entry in item["entries"] if entry["priority"] in (1, 2)), ""),
         })
     ready = sum(row["selected"] for row in rows)
     return {"kind": "weekly_pre_review", "report_version": report["imported_at"], "items": rows,
             "period": report["period"], "total": len(rows), "ready": ready, "skipped": len(rows) - ready}
+
+
+def _generate_pre_review_decision(payload: dict, actor: str) -> dict:
+    if payload.get("meeting_id"):
+        raise ValueError("个人预审决议请直接选择提案主帖")
+    weekly_version = str(payload.get("weekly_pre_review") or "")
+    report = _current_forum_weekly() if weekly_version or payload.get("use_weekly_report") is True else None
+    topic_id = legacy.topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
+    if weekly_version:
+        candidates = _weekly_pre_review_plan(report)
+        if weekly_version != candidates["report_version"]:
+            raise ValueError("周报已更新，请重新读取本周预审")
+        if not any(row["topic_id"] == topic_id and row["action"] == "generate" for row in candidates["items"]):
+            raise weekly_report.PreReviewSkip("该帖已有预审决议，或已不在本期预审清单")
+        if payload.get("template") != weekly_report.PRE_REVIEW_TEMPLATE:
+            raise ValueError("周报预审须使用个人预审模板")
+    plan = legacy.ai_draft_plan(payload, forum_weekly=report)
+    if not plan["is_pre_review"]:
+        raise ValueError("请使用预审模板生成预审决议")
+    provider = plan["provider"]
+    ai_key = load_env().get("SPARK_KIMI_API_KEY" if provider == "kimi" else "SPARK_AI_API_KEY")
+    analysis, error = tracker_module().call_ai_api(
+        provider, ai_key, plan["stages"][0]["prompt"], plan["model"], timeout=300)
+    if error:
+        raise RuntimeError(error)
+    analysis = (analysis or "").strip()
+    outcome, reason = pre_review.recommendation(analysis), pre_review.rationale(analysis)
+    if not outcome or not reason:
+        raise ValueError("模型没有返回有效的预审决议和依据，请重试")
+    basis_context = plan["draft_context"]
+    record = {
+        "id": secrets.token_urlsafe(18), "topic_id": topic_id,
+        "title": plan["post"]["title"], "url": plan["post"]["full_url"], "author": plan["post"]["author"],
+        "template": plan["template_name"], "outcome": outcome, "reason": reason[:800], "analysis": analysis,
+        "created_at": utcnow(), "report_version": weekly_version,
+        "report_period": report["period"] if weekly_version else "",
+        "sources": basis_context["sources"], "materials": basis_context["materials"],
+        "knowledge_mode": basis_context["knowledge_mode"],
+    }
+    meta_key = pre_review.META_PREFIX + topic_id
+    with STORE.transaction() as conn:
+        if weekly_version:
+            current = conn.execute("SELECT value FROM meta WHERE key=?", (weekly_report.META_KEY,)).fetchone()
+            if not current or json.loads(current["value"])["imported_at"] != weekly_version:
+                raise ValueError("周报已更新，请重新读取本周预审")
+            if conn.execute("SELECT 1 FROM meta WHERE key=?", (meta_key,)).fetchone():
+                raise weekly_report.PreReviewSkip("该帖已有预审决议")
+        conn.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (meta_key, json.dumps(record, ensure_ascii=False)))
+    STORE.audit(actor, "pre_review_decision_generated", topic_id, {"outcome": outcome, "decision_id": record["id"]})
+    return record
 
 
 ASR_VENV = ROOT / "asr_venv"
@@ -1393,6 +1456,12 @@ class Handler(BaseHTTPRequestHandler):
                             "hf_token_configured": bool(_hf_token()),
                             "progress": _asr_progress()})
             return
+        if path == "/api/meeting-items/pre-review":
+            if not self._session():
+                self.json(401, {"error": "请先登录"})
+                return
+            self.json(200, {"items": _pre_review_decisions()})
+            return
         if path == "/api/meeting-items":
             if not self._session():
                 self.json(401, {"error": "请先登录"})
@@ -1669,22 +1738,30 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ai/weekly-pre-review/plan":
                 self.json(200, _weekly_pre_review_plan(_current_forum_weekly()))
                 return
+            if path == "/api/ai/pre-review/decision":
+                try:
+                    record = _generate_pre_review_decision(self.body_json(), session["username"])
+                    self.json(200, {"decision": record})
+                except weekly_report.PreReviewSkip as exc:
+                    self.json(200, {"weekly_skipped": str(exc)})
+                return
             if path == "/api/ai/draft":
                 data = self.body_json()
                 try:
+                    decision = None
                     if data.get("weekly_pre_review"):
-                        if data.get("template") != weekly_report.PRE_REVIEW_TEMPLATE or data.get("meeting_id"):
-                            raise ValueError("周报预审须使用个人预审模板")
-                        report = _current_forum_weekly()
-                        candidates = _weekly_pre_review_plan(report)
-                        if data["weekly_pre_review"] != candidates["report_version"]:
-                            raise ValueError("周报已更新，请重新读取本周预审")
+                        raise ValueError("本周批量预审请先生成内部预审决议")
+                    if data.get("pre_review_decision_id"):
                         topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
-                        if not any(row["topic_id"] == topic_id and row["action"] == "generate"
-                                   for row in candidates["items"]):
-                            raise weekly_report.PreReviewSkip("该帖已生成预审，或已不在本期预审清单")
-                        plan = legacy.ai_draft_plan(data, forum_weekly=report)
-                        plan["weekly_pre_review"] = True
+                        decision = _pre_review_decision(topic_id)
+                        if not decision or decision["id"] != data["pre_review_decision_id"]:
+                            raise ValueError("预审决议已变更，请从上会项目重新打开")
+                        if decision["outcome"] not in pre_review.REPLY_OUTCOMES:
+                            raise ValueError("直接上会的提案交由委员会判断，无需起草对外预审意见")
+                        if data.get("meeting_id") or data.get("template") != decision["template"]:
+                            raise ValueError("请使用该预审决议对应的个人预审模板")
+                        draft_input = {**data, "weekly_pre_review": decision["report_version"]}
+                        plan = legacy.ai_draft_plan(draft_input, saved_pre_review=decision)
                     elif data.get("use_weekly_report") is True:
                         plan = legacy.ai_draft_plan(data, forum_weekly=_current_forum_weekly())
                     else:
@@ -1702,45 +1779,33 @@ class Handler(BaseHTTPRequestHandler):
                                 "resolution_index": plan.get("resolution_index"), **extra}
 
                     if plan["is_pre_review"]:
-                        # 两阶段预审：阶段一分析（落盘备查）→ 阶段二按模板格式化
-                        analysis, error = tracker.call_ai_api(provider, api_key, plan["stages"][0]["prompt"],
-                                                              plan["model"], timeout=timeout)
-                        if error:
-                            raise RuntimeError(error)
-                        analysis = analysis or ""
-                        recommendation = pre_review.recommendation(analysis)
-                        if recommendation:
-                            plan["draft_context"]["pre_review_recommendation"] = recommendation
-                        try:
-                            (ROOT / "pre_review_analysis_last.md").write_text(analysis, encoding="utf-8")
-                        except Exception:
-                            pass
+                        if not decision:
+                            raise ValueError("请先生成内部预审决议，再从上会项目起草对外意见")
+                        analysis = decision["analysis"]
+                        context = plan["draft_context"]
+                        context["pre_review_recommendation"] = decision["outcome"]
+                        plan["draft_basis"]["pre_review_decision"] = {
+                            field: decision[field] for field in ("id", "outcome", "reason", "created_at")}
                         stage2 = legacy.pre_review_format_prompt(
                             plan["template_name"], plan["template_text"], analysis, plan["post"],
-                            tone_knowledge=plan["style"], opening=plan["opening"],
-                            ending=plan["ending"], signature=plan["signature"])
+                            tone_knowledge=plan["style"], opening=plan["opening"], ending=plan["ending"],
+                            signature=plan["signature"], outcome=decision["outcome"])
                         sources = review_basis.generation_sources(plan, analysis)
                         stage2 = review_basis.annotate_prompt(stage2, sources)
                         content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)
-                        if error or not content:
-                            # 保底：阶段二失败时返回分析报告，便于人工使用，不作为最终草稿入队
-                            STORE.audit(session["username"], "ai_draft_generated",
-                                        str(data.get("topic_url") or ""), audit_details(fallback="analysis"))
-                            self.json(200, {"content": analysis, "prompt": plan["stages"][0]["prompt"],
-                                            "analysis": analysis, "analysis_only": True,
-                                            "draft_context": plan["draft_context"]})
-                            return
-                        if not content.strip():
+                        if error:
+                            raise RuntimeError(error)
+                        if not content or not content.strip():
                             raise RuntimeError("AI 返回空草稿")
                         content = review_basis.finish_draft(plan, content, sources)
                         draft_id = _cache_review_draft(plan, content, analysis)
                         if not draft_id:
                             raise RuntimeError("草稿未进入审阅队列")
-                        STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
-                                    audit_details(draft_id=draft_id))
+                        STORE.audit(session["username"], "ai_draft_generated",
+                                    str(data.get("topic_url") or ""), audit_details(draft_id=draft_id))
                         self.json(200, {"content": content, "prompt": stage2, "analysis": analysis,
                                         "draft_id": draft_id, "draft_basis": plan.get("draft_basis"),
-                                        "draft_context": plan["draft_context"]})
+                                        "draft_context": context})
                         return
                     sources = review_basis.generation_sources(plan)
                     prompt = review_basis.annotate_prompt(plan["stages"][0]["prompt"], sources)
