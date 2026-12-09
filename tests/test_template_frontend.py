@@ -72,3 +72,42 @@ suite.catch(error => { console.error(error); process.exitCode = 1; });
         result = subprocess.run([node, "-e", script, str(STATIC)], capture_output=True,
                                 text=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def run_pre_review_week(self, scenario):
+        node = shutil.which("node") or shutil.which("node.cmd")
+        if node is None:
+            self.skipTest("Node.js is required for the pre-review week test")
+        script = Path(__file__).with_name("pre_review_week_test.js")
+        result = subprocess.run([node, str(script), str(STATIC), scenario], capture_output=True,
+                                text=True, encoding="utf-8", timeout=10)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("PRE_REVIEW_WEEK_TEST_OK", result.stdout, output)
+
+    def test_pre_review_week_defaults_to_latest_saved_results(self):
+        self.run_pre_review_week(
+            '{"current":"2026-12-09","weekly":"2026-12-02",'
+            '"decisions":[{"week":"2026-12-02"}],"imports":{"board":{"week":"2026-12-02"}},'
+            '"expected":"2026-12-02"}'
+        )
+
+    def test_pre_review_week_waits_for_initial_data_before_saving_default(self):
+        self.run_pre_review_week(
+            '{"current":"2026-12-09","weekly":"2026-12-02",'
+            '"decisions":[{"week":"2026-12-02"}],"imports":{"board":{"week":"2026-12-02"}},'
+            '"initialEmpty":true,"expected":"2026-12-02"}'
+        )
+
+    def test_pre_review_week_restores_saved_user_choice(self):
+        self.run_pre_review_week(
+            '{"current":"2026-12-16","weekly":"2026-12-09",'
+            '"decisions":[{"week":"2026-12-09"}],"imports":{"board":{"week":"2026-12-09"}},'
+            '"stored":"2026-12-09","expected":"2026-12-09"}'
+        )
+
+    def test_pre_review_week_works_when_browser_storage_is_denied(self):
+        self.run_pre_review_week(
+            '{"current":"2026-12-09","weekly":"2026-12-02",'
+            '"decisions":[{"week":"2026-12-02"}],"imports":{"board":{"week":"2026-12-02"}},'
+            '"storageDenied":true,"expected":"2026-12-02"}'
+        )

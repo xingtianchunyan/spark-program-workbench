@@ -849,14 +849,26 @@ function renderPreReviewWeek(){
   const current=currentAgendaWeek||reviewWeekKey(new Date().toISOString());
   const weeks=[...new Set([current,weeklyAgendaWeek,...preReviewDecisions.map(item=>item.week),
     ...Object.values(preReviewImportJobs).map(job=>job?.week)].filter(Boolean))].sort().reverse();
-  if(!weeks.includes(preReviewWeek))preReviewWeek=current;
+  if(currentAgendaWeek||preReviewWeek){
+    if(!weeks.includes(preReviewWeek)){
+      let saved='';
+      try{saved=localStorage.getItem('sparkPreReviewWeek')||''}catch(error){}
+      if(weeks.includes(saved))preReviewWeek=saved;
+      else{
+        const latestResults=weeks.find(week=>preReviewDecisions.some(item=>item.week===week)||
+          Object.values(preReviewImportJobs).some(job=>job?.week===week&&job?.items?.length));
+        preReviewWeek=latestResults||current;
+      }
+    }
+    try{localStorage.setItem('sparkPreReviewWeek',preReviewWeek)}catch(error){}
+  }
   const select=$('#miPreReviewWeek');select.replaceChildren();
   for(const week of weeks){
     const option=document.createElement('option');option.value=week;
     option.textContent=reviewWeekLabel(week)+(week===current?'（本周）':'');
     select.append(option);
   }
-  select.value=preReviewWeek;
+  select.value=preReviewWeek||current;
 }
 $('#miPreReviewWeek').onchange=event=>{
   preReviewWeek=event.target.value;
