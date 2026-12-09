@@ -127,7 +127,8 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
                         topic_loader: Callable[[str], dict],
                         post_matcher: Callable[[str], str],
                         draft_guard: Callable[[str, str], dict] | None = None,
-                        committee_members: set[str] | None = None, role_author: str = "") -> dict:
+                        committee_members: set[str] | None = None, role_author: str = "",
+                        opinions_by_topic: dict | None = None) -> dict:
     items = []
     for index, resolution in enumerate(meeting.get("resolutions") or []):
         item = _new_item(meeting, index, resolution)
@@ -183,7 +184,13 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
         item["title"] = str(topic.get("title") or item["project"])
         item["current_tags"] = topic_tags(topic)
         template_kind = templates.get(template, {}).get("structure", {}).get("kind", "reply")
-        situation = draft_situations.build(item["current_tags"], resolution=resolution, kind=template_kind)
+        opinions = (opinions_by_topic or {}).get(topic_id)
+        if opinions:
+            item["committee_opinions"] = opinions
+            if opinions["conflict"] or (opinions["decision"] and opinions["decision"] != item["decision"]):
+                item["warnings"].append("会前表态与纪要有分歧，正式结论以本议项纪要为准")
+        situation = draft_situations.build(item["current_tags"], resolution=resolution, kind=template_kind,
+                                           opinions=opinions)
         item["draft_situation"] = situation
         choice = role_reply_templates.match(templates, role_author, situation, template_kind) if role_author else ""
         if choice:
@@ -214,9 +221,48 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
         "meeting_id": str(meeting.get("id") or ""),
         "meeting_date": str(meeting.get("date") or ""),
         "meeting_title": str(meeting.get("title") or ""),
+        **_plan_summary(items),
+    }
+
+
+def _plan_summary(items: list[dict]) -> dict:
+    return {
         "items": items,
         "total": len(items),
         "ready": sum(item["action"] == "generate" for item in items),
         "skipped": sum(item["action"] == "skip" for item in items),
         "blocked": sum(item["action"] == "blocked" for item in items),
     }
+
+
+def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
+                        topic_loader: Callable[[str], dict], draft_guard: Callable[[str, str], dict],
+                        role_author: str = "") -> dict:
+    items = []
+    for topic_id, opinions in opinions_by_topic.items():
+        item = _new_item({}, 0, {"project": f"#{topic_id}", "main_post_url": f"https://talk.nervos.org/t/{topic_id}"})
+        item.update(topic_id=topic_id, committee_opinions=opinions,
+                    decision=opinions["decision"] or ("意见待协调" if opinions["conflict"] else "仅具体意见"))
+        items.append(item)
+        try:
+            topic = topic_loader(topic_id)
+        except Exception as exc:
+            item["error"] = f"无法读取主帖：{type(exc).__name__}"
+            continue
+        item["title"] = str(topic.get("title") or item["project"])
+        item["current_tags"] = topic_tags(topic)
+        notes = [row["note"] for row in opinions["items"] if row["note"]]
+        if notes and not (opinions["decision"] or opinions["conflict"]) and all(NO_REPLY.search(note) for note in notes):
+            item.update(action="skip", status="skipped", match_reason="已登记的具体意见均说明本轮无需回复")
+            continue
+        situation = draft_situations.build(item["current_tags"], opinions=opinions)
+        selected = role_reply_templates.match(templates, role_author, situation) if role_author else ""
+        template = selected or SIMPLE_TEMPLATE
+        guard = draft_guard(topic_id, template)
+        item.update(action="generate", status="pending", template=template, draft_situation=situation,
+                    match_reason="按已保存的会前意见起草，等候人工审阅",
+                    selected=guard["selected"], requires_confirmation=guard["requires_confirmation"],
+                    warnings=guard["warnings"])
+        if opinions["conflict"]:
+            item["warnings"].append("委员表态有分歧，采用中性表述，留待委员会确认")
+    return {"kind": "committee_opinions", "week": week, **_plan_summary(items)}

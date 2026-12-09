@@ -254,6 +254,32 @@ def _pre_review_decision(topic_id: str, *, week: str = "", decision_id: str = ""
                  and (not decision_id or record["id"] == decision_id)), None)
 
 
+def _meeting_week(meeting: dict | None) -> str:
+    try:
+        return meeting_agenda.week_start(str((meeting or {}).get("date") or utcnow()))
+    except ValueError:
+        return meeting_agenda.week_start(utcnow())
+
+
+def _draft_opinions(payload: dict, decision: dict | None = None) -> dict | None:
+    topic_id = legacy.topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
+    meeting_id = str(payload.get("meeting_id") or "")
+    if meeting_id:
+        meeting = next((item for item in legacy.load_data().get("meetings", [])
+                        if str(item.get("id")) == meeting_id), None)
+        week = _meeting_week(meeting)
+    else:
+        week = (decision or {}).get("week") or str(payload.get("opinion_week") or _meeting_week(None))
+    meeting_agenda.opinion_key(topic_id, week)
+    snapshot = meeting_agenda.opinion_snapshot(week, STORE.meeting_opinions(topic_id, week))
+    fingerprint = payload.get("opinion_fingerprint")
+    if payload.get("opinion_batch") and (meeting_id or decision or not fingerprint or not payload.get("opinion_week")):
+        raise ValueError("请先读取会前意见批量清单，再选中项目起草")
+    if fingerprint is not None and (snapshot or {}).get("fingerprint", "") != fingerprint:
+        raise ReviewConflict("会前意见已更新，请重新读取清单")
+    return snapshot
+
+
 def _weekly_pre_review_plan(report) -> dict:
     if not report:
         raise ValueError("请先到上会项目导入周报")
@@ -304,7 +330,9 @@ def _generate_pre_review_decision(payload: dict, actor: str, *, week: str = "", 
         if payload.get("template") != weekly_report.PRE_REVIEW_TEMPLATE:
             raise ValueError("周报预审须使用个人预审模板")
     week = week or (meeting_agenda.report_week(report) if weekly_version else meeting_agenda.week_start(started_at))
-    plan = legacy.ai_draft_plan({**payload, "board_pre_review": source == "board"}, forum_weekly=report)
+    opinions = meeting_agenda.opinion_snapshot(week, STORE.meeting_opinions(topic_id, week))
+    plan = legacy.ai_draft_plan({**payload, "board_pre_review": source == "board"}, forum_weekly=report,
+                                committee_opinions=opinions)
     if not plan["is_pre_review"]:
         raise ValueError("请使用预审模板生成预审决议")
     provider = plan["provider"]
@@ -1545,7 +1573,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             query = urllib.parse.parse_qs(parsed.query)
             status = (query.get("status") or [None])[0]
-            self.json(200, {"drafts": STORE.review_drafts(status or None, session["username"])})
+            drafts = STORE.review_drafts(status or None, session["username"])
+            if any(item["reply_category"]["id"] == "other" for item in drafts):
+                board_tags = {str(post.get("id")): meeting_drafts.topic_tags(post) for post in legacy.timeline()}
+                for item in drafts:
+                    if item["reply_category"]["id"] == "other" and item["topic_id"] in board_tags:
+                        item["reply_category"] = draft_situations.review_category(
+                            {"current_tags": board_tags[item["topic_id"]]}, item["template"])
+            self.json(200, {"drafts": drafts})
             return
         if path == "/api/drafts/item":
             session = self._session()
@@ -1604,6 +1639,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.json(200, {"items": STORE.meeting_opinions(topic_id, week),
                             "username": _meeting_opinion_identity(session)})
+            return
+        if path == "/api/ai/opinion-drafts/weeks":
+            if not self._session():
+                self.json(401, {"error": "请先登录"})
+                return
+            self.json(200, {"current_week": _meeting_week(None), "weeks": STORE.meeting_opinion_weeks()})
             return
         if path == "/api/meeting-items":
             if not self._session():
@@ -1924,17 +1965,32 @@ class Handler(BaseHTTPRequestHandler):
                 if not meeting:
                     raise KeyError("会议不存在")
                 signer = drafting_characters.identity(session.get("forum_username"))
+                week = _meeting_week(meeting)
+                opinions = STORE.weekly_meeting_opinions(week)
                 result = meeting_drafts.plan_meeting_drafts(
                     meeting, templates=legacy.merged_templates(),
                     topic_loader=legacy.fetch_topic,
                     post_matcher=legacy.find_post_by_project_name,
                     draft_guard=lambda topic_id, template: STORE.review_regeneration_guard(
-                        topic_id, template, signer["account"] if signer else ""),
+                        topic_id, template, signer["account"] if signer else "", week if topic_id in opinions else ""),
                     committee_members=legacy.COMMITTEE_MEMBERS,
-                    role_author=signer["account"] if signer and data.get("use_role_templates") is True else "")
+                    role_author=signer["account"] if signer and data.get("use_role_templates") is True else "",
+                    opinions_by_topic=opinions)
                 STORE.audit(session["username"], "ai_meeting_draft_planned", meeting_id,
                             {"total": result["total"], "ready": result["ready"],
                              "skipped": result["skipped"], "blocked": result["blocked"]})
+                self.json(200, result)
+                return
+            if path == "/api/ai/opinion-drafts/plan":
+                data = self.body_json()
+                week = meeting_agenda.validate_week(str(data.get("week") or _meeting_week(None)))
+                signer = drafting_characters.identity(session.get("forum_username"))
+                account = signer["account"] if signer else ""
+                result = meeting_drafts.plan_opinion_drafts(
+                    week, STORE.weekly_meeting_opinions(week), templates=legacy.merged_templates(),
+                    topic_loader=legacy.fetch_topic, role_author=account,
+                    draft_guard=lambda topic_id, template: STORE.review_regeneration_guard(
+                        topic_id, template, account, week))
                 self.json(200, result)
                 return
             if path == "/api/ai/weekly-pre-review/plan":
@@ -1967,12 +2023,15 @@ class Handler(BaseHTTPRequestHandler):
                         draft_input = {**data, "weekly_pre_review": decision["report_version"],
                                        "board_pre_review": decision.get("source") == "board"}
                         plan = legacy.ai_draft_plan(draft_input, saved_pre_review=decision,
-                                                    forum_username=forum_username)
+                                                    forum_username=forum_username,
+                                                    committee_opinions=_draft_opinions(data, decision))
                     elif data.get("use_weekly_report") is True:
                         plan = legacy.ai_draft_plan(data, forum_weekly=_current_forum_weekly(),
-                                                    forum_username=forum_username)
+                                                    forum_username=forum_username,
+                                                    committee_opinions=_draft_opinions(data))
                     else:
-                        plan = legacy.ai_draft_plan(data, forum_username=forum_username)
+                        plan = legacy.ai_draft_plan(data, forum_username=forum_username,
+                                                    committee_opinions=_draft_opinions(data))
                     env = load_env()
                     provider = plan["provider"]
                     api_key = env.get("SPARK_KIMI_API_KEY") if provider == "kimi" else env.get("SPARK_AI_API_KEY")
@@ -1997,7 +2056,8 @@ class Handler(BaseHTTPRequestHandler):
                             plan["template_name"], plan["template_text"], analysis, plan["post"],
                             tone_knowledge=plan["style"], opening=plan["opening"], ending=plan["ending"],
                             signature=plan["signature"], outcome=decision["outcome"], signer=context["signer"],
-                            situation=context["draft_situation"], language=context["language"])
+                            situation=context["draft_situation"], language=context["language"],
+                            opinion_guidance=plan["opinion_guidance"])
                         sources = review_basis.generation_sources(plan, analysis)
                         stage2 = review_basis.annotate_prompt(stage2, sources)
                         content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)

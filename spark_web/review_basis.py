@@ -33,6 +33,10 @@ def generation_sources(plan, analysis=""):
         for number, part in enumerate(parts, 1):
             add(f"{prefix}{number}", label, part)
 
+    for number, opinion in enumerate((basis.get("committee_opinions") or {}).get("items", []), 1):
+        add(f"C{number}", f"会前意见 · {opinion['username']}",
+            "\n".join(part for part in (opinion["decision"], opinion["note"]) if part))
+
     if plan["is_pre_review"]:
         add_parts("A", "预审分析", analysis)
     else:

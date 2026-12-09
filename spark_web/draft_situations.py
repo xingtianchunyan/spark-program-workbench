@@ -24,6 +24,12 @@ OUTCOMES = {
 MEETING_OUTCOMES = {"通过": "approved", "待定": "deferred", "拒绝": "rejected",
                     "完成": "completed", "关闭": "closed"}
 PRE_REVIEW_OUTCOMES = {"直接上会": "follow_up", "建议优化": "follow_up", "直接拒绝": "rejected"}
+REVIEW_CATEGORIES = {
+    "pre_review": "预审", "approved": "通过", "deferred": "待定／暂缓", "rejected": "拒绝",
+    "completed": "结项", "closed": "关停", "disputed": "意见待协调",
+    "payment": "拨款与打款", "milestone": "里程碑验收", "in_progress": "执行跟进",
+    "submitted": "已提交", "other": "其他",
+}
 
 # Match the scope of the requested action, not isolated words such as “budget” in the proposal.
 _MATTER_PATTERNS = {
@@ -57,7 +63,7 @@ def _field(key: str, labels: dict, source: str, detail: str = "") -> dict:
 
 
 def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outcome="",
-          pre_review_outcome="", applicant_reply=None) -> dict:
+          pre_review_outcome="", applicant_reply=None, opinions=None) -> dict:
     if matter and matter not in MATTERS:
         raise ValueError("无效的本次诉求")
     if outcome and outcome not in OUTCOMES.keys() - {"itemized"}:
@@ -80,10 +86,13 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         text = applicant_reply["text"]
         source = f"申请人公开跟帖 #{applicant_reply['floor']}"
     meeting_result = str((resolution or {}).get("decision") or "")
+    opinion_result = (opinions or {}).get("decision", "")
+    opinion_notes = "\n".join(row["note"] for row in (opinions or {}).get("items", []))
+    opinion_subjects = [key for key, pattern in _MATTER_PATTERNS.items() if pattern.search(opinion_notes)]
     if kind == "pre_review":
         subjects = ["pre_review"]
         matter_source = "个人预审入口"
-    elif matter:
+    elif matter and (resolution or not opinion_subjects):
         subjects = [matter]
         matter_source = "委员指定"
     else:
@@ -91,13 +100,17 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         if "payment" in subjects and "funding" in subjects and not re.search(
                 r"(?:资金|拨款|付款)申请|funding request|payment request", text, re.I):
             subjects.remove("funding")
+        if opinion_subjects and (not resolution or not subjects):
+            subjects = opinion_subjects
+            source = "委员具体意见"
+            using_applicant_reply = False
         if meeting_result == "关闭" and "closure" not in subjects:
             subjects.append("closure")
         if meeting_result == "完成" and not subjects:
             subjects.append("completion")
-        if not subjects and stage["id"] in {"submitted", "pending"} and meeting_result:
+        if not subjects and stage["id"] in {"submitted", "pending"} and (meeting_result or opinion_result):
             subjects = ["application"]
-            matter_source = "立项阶段与本议项决议"
+            matter_source = "立项阶段与本议项决议" if meeting_result else "立项阶段与委员快速表态"
         else:
             matter_source = source if subjects else "已有依据未指明具体诉求"
     subjects = subjects or ["unknown"]
@@ -109,13 +122,19 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         conclusion = _field(PRE_REVIEW_OUTCOMES.get(pre_review_outcome, "unknown"), OUTCOMES,
                             "已保存的个人预审决议" if pre_review_outcome else "待生成个人预审决议",
                             pre_review_outcome)
-    elif len(subjects) > 1:
+    elif len(subjects) > 1 and resolution:
         conclusion = _field("itemized", OUTCOMES, source, meeting_result)
     elif resolution:
         conclusion = _field(MEETING_OUTCOMES.get(meeting_result, "unknown"), OUTCOMES,
                             "已匹配的委员会单项决议", meeting_result)
         if outcome and outcome != conclusion["id"]:
             raise ValueError("本次结论与已关联的会议决议不一致")
+    elif opinions:
+        if opinion_result and len(subjects) == 1:
+            conclusion = _field(MEETING_OUTCOMES[opinion_result], OUTCOMES, "会前快速表态（拟议）", opinion_result)
+        else:
+            reason = "委员快速表态有分歧" if opinions["conflict"] else "会前意见尚不能确定单项结论"
+            conclusion = _field("unknown", OUTCOMES, reason)
     elif outcome:
         conclusion = _field(outcome, OUTCOMES, "委员指定")
     else:
@@ -137,3 +156,39 @@ def prompt_context(basis: dict) -> str:
         "只有本轮明确决定改变项目状态时才描述新的阶段，勿根据 Pending 模板或案例推定标签变更。"
         "不明的阶段、诉求或结论保持待核实，勿把任何模板范例当作事实或决议。"
     )
+
+
+def review_category(basis: dict, template: str) -> dict:
+    context = basis.get("draft_context") or {}
+    situation = context.get("draft_situation") or {}
+    resolution = basis.get("resolution") or {}
+    opinions = basis.get("committee_opinions") or {}
+    if basis.get("pre_review_decision") or context.get("kind") == "pre_review":
+        key = "pre_review"
+    elif resolution.get("decision") in MEETING_OUTCOMES:
+        key = MEETING_OUTCOMES[resolution["decision"]]
+    elif opinions.get("conflict"):
+        key = "disputed"
+    else:
+        conclusion = (situation.get("conclusion") or {}).get("id")
+        stage = (situation.get("project_stage") or {}).get("id")
+        if not stage or stage == "unknown":
+            stage = build(basis.get("current_tags") or [])["project_stage"]["id"]
+        tags = {"pre_review": "pre_review", "submitted": "submitted", "pending": "deferred",
+                "in_progress": "in_progress", "rejection": "rejected",
+                "completion": "completed", "closure": "closed"}
+        matter = (situation.get("request") or {}).get("ids", [])
+        purpose = {"milestone": "milestone", "payment": "payment", "funding": "payment",
+                   "progress": "in_progress", "completion": "completed", "closure": "closed"}
+        key = (conclusion if conclusion in REVIEW_CATEGORIES else None) or (
+            purpose.get(matter[0]) if len(matter) == 1 else None) or tags.get(stage)
+        if not key:
+            legacy = (
+                ("pre_review", r"预审"), ("closed", r"关停|关闭"), ("completed", r"结项"),
+                ("payment", r"打款|拨款"), ("milestone", r"里程碑"),
+                ("rejected", r"rejection|拒绝"), ("deferred", r"pending|待定"),
+                ("approved", r"approved|通过通知|立项 · 批准|立项 · 通过"),
+                ("in_progress", r"周报互动|进度跟进"),
+            )
+            key = next((name for name, pattern in legacy if re.search(pattern, template, re.I)), "other")
+    return {"id": key, "label": REVIEW_CATEGORIES[key], "order": list(REVIEW_CATEGORIES).index(key)}

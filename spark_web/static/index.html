@@ -72,6 +72,11 @@
   </div>
 </section>
 <section class="view" id="view-draft">
+  <div class="toolbar opinion-draft-toolbar">
+    <label for="opinionDraftWeek">会前意见周次</label>
+    <select id="opinionDraftWeek" aria-label="会前意见周次"></select>
+    <button id="loadOpinionDraftPlan" type="button">读取会前意见并批量起草</button>
+  </div>
   <div class="grid-2 draft-grid">
     <section class="panel"><label>起草模板<select id="draftTemplate"></select></label><div class="form-row"><label>人物风格<select id="draftCharacter"></select></label><label>AI 模型<select id="draftModel"></select></div><p id="draftSigner" class="muted" hidden></p><label>项目帖子<select id="draftProject"><option value="">手动输入 URL</option></select></label><label>项目帖子 URL<input id="draftUrl" placeholder="https://talk.nervos.org/t/.../12345"></label><label>关联会议<select id="draftMeeting"><option value="">不关联</option></select></label><div class="actions"><button id="loadResolution">📋 读取会议纪要并匹配</button><button id="openPreReviewAgenda" type="button">查看上会预审</button><span id="resolutionPreview" class="muted"></span></div><label>技术知识<select id="draftKnowledge"><option value="">按所选模板</option><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label><label class="inline-check"><input id="draftUseWeekly" class="check" type="checkbox" checked> 使用匹配的巡查周报</label><details class="draft-situation-choices"><summary>核对本次诉求与结论</summary><p class="muted">项目阶段取自 Talk 当前标签。</p><div class="form-row"><label>本次诉求<select id="draftMatter"></select></label><label>本次结论<select id="draftOutcome"></select></label></div></details><label>补充内容<textarea id="draftSupplement" class="short"></textarea></label><button id="generateDraft" class="primary wide">生成单帖草稿</button><div class="actions"><button id="refreshDraftPage">🔄 刷新本页</button><span id="draftStatus" class="muted"></span></div></section>
     <section class="panel"><div class="panel-head"><h2>最终回复草稿</h2><div><button id="copyDraft">复制</button><button id="translateDraft">中英互译</button><button id="publishDraft" class="danger">正式发帖</button></div></div><textarea id="draftOutput" class="output"></textarea><details id="draftContext" hidden><summary>查看三项起草依据</summary><div id="draftContextContent" class="draft-context"></div></details><details><summary>查看生成 Prompt</summary><textarea id="draftPrompt" class="short" readonly></textarea></details><details id="analysisDetails" hidden><summary>预审分析报告（阶段一）</summary><textarea id="draftAnalysis" class="medium" readonly></textarea></details></section>
@@ -137,9 +142,11 @@
     <select id="reviewWeek" aria-label="选择要查看的周"></select>
     <button id="reviewWeekNext" type="button">下一周 →</button>
     <span id="reviewWeekInfo" class="muted"></span>
+    <label for="reviewCategory">回复分类</label>
+    <select id="reviewCategory" aria-label="按回复分类筛选"><option value="">全部分类</option></select>
   </div>
   <div class="review-header">
-    <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewTitle"></span><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a></div>
+    <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewReplyCategory" class="tag" hidden></span><span id="reviewTitle"></span><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a></div>
     <div class="review-actions">
       <span class="review-mode-group" id="reviewModeGroup"><button data-review-mode="all">全部对照</button><button data-review-mode="proposal">提案对照</button><button data-review-mode="meeting">会议对照</button><button data-review-mode="draft" class="active">仅草稿</button></span>
       <button id="reviewAddManual">＋ 手动添加</button><button id="reviewPhrases">✎ 常用句式</button><button id="reviewPrev">← 上一份</button><button id="reviewMark" class="primary">✓ 完成审阅并继续</button><button id="reviewApprove">👍 同意草稿</button><button id="reviewNext">下一份 →</button><button id="reviewDelete" class="danger">删除草稿</button><button id="reviewClose">返回</button>

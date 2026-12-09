@@ -720,6 +720,78 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(self.call(path + "?topic_id=101&week=2026-12-09")[1]["items"], [])
         self.assertEqual(self.store.review_drafts(), [])
 
+    def test_opinion_batch_uses_saved_current_topic_and_week_and_classifies_drafts(self):
+        week = "2026-11-25"
+        self.store.save_meeting_opinion("101", week, "xingtianchunyan", "通过", "请说明验证路径 TOPIC_ALPHA")
+        self.store.save_meeting_opinion("202", week, "xingtianchunyan", "通过", "同意讨论")
+        self.store.save_meeting_opinion("202", week, "hanssen", "拒绝", "请复核 TOPIC_BETA_ONLY")
+        self.store.save_meeting_opinion("101", "2026-11-18", "hanssen", "拒绝", "PRIOR_WEEK_ONLY")
+        path = "/api/ai/opinion-drafts/plan"
+        self.assertEqual(self.call(path, {"week": week}, csrf=False)[0], 403)
+        status, planned = self.call(path, {"week": week})
+        self.assertEqual(status, 200, planned)
+        self.assertEqual(planned["ready"], 2)
+        self.assertEqual(self.ai_calls, [])
+        first, second = planned["items"]
+        self.assertEqual(first["decision"], "通过")
+        self.assertEqual(second["decision"], "意见待协调")
+        self.assertTrue(second["committee_opinions"]["conflict"])
+        self.assertEqual(second["draft_situation"]["conclusion"]["id"], "unknown")
+        for row, category in ((first, "approved"), (second, "disputed")):
+            payload = {"topic_id": row["topic_id"], "opinion_week": week, "opinion_batch": True,
+                       "opinion_fingerprint": row["committee_opinions"]["fingerprint"], "template": row["template"],
+                       "committee_opinions": {"items": [{"note": "UNTRUSTED_PAYLOAD"}]}}
+            status, result = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 200, result)
+            self.assertIn("最高优先级参考", result["prompt"])
+            self.assertLess(result["prompt"].index("最高优先级参考"), result["prompt"].index("## 项目事实"))
+            self.assertNotIn("PRIOR_WEEK_ONLY", result["prompt"])
+            self.assertNotIn("UNTRUSTED_PAYLOAD", result["prompt"])
+            if row == first:
+                self.assertIn("TOPIC_ALPHA", result["prompt"])
+                self.assertNotIn("TOPIC_BETA_ONLY", result["prompt"])
+                self.assertNotIn("On behalf of", result["content"])
+            doc = self.store.review_document(result["draft_id"])
+            self.assertEqual(doc["basis"]["committee_opinions"], row["committee_opinions"])
+            self.assertEqual(doc["reply_category"]["id"], category)
+        self.assertEqual({row["reply_category"]["id"] for row in self.store.review_drafts()}, {"approved", "disputed"})
+        self.assertEqual(self.call("/api/ai/opinion-drafts/weeks")[1]["weeks"], [week, "2026-11-18"])
+
+    def test_stale_opinions_require_reloading_before_and_during_generation(self):
+        week = "2026-11-25"
+        self.store.save_meeting_opinion("101", week, "hanssen", "待定", "初次意见")
+        path = "/api/ai/opinion-drafts/plan"
+        row = self.call(path, {"week": week})[1]["items"][0]
+        payload = {"topic_id": "101", "opinion_week": week, "opinion_batch": True,
+                   "opinion_fingerprint": row["committee_opinions"]["fingerprint"], "template": row["template"]}
+        self.store.save_meeting_opinion("101", week, "hanssen", "拒绝", "更新后的意见")
+        self.assertEqual(self.call("/api/ai/draft", payload)[0], 409)
+        self.assertEqual(len(self.ai_calls), 0)
+        payload["opinion_fingerprint"] = self.call(path, {"week": week})[1]["items"][0]["committee_opinions"]["fingerprint"]
+
+        def ai(*args, **kwargs):
+            self.store.save_meeting_opinion("101", week, "hanssen", "待定", "生成期间的新意见")
+            return "Draft that must be regenerated.", None
+
+        with patch.object(self.tracker, "call_ai_api", side_effect=ai):
+            self.assertEqual(self.call("/api/ai/draft", payload)[0], 409)
+        self.assertEqual(self.store.review_drafts(), [])
+
+    def test_meeting_draft_includes_same_week_opinions_and_keeps_formal_decision(self):
+        self.store.save_meeting_opinion("101", "2026-11-25", "hanssen", "待定", "本轮请核对 DEMO_REFERENCE")
+        row = self.plan()["items"][0]
+        self.assertEqual(row["committee_opinions"]["decision"], "待定")
+        status, result = self.call("/api/ai/draft", self.draft_payload(row))
+        self.assertEqual(status, 200, result)
+        self.assertIn("DEMO_REFERENCE", result["prompt"])
+        self.assertEqual(result["draft_context"]["draft_situation"]["conclusion"]["id"], "approved")
+        self.assertEqual(self.store.review_document(result["draft_id"])["reply_category"]["id"], "approved")
+        for tags, template, expected in ((["In-Progress"], "简洁决议通知", "in_progress"),
+                                          ([], "Rejection (拒绝通知)", "rejected"), ([], "", "other")):
+            draft_id = self.store.save_review_draft("202", "Legacy", "", template, "Draft",
+                                                   basis={"current_tags": tags}, replace_untouched=False)
+            self.assertEqual(self.store.review_document(draft_id)["reply_category"]["id"], expected)
+
     def test_stale_plan_and_empty_ai_response_never_write_drafts(self):
         row = self.plan()["items"][0]
         self.meeting["resolutions"][0]["note"] = "CHANGED_AFTER_PREVIEW"

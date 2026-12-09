@@ -185,7 +185,9 @@ def _review_time(value: str) -> dt.datetime:
     return parsed.astimezone(dt.timezone.utc)
 
 
-def _review_view(row, reviews, username: str, now: str | None = None) -> dict:
+def _review_view(row, reviews, username: str, now: str | None = None, *, include_basis: bool = True) -> dict:
+    from .draft_situations import review_category
+
     own = next((dict(review) for review in reviews if review["username"] == username), None)
     pending_since = (own or {}).get("pending_since") or row["created_at"]
     due_at = (_review_time(pending_since) + REVIEW_WINDOW).isoformat()
@@ -218,12 +220,15 @@ def _review_view(row, reviews, username: str, now: str | None = None) -> dict:
             "my_review": my_review, "other_reviews": other_reviews,
             "reviewed_at": my_review["reviewed_at"] if my_review else None,
             "reviewed_by": username if my_review else None,
-            "pending_since": pending_since, "review_due_at": due_at, "basis": basis}
+            "pending_since": pending_since, "review_due_at": due_at, "basis": basis if include_basis else {},
+            "reply_category": review_category(basis, document.get("template") or "")}
 
 
 # Existing drafts without a stored sender remain eligible for the first re-draft.
 _SAME_DRAFT_SIGNER = """CASE WHEN json_valid(d.basis_json)
     THEN COALESCE(json_extract(d.basis_json, '$.draft_context.signer.account'), '') ELSE '' END IN ('', ?)"""
+_SAME_OPINION_WEEK = """COALESCE(CASE WHEN json_valid(d.basis_json)
+    THEN json_extract(d.basis_json, '$.committee_opinions.week') END, '') = ?"""
 
 
 class Store:
@@ -331,6 +336,18 @@ class Store:
         return self.query("""SELECT username, decision, note, updated_at FROM meeting_opinions
                           WHERE topic_id=? AND week=? ORDER BY username""", (topic_id, week))
 
+    def meeting_opinion_weeks(self) -> list[str]:
+        return [row["week"] for row in self.query("SELECT DISTINCT week FROM meeting_opinions ORDER BY week DESC")]
+
+    def weekly_meeting_opinions(self, week: str) -> dict:
+        from .meeting_agenda import opinion_snapshot
+
+        grouped = {}
+        for row in self.query("""SELECT topic_id, username, decision, note, updated_at FROM meeting_opinions
+                               WHERE week=? ORDER BY topic_id,username""", (week,)):
+            grouped.setdefault(row.pop("topic_id"), []).append(row)
+        return {topic_id: opinion_snapshot(week, rows) for topic_id, rows in grouped.items()}
+
     def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str) -> None:
         with self.transaction() as conn:
             conn.execute("""INSERT INTO meeting_opinions VALUES(?,?,?,?,?,?)
@@ -338,20 +355,21 @@ class Store:
                           SET decision=excluded.decision, note=excluded.note, updated_at=excluded.updated_at""",
                          (topic_id, week, username, decision, note, utcnow()))
 
-    def review_regeneration_guard(self, topic_id: str, template: str, signer_account: str = "") -> dict:
+    def review_regeneration_guard(self, topic_id: str, template: str, signer_account: str = "",
+                                  opinion_week: str = "") -> dict:
         """Describe whether generation replaces an untouched draft or creates a protected duplicate."""
-        existing = self.query(
-            f"SELECT d.id FROM review_drafts d WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER}",
-            (topic_id, template, signer_account))
+        key = (topic_id, template, signer_account, opinion_week)
+        existing = self.query(f"""SELECT d.id FROM review_drafts d WHERE d.topic_id=? AND d.template=?
+                              AND {_SAME_DRAFT_SIGNER} AND {_SAME_OPINION_WEEK}""", key)
         if not existing:
             return {"selected": True, "requires_confirmation": False, "warnings": []}
         replaceable = self.query(f"""SELECT d.id FROM review_drafts d
-            WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER}
+            WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER} AND {_SAME_OPINION_WEEK}
             AND d.status='pending' AND d.edited_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
             AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
                             WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
-            ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account))
+            ORDER BY d.id DESC LIMIT 1""", key)
         if replaceable:
             return {"selected": True, "requires_confirmation": False,
                     "warnings": ["将替换同 Topic 与模板下未修改、未批注、未审阅的待审稿"]}
@@ -366,7 +384,17 @@ class Store:
         basis = basis or {}
         basis_json = json.dumps(basis, ensure_ascii=False, sort_keys=True)
         signer_account = ((basis.get("draft_context") or {}).get("signer") or {}).get("account", "")
+        opinions = basis.get("committee_opinions") or {}
+        week = opinions.get("week", "")
         with self.transaction() as conn:
+            if opinions:
+                from .meeting_agenda import opinion_snapshot
+
+                rows = conn.execute("""SELECT username, decision, note, updated_at FROM meeting_opinions
+                                       WHERE topic_id=? AND week=? ORDER BY username""", (topic_id, week)).fetchall()
+                current_opinions = opinion_snapshot(week, rows)
+                if not current_opinions or current_opinions["fingerprint"] != opinions["fingerprint"]:
+                    raise ReviewConflict("会前意见已更新，请重新读取后起草")
             decision = basis.get("pre_review_decision")
             if decision:
                 current = conn.execute("SELECT value FROM meta WHERE key=?",
@@ -376,12 +404,12 @@ class Store:
             existing = None
             if replace_untouched:
                 existing = conn.execute(f"""SELECT d.id FROM review_drafts d
-                    WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER}
+                    WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER} AND {_SAME_OPINION_WEEK}
                     AND d.status='pending' AND d.edited_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
                     AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
                                     WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
-                    ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account)).fetchone()
+                    ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account, week)).fetchone()
             if existing:
                 conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
                              analysis=?, basis_json=?, created_at=? WHERE id=?""",
@@ -396,13 +424,13 @@ class Store:
     def review_drafts(self, status: str | None = None, username: str = "local-admin") -> list[dict]:
         if status not in {None, "pending", "reviewed"}:
             raise ValueError("无效的审阅队列状态")
-        rows = self.query("""SELECT id,topic_id,title,source_url,template,status,created_at,reviewed_at,reviewed_by
+        rows = self.query("""SELECT id,topic_id,title,source_url,template,status,created_at,reviewed_at,reviewed_by,basis_json
             FROM review_drafts ORDER BY created_at""")
         reviews = self.query("SELECT * FROM review_draft_reviews ORDER BY reviewed_at,username")
         grouped = {}
         for review in reviews:
             grouped.setdefault(review["draft_id"], []).append(review)
-        documents = [_review_view(row, grouped.get(row["id"], []), username) for row in rows]
+        documents = [_review_view(row, grouped.get(row["id"], []), username, include_basis=False) for row in rows]
         return [document for document in documents if status is None or document["viewer_status"] == status]
 
     def review_draft(self, draft_id: int) -> dict | None:

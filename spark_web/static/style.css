@@ -126,6 +126,11 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 .review-title-box{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}
 #reviewCounter{background:var(--blue);color:#fff;border-radius:12px;padding:2px 10px;font-size:13px;white-space:nowrap}
 #reviewTitle{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52vw}
+.review-week-bar label,.opinion-draft-toolbar label{margin:0}
+#reviewCategory,#opinionDraftWeek{width:auto;max-width:100%}
+.opinion-draft-toolbar{margin-bottom:12px;align-items:center;flex-wrap:wrap}
+.meeting-draft-note details{margin:4px 0}
+.meeting-draft-note details p{overflow-wrap:anywhere}
 .review-actions{display:flex;gap:8px;flex-wrap:wrap}
 .review-panes{flex:1;display:grid;gap:12px;min-height:0}
 .review-pane[hidden]{display:none}

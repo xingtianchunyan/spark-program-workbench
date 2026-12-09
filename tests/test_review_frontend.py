@@ -96,6 +96,36 @@ class ReviewFrontendContractTests(unittest.TestCase):
         self.assertIn(".review-week-bar", self.css)
         self.assertIn("周三至周二，北京时间", self.html)
 
+    def test_reply_category_filters_the_active_week_and_status(self):
+        import subprocess
+
+        start = self.javascript.index("function applyReviewWeekFilter(")
+        end = self.javascript.index("function stepReviewWeek(", start)
+        script = self.javascript[start:end] + """
+const assert=require('node:assert/strict');
+let reviewWeek='2026-12-09',reviewCategory='',reviewList=[],reviewQueueMode='pending';
+const drafts={
+  pending:[{id:1,created_at:reviewWeek,reply_category:{id:'disputed',label:'意见待协调',order:6}},
+           {id:2,created_at:'2026-12-02',reply_category:{id:'deferred',label:'待定',order:2}},
+           {id:3,created_at:reviewWeek,reply_category:{id:'approved',label:'通过',order:1}}],
+  reviewed:[{id:4,created_at:reviewWeek,reply_category:{id:'rejected',label:'拒绝',order:3}}]};
+const reviewQueues=drafts,reviewWeekKey=value=>value,reviewWeeks=()=>['2026-12-09','2026-12-02'];
+const reviewWeekCount=mode=>drafts[mode].filter(d=>d.created_at===reviewWeek).length;
+const renderReviewWeekBar=()=>{};
+const nodes=new Map();
+const $=id=>{if(!nodes.has(id))nodes.set(id,{replaceChildren(...items){this.options=items}});return nodes.get(id)};
+class Option{constructor(text,value){this.text=text;this.value=value}}
+assert.deepEqual(applyReviewWeekFilter().map(d=>d.id),[3,1]);
+assert.deepEqual($('#reviewCategory').options.map(option=>option.text),['全部分类（2）','通过（1）','意见待协调（1）']);
+reviewCategory='disputed';
+assert.deepEqual(applyReviewWeekFilter().map(d=>d.id),[1]);
+reviewQueueMode='reviewed';
+assert.deepEqual(applyReviewWeekFilter().map(d=>d.id),[4]);
+assert.equal($('#reviewCategory').value,'');
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_review_week_matches_report_dates_across_timezone_and_year_boundaries(self):
         import os
         import subprocess
