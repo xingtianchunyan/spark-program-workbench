@@ -1,0 +1,166 @@
+"""Fill disbursement notices from explicit payment records."""
+
+import re
+from datetime import date
+from decimal import Decimal
+
+from .chain import ADDRESS_RE, ChainError, decode_address
+
+
+NAME = "首次打款通知"
+GENERAL_NAME = "打款通知"
+BODY = (
+    "The first installment ({percent}%, {amount} CKB) has been disbursed.\n\n"
+    "The funding has been transferred to the project’s multi-signature wallet, "
+    "multi-signature wallet address : `{wallet}` .\n\n"
+    "Transaction hash [{tx_hash}](https://explorer.nervos.org/en/transaction/{tx_hash}).\n\n"
+    "Please confirm receipt of the funds and we look forward to your first update."
+)
+_FIRST = re.compile(r"\b(?:first|1st)\s+(?:installment|payment|disbursement|tranche)\b|"
+                    r"(?:首次|首笔|首期|第[一1](?:次|笔|期))\s*(?:资助|打款|付款|拨款|发放|已)", re.I)
+_PAID = re.compile(r"\b(?:has been|was|have been)\s+(?:disbursed|transferred|sent|paid)\b|"
+                   r"已(?:经)?(?:完成)?(?:发放|打款|拨款|付款|转账|转入|支付)", re.I)
+_UNCONFIRMED = re.compile(r"未(?:能)?确认.{0,20}(?:打款|付款|转账|发放)|"
+                          r"(?:尚未|还未|暂未).{0,15}(?:打款|付款|转账|发放)|"
+                          r"\b(?:not yet|not been)\s+(?:disbursed|transferred|sent|paid)\b", re.I)
+_PERCENT = re.compile(r"(?<![\d.-])(\d+(?:\.\d+)?)\s*[%％]")
+_AMOUNT = re.compile(r"(?<![\d.,-])((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)\s*CKB\b", re.I)
+_HASH = re.compile(r"\b0x[0-9a-f]{64}\b", re.I)
+_PAID_AMOUNT = re.compile(r"(?<![\d.,-])((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)"
+                          r"\s*(CKB|USDI|USDT|USDC)\b", re.I)
+_LATER_NAMES = {"二": "second", "三": "third", "四": "fourth", "五": "fifth", "六": "sixth",
+                "七": "seventh", "八": "eighth", "九": "ninth", "中期款": "midterm", "尾款": "final"}
+_LATER_NAMES.update({str(number): name for number, name in enumerate(
+    ("second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"), 2)})
+_NUMBERED = re.compile(r"第([二三四五六七八九2-9])\s*(?:次|笔|期)|中期款|尾款|"
+                       r"\b(?:(second|third|fourth|fifth|sixth|seventh|eighth|ninth|final|midterm)|([2-9])(?:nd|rd|th))"
+                       r"\s+(?:installment|payment|disbursement|tranche)\b", re.I)
+_PAID_CLAUSES = re.compile(r"[。！？；\n]|(?<=[.!?;])\s+|(?<=[，,])\s*(?=第[二三四五六七八九2-9]|(?:the\s+)?(?:second|third|final)\s)", re.I)
+_UPDATE_DATE = re.compile(r"(?im)^\s*(?:下次更新(?:日期|时间)|next update(?: date)?)\s*[：:]\s*"
+                          r"(\d{4}-\d{2}-\d{2})\s*$")
+
+
+class FirstPaymentError(ValueError):
+    pass
+
+
+def facts(notes, *, required=False) -> dict | None:
+    scoped = [note for note in notes if _FIRST.search(note) and not _NUMBERED.search(note)]
+    candidates = [note for note in scoped if _PAID.search(note) and not _UNCONFIRMED.search(note)]
+    if not candidates:
+        if required:
+            raise FirstPaymentError("请明确记录本次是已完成的首次打款，并附上比例、CKB 金额、多签地址和交易哈希。")
+        return None
+    if any(_UNCONFIRMED.search(note) for note in scoped):
+        raise FirstPaymentError("首次打款材料互相冲突，请核对是否已实际发放。")
+    parsed = [_parse(note) for note in candidates]
+    if any(fields != parsed[0] for fields in parsed[1:]):
+        raise FirstPaymentError("首次打款材料互相冲突，请核对后再生成。")
+    return parsed[0]
+
+
+def _parse(note: str) -> dict:
+    percent = _one((Decimal(value) for value in _PERCENT.findall(note)), "比例")
+    amount = _one((Decimal(value.replace(",", "")) for value in _AMOUNT.findall(note)), "CKB 金额")
+    if not 0 < percent <= 100 or amount <= 0:
+        raise FirstPaymentError("首次打款比例或 CKB 金额无效。")
+    wallet = _one((value for value in ADDRESS_RE.findall(note) if value.startswith("ckb1")), "主网多签地址")
+    _check_wallet(wallet)
+    tx_hash = _one((value.lower() for value in _HASH.findall(note)), "交易哈希")
+    return {"percent": _number(percent), "amount": _number(amount, ",f"), "currency": "CKB",
+            "wallet": wallet, "tx_hash": tx_hash, "first": True}
+
+
+def _one(values, label, *, optional=False):
+    unique = set(values)
+    if not unique and optional:
+        return None
+    if len(unique) != 1:
+        raise FirstPaymentError(f"打款材料中的{label}缺失或有多项，请在同一条记录中写清本次付款。")
+    return unique.pop()
+
+
+def _number(value, spec="f"):
+    text = format(value, spec)
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _check_wallet(wallet: str) -> None:
+    try:
+        decode_address(wallet)
+    except ChainError as exc:
+        raise FirstPaymentError("打款材料的 CKB 地址校验未通过。") from exc
+
+
+def later_facts(notes, *, required=False) -> dict | None:
+    records = []
+    for note in notes:
+        paid = [clause for clause in _PAID_CLAUSES.split(note) if _PAID.search(clause)]
+        numbered = [match for clause in paid for match in _NUMBERED.finditer(clause)]
+        if not numbered or _FIRST.search(note) or _UNCONFIRMED.search(note):
+            continue
+        installment = _one(
+            (match[2].lower() if match[2] else _LATER_NAMES[match[1] or match[3] or match[0]]
+             for match in numbered), "期次")
+        amount, currency = _one(
+            ((Decimal(amount.replace(",", "")), currency.upper()) for amount, currency in _PAID_AMOUNT.findall(note)),
+            "实际金额与币种")
+        if amount <= 0 or (currency != "CKB" and "https://explorer.nervos.org/" not in note):
+            raise FirstPaymentError("请核对实际付款金额；非 CKB 币种请提供 Nervos Explorer 交易链接。")
+        percent = _one((Decimal(value) for value in _PERCENT.findall(note)), "比例", optional=True)
+        if percent is not None and not 0 < percent <= 100:
+            raise FirstPaymentError("打款比例必须在 0% 和 100% 之间（可为 100%）。")
+        wallet = _one(ADDRESS_RE.findall(note), "收款地址", optional=True) or ""
+        if wallet:
+            if not wallet.startswith("ckb1"):
+                raise FirstPaymentError("请核对主网收款地址。")
+            _check_wallet(wallet)
+        tx_hash = _one((value.lower() for value in _HASH.findall(note)), "交易哈希")
+        update = _one(_UPDATE_DATE.findall(note), "下次更新日期", optional=True) or ""
+        if update:
+            try:
+                date.fromisoformat(update)
+            except ValueError as exc:
+                raise FirstPaymentError("下次更新日期无效。") from exc
+        records.append({"installment": installment, "amount": _number(amount, ",f"), "currency": currency,
+                        "percent": "" if percent is None else _number(percent), "wallet": wallet, "tx_hash": tx_hash,
+                        "update_date": update, "first": False})
+    if records and any(record != records[0] for record in records[1:]):
+        raise FirstPaymentError("打款材料互相冲突，请核对本次交易。")
+    if records:
+        return records[0]
+    if required:
+        raise FirstPaymentError("请明确本次已打款的期次，并在同一条记录中提供实际金额、币种和交易哈希。")
+    return None
+
+
+def later_body(payment: dict) -> str:
+    ratio = f", {payment['percent']}%" if payment["percent"] else ""
+    paragraphs = [
+        f"The {{installment}} installment ({{amount}} {{currency}}{ratio}) has been disbursed.",
+        "Recipient wallet address: `{wallet}`." if payment["wallet"] else "",
+        "Transaction hash [{tx_hash}](https://explorer.nervos.org/en/transaction/{tx_hash}).",
+        "Please confirm receipt." + (" We look forward to your next progress update on {update_date}."
+                                      if payment["update_date"] else ""),
+    ]
+    return format_body("\n\n".join(filter(None, paragraphs)), payment)
+
+
+def greeting(username: str) -> str:
+    username = username.strip().removeprefix("@")
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", username):
+        raise FirstPaymentError("原帖缺少有效的申请人 Talk 用户名。")
+    return f"Hi [@{username}](https://talk.nervos.org/u/{username}),"
+
+
+def format_body(pattern: str, payment: dict) -> str:
+    paragraphs = []
+    try:
+        for segment in pattern.split("\n\n"):
+            paragraph = segment.format_map(payment)
+            if paragraph != segment:
+                paragraph += "\n[[basis:PAY]]"
+            paragraphs.append(paragraph)
+    except (AttributeError, IndexError, KeyError, ValueError) as exc:
+        raise FirstPaymentError("首次打款模板字段无效，请核对比例、金额、多签地址和交易哈希占位符。") from exc
+    return "\n\n".join(paragraphs)

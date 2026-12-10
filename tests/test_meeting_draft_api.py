@@ -16,7 +16,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import spark_web.server as server
-from spark_web import access_codes, draft_templates, drafting_characters, meeting_drafts, role_reply_templates, weekly_report
+from spark_web import access_codes, draft_templates, drafting_characters, first_payment, meeting_drafts, role_reply_templates, weekly_report
 from spark_web.storage import Store
 
 
@@ -317,6 +317,115 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertEqual(selected["items"][0]["template"], meeting_drafts.SIMPLE_TEMPLATE)
         self.assertEqual(row["draft_situation"], single["draft_context"]["draft_situation"])
         self.assertEqual(batch["prompt"], single["prompt"])
+
+    def test_cellcat_first_payment_matches_the_reference_in_single_and_batch(self):
+        wallet = ("ckb1qrg6n7rh4mfltcruh8zjkcdtjmgx7fg2u6yre3ls5fprmvyhdlyzzqvmyhr4"
+                  "mge5cz0rfgtqfqyygvku2mkfcnsqw0g8f")
+        tx_hash = "0xc2d2b4129cf5bf5ac0195b51ee9cb53dc0f85b66aad6d5c02bf8395ac59447d3"
+        body = (
+            "The first installment (20%, 129,032 CKB) has been disbursed.\n\n"
+            "The funding has been transferred to the project’s multi-signature wallet, "
+            f"multi-signature wallet address : `{wallet}` .\n\n"
+            f"Transaction hash [{tx_hash}](https://explorer.nervos.org/en/transaction/{tx_hash}).\n\n"
+            "Please confirm receipt of the funds and we look forward to your first update."
+        )
+        expected = ("Hi [@cool007zqw](https://talk.nervos.org/u/cool007zqw),\n\n" + body
+                    + "\n\nBest,\\\nxingtian\\\nOn behalf of the Spark Program Committee")
+        topic = {"id": 11308, "title": "CellCat", "tags": ["In-Progress"]}
+        post = {**self.parse_post(topic), "author": "cool007zqw"}
+        week = "2026-12-09"
+        with patch.object(server.legacy, "fetch_topic", return_value=topic), \
+             patch.object(server.legacy, "parse_post_from_topic", return_value=post):
+            status, single = self.call("/api/ai/draft", {
+                "topic_id": "11308", "template": role_reply_templates.AUTO_TEMPLATE,
+                "supplement": expected, "opinion_week": week})
+            self.assertEqual(status, 200, single)
+            self.assertEqual(single["content"], expected)
+            self.store.save_meeting_opinion("11308", week, "xingtianchunyan", "", body)
+            status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertEqual(status, 200, preview)
+            row = preview["items"][0]
+            self.assertEqual(row["template"], first_payment.NAME)
+            status, batch = self.call("/api/ai/draft", {
+                "topic_id": "11308", "template": row["template"], "opinion_week": week, "opinion_batch": True,
+                "opinion_fingerprint": row["committee_opinions"]["fingerprint"]})
+            self.assertEqual(status, 200, batch)
+            self.assertEqual(batch["content"], expected)
+        self.assertEqual(self.ai_calls, [])
+        mapping = self.store.review_document(batch["draft_id"])["basis"]["paragraph_evidence"]
+        self.assertEqual(len(mapping["paragraphs"]), 3)
+        self.assertIn(tx_hash, mapping["sources"]["PAY"]["url"])
+
+    def test_first_payment_missing_fields_blocks_only_the_affected_row(self):
+        week = "2026-12-09"
+        self.store.save_meeting_opinion("101", week, "hanssen", "", "首笔资助已打款 20%，129,032 CKB。")
+        self.store.save_meeting_opinion("202", week, "hanssen", "通过", "")
+        status, planned = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+        self.assertEqual(status, 200, planned)
+        rows = {row["topic_id"]: row for row in planned["items"]}
+        self.assertEqual(rows["101"]["status"], "blocked")
+        self.assertIn("多签地址", rows["101"]["error"])
+        self.assertNotEqual(rows["202"]["template"], first_payment.NAME)
+        self.assertEqual(rows["202"]["status"], "pending")
+
+    def test_later_payment_uses_one_fixed_notice_in_single_and_batch(self):
+        week = "2026-12-09"
+        tx_hash = "0x" + "a3" * 32
+        note = f"第二笔已打款 45,000 CKB。交易哈希：{tx_hash}"
+        self.store.save_meeting_opinion("101", week, "hanssen", "", note)
+        status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+        self.assertEqual(status, 200, preview)
+        row = preview["items"][0]
+        self.assertIn("已打款与查收", row["template"])
+        shared = {"topic_id": "101", "opinion_week": week}
+        status, single = self.call("/api/ai/draft", {**shared, "template": role_reply_templates.AUTO_TEMPLATE})
+        self.assertEqual(status, 200, single)
+        status, batch = self.call("/api/ai/draft", {**shared, "template": row["template"], "opinion_batch": True,
+            "opinion_fingerprint": row["committee_opinions"]["fingerprint"]})
+        self.assertEqual(status, 200, batch)
+        self.assertEqual(single["content"], batch["content"])
+        self.assertIn("The second installment (45,000 CKB) has been disbursed.", batch["content"])
+        self.assertIn(f"[{tx_hash}](https://explorer.nervos.org/en/transaction/{tx_hash})", batch["content"])
+        self.assertIn("Please confirm receipt.", batch["content"])
+        self.assertNotIn("wallet", batch["content"])
+        self.assertNotIn("%", batch["content"])
+        self.assertNotIn("next progress update", batch["content"])
+        self.assertEqual(self.ai_calls, [])
+
+    def test_payment_approval_or_ambiguous_amount_cannot_generate_a_paid_notice(self):
+        wallet_example = "0x" + "b4" * 32
+        with patch.dict(self.tracker.TEMPLATES, {
+            "打款通知": {"desc": "", "template": "Payment template"},
+        }):
+            for note, error in (
+                (f"第二笔已批准，45,000 CKB。拟交易：{wallet_example}", "已打款"),
+                (f"第二笔已打款，45,000 CKB 或 48,000 CKB。交易：{wallet_example}", "实际金额"),
+            ):
+                with self.subTest(note=note):
+                    status, result = self.call("/api/ai/draft", {
+                        "topic_id": "101", "template": "打款通知", "supplement": note})
+                    self.assertEqual(status, 400, result)
+                    self.assertIn(error, result["error"])
+        self.assertEqual(self.ai_calls, [])
+        self.assertEqual(self.store.review_drafts(), [])
+
+    def test_template_guard_rechecks_the_new_template_for_the_same_signer_and_week(self):
+        week = "2026-12-09"
+        self.store.save_meeting_opinion("101", week, "hanssen", "待定", "补充交付说明。")
+        status, plan = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+        self.assertEqual(status, 200, plan)
+        row = plan["items"][0]
+        payload = {"topic_url": row["main_post_url"], "template": row["template"], "opinion_week": week,
+                   "opinion_batch": True, "opinion_fingerprint": row["committee_opinions"]["fingerprint"]}
+        status, draft = self.call("/api/ai/draft", payload)
+        self.assertEqual(status, 200, draft)
+        doc = self.store.review_document(draft["draft_id"], "operator")
+        self.store.edit_review_draft(doc["id"], doc["revision"], "保留人工修改", "operator")
+        guard = "/api/ai/drafts/template-guard"
+        self.assertEqual(self.call(guard, payload)[1]["requires_confirmation"], True)
+        other = "简洁决议通知" if row["template"] != "简洁决议通知" else "里程碑评审"
+        self.assertEqual(self.call(guard, {**payload, "template": other})[1],
+                         {"selected": True, "requires_confirmation": False, "warnings": []})
 
     def test_auto_pre_review_matches_the_current_members_template_and_language(self):
         self.pre_review_fixture()

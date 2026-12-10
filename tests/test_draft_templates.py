@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from spark_web import draft_templates as drafts
+from spark_web import draft_templates as drafts, legacy, role_reply_templates
 
 
 def post(number, username, text, **extra):
@@ -102,6 +102,40 @@ class OpeningTests(unittest.TestCase):
         body = "Pending.\n\nPlease add a demo link. Looking forward to the updated version!\n\nBest,\nOld signer"
         self.assertEqual(drafts.format_reply(body, "", "We appreciate your time.", "New signer"),
                          "Pending.\n\nPlease add a demo link.\n\nWe appreciate your time.\n\nNew signer")
+
+    def test_greeting_only_keeps_specific_progress_acknowledgment(self):
+        opening = drafts.opening_text(drafts.defaults("周报互动-鼓励"), self.get_history(topic()), "alice",
+                                      greeting_only=True)
+        body = "Hi @alice,\n\nThank you for the update on wallet onboarding."
+        self.assertEqual(drafts.format_reply(body, opening), body)
+
+
+class EffectiveTemplateTests(unittest.TestCase):
+    def test_each_role_template_keeps_its_example_in_effective_format(self):
+        for name, template in role_reply_templates.library().items():
+            with self.subTest(template=name):
+                reference, _ = drafts.body_reference(template["structure"], template["template"])
+                self.assertIn(template["source_text"], reference)
+                self.assertIn("前提不成立时省去对应句", reference)
+
+    def test_prompt_uses_format_and_rules_without_reintroducing_raw_example(self):
+        structure = drafts.defaults("Approved (通过通知)", builtin=True)
+        structure["sections"]["format"] = "Opening sentence: The grant covers [confirmed scope]."
+        prompt = legacy._standard_prompt("Approved (通过通知)", "原模板示例默认为 20%", {"title": "Alpha"},
+                                         structure=structure)
+        self.assertIn("The grant covers [confirmed scope]", prompt)
+        self.assertIn("Proposal Content Lock", prompt)
+        self.assertIn("省略未约定整项", prompt)
+        self.assertNotIn("原模板示例默认为 20%", prompt)
+
+    def test_closure_and_completion_require_case_evidence_for_optional_sections(self):
+        for template, required in (("关停通知", ("追款", "未明确时整项省略")),
+                                   ("结项报告模板", ("Spark Committee Insights", "顶格或首次类型"))):
+            prompt = legacy._standard_prompt(template, "历史项目已拨款不再追回", {"title": "Alpha"},
+                                             structure=drafts.defaults(template, builtin=True))
+            for value in required:
+                self.assertIn(value, prompt)
+            self.assertNotIn("历史项目已拨款不再追回", prompt)
 
 
 class KnowledgeSelectionTests(unittest.TestCase):

@@ -193,7 +193,7 @@ function templateFields(){
   $('#templateOpening').disabled=!templateEditing||templateSaving||isReport;
   $('#templateReplySections').hidden=kind!=='reply';
   $('#templateReplyEnding').hidden=isReport;
-  $('#templateFormatLabel').hidden=kind==='reply'&&!$('#templateFormat').value;
+  $('#templateFormatLabel').hidden=kind==='reply'&&!templateEditing&&!$('#templateFormat').value;
   $('#templateEndingFields').hidden=$('#templateEndingLanguage').value==='off';
 }
 function templateMode(editing,creating=false){
@@ -383,12 +383,12 @@ function renderMeetingDraftPlan(){
     if(history)notes.push(history.history_complete?'委员会公开回复 '+history.committee_replies+' 条':'论坛回复记录可能不完整');
     const project=row.title||row.project||'(未命名项目)';
     const topic=row.main_post_url?`<a href="${esc(row.main_post_url)}" target="_blank" rel="noreferrer">${esc(project)}</a>`:esc(project);
-    return `<tr class="meeting-draft-row status-${esc(row.status||'pending')}" data-index="${index}"><td><input type="checkbox" class="check meeting-draft-check" data-index="${index}" ${row.selected&&!locked?'checked':''} ${locked?'disabled':''} aria-label="选择 ${esc(row.title||row.project)}"></td><td>${topic}<br><small>${esc(row.project===project?'':row.project||'')}${row.topic_id&&row.project!=='#'+row.topic_id?` · #${esc(row.topic_id)}`:''}</small></td><td>${esc(row.decision||'—')}${stages.length?`<br><small>${esc(stages.join(' · '))}</small>`:''}</td><td class="meeting-draft-note">${esc(row.note||'')}${details||(!row.note?'—':'')}</td><td>${esc(row.round||'—')}<br><small>${esc(row.budget||'—')}</small></td><td>${row.current_tags?.length?row.current_tags.map(tag).join(' '):'<span class="muted">无标签</span>'}</td><td><select class="meeting-draft-template" data-index="${index}" ${locked?'disabled':''}>${templates.map(name=>`<option value="${esc(name)}" ${name===row.template?'selected':''}>${esc(state.templates?.[name]?.role_template?.title||name)}</option>`).join('')}</select></td><td><small>${esc(row.match_reason||'')}${notes.length?`<br><span class="meeting-draft-warning">${esc(notes.join('；'))}</span>`:''}</small></td><td><span class="meeting-draft-status">${esc(meetingDraftStatus(row))}</span>${row.draft_id?`<br><small>草稿 #${esc(row.draft_id)}</small>`:''}</td></tr>`
+    return `<tr class="meeting-draft-row status-${esc(row.status||'pending')}" data-index="${index}"><td><input type="checkbox" class="check meeting-draft-check" data-index="${index}" ${row.selected?'checked':''} ${locked?'disabled':''} aria-label="选择 ${esc(row.title||row.project)}"></td><td>${topic}<br><small>${esc(row.project===project?'':row.project||'')}${row.topic_id&&row.project!=='#'+row.topic_id?` · #${esc(row.topic_id)}`:''}</small></td><td>${esc(row.decision||'—')}${stages.length?`<br><small>${esc(stages.join(' · '))}</small>`:''}</td><td class="meeting-draft-note">${esc(row.note||'')}${details||(!row.note?'—':'')}</td><td>${esc(row.round||'—')}<br><small>${esc(row.budget||'—')}</small></td><td>${row.current_tags?.length?row.current_tags.map(tag).join(' '):'<span class="muted">无标签</span>'}</td><td><select class="meeting-draft-template" data-index="${index}" ${locked?'disabled':''}>${templates.map(name=>`<option value="${esc(name)}" ${name===row.template?'selected':''}>${esc(state.templates?.[name]?.role_template?.title||name)}</option>`).join('')}</select></td><td><small>${esc(row.match_reason||'')}${notes.length?`<br><span class="meeting-draft-warning">${esc(notes.join('；'))}</span>`:''}</small></td><td><span class="meeting-draft-status">${esc(meetingDraftStatus(row))}</span>${row.draft_id?`<br><small>草稿 #${esc(row.draft_id)}</small>`:''}</td></tr>`
   }).join('')||`<tr><td colspan="9">${fromOpinions?'该周暂无已保存的委员意见':'此会议没有决议'}</td></tr>`;
   $$('.meeting-draft-check').forEach(input=>input.onchange=()=>{
     const row=rows[Number(input.dataset.index)];if(!row)return;
     if(input.checked&&row.requires_confirmation&&!row.duplicate_confirmed){
-      if(!confirm('同 Topic 与模板下已有人工修改、批注或审阅记录。确认后会新建草稿并完整保留原稿，是否继续？')){renderMeetingDraftPlan();return}
+      if(!confirm('这个帖子和模板下已有受保护的草稿。继续会另建一份，原稿、批注和审阅记录都会保留。是否继续？')){renderMeetingDraftPlan();return}
       row.duplicate_confirmed=true;
     }
     if(!input.checked)row.duplicate_confirmed=false;
@@ -396,8 +396,7 @@ function renderMeetingDraftPlan(){
   });
   $$('.meeting-draft-template').forEach(select=>select.onchange=()=>{
     const row=rows[Number(select.dataset.index)];if(!row||row.template===select.value)return;
-    row.template=select.value;row.selected=false;row.requires_confirmation=true;row.duplicate_confirmed=false;
-    row.warnings=[...new Set([...(row.warnings||[]),'模板已调整；如确认生成，将按新模板保留原稿并新建'])];renderMeetingDraftPlan();
+    changeMeetingDraftTemplate(row,select.value);
   });
   const selected=rows.some(row=>row.selected&&row.action==='generate'&&row.status!=='success');
   $('#generateMeetingDrafts').disabled=meetingDraftBusy||!selected;
@@ -405,6 +404,20 @@ function renderMeetingDraftPlan(){
   $('#openMeetingReview').hidden=!rows.some(row=>row.status==='success');
   $('#meetingDraftProgress').textContent=meetingDraftProgressText;
   $('#generateDraft').disabled=meetingDraftBusy||Boolean($('#generateDraft').dataset.running);$('#loadResolution').disabled=meetingDraftBusy;
+}
+async function changeMeetingDraftTemplate(row,template){
+  if(meetingDraftBusy)return;
+  meetingDraftBusy=true;renderMeetingDraftPlan();
+  try{
+    const body=JSON.stringify(meetingDraftPayload({...row,template},{}));
+    const guard=await api('/api/ai/drafts/template-guard',{method:'POST',body});
+    row.template=template;row.requires_confirmation=guard.requires_confirmation;row.duplicate_confirmed=false;
+    row.selected=row.selected&&guard.selected;
+    row.match_reason='采用本项目手选模板';
+    row.warnings=[...(guard.warnings||[])];
+    if(row.committee_opinions?.conflict)row.warnings.push('委员表态有分歧，请核对措辞');
+  }catch(error){toast(error.message,true)}
+  finally{meetingDraftBusy=false;renderMeetingDraftPlan()}
 }
 async function loadOpinionDraftWeeks(){
   const select=$('#opinionDraftWeek'),fallback=reviewWeekKey(new Date().toISOString());
@@ -424,7 +437,7 @@ async function loadOpinionDraftPlan(){
   try{
     await loadOpinionDraftWeeks();
     const week=$('#opinionDraftWeek').value;
-    meetingDraftPlan=await api('/api/ai/opinion-drafts/plan',{method:'POST',body:JSON.stringify({week,template:$('#draftTemplate').value})});
+    meetingDraftPlan=await api('/api/ai/opinion-drafts/plan',{method:'POST',body:JSON.stringify({week})});
     meetingDraftProgressText='';$('#resolutionPreview').textContent='';
   }catch(e){meetingDraftPlan=null;toast(e.message,true)}
   finally{

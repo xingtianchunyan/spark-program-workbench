@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 import unittest
 
 
@@ -61,6 +62,42 @@ class MeetingDraftFrontendContractTests(unittest.TestCase):
         self.assertIn('$("#generateMeetingDrafts").onclick=generateSelectedMeetingDrafts', self.javascript)
         self.assertNotIn('$("#loadResolution").onclick=loadResolutionPreview', self.javascript)
         self.assertGreaterEqual(self.javascript.count("meetingDraftPlan=null;meetingDraftProgressText=''"), 2)
+
+    def test_template_change_preserves_selection_until_a_real_protection_check(self):
+        start = self.javascript.index("async function changeMeetingDraftTemplate(")
+        end = self.javascript.index("async function loadOpinionDraftWeeks(", start)
+        script = self.javascript[start:end] + """
+const assert = require('node:assert/strict');
+let meetingDraftBusy=false;
+const renderMeetingDraftPlan=()=>{};
+const meetingDraftPayload=row=>row;
+let response;
+const toast=(message)=>assert.equal(message,'offline');
+const api=async(path, request)=>{
+  assert.equal(path,'/api/ai/drafts/template-guard');
+  assert.equal(JSON.parse(request.body).template,'new');
+  if(!response)throw new Error('offline');
+  return response;
+};
+(async()=>{
+  const row={template:'old',selected:true,warnings:['previous template warning']};
+  await changeMeetingDraftTemplate(row,'new');
+  assert.equal(row.template,'old');
+  assert.equal(row.selected,true);
+  response={selected:true,requires_confirmation:false,warnings:[]};
+  await changeMeetingDraftTemplate(row,'new');
+  assert.equal(row.template,'new');
+  assert.equal(row.selected,true);
+  assert.equal(row.requires_confirmation,false);
+  assert.deepEqual(row.warnings,[]);
+  response={selected:false,requires_confirmation:true,warnings:['protected']};
+  await changeMeetingDraftTemplate(row,'new');
+  assert.equal(row.selected,false);
+  assert.equal(row.requires_confirmation,true);
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_batch_ui_has_no_publish_or_tag_mutation_hook(self):
         start = self.javascript.index("function loadMeetingDraftPlan")

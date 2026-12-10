@@ -40,6 +40,13 @@ def generation_sources(plan, analysis=""):
     if plan["is_pre_review"]:
         add_parts("A", "预审分析", analysis)
     else:
+        if payment := materials.get("payment"):
+            amount = f"{payment['amount']} {payment['currency']}"
+            if payment["percent"]:
+                amount += f" · {payment['percent']}%"
+            add("PAY", "本次提供的打款记录",
+                "\n".join(filter(None, (amount, payment["wallet"], payment["tx_hash"], payment.get("update_date")))),
+                f"https://explorer.nervos.org/en/transaction/{payment['tx_hash']}")
         if decision:
             add("D", "会议决议", "\n".join(
                 f"{label}：{decision[key]}" for key, label in

@@ -8,7 +8,7 @@ import re
 from typing import Callable
 
 from .draft_templates import latest_applicant_reply, reply_history
-from . import draft_situations, role_reply_templates
+from . import draft_situations, first_payment, role_reply_templates
 
 
 SIMPLE_TEMPLATE = "简洁决议通知"
@@ -126,6 +126,40 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
         matter=matter, outcome=outcome, pre_review_outcome=pre_review_outcome, applicant_reply=applicant)
     reason = ""
     warnings = []
+    payment_template = (requested in {first_payment.NAME, first_payment.GENERAL_NAME}
+                        or (preferred or {}).get("role_template", {}).get("matter") == "payment")
+    if kind == "reply" and (not requested or automatic or payment_template):
+        notes = [str((resolution or {}).get("note") or ""), supplement,
+                 *(row["note"] for row in (opinions or {}).get("items", []))]
+        payment = first_payment.facts(notes, required=requested == first_payment.NAME and not batch)
+        if requested != first_payment.NAME:
+            later_payment = first_payment.later_facts(notes, required=not payment and payment_template and not batch)
+            if payment and later_payment:
+                raise first_payment.FirstPaymentError("本轮材料含多笔不同期次的打款，请单独提供要通知的那一笔。")
+            payment = payment or later_payment
+        if payment:
+            if ((opinions or {}).get("conflict") and not resolution
+                    or basis["conclusion"]["id"] in {"deferred", "rejected", "closed"}):
+                raise first_payment.FirstPaymentError("打款材料与本次决议或表态有冲突，请先核对。")
+            source = "本次提供的打款记录"
+            basis["request"] = {"ids": ["payment"], "label": draft_situations.MATTERS["payment"], "source": source}
+            basis["conclusion"] = {"id": "confirmed", "label": draft_situations.OUTCOMES["confirmed"],
+                                   "source": source}
+            if payment_template:
+                payment_name = requested
+            elif payment["first"]:
+                payment_name = first_payment.NAME
+            else:
+                payment_name = (role_reply_templates.match(templates, role_author, basis, payment_record=True)
+                                or first_payment.GENERAL_NAME)
+            if payment_name not in templates:
+                raise first_payment.FirstPaymentError("打款通知模板不可用。")
+            return {"template": payment_name, "draft_situation": basis, "applicant_reply": None,
+                    "reason": "按明确的付款记录匹配固定模板", "warnings": [], "payment": payment}
+        if payment_template:
+            warnings.append("本项没有确认实际打款，已重新匹配模板")
+            preferred = None
+            automatic = True
     if preferred is not None and batch:
         role = preferred.get("role_template") or {}
         subjects = basis["request"]["ids"]
@@ -246,9 +280,15 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
             if opinions["conflict"] or (opinions["decision"] and opinions["decision"] != item["decision"]):
                 item["warnings"].append("会前表态与纪要有分歧，正式结论以本议项纪要为准")
         history = reply_history(topic, committee_members or set())
-        choice = resolve_draft_inputs(templates, topic, history, role_author=role_author, batch=True,
-                                      fallback=template, resolution=resolution, opinions=opinions,
-                                      requested=requested_template or (role_reply_templates.AUTO_TEMPLATE if role_author else ""))
+        try:
+            choice = resolve_draft_inputs(
+                templates, topic, history, role_author=role_author, batch=True, fallback=template,
+                resolution=resolution, opinions=opinions,
+                requested=requested_template or (role_reply_templates.AUTO_TEMPLATE if role_author else ""))
+        except first_payment.FirstPaymentError as exc:
+            item.update(action="blocked", status="blocked", error=str(exc))
+            items.append(item)
+            continue
         template = item["template"] = choice["template"]
         item["draft_situation"] = choice["draft_situation"]
         item["warnings"].extend(choice["warnings"])
@@ -311,8 +351,12 @@ def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
             item.update(action="skip", status="skipped", match_reason="已登记的具体意见均说明本轮无需回复")
             continue
         history = reply_history(topic, committee_members or set())
-        choice = resolve_draft_inputs(templates, topic, history, requested=requested_template,
-                                      role_author=role_author, opinions=opinions, batch=True)
+        try:
+            choice = resolve_draft_inputs(templates, topic, history, requested=requested_template,
+                                          role_author=role_author, opinions=opinions, batch=True)
+        except first_payment.FirstPaymentError as exc:
+            item["error"] = str(exc)
+            continue
         template = choice["template"]
         guard = draft_guard(topic_id, template)
         item.update(action="generate", status="pending", template=template, draft_situation=choice["draft_situation"],

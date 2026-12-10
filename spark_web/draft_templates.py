@@ -65,36 +65,92 @@ LIAISON_SIGNATURE = "Best,\nxingtian\nOn behalf of the Spark Program Committee"
 # These are instructions for individual sections; decisions and arrangements
 # are supplied separately for each draft.
 BUILTIN_REPLIES = {
-    "Pending (打回待完善)": ("说明进入或保留 Pending。", "逐项列出待澄清问题。",
-                           "写明需要补充的材料和验证方式。"),
-    "Approved (通过通知)": ("说明获批的是立项、预算还是某期拨款。", "仅在决议记载时说明获批理由。",
-                          "列出已确定的收款、周更或提案基线安排。"),
-    "Rejection (拒绝通知)": ("明确拒绝的是本次申请。", "说明已确认的理由，最多三条。",
-                           "仅在决议明确时加入重提或转向建议。"),
-    "打款通知": ("说明已确认的拨款期次和金额。", "列出已核实的比例、币种及交易链接。",
-             "写明已约定的收款确认或周更安排。"),
-    "周报互动-鼓励": ("回应本次进展。", "提及已确认的进展和待核查点。", "写明本次需跟进的事项。"),
-    "周报互动-轻柔提醒": ("温和询问项目进展。", "只提已核实的更新情况。", "邀请分享最新状态和阻碍。"),
-    "周报互动-压力提醒": ("提醒尽快沟通项目进展。", "说明已核实的联系记录。", "写明实际商定的期限及后果。"),
-    "周报互动-最后通牒": ("说明委员会本次发出的正式通知。", "说明已确认的事实及所依据的政策。",
-                    "仅写经确认的回复期限和到期处理。"),
-    "里程碑评审": ("说明本次里程碑评审结论或待核事项。", "按已核对的交付物列出证据。", "写明已确认的补证要求。"),
-    "提醒结项": ("提醒准备结项评审。", "仅提及已确认的结项日期或范围。", "列出本轮要求提交的材料。"),
-    "[zz] 通过通知": ("简洁说明本次批准的具体范围。", "写明已确认的项目价值或金额。",
-                    "只列决议确认的联系、收款或分享安排。"),
-    "[zz] 待定与澄清": ("说明进入或保留 Pending。", "用简短分点列出具体问题。",
-                     "写明需要补充的证据。"),
-    "[zz] 预算调整": ("区分待确认预算和已批准预算。", "简述范围调整和对应金额。",
-                    "仅在已要求时请申请人确认。"),
-    "[zz] 分期打款方案": ("说明本次确认的分期安排。", "逐项列出确认的比例、金额、触发条件。",
-                      "只列已确认的执行安排。"),
-    "[zz] 拒绝通知": ("明确拒绝的是本次申请。", "用简短标签表述已确认的理由。",
-                    "只有本轮记录建议时才写替代方向。"),
-    "[zz] 关停通知": ("说明终止的是项目还是资助。", "列出已确认的终止依据。",
-                    "写明已确认的资金和帖子处理。"),
-    "[zz] 警告与最终机会": ("说明本轮提醒。", "说明目前待解决的验证或交付问题。",
-                       "只使用已确认的期限、整改要求和到期处理。"),
-    "简洁决议通知": ("简洁复述本次决定。", "最多三条已确认的理由。", "只写已明确要求的下一步。"),
+    "Pending (打回待完善)": (
+        "写明本轮待核的对象。只有本次明确决定进入或保留 Pending 时才说明项目标签。立项待定可用 “This is not a rejection” 澄清。",
+        "把有依据的修改项写成「具体问题 + 建议」，有多个实际问题时可用 Main Revision Recommendations。",
+        "仅在确有约定时请对方修订、重提或补充验证材料。复审时间须已有承诺。"),
+    "Approved (通过通知)": (
+        "先写获批的对象（立项、预算或某期拨款）、项目名称及已批准的金额、币种。正式立项可用 “The Spark Program Committee has approved [proposal]”；有条件时接上已确认的条件。",
+        "仅在决议记载时用一句话说明项目价值。拨款比例、分期金额、换算或时间只用本轮确认的数据。",
+        "如有安排，可按 Funding & Wallet Address、Weekly Sync、Proposal Content Lock 排列。仅请求尚缺且已要求的收款地址；只列已商定的周更渠道、频率或时间选择；仅在明确决定时说明锁定的提案版本。省略未约定整项。"),
+    "Rejection (拒绝通知)": (
+        "写明拒绝的具体申请或本轮事项；只有确有决定时才说维持旧结论。",
+        "说明已确认且有区分度的理由，最多三条；仅认可对方实际做过的工作。",
+        "重提、转向及后续联系只在本轮明确支持时写；否则在理由后结束。"),
+    "打款通知": (
+        "仅确认已执行的付款，写清当期、实际金额及币种；比例须有本次付款记录。",
+        "用本次交易哈希构建浏览器链接；如已提供收款多签地址则原样列出。",
+        "请确认收款。首次与后续更新按实际期次区分；仅在本轮明确约定时列出更新日期。"),
+    "周报互动-鼓励": (
+        "从本周一项已提交的实际进展开始，具体指出值得肯定之处。",
+        "有记录的更新频率、完成项或进入下一阶段前的对齐问题才写；计划成果单独说明。",
+        "如有沟通依据，可提出一项具体问题或提供对应帮助；没有事项时以简短认可收尾。"),
+    "周报互动-轻柔提醒": (
+        "只有已核实更新间隔时才提此前多久没有更新；否则直接温和问候并询问进展。",
+        "给对方说明阻碍和当前状态的空间，避免推测健康状况或项目停滞。",
+        "邀请简短回复，可以询问需要什么支持；省略期限、处罚及未经授权的承诺。"),
+    "周报互动-压力提醒": (
+        "仅在已有联系及未获回复的记录时说明先前催过。请对方明确回复当前进度。",
+        "有依据时提示资金责任；如对方提出阻碍或需要调整，再说明可讨论的已知范围。",
+        "期限和停止资助后果只有本次明确决定时才写；无依据时省略升级和惩罚。"),
+    "周报互动-最后通牒": (
+        "正式通知只在本次记录授权发出时使用，点明本轮所针对的情况。",
+        "联系次数、最后更新与所适用的政策仅按已核对材料写；只在本轮明确援引 §3.3 时附政策链接 https://talk.nervos.org/t/spark-program-mini-grant-initiative/8752#h-33-12。",
+        "明确已定的截止日（或天数）、应提供的正式更新和已定的逾期后果。缺失时省略对应事项，示例中的两周、关停或停止拨款不得自动写入。"),
+    "里程碑评审": (
+        "说明本次评审的期次与结果，按事实分开已核验交付和待核事项。",
+        "有依据时肯定前期进展；对照交付基线和已知复现路径逐项提问。进入下一阶段仅在已有决定时说明。",
+        "列已经要求的补证及核对入口；有具体支持安排时才附。"),
+    "提醒结项": (
+        "提醒准备结项；计划结项日仅在已核实时写。",
+        "按本项目要求列出锁定基线对应的最终交付、结项报告、演示或可核验链接，以及确有偏离时的说明。可用 “Please prepare the following for project closure review” 引出清单。",
+        "提交方式及提前多少天仅在已有约定时写；省略未知日期与未要求的材料。"),
+    "[zz] 通过通知": (
+        "先写本次批准的对象和范围，已确认的金额带原币种。",
+        "用一句具体价值或验收事实解释时须有记录。仅在已确认预算、报价和换算口径时才列 USD 与 CKB 换算。",
+        "按实际缺项请求 CKB 地址、邮箱、Discord；已收到的略过。CKB Ecosystem Monthly Call 仅在本轮明确发出邀请时写。"),
+    "[zz] 待定与澄清": (
+        "准确说明立项或本次事项仍须澄清；仅在决议明确时写调整 Pending 标签。",
+        "按条列出需要回答的问题和对应证据；可选建议单列一句，只在本轮有记录时保留。",
+        "请回应实际需要补的事项；复审安排仅在已经商定时写。"),
+    "[zz] 预算调整": (
+        "说明本轮调整是否确认、调整后的金额和币种；只有记录明确时才说折合为 CKB。",
+        "点明被认定超范围的具体部分；调整理由有记录才写。",
+        "本轮明确需要申请人确认的，问是否接受修订后预算；否则省略确认段。"),
+    "[zz] 分期打款方案": (
+        "说明本轮是否已批准分期，逐期说明记录里的期次、金额、比例和确认状态。",
+        "列交付或验收触发条件。技术阶段、结项阶段和 20% 示例均须本项目记录支持；已批准和已付款分开写。",
+        "仅按本轮安排请对方确认分期方案，及补交尚缺的 CKB 地址、邮箱、Discord。"),
+    "[zz] 拒绝通知": (
+        "简明说明不支持的具体申请或当前范围。",
+        "每项已确认的实质理由用短标签加一句说明。",
+        "重提、转向和改投 Community Fund DAO 按本轮实际商定选用，未明确就省略。"),
+    "[zz] 关停通知": (
+        "准确说明本轮终止的是整个项目、某期资助还是剩余拨款。",
+        "只列出已经核实的理由，用短列表，涉及复审时注明实际结果。",
+        "仅在明确决定时交代已付与待付、关闭主题、归档或允许重提。"),
+    "[zz] 警告与最终机会": (
+        "点明本轮确证的关键缺口；只有明确给出最后机会时才称为最终通知。",
+        "已同意的调整方向写一两句，具体可验收的要求按本轮记录表达。",
+        "只有已确定时才写期限与未达标后果；省略示例中的技术方案及关停承诺。"),
+    "简洁决议通知": (
+        "一句话写清本轮决定及其对象；会前快速表态用拟议措辞。",
+        "最多三项已确认的理由；没有理由就省去。",
+        "只保留明确要求的下一步；没有安排就结束正文。"),
+}
+
+REPORT_FORMATS = {
+    "结项报告模板": (
+        "沿用英文结构 # Spark Program | [项目] Completion Report，依次组织 Project Overview、Deliverables Checklist、"
+        "Verification & Testing、Issues & Solutions、Budget Utilization、Next Steps / Future Plans、Committee Assessment。"
+        "逐项按原提案标注已完成、部分完成或未完成，区分可复验结果和申请人自述。支出与预算分别注明金额、币种及来源。"
+        "顶格或首次类型且有材料时加入 Spark Committee Insights；需要复盘但证据缺少时指出待核实内容。"
+        "其它可选章节无材料时省略，沿用实际确认的后续计划。"),
+    "关停通知": (
+        "使用中文 Markdown，标题为「星火计划：[项目名称] 处理通知」。"
+        "按「项目基本信息」「终止决定及原因」「具体情况梳理」「后续安排」组织。"
+        "写清实际终止的范围；只有实际发生的中期审核、整改或复审才列时间线。"
+        "后续按决议分别写已付、待付和其他确认安排。未明确时整项省略，包括追款、资产归属、锁帖和重新申请。"),
 }
 
 
@@ -102,6 +158,8 @@ def defaults(name: str, *, builtin: bool = False) -> dict:
     kind = ("pre_review" if "预审" in name else
             "report" if name in {"关停通知", "结项报告模板"} else "reply")
     sections = {}
+    if builtin and name in REPORT_FORMATS:
+        sections["format"] = REPORT_FORMATS[name]
     if builtin and name in BUILTIN_REPLIES:
         decision, reasons, next_steps = BUILTIN_REPLIES[name]
         sections = dict(decision=decision, reasons=reasons, next_steps=next_steps,
@@ -149,7 +207,7 @@ def body_reference(structure: dict, original: str) -> tuple[str, bool]:
     sections = structure["sections"]
     body_sections = {key: sections[key] for key in ("decision", "reasons", "next_steps") if key in sections}
     if structure["kind"] == "reply" and body_sections:
-        return section_outline(body_sections), True
+        return section_outline({**body_sections, "format": sections.get("format", "")}), True
     return sections.get("format") or original, False
 
 
@@ -245,13 +303,15 @@ def check_opening_history(history: dict, stages: list[dict]) -> dict:
     return history
 
 
-def opening_text(structure: dict, history: dict, author: str) -> str:
+def opening_text(structure: dict, history: dict, author: str, *, greeting_only=False) -> str:
     language = structure["opening"]
     if structure["kind"] == "report" or language == "off":
         return ""
     greeting = f"Hi @{author}," if re.fullmatch(r"[\w.-]+", author) else "Hi,"
     if language == "zh":
         greeting = f"@{author}，你好！" if re.fullmatch(r"[\w.-]+", author) else "你好！"
+    if greeting_only:
+        return greeting
     line = OPENINGS[language][history["opening_key"]]
     if structure["kind"] == "pre_review" and history["opening_key"] == "follow_up":
         line = "I’m following up on your proposal." if language == "en" else "我想就这份提案补充反馈。"
@@ -281,6 +341,8 @@ def without_opening(content: str) -> str:
     body = re.sub(r"(?i)^(?:hi|hello|dear)(?:[ \t]+[^\n,，!?。！？]*)?[,，!！]\s*", "",
                   content.strip(), count=1)
     body = re.sub(r"^@[^，\n]+，你好[！!]\s*", "", body, count=1)
+    if re.match(r"(?i)^thank you for (?:the |your )(?:latest |detailed )?update on\s", body):
+        return body
     return re.sub(r"(?i)^(?:\*\*)?(?:(?:thank you|thanks)\b|感谢|谢谢)[^\n.!?。！？]*"
                   r"(?:[.!?。！？]|\n|$)(?:\*\*)?\s*", "", body, count=1)
 

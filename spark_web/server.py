@@ -2054,6 +2054,17 @@ class Handler(BaseHTTPRequestHandler):
                         topic_id, template, account, week))
                 self.json(200, result)
                 return
+            if path == "/api/ai/drafts/template-guard":
+                data = self.body_json()
+                template = str(data.get("template") or "")
+                if template not in legacy.merged_templates():
+                    raise ValueError("请选择有效模板")
+                topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or ""))
+                opinion = _draft_opinions(data)
+                signer = drafting_characters.identity(session.get("forum_username"))
+                self.json(200, STORE.review_regeneration_guard(
+                    topic_id, template, (signer or {}).get("account", ""), (opinion or {}).get("week", "")))
+                return
             if path == "/api/ai/weekly-pre-review/plan":
                 self.json(200, _weekly_pre_review_plan(_current_forum_weekly()))
                 return
@@ -2138,13 +2149,16 @@ class Handler(BaseHTTPRequestHandler):
                                         "draft_context": context})
                         return
                     sources = review_basis.generation_sources(plan)
-                    prompt = review_basis.annotate_prompt(plan["stages"][0]["prompt"], sources)
-                    content, error = tracker.call_ai_api(provider, api_key, prompt,
-                                                         plan["model"], timeout=timeout)
-                    if error:
-                        raise RuntimeError(error)
-                    if not content or not content.strip():
-                        raise RuntimeError("AI 返回空草稿")
+                    if plan.get("fixed_body"):
+                        prompt = f"按「{plan['template_name']}」固定模板填入本次付款记录。"
+                        content = plan["fixed_body"]
+                    else:
+                        prompt = review_basis.annotate_prompt(plan["stages"][0]["prompt"], sources)
+                        content, error = tracker.call_ai_api(provider, api_key, prompt, plan["model"], timeout=timeout)
+                        if error:
+                            raise RuntimeError(error)
+                        if not content or not content.strip():
+                            raise RuntimeError("AI 返回空草稿")
                     content = review_basis.finish_draft(plan, content, sources)
                     draft_id = _cache_review_draft(plan, content)
                     if not draft_id:
