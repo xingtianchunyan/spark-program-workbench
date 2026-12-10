@@ -214,12 +214,5 @@ class MeetingResolutionPromptTests(unittest.TestCase):
         self.assertIn("最多三条", prompt)
         self.assertNotIn("针对帖子内容，补充具体的评审意见或反馈", prompt)
 
-    def test_pre_review_final_prompt_is_concise_and_does_not_add_opinions(self):
-        prompt = legacy.pre_review_format_prompt("预审反馈", "template", "analysis", {"title": "Alpha"})
-        self.assertIn("不超过 350 英文单词", prompt)
-        self.assertIn("不得新增分析报告之外的意见", prompt)
-        self.assertIn("不要输出内部分析过程", prompt)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -308,6 +308,21 @@ def merged_templates() -> dict:
         "template": "Decision: [本次决议]", "source_text": "Decision: [本次决议]",
         "structure": simple,
     })
+    application_rules = {
+        "approved": ("Approved (通过通知)", "确认本轮立项通过。"),
+        "conditional": ("Approved (通过通知)", "先写有条件通过，逐项说明已确认的条件与核验方式。"),
+        "deferred": ("Pending (打回待完善)", "说明立项尚待补充材料，明示要补什么和怎么核验。"),
+        "rejected": ("Rejection (拒绝通知)", "用委员会口吻传达已经确认的立项拒绝。"),
+    }
+    for key, name in meeting_drafts.APPLICATION_TEMPLATES.items():
+        original, instruction = application_rules[key]
+        structure = draft_templates.defaults(original, builtin=True)
+        structure["sections"]["decision"] = instruction + structure["sections"]["decision"]
+        merged[name] = {"desc": instruction, "template": instruction, "source_text": instruction, "structure": structure}
+    for name in ("拨款审批", "预算、范围或工期变更"):
+        structure = draft_templates.defaults(name, builtin=True)
+        reference = draft_templates.section_outline(structure["sections"])
+        merged[name] = {"desc": name, "template": reference, "source_text": reference, "structure": structure}
     payment_reference = "Hi [@{username}](https://talk.nervos.org/u/{username}),\n\n" + first_payment.BODY + (
         "\n\nBest,\\\n{signer}\\\nOn behalf of the Spark Program Committee")
     merged[first_payment.NAME] = {
@@ -481,7 +496,7 @@ def build_ai_prompt(payload: dict) -> tuple[str, str, str]:
 
 
 def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
-                  saved_pre_review: dict | None = None, forum_username: str | None = None,
+                  internal_pre_review: dict | None = None, forum_username: str | None = None,
                   committee_opinions: dict | None = None) -> dict:
     """Build the draft from one Talk topic and, when supplied, one verified decision."""
     data = load_data()
@@ -557,17 +572,13 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         if any(key in payload for key in ("resolution_index", "resolution_fingerprint")):
             raise ValueError("单项决议参数必须关联有效会议")
         resolution_info, meeting_date = "", ""
-    fallback = (saved_pre_review or {}).get("template", "")
-    author = templates.get(fallback, {}).get("role_template", {}).get("author")
-    if author and author != (signer or {}).get("account"):
-        fallback = weekly_report.PRE_REVIEW_TEMPLATE
     supplement_content = str(payload.get("supplement") or "").strip()
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     choice = meeting_drafts.resolve_draft_inputs(
         templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
-        fallback=fallback, resolution=resolution, opinions=committee_opinions, supplement=supplement_content,
+        resolution=resolution, opinions=committee_opinions, supplement=supplement_content,
         matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
-        pre_review_outcome=(saved_pre_review or {}).get("outcome", ""))
+        initial_review=meeting_drafts.initial_review_topic(topic_full, bool(internal_pre_review)))
     template_name = choice["template"]
     template = templates[template_name]
     template_text, structure = template["template"], template["structure"]
@@ -587,16 +598,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             and structure["sections"].get("closing") == draft_templates.LIAISON_SIGNATURE):
         structure = {**structure, "sections": {**structure["sections"], "closing": draft_templates.ZZ_SIGNATURE}}
     kind = structure["kind"]
-    if saved_pre_review and kind != "pre_review":
-        raise ValueError("请使用个人预审模板")
-    mode = ("off" if payment else saved_pre_review["knowledge_mode"] if saved_pre_review else
-            str(payload.get("knowledge_mode") or structure["knowledge"]))
+    mode = "off" if payment else str(payload.get("knowledge_mode") or structure["knowledge"])
     if mode not in draft_templates.KNOWLEDGE_MODES:
         raise ValueError("知识检索方式无效")
     opinion_notes = "\n".join(item["note"] for item in (committee_opinions or {}).get("items", []))
     notes = f"{opinion_notes}\n{(resolution or {}).get('note', '')}\n{supplement_content}"
-    sources = (saved_pre_review["sources"] if saved_pre_review else
-               draft_templates.select_knowledge(tracker, mode, kind, post, notes))
+    sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes)
     routine_pre_review = payload.get("weekly_pre_review")
     if routine_pre_review or payload.get("board_pre_review"):
         if kind != "pre_review" or meeting:
@@ -618,7 +625,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         signature = structure["sections"].get("closing", "")
         if not signature and (ending or signer):
             _, signature = draft_templates.split_legacy_signature(reference)
-        if committee_opinions and not resolution:
+        if committee_opinions and not (resolution or choice.get("formal_review")):
             signature = ""
         if signer:
             language = structure.get("ending_language")
@@ -634,8 +641,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     proposal_excerpt = ""
     if kind != "pre_review" and (not resolution_info or kind == "report" or sources):
         proposal_excerpt = str(post.get("content") or "")
-    materials = (dict(saved_pre_review["materials"]) if saved_pre_review else
-                 {"supplement": supplement_content, "proposal_excerpt": proposal_excerpt})
+    materials = {"supplement": supplement_content, "proposal_excerpt": proposal_excerpt}
     if payment:
         materials["payment"] = payment
         materials.pop("proposal_excerpt", None)
@@ -657,13 +663,16 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                "draft_situation": basis, "selected_template": template_name,
                "template_automatic": automatic}
     draft_basis = {"current_tags": meeting_drafts.topic_tags(topic_full), **(draft_basis or {}), "draft_context": context}
+    if internal_pre_review and kind == "reply":
+        context["pre_review_recommendation"] = internal_pre_review["outcome"]
     opinion_guidance = ""
     if committee_opinions:
         draft_basis["committee_opinions"] = committee_opinions
         context["committee_opinions"] = {key: committee_opinions[key] for key in ("week", "decision", "conflict")}
         context["committee_opinions"]["count"] = len(committee_opinions["items"])
-        opinion_guidance = meeting_agenda.opinion_prompt(committee_opinions,
-                                                        recorded_decision=bool(resolution or saved_pre_review))
+        context["committee_opinions"]["formal_review"] = choice.get("formal_review", False)
+        opinion_guidance = meeting_agenda.opinion_prompt(committee_opinions, recorded_decision=bool(resolution),
+                                                        formal_review=choice.get("formal_review", False))
 
     # A selected persona supplies style; otherwise only legacy text templates
     # use a short excerpt of the workspace-wide wording guidance.
@@ -678,15 +687,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         else:
             fixed_body = first_payment.later_body(payment)
         stages = []
-    elif saved_pre_review:
-        stages = []
     elif kind == "pre_review":
         stages = [{"name": "分析", "prompt": _pre_review_analysis_prompt(
             post,
             supplement_content=supplement_content, sources=sources, topic=topic_full)
             + "\n\n" + draft_situations.prompt_context(basis)
-            + ("\n\n" + opinion_guidance if opinion_guidance else "")},
-                  {"name": "格式化", "prompt": None}]
+            + ("\n\n" + opinion_guidance if opinion_guidance else "")}]
     else:
         stages = [{"name": "生成", "prompt": _standard_prompt(
             template_name, template_text, post,
@@ -710,83 +716,6 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         "resolution_index": resolution_index, "draft_basis": draft_basis,
         "draft_context": context, "opinion_guidance": opinion_guidance,
     }
-
-
-def pre_review_format_prompt(template_name: str, template_text: str, analysis: str,
-                             post: dict, tone_knowledge: str = "", supplement_content: str = "",
-                             opening: str = "", ending: str = "", signature: str = "",
-                             outcome: str = "", signer: dict | None = None,
-                             situation: dict | None = None, language: str = "en", opinion_guidance: str = "") -> str:
-    """预审阶段二：把分析报告严格按预审反馈模板格式化为 Markdown 回复。"""
-    extra = ""
-    speaker = "你是 Spark Program 联络员（行天春彦 / xingtianchunyan）。"
-    if signer:
-        speaker = f"你在为 Spark Program 委员 {signer['name']}（@{signer['account']}）起草个人预审意见。"
-        template_text = re.sub(r" in my role as the program liaison\b", "", template_text, flags=re.IGNORECASE)
-    if opening:
-        template_text = draft_templates.without_opening(template_text)
-        extra += "\n工作台会添加称呼和致谢。省略模板中的称呼和致谢，直接从个人预审说明开始。\n"
-    if ending:
-        template_text = draft_templates.without_ending(template_text)
-        extra += "\n工作台会在正文后添加收尾。正文保留已有的具体行动要求，省略结尾寒暄和署名。\n"
-    elif signature:
-        template_text, _ = draft_templates.split_legacy_signature(template_text)
-        extra += "\n工作台会添加署名，请省略模板中的署名。\n"
-    if situation:
-        extra += "\n" + draft_situations.prompt_context(situation) + "\n"
-    if opinion_guidance:
-        extra += "\n" + opinion_guidance + "\n"
-    if tone_knowledge:
-        extra += f"\n## 措辞参考\n{tone_knowledge}\n"
-    if supplement_content:
-        extra += f"\n## 补充内容（必须参考并体现）\n{supplement_content}\n"
-    if outcome == "建议优化":
-        extra += "\n本次回复仅提出分析中会影响判断的优化项，最多两项。\n"
-    elif outcome == "直接拒绝":
-        extra += "\n以个人预审口吻说明本轮不建议提交委员会评议的具体依据，不邀请为了过审而修改，不把个人预审写成委员会正式拒绝。\n"
-    language_rule = ("正文使用中文，技术专有名词沿用原文" if language == "zh" else
-                     "全英文输出（专有名词、章节名保留模板原文），不要使用中文")
-    max_length = "600 个汉字" if language == "zh" else "350 英文单词"
-    evidence = ("预审分析报告（结合上方与决议一致的委员意见）" if opinion_guidance else
-                "预审分析报告（回复中的所有意见必须来自此报告，不得凭空新增）")
-    facts_rule = ("来自上方委员意见或分析报告，涉及拨款、承诺及时间的正式安排仍须已有确认记录" if opinion_guidance else
-                  "能在分析报告中找到；不得新增分析报告之外的意见、承诺、日期或后续安排")
-    suggestion_basis = "委员意见或分析报告中的关键发现" if opinion_guidance else "分析报告关键发现"
-    return f"""# Spark Program 预审反馈格式化输出任务（阶段二：按模板输出最终回复）
-
-## 背景
-{speaker}
-你已完成对一份提案帖子的预审分析（见下方分析报告）。现在需要将分析结果转化为一份**发给申请人的预审反馈回复**。
-回复以**个人名义**发出，只说明需要核实的实质事项或已经看到的具体证据，不涉及任何提案状态判定，不使用 Pending / Rejection / Approved 等委员会结论性措辞。
-{extra}
-## 输出模板（沿用适用的语言和措辞，无实质内容的小节可以省略）
-```markdown
-{template_text}
-```
-
-## {evidence}
-```markdown
-{analysis}
-```
-
-## 帖子基本信息
-- **帖子标题**: {post.get('title', '')}
-- **申请人**: {post.get('author', '')}
-- **帖子链接**: {post.get('full_url', '')}
-- **检测到的申请金额（原帖核实币种）**: {post.get('budget_amount') or '未检测到'}
-
-## 输出要求
-1. 简短、具体。只保留会影响判断的关键问题，不逐节审格式，不要求申请人按模板改写。已有充分证据时可简短确认，无须硬凑建议
-2. 使用标准 Markdown：**加粗**章节标题、`-` 列表逐条列意见、编号列表列建议（Nervos Talk 支持 Markdown 渲染）
-3. 至多提出两个能改变判断的核实问题。证据不足时如实指出，避免承诺修完即可进入评审或默认邀请修改重提
-4. 金额、档位、技术判断和证据必须{facts_rule}
-5. Suggestions 只保留与{suggestion_basis}直接对应、可立即执行的动作，按优先级排序。内部处理建议和等级不对外引用；待核实事项写成具体问题，历史案例仅在报告已验证与提案有直接关系时才引用。申请人的邮箱和联系方式不在公开回复中复述
-6. 将模板占位符（[申请人]、[项目名称] 等）替换为实际信息；分析报告未覆盖、无法确认的信息用【】标注，方便手动补充
-7. 用发言者的个人口吻，专业、礼貌、有建设性。省略身份自我介绍、署名、重复寒暄和亮点复述
-8. {language_rule}
-9. 每条意见不超过 1 句，整篇不超过 {max_length}；只压缩和格式化已有分析，不扩写
-
-请直接输出最终回复正文（Markdown），不要输出内部分析过程，不要任何额外解释。"""
 
 
 def _pre_review_analysis_prompt(post: dict, supplement_content: str = "", sources=(), *,
@@ -1242,8 +1171,8 @@ def find_post_by_project_name(project_name: str) -> str:
                      for post in _all_cached_posts(cache)), key=lambda item: item[0], reverse=True)
     if not scored or scored[0][0] <= 0:
         return ""
-    if len(scored) > 1 and scored[0][0] < 10 and abs(scored[0][0] - scored[1][0]) < 0.05:
-        return ""  # 模糊同分时宁可留空，避免错链
+    if len(scored) > 1 and (scored[1][0] >= 10 or abs(scored[0][0] - scored[1][0]) < 0.05):
+        return ""
     return scored[0][1].get("url", "")
 
 

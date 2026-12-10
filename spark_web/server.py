@@ -278,7 +278,7 @@ def _meeting_week(meeting: dict | None) -> str:
         return meeting_agenda.week_start(utcnow())
 
 
-def _draft_opinions(payload: dict, decision: dict | None = None) -> dict | None:
+def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
     topic_id = legacy.topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
     meeting_id = str(payload.get("meeting_id") or "")
     if meeting_id:
@@ -286,15 +286,15 @@ def _draft_opinions(payload: dict, decision: dict | None = None) -> dict | None:
                         if str(item.get("id")) == meeting_id), None)
         week = _meeting_week(meeting)
     else:
-        week = (decision or {}).get("week") or str(payload.get("opinion_week") or _meeting_week(None))
+        week = str(payload.get("opinion_week") or _meeting_week(None))
     meeting_agenda.opinion_key(topic_id, week)
     snapshot = meeting_agenda.opinion_snapshot(week, STORE.meeting_opinions(topic_id, week))
     fingerprint = payload.get("opinion_fingerprint")
-    if payload.get("opinion_batch") and (meeting_id or decision or not fingerprint or not payload.get("opinion_week")):
+    if payload.get("opinion_batch") and (meeting_id or not fingerprint or not payload.get("opinion_week")):
         raise ValueError("请先读取会前意见批量清单，再选中项目起草")
     if fingerprint is not None and (snapshot or {}).get("fingerprint", "") != fingerprint:
         raise ReviewConflict("会前意见已更新，请重新读取清单")
-    return snapshot
+    return snapshot, week
 
 
 def _validate_draft_template(template: str, templates: dict) -> None:
@@ -2032,6 +2032,7 @@ class Handler(BaseHTTPRequestHandler):
                         topic_id, template, signer["account"] if signer else "", week if topic_id in opinions else ""),
                     committee_members=legacy.COMMITTEE_MEMBERS,
                     role_author=signer["account"] if signer and (requested or data.get("use_role_templates") is True) else "",
+                    pre_review_topics={row["topic_id"] for row in _pre_review_decisions() if row["week"] == week},
                     opinions_by_topic=opinions, requested_template=requested)
                 STORE.audit(session["username"], "ai_meeting_draft_planned", meeting_id,
                             {"total": result["total"], "ready": result["ready"],
@@ -2050,6 +2051,7 @@ class Handler(BaseHTTPRequestHandler):
                     week, STORE.weekly_meeting_opinions(week), templates=templates,
                     topic_loader=legacy.fetch_topic, role_author=account, committee_members=legacy.COMMITTEE_MEMBERS,
                     requested_template=requested,
+                    pre_review_topics={row["topic_id"] for row in _pre_review_decisions() if row["week"] == week},
                     draft_guard=lambda topic_id, template: STORE.review_regeneration_guard(
                         topic_id, template, account, week))
                 self.json(200, result)
@@ -2060,10 +2062,10 @@ class Handler(BaseHTTPRequestHandler):
                 if template not in legacy.merged_templates():
                     raise ValueError("请选择有效模板")
                 topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or ""))
-                opinion = _draft_opinions(data)
+                opinion, week = _draft_opinions(data)
                 signer = drafting_characters.identity(session.get("forum_username"))
                 self.json(200, STORE.review_regeneration_guard(
-                    topic_id, template, (signer or {}).get("account", ""), (opinion or {}).get("week", "")))
+                    topic_id, template, (signer or {}).get("account", ""), week if opinion else ""))
                 return
             if path == "/api/ai/weekly-pre-review/plan":
                 self.json(200, _weekly_pre_review_plan(_current_forum_weekly()))
@@ -2080,36 +2082,21 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.body_json()
                 forum_username = session.get("forum_username")
                 try:
-                    decision = None
-                    if data.get("weekly_pre_review"):
-                        raise ValueError("本周批量预审请先生成内部预审决议")
-                    if data.get("pre_review_decision_id"):
-                        topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
-                        decision = _pre_review_decision(topic_id, decision_id=data["pre_review_decision_id"])
-                        if not decision:
-                            raise ValueError("预审决议已变更，请从上会项目重新打开")
-                        if decision["outcome"] not in pre_review.REPLY_OUTCOMES:
-                            raise ValueError("直接上会的提案交由委员会判断，无需起草对外预审意见")
-                        if data.get("meeting_id") or data.get("template") not in {
-                                decision["template"], role_reply_templates.AUTO_TEMPLATE}:
-                            raise ValueError("请使用该预审决议对应的个人预审模板")
-                        draft_input = {**data, "weekly_pre_review": decision["report_version"],
-                                       "board_pre_review": decision.get("source") == "board"}
-                        plan = legacy.ai_draft_plan(draft_input, saved_pre_review=decision,
-                                                    forum_username=forum_username,
-                                                    committee_opinions=_draft_opinions(data, decision))
-                    elif data.get("use_weekly_report") is True:
-                        plan = legacy.ai_draft_plan(data, forum_weekly=_current_forum_weekly(),
-                                                    forum_username=forum_username,
-                                                    committee_opinions=_draft_opinions(data))
-                    else:
-                        plan = legacy.ai_draft_plan(data, forum_username=forum_username,
-                                                    committee_opinions=_draft_opinions(data))
+                    if data.get("weekly_pre_review") or data.get("pre_review_decision_id"):
+                        raise ValueError("AI 预审为内部材料，请从上会项目按委员会立项评审起草。")
+                    opinions, week = _draft_opinions(data)
+                    topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
+                    plan = legacy.ai_draft_plan(
+                        data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
+                        forum_username=forum_username, committee_opinions=opinions,
+                        internal_pre_review=_pre_review_decision(topic_id, week=week))
+                    if plan["is_pre_review"]:
+                        raise ValueError("此模板用于生成内部预审决议，委员会评审请使用立项回帖模板。")
                     env = load_env()
                     provider = plan["provider"]
                     api_key = env.get("SPARK_KIMI_API_KEY") if provider == "kimi" else env.get("SPARK_AI_API_KEY")
                     tracker = tracker_module()
-                    long_running = plan["is_pre_review"] or "超时" in plan["template_name"] or "[zz]" in plan["template_name"]
+                    long_running = "超时" in plan["template_name"] or "[zz]" in plan["template_name"]
                     timeout = 300 if long_running else 120
 
                     def audit_details(**extra):
@@ -2117,37 +2104,6 @@ class Handler(BaseHTTPRequestHandler):
                                 "model": plan["model"], "meeting_id": str(data.get("meeting_id") or ""),
                                 "resolution_index": plan.get("resolution_index"), **extra}
 
-                    if plan["is_pre_review"]:
-                        if not decision:
-                            raise ValueError("请先生成内部预审决议，再从上会项目起草对外意见")
-                        analysis = decision["analysis"]
-                        context = plan["draft_context"]
-                        context["pre_review_recommendation"] = decision["outcome"]
-                        plan["draft_basis"]["pre_review_decision"] = {
-                            field: decision[field] for field in ("id", "outcome", "reason", "created_at", "storage_id", "week")}
-                        stage2 = legacy.pre_review_format_prompt(
-                            plan["template_name"], plan["template_text"], analysis, plan["post"],
-                            tone_knowledge=plan["style"], opening=plan["opening"], ending=plan["ending"],
-                            signature=plan["signature"], outcome=decision["outcome"], signer=context["signer"],
-                            situation=context["draft_situation"], language=context["language"],
-                            opinion_guidance=plan["opinion_guidance"])
-                        sources = review_basis.generation_sources(plan, analysis)
-                        stage2 = review_basis.annotate_prompt(stage2, sources)
-                        content, error = tracker.call_ai_api(provider, api_key, stage2, plan["model"], timeout=timeout)
-                        if error:
-                            raise RuntimeError(error)
-                        if not content or not content.strip():
-                            raise RuntimeError("AI 返回空草稿")
-                        content = review_basis.finish_draft(plan, content, sources)
-                        draft_id = _cache_review_draft(plan, content, analysis)
-                        if not draft_id:
-                            raise RuntimeError("草稿未进入审阅队列")
-                        STORE.audit(session["username"], "ai_draft_generated",
-                                    str(data.get("topic_url") or ""), audit_details(draft_id=draft_id))
-                        self.json(200, {"content": content, "prompt": stage2, "analysis": analysis,
-                                        "draft_id": draft_id, "draft_basis": plan.get("draft_basis"),
-                                        "draft_context": context})
-                        return
                     sources = review_basis.generation_sources(plan)
                     if plan.get("fixed_body"):
                         prompt = f"按「{plan['template_name']}」固定模板填入本次付款记录。"

@@ -67,7 +67,7 @@ def opinion_snapshot(week: str, rows) -> dict | None:
             "conflict": len(votes) > 1, "fingerprint": hashlib.sha256(raw.encode()).hexdigest()}
 
 
-def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False) -> str:
+def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False, formal_review=False) -> str:
     rows = [f"- {item['username']} · {item['decision'] or '仅文字意见'}\n  {item['note'] or '无具体意见'}"
             for item in snapshot["items"]]
     rules = [
@@ -75,8 +75,11 @@ def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False) -> str:
         "高于周报、主帖、知识库、模板和人工补充。仅采用明确记录且相容的意见，涉及分歧的理由或安排留待核对。",
         "这些是内部材料。对外正文省略委员姓名、票数、意见原文及内部表决过程。",
     ]
-    if recorded_decision:
-        rules.append("正式结论取自同一议项的已关联会议决议或已保存个人预审决议。会前表态可补充理由，不改写正式结论。")
+    if formal_review:
+        rules.append("这些表态是本项目委员会初次正式立项评审的记录。按已核对的本轮结论起草，"
+                     "只使用委员已确认的条件或理由。AI 预审属于内部参考。")
+    elif recorded_decision:
+        rules.append("正式结论取自同一议项的已关联会议决议。会前表态可补充理由，不改写正式结论。")
     else:
         rules.append("尚无已关联的正式决议。快速表态只提供起草方向，请用拟议或待确认的措辞；"
                      "不得宣布已通过、已拒绝、已变更状态或承诺拨款。表态不一致时只写共同点和待核实的问题。")

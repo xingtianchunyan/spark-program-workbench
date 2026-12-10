@@ -34,8 +34,8 @@ REVIEW_CATEGORIES = {
 # Match the scope of the requested action, not isolated words such as “budget” in the proposal.
 _MATTER_PATTERNS = {
     "application": r"立项|资助申请本身|proposal\s+(?:review|approval|revision)|grant application",
-    "milestone": r"里程碑.{0,8}(?:验收|审核|评审)|\bm[1-9]\d*\s*(?:验收|审核|评审|复核|verification|review)|(?:验收|审核|验证).{0,8}(?:m[1-9]|交付|里程碑)|milestone\s+(?:approval|review|verification)|acceptance test",
-    "funding": r"拨款|请款|放款|资助申请金额|付款申请|资金申请|分批发放|disbursement|funding request|payment request",
+    "milestone": r"里程碑.{0,8}(?:验收|审核|评审)|\bm[1-9]\d*\s*(?:验收|审核|评审|复核|讲解视频|verification|review)|(?:验收|审核|验证).{0,8}(?:m[1-9]|交付|里程碑|通过)|复核\s*demo|milestone\s+(?:approval|review|verification)|acceptance test",
+    "funding": r"拨款|请款|放款|尾款|中期款|(?:同意|批准|暂缓|计划).{0,12}打款|资助申请金额|付款申请|资金申请|分批发放|disbursement|funding request|payment request",
     "payment": r"已(?:打款|付款|汇出|支付|发放)|交易哈希|确认收款|(?:has been|was) paid|transaction hash|payment sent",
     "change": r"预算调整|调整预算|变更预算|改.{0,3}预算|延(?:期|长)|范围调整|调整范围|重排里程碑|budget (?:change|revision|adjustment)|scope change|time extension",
     "progress": r"催更|催促|周报|周更|进度提醒|进展跟进|询问进展|weekly update|progress update|follow.up on progress",
@@ -53,6 +53,14 @@ _OUTCOME_PATTERNS = {
     "completed": re.compile(r"通过结项|批准结项|approved for completion", re.I),
     "closed": re.compile(r"决定终止|已确认关停|decided to discontinue", re.I),
 }
+_CLAUSE_BREAK = re.compile(r"[。；;！？\n]+|(?<=[.!?])\s+|[，,]\s*(?=但|不过|本(?:轮|次)|同时|另(?:一|外)|but\b|while\b)", re.I)
+_HISTORY = re.compile(r"^(?:[-*\s]*)(?:此前|上次|此前的|历史|原计划|之前|previously\b|last time\b)", re.I)
+_CONDITIONAL = re.compile(r"^(?:[-*\s]*)(?:如果|若|如需|拟议|建议|if\b|proposed\b|suggest\b)", re.I)
+_SCOPED_ACTIONS = {
+    "deferred": re.compile(r"暂缓|暂不通过|暂不发放|待补|待复核|待验收|hold(?: off)?|defer", re.I),
+    "rejected": re.compile(r"拒绝|不通过|不同意|declin|reject", re.I),
+    "approved": re.compile(r"同意|通过|批准|approved?|\bpassed\b", re.I),
+}
 
 
 def _field(key: str, labels: dict, source: str, detail: str = "") -> dict:
@@ -62,23 +70,46 @@ def _field(key: str, labels: dict, source: str, detail: str = "") -> dict:
     return record
 
 
-def _stage_tags(tags) -> set[str]:
+def stage_tags(tags) -> set[str]:
     return {tag.strip().casefold().replace("-", "_") for tag in tags} & (STAGES.keys() - {"unknown", "pre_review"})
 
 
+def clause_matches(text: str, source: str, *, request_only=False) -> list[dict]:
+    matches = []
+    for clause in _CLAUSE_BREAK.split(text):
+        clause = clause.strip(" \t-*")
+        if not clause or _HISTORY.match(clause):
+            continue
+        subjects = [key for key, pattern in _MATTER_PATTERNS.items() if pattern.search(clause)]
+        if "payment" in subjects and "funding" in subjects and not re.search(
+                r"(?:资金|拨款|付款)申请|funding request|payment request", clause, re.I):
+            subjects.remove("funding")
+        if not subjects:
+            continue
+        outcome = ""
+        if not request_only and not _CONDITIONAL.match(clause):
+            for patterns in (_OUTCOME_PATTERNS, _SCOPED_ACTIONS):
+                outcome = next((key for key, pattern in patterns.items() if pattern.search(clause)), "")
+                if outcome:
+                    break
+        matches.append({"ids": subjects, "outcome": outcome, "text": clause[:240], "source": source})
+    return matches
+
+
 def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outcome="",
-          pre_review_outcome="", applicant_reply=None, opinions=None) -> dict:
+          pre_review_outcome="", applicant_reply=None, opinions=None, initial_review=False) -> dict:
     if matter and matter not in MATTERS:
         raise ValueError("无效的本次诉求")
     if outcome and outcome not in OUTCOMES.keys() - {"itemized"}:
         raise ValueError("无效的本次结论")
-    known = _stage_tags(tags)
+    known = stage_tags(tags)
     if len(known) == 1:
         stage = _field(next(iter(known)), STAGES, "当前 Talk 标签")
     elif len(known) > 1:
         stage = _field("unknown", STAGES, "当前 Talk 标签存在冲突", "、".join(sorted(known)))
-    elif kind == "pre_review":
-        stage = _field("pre_review", STAGES, "当前预审流程，原帖未标记项目阶段")
+    elif kind == "pre_review" or initial_review:
+        stage = _field("pre_review", STAGES, "上会项目预审栏目，原帖未标记项目阶段" if initial_review
+                       else "当前预审流程，原帖未标记项目阶段")
     else:
         stage = _field("unknown", STAGES, "当前原帖未提供阶段标签")
 
@@ -91,8 +122,10 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         source = f"申请人公开跟帖 #{applicant_reply['floor']}"
     meeting_result = str((resolution or {}).get("decision") or "")
     opinion_result = (opinions or {}).get("decision", "")
-    opinion_notes = "\n".join(row["note"] for row in (opinions or {}).get("items", []))
-    opinion_subjects = [key for key, pattern in _MATTER_PATTERNS.items() if pattern.search(opinion_notes)]
+    evidence = clause_matches(text, source, request_only=using_applicant_reply)
+    opinion_evidence = [match for row in (opinions or {}).get("items", [])
+                        for match in clause_matches(row["note"], "委员具体意见")]
+    opinion_subjects = list(dict.fromkeys(key for match in opinion_evidence for key in match["ids"]))
     if kind == "pre_review":
         subjects = ["pre_review"]
         matter_source = "个人预审入口"
@@ -100,12 +133,10 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         subjects = [matter]
         matter_source = "委员指定"
     else:
-        subjects = [key for key, pattern in _MATTER_PATTERNS.items() if pattern.search(text)]
-        if "payment" in subjects and "funding" in subjects and not re.search(
-                r"(?:资金|拨款|付款)申请|funding request|payment request", text, re.I):
-            subjects.remove("funding")
+        subjects = list(dict.fromkeys(key for match in evidence for key in match["ids"]))
         if opinion_subjects and (not resolution or not subjects):
             subjects = opinion_subjects
+            evidence = opinion_evidence
             source = "委员具体意见"
             using_applicant_reply = False
         if meeting_result == "关闭" and "closure" not in subjects:
@@ -126,7 +157,7 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         conclusion = _field(PRE_REVIEW_OUTCOMES.get(pre_review_outcome, "unknown"), OUTCOMES,
                             "已保存的个人预审决议" if pre_review_outcome else "待生成个人预审决议",
                             pre_review_outcome)
-    elif len(subjects) > 1 and resolution:
+    elif resolution and (len(subjects) > 1 or len({match["outcome"] for match in evidence if match["outcome"]}) > 1):
         conclusion = _field("itemized", OUTCOMES, source, meeting_result)
     elif resolution:
         conclusion = _field(MEETING_OUTCOMES.get(meeting_result, "unknown"), OUTCOMES,
@@ -145,7 +176,8 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         matches = [key for key, pattern in _OUTCOME_PATTERNS.items() if pattern.search(supplement)]
         conclusion = (_field(matches[0], OUTCOMES, "本次人工补充") if len(matches) == 1 else
                       _field("unknown", OUTCOMES, "未提供明确的本次决定"))
-    return {"project_stage": stage, "request": request, "conclusion": conclusion}
+    return {"project_stage": stage, "request": request, "conclusion": conclusion,
+            "matched_clauses": evidence}
 
 
 def prompt_context(basis: dict) -> str:
@@ -153,13 +185,15 @@ def prompt_context(basis: dict) -> str:
     lines = [f"{index}. {heading}：{value['label']}（依据：{value['source']}）" +
              (f" · {value['detail']}" if value.get("detail") else "")
              for index, (heading, value) in enumerate(fields, 1)]
+    scoped = [f"- {match['source']} · {'、'.join(MATTERS[key] for key in match['ids'])}：{match['text']}"
+              for match in basis.get("matched_clauses", [])[:8]]
     return "## 三项起草依据\n" + "\n".join(lines) + (
         "\n项目阶段仅说明当前背景。结论落到本次诉求；涉及多项时逐项采用已经确认的决定。"
         "申请人的公开跟帖用于核对其诉求，不作为委员会结论。"
         "本次款项或验收暂缓时，正文写明哪笔款项或哪项交付待复核。"
         "只有本轮明确决定改变项目状态时才描述新的阶段，勿根据 Pending 模板或案例推定标签变更。"
         "不明的阶段、诉求或结论保持待核实，勿把任何模板范例当作事实或决议。"
-    )
+    ) + ("\n按事项核对原句，结论仍以其来源为准：\n" + "\n".join(scoped) if scoped else "")
 
 
 def review_topic_bucket(tags: list[str] | None) -> str:
@@ -168,7 +202,7 @@ def review_topic_bucket(tags: list[str] | None) -> str:
         return ""
     if not tags:
         return "pre_review"
-    stage = _stage_tags(tags)
+    stage = stage_tags(tags)
     return next(iter(stage)) if stage in ({"in_progress"}, {"pending"}) else ""
 
 

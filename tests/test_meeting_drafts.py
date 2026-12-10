@@ -3,6 +3,8 @@ from __future__ import annotations
 import unittest
 
 from spark_web.meeting_drafts import (
+    APPLICATION_TEMPLATES,
+    SIMPLE_TEMPLATE,
     plan_meeting_drafts,
     resolution_fingerprint,
     topic_tags,
@@ -59,10 +61,9 @@ class MeetingDraftPlanningTests(unittest.TestCase):
             ({"decision": "关闭"}, "关停通知"),
             ({"decision": "待定", "note": "简单催促更新"}, "周报互动-轻柔提醒"),
             ({"decision": "待定", "note": "需要升级施压"}, "周报互动-压力提醒"),
-            ({"decision": "待定", "note": "已到最后期限"}, "周报互动-最后通牒"),
+            ({"decision": "待定", "note": "请发送最后通牒，限本周回复"}, "周报互动-最后通牒"),
             ({"decision": "完成"}, "简洁决议通知"),
             ({"decision": "完成", "note": "需要完整结项报告"}, "结项报告模板"),
-            ({"decision": "预审", "note": "仅需联络员预审反馈"}, "预审反馈"),
             ({"decision": "其他"}, "简洁决议通知"),
         ]
         for resolution, expected in cases:
@@ -76,6 +77,14 @@ class MeetingDraftPlanningTests(unittest.TestCase):
                        topic_loader=lambda _: {"id": 101, "title": "Alpha", "tags": ["Pre-review"]})["items"][0]
         self.assertEqual(row["template"], "Rejection (拒绝通知)")
 
+    def test_meeting_decisions_match_the_formal_application_templates(self):
+        templates = {**TEMPLATES, **{name: {} for name in APPLICATION_TEMPLATES.values()}}
+        for decision, expected in (("通过", "approved"), ("待定", "deferred"), ("拒绝", "rejected")):
+            with self.subTest(decision=decision):
+                row = plan_one(linked_resolution(decision=decision), templates=templates)["items"][0]
+                self.assertEqual(row["template"], APPLICATION_TEMPLATES[expected])
+                self.assertTrue(row["selected"])
+
     def test_skip_does_not_read_topic_or_match_post(self):
         def unusable(_):
             raise AssertionError("无需回复项目不得读取或匹配主帖")
@@ -85,6 +94,21 @@ class MeetingDraftPlanningTests(unittest.TestCase):
                                post_matcher=unusable)["items"][0]
                 self.assertEqual((row["action"], row["selected"]), ("skip", False))
                 self.assertIn("无需回复", row["match_reason"])
+
+    def test_internal_pre_review_and_bare_deadline_do_not_trigger_a_public_notice(self):
+        self.assertEqual(plan_one(linked_resolution(decision="预审", note="仅需联络员预审反馈"))["items"][0]["action"], "skip")
+        row = plan_one(linked_resolution(decision="待定", note="已到最后期限"))["items"][0]
+        self.assertEqual(row["template"], "Pending (打回待完善)")
+
+    def test_acceptance_can_pass_while_the_final_payment_stays_on_hold(self):
+        note = "上次批准立项。M2 验收通过，但尾款暂缓，待复核演示视频。"
+        row = plan_one(linked_resolution(note=note), topic_loader=lambda _: {"id": 101, "tags": ["In-Progress"]})["items"][0]
+        clauses = row["match_evidence"]
+        self.assertEqual([(item["ids"], item["outcome"]) for item in clauses],
+                         [(["milestone"], "approved"), (["funding"], "deferred")])
+        self.assertEqual(row["template"], SIMPLE_TEMPLATE)
+        self.assertFalse(row["selected"])
+        self.assertTrue(row["needs_review"])
 
     def test_missing_decision_is_blocked(self):
         row = plan_one(linked_resolution(decision=""))["items"][0]

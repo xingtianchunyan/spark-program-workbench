@@ -197,32 +197,43 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(len(draft_ids), 4)
         self.assertEqual(len(self.store.review_drafts()), 4)
 
-    def test_pre_review_uses_the_current_signer_for_a_shared_decision(self):
-        self.pre_review_fixture()
-        token = "hanssen-session-token"
-        with self.store.transaction() as db:
-            db.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
-                       ("committee-viewer", "unused", "viewer", "Hanssen", 1, server.utcnow()))
-            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
-                       (server._team_token_hash(token), "committee-viewer", self.csrf,
-                        "9999-01-01T00:00:00+00:00", server.utcnow()))
-        self.tracker.TEMPLATES["预审反馈"]["template"] = (
-            "I’m sharing this as personal pre-review feedback in my role as the program liaison.")
-        payload = {"template": "预审反馈", "topic_id": "101", "knowledge_mode": "off"}
-        with patch.object(self.tracker, "call_ai_api", side_effect=[
-            ("预审决议：建议优化\n决议依据：没有演示入口。", None),
-            ("Please share the current demo.\n\nBest,\nWrong signer", None),
-        ]):
-            status, generated = self.call("/api/ai/pre-review/decision", payload)
+    def test_initial_review_uses_same_formal_template_for_single_and_batch(self):
+        topic = self.pre_review_fixture()
+        week = "2026-12-09"
+        payload = {"topic_id": "101", "opinion_week": week, "knowledge_mode": "off"}
+        self.store.save_meeting_opinion("101", week, "hanssen", "通过", "有条件通过，条件是补充演示。")
+        with patch.object(server.legacy, "fetch_topic", return_value=topic):
+            with patch.object(self.tracker, "call_ai_api", return_value=(
+                    "预审决议：直接拒绝\n决议依据：INTERNAL_AI_ONLY", None)):
+                status, generated = self.call("/api/ai/pre-review/decision", {**payload, "template": "预审反馈"})
             self.assertEqual(status, 200, generated)
-            status, reply = self.call("/api/ai/draft", {
-                **payload, "pre_review_decision_id": generated["decision"]["id"]}, token=token)
-        self.assertEqual(status, 200, reply)
-        self.assertIn("Hanssen（@hanssen）", reply["prompt"])
-        self.assertNotIn("program liaison", reply["prompt"])
-        self.assertNotIn("Wrong signer", reply["content"])
-        self.assertTrue(reply["content"].endswith("Best,\nHanssen"))
-        self.assertEqual(reply["draft_context"]["materials"]["closing"], "Best,\nHanssen")
+            status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertEqual((status, preview["items"][0]["status"]), (200, "needs_review"))
+            self.assertEqual(self.call("/api/ai/draft", {
+                **payload, "template": role_reply_templates.AUTO_TEMPLATE})[0], 400)
+            self.store.save_meeting_opinion("101", week, "xingtianchunyan", "通过", "同意现有条件。")
+            status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            row = preview["items"][0]
+            self.assertEqual((status, row["template"], row["selected"]), (200, "立项 · 有条件通过", True))
+            self.assertIn("条件是补充演示", row["match_evidence"][0]["text"])
+            status, single = self.call("/api/ai/draft", {**payload, "template": role_reply_templates.AUTO_TEMPLATE})
+            self.assertEqual(status, 200, single)
+            status, batch = self.call("/api/ai/draft", {
+                **payload, "template": row["template"], "opinion_batch": True,
+                "opinion_fingerprint": row["committee_opinions"]["fingerprint"]})
+            self.assertEqual(status, 200, batch)
+            self.assertEqual(single["prompt"], batch["prompt"])
+            self.assertIn("初次正式立项评审", single["prompt"])
+            self.assertIn("有条件通过", single["prompt"])
+            self.assertNotIn("INTERNAL_AI_ONLY", single["prompt"])
+            self.assertEqual(batch["draft_context"]["pre_review_recommendation"], "直接拒绝")
+            self.assertIn("On behalf of the Spark Program Committee", batch["content"])
+            self.store.save_meeting_opinion("101", week, "xingtianchunyan", "拒绝", "需复核。")
+            status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertEqual((status, preview["items"][0]["status"]), (200, "needs_review"))
+            self.assertEqual(self.call("/api/ai/draft", {
+                **payload, "template": role_reply_templates.AUTO_TEMPLATE, "draft_outcome": "approved"})[0], 400)
+            self.assertEqual(len(self.ai_calls), 2)
 
     def test_active_funding_waits_without_applying_the_proposal_pending_template(self):
         old_name = "Pending (打回待完善)"
@@ -266,7 +277,7 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(context["draft_situation"]["request"]["ids"], ["funding"])
         self.assertEqual(context["draft_situation"]["request"]["floor"], 2)
         self.assertEqual(context["draft_situation"]["conclusion"]["id"], "unknown")
-        self.assertEqual(context["selected_template"], meeting_drafts.SIMPLE_TEMPLATE)
+        self.assertEqual(context["selected_template"], "拨款审批")
         self.assertIn("M2 funding request", result["prompt"])
 
     def test_meeting_plan_honors_selected_role_template_and_uses_the_single_prompt(self):
@@ -363,7 +374,7 @@ class MeetingDraftApiTests(unittest.TestCase):
         status, planned = self.call("/api/ai/opinion-drafts/plan", {"week": week})
         self.assertEqual(status, 200, planned)
         rows = {row["topic_id"]: row for row in planned["items"]}
-        self.assertEqual(rows["101"]["status"], "blocked")
+        self.assertEqual(rows["101"]["status"], "needs_review")
         self.assertIn("多签地址", rows["101"]["error"])
         self.assertNotEqual(rows["202"]["template"], first_payment.NAME)
         self.assertEqual(rows["202"]["status"], "pending")
@@ -426,30 +437,6 @@ class MeetingDraftApiTests(unittest.TestCase):
         other = "简洁决议通知" if row["template"] != "简洁决议通知" else "里程碑评审"
         self.assertEqual(self.call(guard, {**payload, "template": other})[1],
                          {"selected": True, "requires_confirmation": False, "warnings": []})
-
-    def test_auto_pre_review_matches_the_current_members_template_and_language(self):
-        self.pre_review_fixture()
-        token = "yixiu-session-token"
-        with self.store.transaction() as db:
-            db.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
-                       ("committee-yixiu", "unused", "viewer", "yixiu.ckbfans.bit", 1, server.utcnow()))
-            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
-                       (server._team_token_hash(token), "committee-yixiu", self.csrf,
-                        "9999-01-01T00:00:00+00:00", server.utcnow()))
-        payload = {"template": "预审反馈", "topic_id": "101", "knowledge_mode": "off"}
-        with patch.object(self.tracker, "call_ai_api", side_effect=[
-            ("预审决议：建议优化\n决议依据：没有演示入口。", None), ("请补充现有演示的入口。", None),
-        ]):
-            status, generated = self.call("/api/ai/pre-review/decision", payload)
-            self.assertEqual(status, 200, generated)
-            status, result = self.call("/api/ai/draft", {
-                **payload, "template": role_reply_templates.AUTO_TEMPLATE,
-                "pre_review_decision_id": generated["decision"]["id"]}, token=token)
-        self.assertEqual(status, 200, result)
-        self.assertIn("yixiu.ckbfans.bit", result["draft_context"]["selected_template"])
-        self.assertIn("正文使用中文", result["prompt"])
-        self.assertEqual(result["draft_context"]["draft_situation"]["conclusion"]["detail"], "建议优化")
-        self.assertTrue(result["content"].endswith("祝好，\nYixiu"))
 
     def test_sequential_partial_failure_preserves_success_and_audits_errors(self):
         rows = self.plan()["items"]
@@ -680,8 +667,9 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertEqual(self.store.review_drafts(), [])
             self.tracker.load_funding_rules_text = lambda: self.fail("不应再次读取资助规则")
             status, result = self.call("/api/ai/draft", {**payload, "pre_review_decision_id": decision["id"]})
-        self.assertEqual(status, 200, result)
-        analysis_prompt, final_prompt = self.ai_calls
+        self.assertEqual(status, 400, result)
+        self.assertIn("内部材料", result["error"])
+        analysis_prompt, = self.ai_calls
         self.assertNotIn("FORMAT_BASELINE", analysis_prompt)
         self.assertIn("认知与投入", analysis_prompt)
         self.assertIn("不以工时计价的预算计划", analysis_prompt)
@@ -696,20 +684,7 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertNotIn("Fiber Pay Studio", analysis_prompt)
         self.assertIn("SkillPass Care", analysis_prompt)
         self.assertNotIn("LEGACY_RULES", analysis_prompt)
-        self.assertNotIn("RELEVANT_FACT", final_prompt)
-        self.assertNotIn("内部处理建议**：", final_prompt)
-        self.assertIn("内部处理建议和等级不对外引用", final_prompt)
-        self.assertEqual(result["draft_context"]["kind"], "pre_review")
-        status, saved = self.call(f"/api/drafts/item?id={result['draft_id']}&proposal=0")
-        self.assertEqual(status, 200, saved)
-        self.assertEqual(saved["analysis"], analysis)
-        self.assertEqual(saved["basis"]["pre_review_decision"]["id"], decision["id"])
-        evidence = saved["basis"]["paragraph_evidence"]
-        self.assertEqual(evidence["paragraphs"], [
-            {"text": "Please include reproducible validation steps.", "source_ids": ["A2"]},
-        ])
-        self.assertEqual(evidence["sources"]["A2"]["text"], "请补充可验证的交付方式。")
-        self.assertEqual(saved["basis"]["draft_context"]["sources"][0]["content"], "Fiber RELEVANT_FACT")
+        self.assertEqual(self.store.review_drafts(), [])
 
     def test_weekly_pre_review_uses_pinned_report_and_checks_live_topic(self):
         def entry(topic_id, priority, floor=None):
@@ -749,7 +724,7 @@ class MeetingDraftApiTests(unittest.TestCase):
                 reply = {"template": "预审反馈", "topic_id": "101", "pre_review_decision_id": decision["id"]}
                 status, result = self.call("/api/ai/draft", reply)
                 self.assertEqual(status, 400, result)
-                self.assertIn("直接上会", result["error"])
+                self.assertIn("内部材料", result["error"])
                 ai.assert_called_once()
             self.assertEqual(decision["outcome"], "直接上会")
             self.assertEqual(self.call("/api/ai/weekly-pre-review/plan", {})[1]["ready"], 0)
@@ -757,7 +732,7 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertIn("已有预审决议", duplicate[1]["weekly_skipped"])
             self.assertEqual(self.store.review_drafts(), [])
 
-    def test_rejection_opinion_uses_current_decision_and_avoids_committee_voice(self):
+    def test_ai_pre_review_rejection_stays_internal(self):
         self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Personal pre-review feedback."}
         self.tracker.load_funding_rules_text = lambda: "现行资助规则"
         payload = {"template": "预审反馈", "topic_id": "101", "knowledge_mode": "off"}
@@ -776,10 +751,10 @@ class MeetingDraftApiTests(unittest.TestCase):
                 **payload, "topic_id": "202", "pre_review_decision_id": decision_id})
             self.assertEqual(wrong_topic[0], 400, wrong_topic)
             status, draft = self.call("/api/ai/draft", {**payload, "pre_review_decision_id": decision_id})
-            self.assertEqual(status, 200, draft)
-            self.assertIn("不把个人预审写成委员会正式拒绝", ai.call_args.args[2])
-            self.assertEqual(ai.call_count, 2)
-        self.assertEqual(len(self.store.review_drafts()), 1)
+            self.assertEqual(status, 400, draft)
+            self.assertIn("内部材料", draft["error"])
+            self.assertEqual(ai.call_count, 1)
+        self.assertEqual(self.store.review_drafts(), [])
 
     def pre_review_fixture(self):
         self.tracker.TEMPLATES["预审反馈"] = {"desc": "预审", "template": "Personal pre-review feedback."}
