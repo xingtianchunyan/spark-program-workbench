@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Spark Program Workbench 一键完全重启启动器。
+"""Spark Program Workbench 启动器。
 
 只清理当前项目的服务和隧道，并在本地显示本次域名与四把成员密钥。
 GUI 模块仅在直接运行时创建，核心流程支持无头测试。
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -20,6 +21,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
+from typing import NamedTuple
 from urllib.request import ProxyHandler, build_opener
 
 
@@ -30,9 +32,10 @@ RESTART_SECONDS = 320
 LOCAL_URL = f"http://127.0.0.1:{PORT}/"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from spark_web import legacy, netlify_gateway, runtime_control
+from spark_web import code_update, legacy, netlify_gateway, runtime_control
 
 ACCESS_ENTRY = re.compile(r"^([A-Za-z0-9_.]+)：([A-Z2-9]{4}(?:-[A-Z2-9]{4}){3})$", re.M)
+TUNNEL_URL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 
 def lan_ipv4_addresses() -> list[str]:
@@ -161,6 +164,129 @@ def wait_for_service(process: subprocess.Popen, mode: str, nonce: str, deadline:
     raise RuntimeError("本机工作台未在时限内就绪，请查看启动窗口或 launch-web.log。")
 
 
+def start_workbench(mode: str, open_page: bool, deadline: float) -> str:
+    nonce = secrets.token_hex(16)
+    start = start_team_server if mode == "team" else start_local_server
+    service = start(open_page=open_page, nonce=nonce)
+    try:
+        runtime_control.write_pid("service", service.pid, ROOT)
+        wait_for_service(service, mode, nonce, deadline)
+    except Exception:
+        if service.poll() is None:
+            service.terminate()
+            service.wait(timeout=5)
+        runtime_control.clear_pid("service", service.pid, ROOT)
+        raise
+    return nonce
+
+
+class WorkbenchInstance(NamedTuple):
+    mode: str
+    pids: frozenset[int]
+    nonce: str
+
+
+def running_workbench() -> WorkbenchInstance | None:
+    if not port_in_use():
+        return None
+    services = runtime_control.find_project_processes(ROOT, roles={"service"})
+    listeners = runtime_control.listening_pids(PORT)
+    if not any(process.pid in listeners for process in services):
+        raise RuntimeError(f"端口 {PORT} 的服务不属于当前工作台目录，请检查正在运行的服务。")
+    try:
+        with build_opener(ProxyHandler({})).open(LOCAL_URL + "api/health", timeout=2) as response:
+            health = json.load(response)
+    except (OSError, ValueError):
+        health = None
+    if not isinstance(health, dict) or health.get("ok") is not True or type(health.get("team_mode")) is not bool:
+        raise RuntimeError("无法确认正在运行的工作台模式，请等本机服务就绪后重试。")
+    return WorkbenchInstance("team" if health["team_mode"] else "local",
+                             frozenset(process.pid for process in services), health.get("launch_nonce") or "")
+
+
+class TunnelSnapshot(NamedTuple):
+    pids: frozenset[int]
+    url: str
+    access_hash: bytes | None
+
+
+def tunnel_snapshot() -> TunnelSnapshot:
+    processes = runtime_control.find_project_processes(ROOT, roles={"tunnel", "cloudflared", "keepalive"})
+    try:
+        url = (ROOT / "tunnel.url").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        url = ""
+    try:
+        with (ROOT / "current_access.txt").open("rb") as access_file:
+            access_hash = hashlib.file_digest(access_file, "sha256").digest()
+    except FileNotFoundError:
+        access_hash = None
+    return TunnelSnapshot(frozenset(process.pid for process in processes), url, access_hash)
+
+
+def verify_updated_workbench(before: WorkbenchInstance, tunnel_before: TunnelSnapshot, nonce: str) -> str:
+    after = running_workbench()
+    if (after is None or before.pids & after.pids or after.mode != before.mode
+            or after.nonce != nonce or after.nonce == before.nonce):
+        raise RuntimeError("无法确认本机端口由新启动的工作台进程提供服务。")
+
+    tunnel_after = tunnel_snapshot()
+    changes = []
+    if tunnel_after.pids != tunnel_before.pids:
+        changes.append("公网隧道或保活进程的 PID 已变化")
+    if tunnel_after.url != tunnel_before.url:
+        changes.append("公网隧道地址已变化")
+    if tunnel_after.access_hash != tunnel_before.access_hash:
+        changes.append("密钥文件的 SHA-256 已变化")
+    if changes:
+        raise RuntimeError("；".join(changes) + "。")
+    if not tunnel_after.pids:
+        return "本机新服务已就绪。当前无运行中的公网隧道，已跳过公网检查。"
+    if not TUNNEL_URL.fullmatch(tunnel_after.url) or tunnel_after.access_hash is None:
+        raise RuntimeError("本机新服务已就绪，但缺少有效的隧道地址或密钥文件。")
+    if not runtime_control.public_workbench_ready(tunnel_after.url, nonce, time.monotonic() + 15):
+        raise RuntimeError("本机新服务已就绪，但原公网地址未在时限内返回新服务的启动标识。")
+    return "服务 PID 已更新，隧道 PID 和密钥文件 SHA-256 一致，公网已连到新服务。"
+
+
+def update_code_workflow() -> str:
+    with runtime_control.project_operation(ROOT):
+        update = code_update.fetch_main(ROOT)
+        if update is None:
+            return "本机 main 已包含 origin/main 的全部提交，无需更新。"
+        previous, latest = update
+        before = running_workbench()
+        tunnel_before = tunnel_snapshot() if before else None
+        code_update.apply_main(ROOT, previous, latest)
+        if before is None:
+            return f"代码已更新到 {latest[:7]}。工作台服务当前未运行。"
+
+        try:
+            runtime_control.stop_existing(ROOT, roles={"service"}, deadline=time.monotonic() + 12)
+            if port_in_use():
+                raise RuntimeError(f"端口 {PORT} 仍被占用，无法重启工作台服务。")
+            nonce = start_workbench(before.mode, False, time.monotonic() + 15)
+        except Exception as start_error:
+            try:
+                code_update.restore_main(ROOT, previous, latest)
+            except Exception as rollback_error:
+                raise RuntimeError(f"更新后服务启动失败。{start_error}\n自动回退失败。{rollback_error}") from start_error
+            try:
+                running = running_workbench()
+                if running is None:
+                    start_workbench(before.mode, False, time.monotonic() + 15)
+                elif running.mode != before.mode:
+                    raise RuntimeError("端口上的工作台模式与更新前不同。")
+            except Exception as recovery_error:
+                raise RuntimeError(f"已回退代码，但未能恢复工作台服务。{recovery_error}") from start_error
+            raise RuntimeError(f"新版服务启动失败，已回退代码并恢复工作台。{start_error}") from start_error
+        try:
+            verification = verify_updated_workbench(before, tunnel_before, nonce)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"代码已更新到 {latest[:7]}，后续验证未通过。{exc}") from exc
+        return f"已更新到 {latest[:7]}。{verification}"
+
+
 def update_https_origin(url: str, env_path: Path | None = None) -> None:
     """Compatibility wrapper; the shared implementation lives in spark_web.config."""
     from spark_web.config import update_https_origin as update
@@ -209,7 +335,7 @@ def restore_access_lines(root: Path = ROOT) -> list[str]:
     """恢复最近签发的五条信息；文件缺失、过期或域名不匹配时不展示。"""
     try:
         url = (root / "tunnel.url").read_text(encoding="utf-8", errors="replace").strip()
-        if not re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com", url):
+        if not TUNNEL_URL.fullmatch(url):
             return []
         return read_access_bundle(root / "current_access.txt", url)
     except (OSError, UnicodeError, ValueError):
@@ -302,6 +428,11 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
         raise ValueError("未知服务启动模式")
     if tunnel_enabled and mode != "team":
         raise ValueError("公网隧道需要启用团队服务。")
+    with runtime_control.project_operation(ROOT):
+        return _restart_workflow(mode, open_page, tunnel_enabled)
+
+
+def _restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[str]:
     deadline = time.monotonic() + RESTART_SECONDS
     ready_deadline = deadline - 4
     write_restart_state("restarting", root=ROOT)
@@ -313,18 +444,7 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
         if port_in_use():
             raise RuntimeError(f"端口 {PORT} 仍被其他程序占用；未启动新服务，也未强制结束该程序。")
         service_open_page = open_page and not tunnel_enabled
-        nonce = secrets.token_hex(16)
-        if mode == "team":
-            service = start_team_server(open_page=service_open_page, nonce=nonce)
-        else:
-            service = start_local_server(open_page=service_open_page, nonce=nonce)
-        runtime_control.write_pid("service", service.pid, ROOT)
-        try:
-            wait_for_service(service, mode, nonce, min(ready_deadline, time.monotonic() + 12))
-        except RuntimeError:
-            if service.poll() is None:
-                service.terminate()
-            raise
+        nonce = start_workbench(mode, service_open_page, min(ready_deadline, time.monotonic() + 12))
         if not tunnel_enabled:
             write_restart_state("ready", root=ROOT)
             return []
@@ -372,21 +492,22 @@ def restart_workflow(mode: str, open_page: bool, tunnel_enabled: bool) -> list[s
 
 def shutdown_workflow(root: Path = ROOT) -> list[int]:
     """停止当前项目的全部服务与隧道；仅在成功后清理本次运行缓存。"""
-    stopped = runtime_control.stop_existing(root)
-    for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
-        (root / name).unlink(missing_ok=True)
-    for role in ("service", "tunnel", "cloudflared", "keepalive"):
-        (root / ".runtime" / f"{role}.pid").unlink(missing_ok=True)
-    runtime_control.team_runtime_path(root).unlink(missing_ok=True)
-    restart_state_path(root).unlink(missing_ok=True)
-    return stopped
+    with runtime_control.project_operation(root):
+        stopped = runtime_control.stop_existing(root)
+        for name in ("tunnel.url", "tunnel.log", "current_access.txt"):
+            (root / name).unlink(missing_ok=True)
+        for role in ("service", "tunnel", "cloudflared", "keepalive"):
+            (root / ".runtime" / f"{role}.pid").unlink(missing_ok=True)
+        runtime_control.team_runtime_path(root).unlink(missing_ok=True)
+        restart_state_path(root).unlink(missing_ok=True)
+        return stopped
 
 
 class LauncherApp:
     def __init__(self) -> None:
         os.environ.setdefault("PYTHONUTF8", "1")
         self.root = tk.Tk()
-        self.root.title("Spark Program Workbench · 一键完全重启")
+        self.root.title("Spark Program Workbench · 启动器")
         self.root.resizable(False, False)
         self.access_lines: list[str] = []
         frame = ttk.Frame(self.root, padding=16)
@@ -418,7 +539,7 @@ class LauncherApp:
 
         ttk.Label(frame, text="本机访问：http://127.0.0.1:8765/", foreground="#666").grid(
             row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        self.status = ttk.Label(frame, text="点击“完全重启”会自动关闭当前项目的旧服务和旧隧道。",
+        self.status = ttk.Label(frame, text="“拉取最新代码”只更新工作台服务，保留现有域名和密钥。",
                                 foreground="#2a7", wraplength=600)
         self.status.grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 8))
 
@@ -448,6 +569,8 @@ class LauncherApp:
         action_frame.grid(row=11, column=0, columnspan=2, sticky="w", pady=(14, 0))
         self.launch_btn = ttk.Button(action_frame, text="完全重启", command=self.launch)
         self.launch_btn.pack(side="left", padx=(0, 8))
+        self.update_btn = ttk.Button(action_frame, text="拉取最新代码", command=self.update_code)
+        self.update_btn.pack(side="left", padx=(0, 8))
         self.shutdown_btn = ttk.Button(action_frame, text="完全关闭并退出", command=self.shutdown)
         self.shutdown_btn.pack(side="left", padx=(0, 8))
         self.keep_running_btn = ttk.Button(action_frame, text="后台运行", command=self.keep_running)
@@ -466,13 +589,11 @@ class LauncherApp:
             return
         state = read_restart_state()
         if state.get("state") == "restarting" and restart_owner_alive(state):
-            self.launch_btn.config(state="disabled")
-            self.shutdown_btn.config(state="disabled")
+            self._set_service_controls("disabled")
             self.status.config(text="另一个启动器正在完全重启；等待本次域名和密钥就绪…")
             self.root.after(2000, self._poll_restart)
             return
-        self.launch_btn.config(state="normal")
-        self.shutdown_btn.config(state="normal")
+        self._set_service_controls("normal")
         if state.get("state") == "failed":
             self.status.config(text="上次完全重启失败；请重新执行完全重启。")
         elif state.get("state") == "restarting":
@@ -578,17 +699,37 @@ class LauncherApp:
             self.tunnel.set(False)
             self.tunnel_check.config(state="disabled")
 
+    def _set_service_controls(self, state: str) -> None:
+        for button in (self.launch_btn, self.update_btn, self.shutdown_btn):
+            button.config(state=state)
+
+    def update_code(self) -> None:
+        self._set_service_controls("disabled")
+        self.status.config(text="正在检查 GitHub main 分支的更新…")
+        threading.Thread(target=self._update_worker, daemon=False).start()
+
+    def _update_worker(self) -> None:
+        try:
+            self._dispatch(self._update_finished, update_code_workflow())
+        except Exception as exc:
+            self._log_exception()
+            self._dispatch(self._update_finished, str(exc), True)
+
+    def _update_finished(self, message: str, failed: bool = False) -> None:
+        self._set_service_controls("normal")
+        self.status.config(text=message)
+        if failed:
+            messagebox.showerror("拉取最新代码", message, parent=self.root)
+
     def launch(self) -> None:
         if self.notion_first.get() and not run_notion_setup(parent=self.root):
             return
-        self.launch_btn.config(state="disabled")
-        self.shutdown_btn.config(state="disabled")
+        self._set_service_controls("disabled")
         self.copy_btn.config(state="disabled")
         self.status.config(text="正在完全重启，最多等待约 1 分钟…")
         self._show_access_lines([])
         mode = self.mode.get()
         options = (mode, self.open_page.get(), mode == "team" and self.tunnel.get())
-        write_restart_state("restarting")
         threading.Thread(target=self._restart_worker, args=options, daemon=False).start()
 
     def shutdown(self) -> None:
@@ -596,8 +737,7 @@ class LauncherApp:
                                    "将停止当前项目的服务和公网隧道，并清除本次访问信息。是否继续？",
                                    parent=self.root):
             return
-        self.launch_btn.config(state="disabled")
-        self.shutdown_btn.config(state="disabled")
+        self._set_service_controls("disabled")
         self.keep_running_btn.config(state="disabled")
         self.copy_btn.config(state="disabled")
         self._show_access_lines([])
@@ -613,8 +753,7 @@ class LauncherApp:
             self._dispatch(self._shutdown_failed, str(exc))
 
     def _shutdown_failed(self, message: str) -> None:
-        self.launch_btn.config(state="normal")
-        self.shutdown_btn.config(state="normal")
+        self._set_service_controls("normal")
         self.keep_running_btn.config(state="normal")
         self.status.config(text="完全关闭失败；请查看错误后重试，访问信息已从面板隐藏。")
         messagebox.showerror("完全关闭并退出", message, parent=self.root)
@@ -630,8 +769,7 @@ class LauncherApp:
             self._dispatch(self._restart_failed, str(exc))
 
     def _restart_succeeded(self, lines: list[str], tunnel_enabled: bool) -> None:
-        self.launch_btn.config(state="normal")
-        self.shutdown_btn.config(state="normal")
+        self._set_service_controls("normal")
         self._show_access_lines(lines)
         if tunnel_enabled and lines:
             self.status.config(text="完全重启成功。以下为本次新域名和新密钥；密钥在当前隧道周期内单次使用，最长 5 天。")
@@ -639,15 +777,13 @@ class LauncherApp:
             self.status.config(text="服务已完全重启；本次未启用公网隧道。")
 
     def _restart_failed(self, message: str) -> None:
-        self.launch_btn.config(state="normal")
-        self.shutdown_btn.config(state="normal")
+        self._set_service_controls("normal")
         self._show_access_lines([])
         self.status.config(text="完全重启失败；未展示任何旧密钥。")
         messagebox.showerror("完全重启", message, parent=self.root)
 
     def _restart_local_only(self, message: str) -> None:
-        self.launch_btn.config(state="normal")
-        self.shutdown_btn.config(state="normal")
+        self._set_service_controls("normal")
         self._show_access_lines([])
         self.status.config(text=f"本机团队服务已启动：{LOCAL_URL}。{message}")
 

@@ -75,7 +75,8 @@ class SuperviseTests(unittest.TestCase):
         root = Path(self.tmp.name)
         self.url_file = root / "tunnel.url"
         self.url_file.write_text("https://alive.trycloudflare.com\n", encoding="utf-8")
-        self.patches = [patch.object(keepalive, "URL_FILE", self.url_file),
+        self.patches = [patch.object(keepalive, "ROOT", root),
+                        patch.object(keepalive, "URL_FILE", self.url_file),
                         patch.object(keepalive, "LOG_FILE", root / "keepalive.log"),
                         patch.object(keepalive, "STATUS_FILE", root / "status.json")]
         for item in self.patches:
@@ -107,6 +108,13 @@ class SuperviseTests(unittest.TestCase):
         keepalive.supervise(sleep=lambda _s: None, probe_fn=lambda url: False,
                             restart_fn=lambda: restarts.append("restart") or True,
                             max_cycles=2)
+        self.assertEqual(restarts, [])
+
+    def test_service_update_prevents_automatic_tunnel_rebuild(self):
+        restarts = []
+        with keepalive.runtime_control.project_operation(keepalive.ROOT):
+            keepalive.supervise(sleep=lambda _s: None, probe_fn=lambda url: False,
+                                restart_fn=restarts.append, max_cycles=3)
         self.assertEqual(restarts, [])
 
     def test_failed_restart_cools_down_before_next_cycle(self):

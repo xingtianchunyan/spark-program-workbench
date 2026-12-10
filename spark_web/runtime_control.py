@@ -1,17 +1,50 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.request import urlopen
 
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = 8765
 ROLES = {"service", "tunnel", "cloudflared", "keepalive"}
 NO_WINDOW = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+class OperationInProgress(RuntimeError):
+    pass
+
+
+@contextmanager
+def project_operation(root: Path):
+    """Serialize service updates, launcher restarts, and tunnel recovery."""
+    path = root / ".runtime" / "launcher-operation.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise
+            raise OperationInProgress("当前项目正在更新服务或恢复隧道，请稍后重试。") from None
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 @dataclass(frozen=True)
@@ -21,6 +54,24 @@ class ProcessInfo:
     name: str
     executable: str
     command: str
+
+
+def public_workbench_ready(url: str, nonce: str, deadline: float, *, process=None) -> bool:
+    """Check the public origin for the exact team-mode service instance."""
+    endpoint = url.rstrip("/") + "/api/health"
+    while (remaining := deadline - time.monotonic()) > 0:
+        if process is not None and process.poll() is not None:
+            break
+        try:
+            with urlopen(endpoint, timeout=min(2, remaining)) as response:
+                health = json.load(response) if response.geturl() == endpoint else None
+            if (isinstance(health, dict) and health.get("ok") is True
+                    and health.get("team_mode") is True and health.get("launch_nonce") == nonce):
+                return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(max(0, min(0.5, deadline - time.monotonic())))
+    return False
 
 
 def _normalized(value: str | Path) -> str:

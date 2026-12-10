@@ -3,11 +3,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from spark_web import config
@@ -397,6 +399,7 @@ class LauncherAccessTests(unittest.TestCase):
                 item.stop()
         self.assertTrue(hasattr(app, "shutdown_btn"))
         self.assertTrue(hasattr(app, "keep_running_btn"))
+        self.assertIn("拉取最新代码", labels)
         self.assertIn("完全关闭并退出", labels)
         self.assertIn("后台运行", labels)
         parents = {call.kwargs.get("text"): call.args[0]
@@ -412,6 +415,7 @@ class LauncherAccessTests(unittest.TestCase):
 
         app = launcher.LauncherApp.__new__(launcher.LauncherApp)
         app.launch_btn = FakeLabel()
+        app.update_btn = FakeLabel()
         app.shutdown_btn = FakeLabel()
         app.status = FakeLabel()
         app._show_access_lines = lambda lines: None
@@ -549,11 +553,12 @@ class RestartStateTests(unittest.TestCase):
             app._restart_worker("team", False, False)
         app.root.after.assert_not_called()
 
-    def test_launch_uses_non_daemon_thread_and_records_restarting(self):
+    def test_launch_uses_non_daemon_thread(self):
         app = launcher.LauncherApp.__new__(launcher.LauncherApp)
         app.notion_first = unittest.mock.MagicMock()
         app.notion_first.get.return_value = False
         app.launch_btn = unittest.mock.MagicMock()
+        app.update_btn = unittest.mock.MagicMock()
         app.shutdown_btn = unittest.mock.MagicMock()
         app.copy_btn = unittest.mock.MagicMock()
         app.status = unittest.mock.MagicMock()
@@ -564,10 +569,9 @@ class RestartStateTests(unittest.TestCase):
         app.open_page.get.return_value = True
         app.tunnel = unittest.mock.MagicMock()
         app.tunnel.get.return_value = True
-        with patch.object(launcher, "write_restart_state") as write_state, \
-             patch.object(launcher.threading, "Thread") as thread_type:
+        with patch.object(launcher.threading, "Thread") as thread_type:
             app.launch()
-        write_state.assert_called_once_with("restarting")
+        app.update_btn.config.assert_called_with(state="disabled")
         self.assertFalse(thread_type.call_args.kwargs["daemon"])
         thread_type.return_value.start.assert_called_once_with()
 
@@ -599,6 +603,7 @@ class RestartStateTests(unittest.TestCase):
         app = launcher.LauncherApp.__new__(launcher.LauncherApp)
         app.ui_alive = True
         app.launch_btn = unittest.mock.MagicMock()
+        app.update_btn = unittest.mock.MagicMock()
         app.shutdown_btn = unittest.mock.MagicMock()
         app.status = unittest.mock.MagicMock()
         app.root = unittest.mock.MagicMock()
@@ -632,6 +637,188 @@ class RestartStateTests(unittest.TestCase):
                 app.shutdown_btn.config.assert_called_with(state="normal")
                 app._show_access_lines.assert_not_called()
                 app.root.after.assert_not_called()
+
+
+class CodeUpdateTests(unittest.TestCase):
+    def setUp(self):
+        parent = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.upstream = parent / "upstream"
+        self.root = parent / "workbench"
+        self.upstream.mkdir()
+        self.git(self.upstream, "init", "-b", "main")
+        (self.upstream / "service.py").write_text("old service\n")
+        (self.upstream / "local.txt").write_text("default\n")
+        (self.upstream / ".gitignore").write_text(".env\n.runtime/\n"
+                                                  "current_access.txt\ntunnel.url\nspark_workbench.db\n")
+        self.git(self.upstream, "add", ".")
+        self.git(self.upstream, "commit", "-m", "Initial workbench")
+        self.git(parent, "clone", str(self.upstream), str(self.root))
+        self.previous = self.git(self.root, "rev-parse", "HEAD")
+        self.enterContext(patch.object(launcher, "ROOT", self.root))
+
+    @staticmethod
+    def git(root, *args):
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+             "-c", "commit.gpgsign=false", *args],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def upstream_update(self):
+        (self.upstream / "service.py").write_text("new service\n")
+        self.git(self.upstream, "commit", "-am", "Update service")
+        return self.git(self.upstream, "rev-parse", "HEAD")
+
+    def test_preserves_staged_unstaged_and_access_files_and_restarts_only_service(self):
+        latest = self.upstream_update()
+        local_file = self.root / "local.txt"
+        local_file.write_text("staged change\n")
+        self.git(self.root, "add", "local.txt")
+        local_file.write_text("unstaged change\n")
+        user_file = self.root / "notes.txt"
+        user_file.write_text("local notes\n")
+        url = "https://review.trycloudflare.com"
+        local_data = {name: f"unchanged {name}\n".encode() for name in
+                      (".env", "tunnel.url", "current_access.txt", "spark_workbench.db")}
+        local_data["tunnel.url"] = (url + "\n").encode()
+        for name, value in local_data.items():
+            (self.root / name).write_bytes(value)
+        for role in ("tunnel", "cloudflared", "keepalive"):
+            launcher.runtime_control.write_pid(role, 321, self.root)
+
+        old_service = launcher.WorkbenchInstance("team", frozenset({123}), "old")
+        new_service = launcher.WorkbenchInstance("team", frozenset({124}), "new")
+        with patch.object(launcher, "running_workbench", side_effect=[old_service, new_service]), \
+             patch.object(launcher.runtime_control, "stop_existing") as stop, \
+             patch.object(launcher.runtime_control, "find_project_processes",
+                          return_value=[SimpleNamespace(pid=321), SimpleNamespace(pid=322)]) as find, \
+             patch.object(launcher, "port_in_use", return_value=False), \
+             patch.object(launcher, "start_workbench", return_value="new") as start, \
+             patch.object(launcher, "start_tunnel") as tunnel, \
+             patch.object(launcher, "start_keepalive") as keepalive, \
+             patch.object(launcher.runtime_control, "public_workbench_ready", return_value=True) as public:
+            result = launcher.update_code_workflow()
+            self.assertIn(latest[:7], result)
+            self.assertIn("公网已连到新服务", result)
+        self.assertEqual(find.call_count, 2)
+        self.assertEqual(find.call_args.kwargs["roles"], {"tunnel", "cloudflared", "keepalive"})
+        self.assertEqual(public.call_args.args[:2], (url, "new"))
+
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), latest)
+        self.assertEqual((self.root / "service.py").read_text(), "new service\n")
+        self.assertEqual(self.git(self.root, "show", ":local.txt"), "staged change")
+        self.assertEqual(local_file.read_text(), "unstaged change\n")
+        self.assertEqual(user_file.read_text(), "local notes\n")
+        self.assertEqual({name: (self.root / name).read_bytes() for name in local_data}, local_data)
+        self.assertEqual(stop.call_args.args, (self.root,))
+        self.assertEqual(stop.call_args.kwargs["roles"], {"service"})
+        self.assertEqual(start.call_args.args[:2], ("team", False))
+        for role in ("tunnel", "cloudflared", "keepalive"):
+            self.assertEqual((self.root / ".runtime" / f"{role}.pid").read_text(), "321\n")
+        tunnel.assert_not_called()
+        keepalive.assert_not_called()
+
+    def test_conflicting_local_edit_keeps_service_running_and_does_not_advance_head(self):
+        self.upstream_update()
+        local_file = self.root / "service.py"
+        local_file.write_text("local service\n")
+        with patch.object(launcher, "running_workbench",
+                          return_value=launcher.WorkbenchInstance("team", frozenset({123}), "old")), \
+             patch.object(launcher.runtime_control, "stop_existing") as stop:
+            with self.assertRaisesRegex(RuntimeError, "与上游重叠"):
+                launcher.update_code_workflow()
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.previous)
+        self.assertEqual(local_file.read_text(), "local service\n")
+        stop.assert_not_called()
+
+    def test_failed_start_rolls_back_and_restarts_previous_service_in_same_mode(self):
+        self.upstream_update()
+        (self.root / "local.txt").write_text("staged change\n")
+        self.git(self.root, "add", "local.txt")
+        observed = []
+
+        def start(mode, open_page, _deadline):
+            observed.append((mode, open_page, (self.root / "service.py").read_text()))
+            if len(observed) == 1:
+                raise RuntimeError("start failed")
+
+        with patch.object(launcher, "running_workbench",
+                          side_effect=[launcher.WorkbenchInstance("local", frozenset({123}), "old"), None]), \
+             patch.object(launcher.runtime_control, "stop_existing"), \
+             patch.object(launcher, "port_in_use", return_value=False), \
+             patch.object(launcher, "start_workbench", side_effect=start):
+            with self.assertRaisesRegex(RuntimeError, "已回退代码并恢复"):
+                launcher.update_code_workflow()
+
+        self.assertEqual(observed, [("local", False, "new service\n"), ("local", False, "old service\n")])
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), self.previous)
+        self.assertEqual(self.git(self.root, "show", ":local.txt"), "staged change")
+
+    def test_no_new_commits_does_not_check_or_restart_service(self):
+        with patch.object(launcher, "running_workbench") as running:
+            self.assertIn("无需更新", launcher.update_code_workflow())
+        running.assert_not_called()
+
+    def test_diverged_local_main_is_preserved(self):
+        self.upstream_update()
+        (self.root / "local.txt").write_text("committed local change\n")
+        self.git(self.root, "commit", "-am", "Local work")
+        local_head = self.git(self.root, "rev-parse", "HEAD")
+        with patch.object(launcher, "running_workbench") as running:
+            with self.assertRaisesRegex(RuntimeError, "都有独有提交"):
+                launcher.update_code_workflow()
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), local_head)
+        running.assert_not_called()
+
+    def test_public_timeout_preserves_the_applied_update_and_running_service(self):
+        latest = self.upstream_update()
+        old = launcher.WorkbenchInstance("team", frozenset({123}), "old")
+        new = launcher.WorkbenchInstance("team", frozenset({124}), "new")
+        tunnel = launcher.TunnelSnapshot(frozenset({321}), "https://review.trycloudflare.com", b"same digest")
+
+        with patch.object(launcher, "running_workbench", side_effect=[old, new]), \
+             patch.object(launcher, "tunnel_snapshot", return_value=tunnel), \
+             patch.object(launcher.runtime_control, "stop_existing") as stop, \
+             patch.object(launcher, "port_in_use", return_value=False), \
+             patch.object(launcher, "start_workbench", return_value="new") as start, \
+             patch.object(launcher.runtime_control, "public_workbench_ready", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "后续验证未通过.*原公网地址"):
+                launcher.update_code_workflow()
+        self.assertEqual(self.git(self.root, "rev-parse", "HEAD"), latest)
+        stop.assert_called_once()
+        start.assert_called_once()
+
+
+class UpdateVerificationTests(unittest.TestCase):
+    def test_changed_processes_address_or_key_file_are_reported(self):
+        old = launcher.WorkbenchInstance("team", frozenset({123}), "old")
+        new = launcher.WorkbenchInstance("team", frozenset({124}), "new")
+        before = launcher.TunnelSnapshot(frozenset({321}), "https://review.trycloudflare.com", b"old digest")
+        after = launcher.TunnelSnapshot(frozenset({322}), "https://next.trycloudflare.com", b"new digest")
+        with patch.object(launcher, "running_workbench", return_value=new), \
+             patch.object(launcher, "tunnel_snapshot", return_value=after), \
+             patch.object(launcher.runtime_control, "public_workbench_ready") as public:
+            with self.assertRaisesRegex(RuntimeError, "PID 已变化.*地址已变化.*SHA-256 已变化"):
+                launcher.verify_updated_workbench(old, before, "new")
+        public.assert_not_called()
+
+    def test_old_service_pid_or_wrong_launch_nonce_fails_verification(self):
+        old = launcher.WorkbenchInstance("team", frozenset({123}), "old")
+        tunnel = launcher.TunnelSnapshot(frozenset(), "", None)
+        for after in (old._replace(nonce="new"), old._replace(pids=frozenset({124}))):
+            with self.subTest(after=after), patch.object(launcher, "running_workbench", return_value=after):
+                with self.assertRaisesRegex(RuntimeError, "无法确认本机端口"):
+                    launcher.verify_updated_workbench(old, tunnel, "new")
+
+    def test_local_workbench_without_tunnel_skips_public_probe(self):
+        old = launcher.WorkbenchInstance("local", frozenset({123}), "old")
+        new = launcher.WorkbenchInstance("local", frozenset({124}), "new")
+        tunnel = launcher.TunnelSnapshot(frozenset(), "", None)
+        with patch.object(launcher, "running_workbench", return_value=new), \
+             patch.object(launcher, "tunnel_snapshot", return_value=tunnel), \
+             patch.object(launcher.runtime_control, "public_workbench_ready") as public:
+            self.assertIn("跳过公网检查", launcher.verify_updated_workbench(old, tunnel, "new"))
+        public.assert_not_called()
 
 
 class PublicAutoLoginTests(unittest.TestCase):

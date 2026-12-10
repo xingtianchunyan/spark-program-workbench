@@ -140,7 +140,14 @@ def supervise(*, sleep=time.sleep, probe_fn=probe, restart_fn=restart_tunnel,
             write_status(url=url, healthy=False, consecutive_failures=failures)
             if failures >= FAIL_THRESHOLD:
                 failures = 0
-                if not restart_fn():
+                try:
+                    with runtime_control.project_operation(ROOT):
+                        recovered = restart_fn()
+                except runtime_control.OperationInProgress:
+                    # An intentional service restart can briefly fail the HTTPS probe.
+                    sleep(30)
+                    continue
+                if not recovered:
                     sleep(RESTART_COOLDOWN)
                 continue
         sleep(PING_INTERVAL if url else 30)

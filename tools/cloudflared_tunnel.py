@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.request import ProxyHandler, build_opener, urlopen
+from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -104,22 +104,8 @@ def launch_quick_tunnel(*, popen=None, sleep=None,
 
 def wait_for_public_server(url: str, nonce: str, process, deadline: float) -> None:
     """Require the public URL to serve the new team instance before issuing any codes."""
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            break
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        try:
-            with urlopen(url + "/api/health", timeout=min(2, remaining)) as response:
-                health = json.load(response)
-            if (isinstance(health, dict) and health.get("ok") is True
-                    and health.get("team_mode") is True and health.get("launch_nonce") == nonce):
-                return
-        except (OSError, ValueError):
-            pass
-        time.sleep(max(0, min(.5, deadline - time.monotonic())))
-    raise RuntimeError("已取得公网地址，但新服务尚未通过公网连通检查。")
+    if not runtime_control.public_workbench_ready(url, nonce, deadline, process=process):
+        raise RuntimeError("已取得公网地址，但新服务尚未通过公网连通检查。")
 
 
 def main(deadline: float | None = None, nonce: str = "") -> int:

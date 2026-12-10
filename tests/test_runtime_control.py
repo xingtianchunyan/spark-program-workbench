@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -107,6 +108,39 @@ class RuntimeControlTests(unittest.TestCase):
              patch.object(runtime_control.time, "monotonic", side_effect=[0, 11]):
             with self.assertRaises(RuntimeError):
                 runtime_control.stop_existing(self.root)
+
+
+class PublicWorkbenchTests(unittest.TestCase):
+    URL = "https://review.trycloudflare.com"
+
+    def response(self, body, url=None):
+        response = io.BytesIO(body)
+        response.geturl = lambda: url or self.URL + "/api/health"
+        return response
+
+    def test_retries_old_service_until_the_expected_team_nonce_is_served(self):
+        with patch.object(runtime_control.time, "monotonic", return_value=10), \
+             patch.object(runtime_control.time, "sleep"), \
+             patch.object(runtime_control, "urlopen", side_effect=[
+                 self.response(b'{"ok":true,"team_mode":true,"launch_nonce":"old"}'),
+                 self.response(b'{"ok":true,"team_mode":true,"launch_nonce":"new"}'),
+             ]) as opener:
+            self.assertTrue(runtime_control.public_workbench_ready(self.URL, "new", 12))
+        self.assertEqual(opener.call_count, 2)
+        opener.assert_called_with(self.URL + "/api/health", timeout=2)
+
+    def test_rejects_a_different_origin_or_local_mode_even_with_the_expected_nonce(self):
+        responses = [
+            self.response(b'{"ok":true,"team_mode":true,"launch_nonce":"new"}',
+                          "https://different.trycloudflare.com/api/health"),
+            self.response(b'{"ok":true,"team_mode":false,"launch_nonce":"new"}'),
+        ]
+        for response in responses:
+            with self.subTest(url=response.geturl()), \
+                 patch.object(runtime_control.time, "monotonic", side_effect=[10, 10, 12]), \
+                 patch.object(runtime_control.time, "sleep"), \
+                 patch.object(runtime_control, "urlopen", return_value=response):
+                self.assertFalse(runtime_control.public_workbench_ready(self.URL, "new", 12))
 
 
 if __name__ == "__main__":
