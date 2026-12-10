@@ -1391,6 +1391,9 @@ function reviewControls(){
   $('#reviewSave').disabled=!editable||!reviewDirty();
   $('#reviewMark').disabled=!active;
   $('#reviewMark').textContent=reviewQueueMode==='pending'?'✓ 完成审阅并继续':'↩ 退回我的待审';
+  const copyDraft=$('#reviewCopyDraft');
+  copyDraft.hidden=reviewQueueMode!=='reviewed'||!reviewDocument?.draft_content?.trim();
+  copyDraft.disabled=!active;
   $('#reviewApprove').hidden=reviewQueueMode!=='pending';
   $('#reviewApprove').disabled=!editable;
   const [start,end]=reviewSelectedRange();
@@ -1815,6 +1818,15 @@ async function saveReviewEdit(){
   finally{reviewBusy=false;reviewControls()}
 }
 $('#reviewSave').onclick=saveReviewEdit;
+$('#reviewCopyDraft').onclick=async()=>{
+  if(reviewQueueMode!=='reviewed'||reviewBusy||!reviewDocument?.draft_content?.trim())return;
+  try{
+    await navigator.clipboard.writeText(reviewDocument.draft_content);
+    toast('已复制草稿');
+  }catch{
+    toast('复制失败，请选中正文后手动复制',true);
+  }
+};
 $('#reviewEditMode').onclick=()=>setReviewEditing(!reviewEditing);
 reviewEditor().addEventListener('input',()=>{reviewStatus(reviewDirty()?'有未保存的修改':'');reviewControls()});
 reviewEditor().addEventListener('select',reviewControls);

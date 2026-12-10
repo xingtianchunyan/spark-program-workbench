@@ -161,6 +161,11 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 #toast{z-index:450}
 .review-hint{margin:8px 0 0;font-size:12px}
 .nav-item{position:relative}
+#nav [data-view="meeting-items"]{--nav-accent:var(--green);--nav-tint:#28341e;--nav-border:#719447}
+#nav [data-view="review"]{--nav-accent:var(--blue);--nav-tint:#202d44;--nav-border:#5b80b9}
+#nav .nav-priority{background:var(--nav-tint);border:1px solid var(--nav-border);color:var(--nav-accent);padding:9px 11px}
+#nav .nav-priority:hover,#nav .nav-priority.active{background:#242934;border-color:var(--nav-accent);color:var(--text)}
+#nav .nav-priority.active{box-shadow:inset 3px 0 var(--nav-accent)}
 .nav-badge{position:absolute;top:2px;right:5px;background:var(--red);color:#1c0b10;border-radius:999px;min-width:16px;height:16px;padding:0 4px;font-size:10px;font-style:normal;font-weight:800;line-height:16px;text-align:center;pointer-events:none}
 .review-meeting-sel{margin-bottom:8px;padding:6px 9px;font-size:12px}
 .review-filter-row{display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap}
