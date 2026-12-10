@@ -795,7 +795,7 @@ function showForumWeekly(value){
   const status=$('#forumWeeklyStatus');
   weeklyAgendaWeek=report?.agenda_week||(report?reviewWeekKey(report.imported_at):'');
   weeklyAutoPreReview=Boolean(report?.agenda_week);
-  status.textContent=report?(report.period||report.title)+' · '+report.entries.length+' 条已分入下方栏目':
+  status.textContent=report?(report.period||report.title)+' · 已导入 '+report.entries.length+' 条':
     '导入每周汇总，查看新提案和跟帖动态。';
   updateWeeklyUploadButton();
   renderMeetingItems();
@@ -834,7 +834,7 @@ $('#forumWeeklyUpload').onclick=()=>$('#forumWeeklyFile').click();
 $('#forumWeeklyFile').onchange=importForumWeekly;
 $('#forumWeeklySearch').oninput=renderMeetingItems;
 
-const MEETING_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',submitted:'Submitted',
+const MEETING_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',
   pre_review:'预审项目',other:'其他动态'};
 const PRE_REVIEW_OUTCOMES=['直接上会','建议优化','直接拒绝'];
 const PRE_REVIEW_TEMPLATE='预审反馈';
@@ -949,7 +949,7 @@ function renderMeetingItems(){
     const list=(items[key]||[]).filter(item=>{
       const weekly=weeklyById.get(String(item.post_id));
       if(key==='pre_review'&&(automaticTopics.has(String(item.post_id))||preReviewWeek!==currentAgendaWeek))return false;
-      return !weekly||weekly.bucket===key;
+      return !weekly||weekly.bucket===key||!Object.hasOwn(MEETING_BUCKET_LABELS,weekly.bucket);
     });
     const liveById=new Map(list.map(item=>[String(item.post_id),item]));
     for(const weekly of forumWeeklyAgenda.filter(item=>item.bucket===key)){
