@@ -97,6 +97,25 @@ class ReviewImportParserTests(unittest.TestCase):
         self.assertEqual(rows[0]["content"], "Intro\n\n### Details\n\nBody")
         self.assertTrue(rows[0]["selected"])
 
+    def test_batch_keeps_nested_headings_and_code_in_each_draft(self):
+        body = "主体说明\n\n### 验证方式\n核查内容\n\n\x60\x60\x60md\n正文：示例\n### 2. 示例\n\x60\x60\x60"
+        rows = parse_review_drafts(
+            f"### 1. Demo\n{body}\n\n## Pending\n\n### 2. Beta\n后续安排",
+            [{"project": "Demo", "main_post_url": "https://talk.nervos.org/t/demo/101/15"},
+             {"project": "Beta", "main_post_url": "https://talk.nervos.org/t/202/3?u=reviewer"}])
+        self.assertEqual([(row["title"], row["content"], row["topic_url"]) for row in rows], [
+            ("Demo", body, "https://talk.nervos.org/t/101"),
+            ("Beta", "后续安排", "https://talk.nervos.org/t/202"),
+        ])
+        self.assertTrue(all(row["selected"] for row in rows))
+
+    def test_field_format_keeps_horizontal_rules_and_normalizes_floor_links(self):
+        raw = "链接：/t/example/101/15\n正文：\n开头\n---\n下一段\n---\n链接：/t/202/7\n正文：下一份"
+        rows = parse_review_drafts(raw)
+        self.assertEqual([row["content"] for row in rows], ["开头\n---\n下一段", "下一份"])
+        self.assertEqual([row["topic_url"] for row in rows],
+                         ["https://talk.nervos.org/t/101", "https://talk.nervos.org/t/202"])
+
     def test_invalid_links_are_rejected(self):
         cases = {
             "http://talk.nervos.org/t/401": "HTTPS",

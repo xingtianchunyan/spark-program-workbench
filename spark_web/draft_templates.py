@@ -206,6 +206,17 @@ def reply_history(topic: dict, members: set[str]) -> dict:
             "opening_key": opening_key}
 
 
+def latest_applicant_reply(topic: dict, history: dict) -> dict | None:
+    floor = history.get("latest_applicant_floor")
+    if not floor:
+        return None
+    post = next((item for item in (topic.get("post_stream") or {}).get("posts", [])
+                 if str(item.get("post_number")) == str(floor)), None)
+    if post:
+        return {"floor": floor, "text": clean_html(post.get("cooked") or post.get("raw") or "")[:1800]}
+    return None
+
+
 def check_opening_history(history: dict, stages: list[dict]) -> dict:
     """Corroborate public replies by floor number with the project's cached stages."""
     committee_posts = set(history["committee_posts"])

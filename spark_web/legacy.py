@@ -485,14 +485,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     automatic = template_name == role_reply_templates.AUTO_TEMPLATE
     templates = merged_templates()
     signer = drafting_characters.identity(forum_username)
-    if automatic:
-        template_name = saved_pre_review["template"] if saved_pre_review else meeting_drafts.SIMPLE_TEMPLATE
-        author = templates.get(template_name, {}).get("role_template", {}).get("author")
-        if saved_pre_review and author and author != (signer or {}).get("account"):
-            template_name = weekly_report.PRE_REVIEW_TEMPLATE
-    template = templates.get(template_name, {})
-    template_text = template.get("template", "")
-    if not template_text:
+    if not automatic and not templates.get(template_name, {}).get("template"):
         raise ValueError("请选择有效模板")
 
     topic_id = topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
@@ -556,31 +549,23 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         if any(key in payload for key in ("resolution_index", "resolution_fingerprint")):
             raise ValueError("单项决议参数必须关联有效会议")
         resolution_info, meeting_date = "", ""
-    structure = template["structure"]
-    if payload.get("opinion_batch") and structure["kind"] != "reply":
-        raise ValueError("会前意见批量起草请使用项目回帖模板")
+    fallback = (saved_pre_review or {}).get("template", "")
+    author = templates.get(fallback, {}).get("role_template", {}).get("author")
+    if author and author != (signer or {}).get("account"):
+        fallback = weekly_report.PRE_REVIEW_TEMPLATE
     supplement_content = str(payload.get("supplement") or "").strip()
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
-    applicant_reply = None
-    floor = history.get("latest_applicant_floor")
-    if not meeting and not supplement_content and floor and structure["kind"] == "reply":
-        latest = next((post for post in (topic_full.get("post_stream") or {}).get("posts", [])
-                       if str(post.get("post_number")) == str(floor)), {})
-        applicant_reply = {"floor": floor, "text": clean_html(latest.get("cooked") or latest.get("raw") or "")[:1800]}
-    basis = draft_situations.build(
-        meeting_drafts.topic_tags(topic_full), resolution=resolution,
-        supplement=supplement_content, kind=structure["kind"],
+    choice = meeting_drafts.resolve_draft_inputs(
+        templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
+        fallback=fallback, resolution=resolution, opinions=committee_opinions, supplement=supplement_content,
         matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
-        pre_review_outcome=(saved_pre_review or {}).get("outcome", ""), applicant_reply=applicant_reply,
-        opinions=committee_opinions,
-    )
-    if automatic and signer:
-        choice = role_reply_templates.match(templates, signer["account"], basis, structure["kind"])
-        if choice:
-            template_name = choice
-            template = templates[choice]
-            template_text = template["template"]
-            structure = template["structure"]
+        pre_review_outcome=(saved_pre_review or {}).get("outcome", ""))
+    template_name = choice["template"]
+    template = templates[template_name]
+    template_text, structure = template["template"], template["structure"]
+    basis, applicant_reply = choice["draft_situation"], choice["applicant_reply"]
+    if payload.get("opinion_batch") and structure["kind"] != "reply":
+        raise ValueError("会前意见批量起草请使用项目回帖模板")
 
     # Narrow the generation-only copy of old Pending sections for execution requests.
     if (basis["project_stage"]["id"] == "in_progress" and basis["request"]["ids"] != ["application"]

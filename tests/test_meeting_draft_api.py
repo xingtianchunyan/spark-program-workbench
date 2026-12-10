@@ -269,6 +269,55 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(context["selected_template"], meeting_drafts.SIMPLE_TEMPLATE)
         self.assertIn("M2 funding request", result["prompt"])
 
+    def test_meeting_plan_honors_selected_role_template_and_uses_the_single_prompt(self):
+        self.meeting["resolutions"][0].update(decision="待定", note="M2 拨款申请暂缓，请补交演示。")
+        self.meeting["resolutions"][1].update(decision="待定", note="本轮需补充技术澄清。")
+        template = next(name for name in role_reply_templates.library()
+                        if "xingtianchunyan" in name and "拨款批准或暂缓" in name)
+        with patch.object(server.legacy, "fetch_topic", return_value={
+                "id": 101, "title": "Alpha", "tags": ["In-Progress"]}):
+            status, planned = self.call("/api/ai/meeting-drafts/plan", {"meeting_id": "m1", "template": template})
+            self.assertEqual(status, 200, planned)
+            alpha, beta = planned["items"]
+            self.assertEqual(alpha["template"], template)
+            self.assertNotEqual(beta["template"], template)
+            self.assertTrue(any("本项材料不符" in warning for warning in beta["warnings"]))
+            payload = {**self.draft_payload(alpha), "knowledge_mode": "off"}
+            status, batch = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 200, batch)
+            status, single = self.call("/api/ai/draft", {
+                key: value for key, value in payload.items()
+                if key not in {"resolution_index", "resolution_fingerprint", "match_reason"}})
+            self.assertEqual(status, 200, single)
+        self.assertEqual(batch["prompt"], single["prompt"])
+
+    def test_opinion_plan_and_single_auto_use_the_same_applicant_reply(self):
+        week = "2026-12-02"
+        self.store.save_meeting_opinion("101", week, "hanssen", "通过", "核对演示。")
+        topic = {"id": 101, "title": "Alpha", "tags": ["In-Progress"], "post_stream": {"posts": [
+            {"id": 1, "post_number": 1, "username": "alice", "cooked": "Proposal"},
+            {"id": 2, "post_number": 2, "username": "alice", "cooked": "Please review my M2 funding request."},
+        ]}}
+        with patch.object(server.legacy, "fetch_topic", return_value=topic):
+            status, planned = self.call("/api/ai/opinion-drafts/plan", {
+                "week": week, "template": role_reply_templates.AUTO_TEMPLATE})
+            self.assertEqual(status, 200, planned)
+            row = planned["items"][0]
+            self.assertIn("拨款批准或暂缓", row["template"])
+            self.assertEqual(row["draft_situation"]["request"]["floor"], 2)
+            shared = {"topic_id": "101", "knowledge_mode": "off", "opinion_week": week}
+            status, single = self.call("/api/ai/draft", {**shared, "template": role_reply_templates.AUTO_TEMPLATE})
+            self.assertEqual(status, 200, single)
+            status, batch = self.call("/api/ai/draft", {**shared, "template": row["template"], "opinion_batch": True,
+                "opinion_fingerprint": row["committee_opinions"]["fingerprint"]})
+            self.assertEqual(status, 200, batch)
+            status, selected = self.call("/api/ai/opinion-drafts/plan", {
+                "week": week, "template": meeting_drafts.SIMPLE_TEMPLATE})
+            self.assertEqual(status, 200, selected)
+            self.assertEqual(selected["items"][0]["template"], meeting_drafts.SIMPLE_TEMPLATE)
+        self.assertEqual(row["draft_situation"], single["draft_context"]["draft_situation"])
+        self.assertEqual(batch["prompt"], single["prompt"])
+
     def test_auto_pre_review_matches_the_current_members_template_and_language(self):
         self.pre_review_fixture()
         token = "yixiu-session-token"
@@ -654,7 +703,7 @@ class MeetingDraftApiTests(unittest.TestCase):
               patch.object(server.legacy, "ai_credentials", return_value=("kimi", "", "test-model")),
               patch.object(self.tracker, "call_ai_api", side_effect=[
                   (None, "临时故障"), ("预审决议：建议优化\n决议依据：验证方式待补。", None)]) as ai):
-            status, value = self.call("/api/forum-weekly", b"report")
+            status, value = self.call("/api/forum-weekly?model=selected-model&knowledge_mode=off", b"report")
             self.assertEqual(status, 200, value)
             self.assertEqual(value["report"]["agenda_week"], "2026-12-02")
             job = self.wait_for_import("weekly")
@@ -667,13 +716,31 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertEqual([(item["topic_id"], item["source"], item["week"], item["outcome"]) for item in items],
                              [("101", "weekly", "2026-12-02", "建议优化")])
             self.assertIn("测试资助预算 500 美元", ai.call_args.args[2])
+            self.assertEqual([call.args[3] for call in ai.call_args_list], ["selected-model", "selected-model"])
         self.assertEqual(self.store.review_drafts(), [])
+
+    def test_single_pre_review_reads_and_saves_the_selected_historical_week(self):
+        topic = self.pre_review_fixture()
+        self.store.save_meeting_opinion("101", "2026-12-02", "hanssen", "待定", "HISTORICAL_OPINION")
+        self.store.save_meeting_opinion("101", "2026-12-09", "hanssen", "拒绝", "CURRENT_OPINION")
+        with (patch.object(server, "utcnow", return_value="2026-12-10T08:00:00+00:00"),
+              patch.object(server.legacy, "fetch_topic", return_value=topic),
+              patch.object(self.tracker, "call_ai_api", return_value=(
+                  "预审决议：建议优化\n决议依据：补充材料。", None)) as ai):
+            status, result = self.call("/api/ai/pre-review/decision", {
+                "topic_id": "101", "template": "预审反馈", "opinion_week": "2026-12-02"})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["decision"]["week"], "2026-12-02")
+        self.assertIn("HISTORICAL_OPINION", ai.call_args.args[2])
+        self.assertNotIn("CURRENT_OPINION", ai.call_args.args[2])
 
     def test_board_import_uses_beijing_operation_week_and_deduplicates_within_week(self):
         topic = self.pre_review_fixture()
         board = {"classified": {"spark_program": {"pre_review": [{"id": 101, "title": "Alpha"}],
                                                   "non_proposal": [{"id": 202, "title": "Beta"}]}}}
-        payload = {"ids": ["101", "101"]}
+        template = next(name for name, entry in role_reply_templates.library().items()
+                        if "xingtianchunyan" in name and entry["structure"]["kind"] == "pre_review")
+        payload = {"ids": ["101", "101"], "template": template, "model": "selected-model"}
         path = "/api/meeting-items/pre-review/import"
         with (patch.object(server.legacy, "load_cache", return_value=board),
               patch.object(server.legacy, "fetch_topic", return_value=topic),
@@ -689,9 +756,11 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertEqual(self.call(path, payload), (202, {"week": "2026-12-09"}))
             self.assertEqual(self.wait_for_import("board")["items"][0]["status"], "saved")
             self.assertEqual(ai.call_count, 2)
+            self.assertTrue(all(call.args[3] == "selected-model" for call in ai.call_args_list))
         items = self.call("/api/meeting-items/pre-review")[1]["items"]
         self.assertEqual({(item["topic_id"], item["week"]) for item in items},
                          {("101", "2026-12-02"), ("101", "2026-12-09")})
+        self.assertTrue(all(item["template"] == template for item in items))
 
     def test_committee_opinions_are_shared_and_bound_to_member_and_week(self):
         token = "second-committee-user"

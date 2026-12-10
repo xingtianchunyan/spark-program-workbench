@@ -6,7 +6,7 @@ from collections import Counter
 import re
 
 
-_SEPARATOR_RE = re.compile(r"(?m)^\s*---\s*$")
+_SEPARATOR_RE = re.compile(r"^[ \t]*---[ \t]*$")
 _FIELD_RE = re.compile(r"^\s*([^:：\n]+?)\s*[:：](.*)$")
 _FIELD_ALIASES = {
     "标题名称": "title",
@@ -23,10 +23,14 @@ _FIELD_ALIASES = {
     "content": "content",
 }
 _TOPIC_URL_RE = re.compile(
-    r"^https://talk\.nervos\.org/t/(?:[^/?#]+/)?(\d+)/?(?:[?#].*)?$",
+    r"^(?:https://talk\.nervos\.org)?/t/(?:[^/?#]*[^0-9/?#][^/?#]*/)?(\d+)(?:/\d+)?/?(?:[?#].*)?$",
     re.IGNORECASE,
 )
-_BARE_TOPIC_RE = re.compile(r"^(?:/t/)?(\d+)/?$")
+_BARE_TOPIC_RE = re.compile(r"^(\d+)/?$")
+_NUMBERED_HEADING = re.compile(r"^\d+\s*[.、:：\-]\s*")
+_GROUP_HEADING = re.compile(
+    r"^##\s+(?:In[- ]Progress|Pending|Submitted|Pre[- ]review|Completion|Rejection|Closure|"
+    r"进行中|已提交|预审|待定|已完成|结项|已拒绝|关停)(?:\s*[（(]\d+[）)])?\s*$", re.I)
 
 
 def _empty_row() -> dict:
@@ -49,7 +53,7 @@ def _trim_boundary_blank_lines(lines: list[str]) -> list[str]:
     return lines[start:end]
 
 
-def _normalize_topic(value: str) -> tuple[str, str]:
+def normalize_topic(value: str) -> tuple[str, str]:
     value = value.strip()
     if not value:
         return "", "缺少帖子链接"
@@ -66,9 +70,6 @@ def _normalize_topic(value: str) -> tuple[str, str]:
     match = _BARE_TOPIC_RE.fullmatch(value)
     if match:
         return f"https://talk.nervos.org/t/{match.group(1)}", ""
-    slug_match = re.fullmatch(r"/t/[^/?#]+/(\d+)/?", value)
-    if slug_match:
-        return f"https://talk.nervos.org/t/{slug_match.group(1)}", ""
     return value, "帖子链接缺少有效 Topic ID"
 
 
@@ -104,7 +105,7 @@ def _parse_block(block: str) -> dict:
             raw_topic = value.strip()
             row["topic_url"] = raw_topic
 
-    normalized_topic, topic_error = _normalize_topic(raw_topic)
+    normalized_topic, topic_error = normalize_topic(raw_topic)
     row["topic_url"] = normalized_topic
     if topic_error:
         errors.append(topic_error)
@@ -121,30 +122,51 @@ def _parse_block(block: str) -> dict:
     return row
 
 
-def _parse_markdown_blocks(text: str) -> list[dict]:
+def _unfenced_lines(lines: list[str]):
+    fence = ""
+    for index, line in enumerate(lines):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker:
+            fence = marker[1]
+        else:
+            yield index, line
+
+
+def _parse_markdown_blocks(text: str, resolutions: list[dict]) -> list[dict]:
     """Read TXT/Markdown replies headed by ``### 1. Project``."""
-    blocks: list[tuple[str, list[str]]] = []
-    title = ""
-    content_lines: list[str] | None = None
-    for line in text.split("\n"):
-        heading = re.match(r"^\s*(#{2,3})\s+(.+?)\s*$", line)
-        if heading:
-            if content_lines is not None:
-                blocks.append((title, content_lines))
-            content_lines = None
-            if heading.group(1) == "###":
-                title = re.sub(
-                    r"^\d+\s*[.、:：\-]\s*", "", heading.group(2)).strip()
-                content_lines = []
-            continue
-        if content_lines is not None:
-            content_lines.append(line)
-    if content_lines is not None:
-        blocks.append((title, content_lines))
-    return [
-        _parse_block(f"标题：{title}\n正文：\n" + "\n".join(lines))
-        for title, lines in blocks
-    ]
+    lines = text.split("\n")
+    projects = {_project_key(str(item.get("project") or "")) for item in resolutions}
+    headings = [(index, heading[1]) for index, line in _unfenced_lines(lines)
+                if (heading := re.match(r"^\s*###\s+(.+?)\s*$", line))]
+    starts = [(index, _NUMBERED_HEADING.sub("", title).strip()) for index, title in headings
+              if _NUMBERED_HEADING.match(title) or _project_key(title) in projects] or headings[:1]
+    rows = []
+    for number, (start, title) in enumerate(starts):
+        end = starts[number + 1][0] if number + 1 < len(starts) else len(lines)
+        body = _trim_boundary_blank_lines(lines[start + 1:end])
+        if number + 1 < len(starts) and body and _GROUP_HEADING.fullmatch(body[-1]):
+            body.pop()
+        rows.append(_parse_block(f"标题：{title}\n正文：\n" + "\n".join(body)))
+    return rows
+
+
+def _split_field_blocks(text: str) -> list[str]:
+    lines = text.split("\n")
+    separators = {index for index, line in _unfenced_lines(lines) if _SEPARATOR_RE.fullmatch(line)}
+    starts = [0]
+    next_line = ""
+    for index in range(len(lines) - 1, -1, -1):
+        if index in separators:
+            next_field = _FIELD_RE.match(next_line)
+            if not next_line or (next_field and next_field[1].strip().casefold() in _FIELD_ALIASES):
+                starts.append(index + 1)
+        elif lines[index].strip():
+            next_line = lines[index]
+    bounds = sorted(starts) + [len(lines) + 1]
+    return ["\n".join(lines[start:end - 1]) for start, end in zip(bounds, bounds[1:])]
 
 
 def _project_key(value: str) -> str:
@@ -155,7 +177,7 @@ def _apply_resolution_links(rows: list[dict], resolutions: list[dict]) -> None:
     links: dict[str, list[str]] = {}
     for resolution in resolutions:
         key = _project_key(str(resolution.get("project") or ""))
-        topic_url, error = _normalize_topic(
+        topic_url, error = normalize_topic(
             str(resolution.get("main_post_url") or ""))
         if key and topic_url and not error:
             links.setdefault(key, []).append(topic_url)
@@ -178,25 +200,27 @@ def parse_review_drafts(text: str, resolutions: list[dict] | None = None) -> lis
     """Parse independent draft blocks without network or storage side effects."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     has_field_content = False
-    for line in normalized.split("\n"):
+    for _, line in _unfenced_lines(normalized.split("\n")):
+        if re.match(r"^\s*###\s+\S", line):
+            break
         match = _FIELD_RE.match(line)
         if match:
             name = re.sub(r"\s+", " ", match.group(1).strip().lower())
             if _FIELD_ALIASES.get(name) == "content":
                 has_field_content = True
                 break
-    rows = [] if has_field_content else _parse_markdown_blocks(normalized)
+    rows = [] if has_field_content else _parse_markdown_blocks(normalized, resolutions or [])
     if has_field_content or not rows:
         rows = [
             _parse_block(block)
-            for block in _SEPARATOR_RE.split(normalized)
+            for block in _split_field_blocks(normalized)
             if block.strip()
         ]
     _apply_resolution_links(rows, resolutions or [])
     topic_counts = Counter(
         row["topic_url"]
         for row in rows
-        if _TOPIC_URL_RE.fullmatch(row["topic_url"])
+        if not normalize_topic(row["topic_url"])[1]
     )
     for row in rows:
         if topic_counts[row["topic_url"]] > 1:

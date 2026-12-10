@@ -7,7 +7,7 @@ import json
 import re
 from typing import Callable
 
-from .draft_templates import reply_history
+from .draft_templates import latest_applicant_reply, reply_history
 from . import draft_situations, role_reply_templates
 
 
@@ -106,6 +106,63 @@ def _template_choice(resolution: dict) -> tuple[str, str, str]:
     return "generate", SIMPLE_TEMPLATE, "无合适专用模板，采用简洁决议通知"
 
 
+def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, requested: str = "",
+                         role_author: str = "", fallback: str = "", batch: bool = False,
+                         resolution=None, opinions=None, supplement="", matter="", outcome="",
+                         pre_review_outcome="") -> dict:
+    automatic = requested == role_reply_templates.AUTO_TEMPLATE
+    preferred = templates.get(requested) if not automatic else None
+    if requested and not automatic and preferred is None:
+        raise ValueError("请选择有效模板")
+    if not fallback:
+        fallback = _template_choice(resolution)[1] if resolution else SIMPLE_TEMPLATE
+    fallback = fallback if fallback in templates else SIMPLE_TEMPLATE
+    default_kind = templates.get(fallback, {}).get("structure", {}).get("kind", "reply")
+    kind = preferred.get("structure", {}).get("kind", default_kind) if preferred and not batch else default_kind
+    applicant = (latest_applicant_reply(topic, history)
+                 if kind == "reply" and not resolution and not supplement else None)
+    basis = draft_situations.build(
+        topic_tags(topic), resolution=resolution, opinions=opinions, kind=kind, supplement=supplement,
+        matter=matter, outcome=outcome, pre_review_outcome=pre_review_outcome, applicant_reply=applicant)
+    reason = ""
+    warnings = []
+    if preferred is not None and batch:
+        role = preferred.get("role_template") or {}
+        subjects = basis["request"]["ids"]
+        decision = basis["conclusion"]["id"]
+        expected_outcomes = {name: draft_situations.MEETING_OUTCOMES.get(result)
+                             for result, name in DECISION_TEMPLATES.items()}
+        expected = expected_outcomes.get(requested)
+        incompatible = (
+            preferred.get("structure", {}).get("kind", default_kind) != default_kind
+            or (role and subjects != ["unknown"] and subjects != [role["matter"]])
+            or (role and decision != "unknown" and decision not in role["outcomes"])
+            or (expected and decision not in {"unknown", expected})
+            or ((role or expected) and opinions and opinions["conflict"] and not resolution
+                and (expected or "unknown" not in role["outcomes"]))
+        )
+        if incompatible:
+            warnings.append(f"所选模板「{requested}」与本项材料不符，按本项重新匹配")
+            preferred = None
+            automatic = True
+    if preferred is not None:
+        name = requested
+        reason = "采用页面所选模板"
+    else:
+        choice = role_reply_templates.match(templates, role_author, basis, kind) if automatic and role_author else ""
+        name = choice or fallback
+        if choice:
+            reason = "按项目阶段、诉求和结论匹配当前委员的模板"
+        elif automatic:
+            if kind == "reply" and basis["project_stage"]["id"] == "in_progress" and name == DECISION_TEMPLATES["待定"]:
+                name = SIMPLE_TEMPLATE
+            warnings.append(f"没有匹配的角色模板，采用「{name}」")
+    if name not in templates:
+        raise ValueError("所需模板及简洁决议通知模板均不可用")
+    return {"template": name, "draft_situation": basis, "applicant_reply": applicant,
+            "reason": reason, "warnings": warnings}
+
+
 def _new_item(meeting: dict, index: int, resolution: dict) -> dict:
     return {
         "resolution_index": index,
@@ -128,7 +185,7 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
                         post_matcher: Callable[[str], str],
                         draft_guard: Callable[[str, str], dict] | None = None,
                         committee_members: set[str] | None = None, role_author: str = "",
-                        opinions_by_topic: dict | None = None) -> dict:
+                        opinions_by_topic: dict | None = None, requested_template: str = "") -> dict:
     items = []
     for index, resolution in enumerate(meeting.get("resolutions") or []):
         item = _new_item(meeting, index, resolution)
@@ -183,25 +240,22 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
             continue
         item["title"] = str(topic.get("title") or item["project"])
         item["current_tags"] = topic_tags(topic)
-        template_kind = templates.get(template, {}).get("structure", {}).get("kind", "reply")
         opinions = (opinions_by_topic or {}).get(topic_id)
         if opinions:
             item["committee_opinions"] = opinions
             if opinions["conflict"] or (opinions["decision"] and opinions["decision"] != item["decision"]):
                 item["warnings"].append("会前表态与纪要有分歧，正式结论以本议项纪要为准")
-        situation = draft_situations.build(item["current_tags"], resolution=resolution, kind=template_kind,
-                                           opinions=opinions)
-        item["draft_situation"] = situation
-        choice = role_reply_templates.match(templates, role_author, situation, template_kind) if role_author else ""
-        if choice:
-            template = item["template"] = choice
-            item["match_reason"] = "按项目阶段、诉求和结论匹配当前委员的模板"
-        elif (role_author and situation["project_stage"]["id"] == "in_progress"
-                and template == DECISION_TEMPLATES["待定"] and SIMPLE_TEMPLATE in templates):
-            template = item["template"] = SIMPLE_TEMPLATE
-            item["match_reason"] = "项目仍在执行，采用简洁通知说明本轮暂缓的事项"
+        history = reply_history(topic, committee_members or set())
+        choice = resolve_draft_inputs(templates, topic, history, role_author=role_author, batch=True,
+                                      fallback=template, resolution=resolution, opinions=opinions,
+                                      requested=requested_template or (role_reply_templates.AUTO_TEMPLATE if role_author else ""))
+        template = item["template"] = choice["template"]
+        item["draft_situation"] = choice["draft_situation"]
+        item["warnings"].extend(choice["warnings"])
+        if choice["reason"]:
+            item["match_reason"] = choice["reason"]
         if committee_members is not None:
-            item["reply_history"] = reply_history(topic, committee_members)
+            item["reply_history"] = history
         if "tags" not in topic:
             item["warnings"].append("主帖未返回当前标签；已保留空标签快照")
         item["selected"] = True
@@ -237,7 +291,8 @@ def _plan_summary(items: list[dict]) -> dict:
 
 def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
                         topic_loader: Callable[[str], dict], draft_guard: Callable[[str, str], dict],
-                        role_author: str = "") -> dict:
+                        role_author: str = "", committee_members: set[str] | None = None,
+                        requested_template: str = role_reply_templates.AUTO_TEMPLATE) -> dict:
     items = []
     for topic_id, opinions in opinions_by_topic.items():
         item = _new_item({}, 0, {"project": f"#{topic_id}", "main_post_url": f"https://talk.nervos.org/t/{topic_id}"})
@@ -255,14 +310,15 @@ def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
         if notes and not (opinions["decision"] or opinions["conflict"]) and all(NO_REPLY.search(note) for note in notes):
             item.update(action="skip", status="skipped", match_reason="已登记的具体意见均说明本轮无需回复")
             continue
-        situation = draft_situations.build(item["current_tags"], opinions=opinions)
-        selected = role_reply_templates.match(templates, role_author, situation) if role_author else ""
-        template = selected or SIMPLE_TEMPLATE
+        history = reply_history(topic, committee_members or set())
+        choice = resolve_draft_inputs(templates, topic, history, requested=requested_template,
+                                      role_author=role_author, opinions=opinions, batch=True)
+        template = choice["template"]
         guard = draft_guard(topic_id, template)
-        item.update(action="generate", status="pending", template=template, draft_situation=situation,
-                    match_reason="按已保存的会前意见起草，等候人工审阅",
+        item.update(action="generate", status="pending", template=template, draft_situation=choice["draft_situation"],
+                    match_reason=choice["reason"] or "按已保存的会前意见起草，等候人工审阅",
                     selected=guard["selected"], requires_confirmation=guard["requires_confirmation"],
-                    warnings=guard["warnings"])
+                    warnings=[*choice["warnings"], *guard["warnings"]], reply_history=history)
         if opinions["conflict"]:
             item["warnings"].append("委员表态有分歧，采用中性表述，留待委员会确认")
     return {"kind": "committee_opinions", "week": week, **_plan_summary(items)}

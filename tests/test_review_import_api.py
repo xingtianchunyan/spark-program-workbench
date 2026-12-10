@@ -52,7 +52,7 @@ class ReviewImportApiTests(unittest.TestCase):
             item.stop()
         self.tmp.cleanup()
 
-    def call(self, path, payload, *, user="operator", authenticated=True, csrf=True):
+    def call(self, path, payload=None, *, user="operator", authenticated=True, csrf=True):
         headers = {"Content-Type": "application/json"}
         if authenticated:
             headers["Cookie"] = f"spark_session={self.tokens[user]}"
@@ -61,8 +61,8 @@ class ReviewImportApiTests(unittest.TestCase):
         elif isinstance(csrf, str):
             headers["X-CSRF-Token"] = csrf
         request = urllib.request.Request(
-            self.base + path, data=json.dumps(payload).encode("utf-8"),
-            headers=headers, method="POST")
+            self.base + path, data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+            headers=headers, method="POST" if payload is not None else "GET")
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
                 return response.status, json.load(response)
@@ -145,6 +145,20 @@ class ReviewImportApiTests(unittest.TestCase):
         self.assertNotEqual(first["id"], second["id"])
         self.assertEqual(self.store.review_document(first["id"])["draft_content"], "original")
         self.assertEqual(self.store.review_document(second["id"])["draft_content"], "new manual draft")
+
+    def test_single_and_batch_resolve_the_same_short_floor_link(self):
+        link = "https://talk.nervos.org/t/703/15"
+        status, preview = self.call("/api/drafts/parse", {"text": f"链接：{link}\n正文：Body"})
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview["items"][0]["topic_url"], "https://talk.nervos.org/t/703")
+        status, saved = self.call("/api/drafts", {"topic_url": link, "content": "Body"})
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(self.store.review_document(saved["id"])["topic_id"], "703")
+        board = {"all_posts": {"direct": [{"id": 703, "tags": ["In-Progress"]}]}}
+        with patch.object(server.legacy, "load_cache", return_value=board):
+            status, queue = self.call("/api/drafts?status=pending")
+        self.assertEqual(status, 200, queue)
+        self.assertEqual(queue["drafts"][0]["reply_category"]["id"], "in_progress")
 
 
 if __name__ == "__main__":
