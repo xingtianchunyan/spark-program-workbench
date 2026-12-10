@@ -834,8 +834,8 @@ $('#forumWeeklyUpload').onclick=()=>$('#forumWeeklyFile').click();
 $('#forumWeeklyFile').onchange=importForumWeekly;
 $('#forumWeeklySearch').oninput=renderMeetingItems;
 
-const MEETING_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',
-  pre_review:'预审项目',other:'其他动态'};
+const REVIEW_TOPIC_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',pre_review:'预审项目'};
+const MEETING_BUCKET_LABELS={...REVIEW_TOPIC_BUCKET_LABELS,other:'其他动态'};
 const PRE_REVIEW_OUTCOMES=['直接上会','建议优化','直接拒绝'];
 const PRE_REVIEW_TEMPLATE='预审反馈';
 function updateWeeklyUploadButton(){
@@ -1464,20 +1464,21 @@ function applyReviewWeekFilter(){
   const weeks=reviewWeeks();
   if(!reviewWeek||!weeks.includes(reviewWeek))reviewWeek=weeks[0]||'';
   const drafts=(reviewQueues[reviewQueueMode]||[]).filter(d=>reviewWeekKey(d.created_at)===reviewWeek);
-  const categories=new Map();
-  for(const draft of drafts){
-    const category=draft.reply_category||{id:'other',label:'其他',order:99};
-    if(!categories.has(category.id))categories.set(category.id,{...category,count:0});
-    categories.get(category.id).count++;
-  }
-  if(reviewCategory&&!categories.has(reviewCategory))reviewCategory='';
-  const options=[...categories.values()].sort((a,b)=>a.order-b.order);
+  const categories=Object.entries(REVIEW_TOPIC_BUCKET_LABELS);
+  const order=new Map(categories.map(([key],index)=>[key,index]));
+  const counts=new Map(categories.map(([key])=>[key,0]));
+  for(const {topic_bucket:key} of drafts)if(counts.has(key))counts.set(key,counts.get(key)+1);
+  if(reviewCategory&&!counts.get(reviewCategory))reviewCategory='';
   const select=$('#reviewCategory');
   select.replaceChildren(new Option('全部分类（'+drafts.length+'）',''),
-    ...options.map(item=>new Option(item.label+'（'+item.count+'）',item.id)));
+    ...categories.map(([key,label])=>{
+      const count=counts.get(key),option=new Option(label+'（'+count+'）',key);
+      option.disabled=!count;
+      return option;
+    }));
   select.value=reviewCategory;
-  reviewList=drafts.filter(d=>!reviewCategory||(d.reply_category?.id||'other')===reviewCategory)
-    .sort((a,b)=>(a.reply_category?.order??99)-(b.reply_category?.order??99));
+  reviewList=drafts.filter(d=>!reviewCategory||d.topic_bucket===reviewCategory)
+    .sort((a,b)=>(order.get(a.topic_bucket)??order.size)-(order.get(b.topic_bucket)??order.size));
   $('#reviewPendingTab').textContent=`待审（${reviewWeekCount('pending')}）`;
   $('#reviewReviewedTab').textContent=`已审阅（${reviewWeekCount('reviewed')}）`;
   renderReviewWeekBar(weeks);
@@ -1792,8 +1793,9 @@ async function showReviewItem(){
   reviewIndex=Math.max(0,Math.min(reviewIndex,reviewList.length-1));
   const d=reviewList[reviewIndex];
   $('#reviewCounter').textContent=`${reviewIndex+1} / ${reviewList.length}`;
-  $('#reviewReplyCategory').hidden=false;
-  $('#reviewReplyCategory').textContent=d.reply_category?.label||'其他';
+  const category=REVIEW_TOPIC_BUCKET_LABELS[d.topic_bucket]||'';
+  $('#reviewReplyCategory').hidden=!category;
+  $('#reviewReplyCategory').textContent=category;
   $('#reviewTitle').textContent=`${d.title||'(无标题)'} · 模板：${d.template||'无'}`;
   $('#reviewOpenOriginal').href=/^\d+$/.test(d.topic_id)?`https://talk.nervos.org/t/${d.topic_id}`:'#';
   reviewStatus('正在加载草稿…');reviewControls();

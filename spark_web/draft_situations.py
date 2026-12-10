@@ -62,13 +62,17 @@ def _field(key: str, labels: dict, source: str, detail: str = "") -> dict:
     return record
 
 
+def _stage_tags(tags) -> set[str]:
+    return {tag.strip().casefold().replace("-", "_") for tag in tags} & (STAGES.keys() - {"unknown", "pre_review"})
+
+
 def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outcome="",
           pre_review_outcome="", applicant_reply=None, opinions=None) -> dict:
     if matter and matter not in MATTERS:
         raise ValueError("无效的本次诉求")
     if outcome and outcome not in OUTCOMES.keys() - {"itemized"}:
         raise ValueError("无效的本次结论")
-    known = {tag.strip().casefold().replace("-", "_") for tag in tags} & (STAGES.keys() - {"unknown", "pre_review"})
+    known = _stage_tags(tags)
     if len(known) == 1:
         stage = _field(next(iter(known)), STAGES, "当前 Talk 标签")
     elif len(known) > 1:
@@ -156,6 +160,16 @@ def prompt_context(basis: dict) -> str:
         "只有本轮明确决定改变项目状态时才描述新的阶段，勿根据 Pending 模板或案例推定标签变更。"
         "不明的阶段、诉求或结论保持待核实，勿把任何模板范例当作事实或决议。"
     )
+
+
+def review_topic_bucket(tags: list[str] | None) -> str:
+    """Distinguish confirmed untagged Talk posts from drafts with missing tag data."""
+    if not isinstance(tags, list):
+        return ""
+    if not tags:
+        return "pre_review"
+    stage = _stage_tags(tags)
+    return next(iter(stage)) if stage in ({"in_progress"}, {"pending"}) else ""
 
 
 def review_category(basis: dict, template: str) -> dict:

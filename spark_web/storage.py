@@ -186,7 +186,7 @@ def _review_time(value: str) -> dt.datetime:
 
 
 def _review_view(row, reviews, username: str, now: str | None = None, *, include_basis: bool = True) -> dict:
-    from .draft_situations import review_category
+    from .draft_situations import review_category, review_topic_bucket
 
     own = next((dict(review) for review in reviews if review["username"] == username), None)
     pending_since = (own or {}).get("pending_since") or row["created_at"]
@@ -221,6 +221,7 @@ def _review_view(row, reviews, username: str, now: str | None = None, *, include
             "reviewed_at": my_review["reviewed_at"] if my_review else None,
             "reviewed_by": username if my_review else None,
             "pending_since": pending_since, "review_due_at": due_at, "basis": basis if include_basis else {},
+            "topic_bucket": review_topic_bucket(basis.get("current_tags")),
             "reply_category": review_category(basis, document.get("template") or "")}
 
 

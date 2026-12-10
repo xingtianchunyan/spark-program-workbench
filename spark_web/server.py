@@ -213,6 +213,23 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "") -> int | N
                                    content, analysis or "", basis=plan.get("draft_basis"))
 
 
+def _cached_review_topic_tags(drafts: list[dict]) -> dict[str, list[str]]:
+    board = legacy.load_cache()
+    topic_ids = {str(draft["topic_id"]) for draft in drafts}
+    raw_groups = board.get("all_posts") or {}
+    # The manually added board rows used an empty tag list even when the original was tagged.
+    manual_ids = {str(post.get("id")) for post in raw_groups.get("manual") or []}
+    classified_ids = topic_ids - manual_ids
+    tags = {str(post["id"]): meeting_drafts.topic_tags(post)
+            for post in legacy.timeline(board)
+            if str(post.get("id")) in classified_ids and isinstance(post.get("tags"), list)}
+    for source, posts in raw_groups.items():
+        if source != "manual":
+            tags.update({str(post["id"]): meeting_drafts.topic_tags(post) for post in posts or []
+                         if str(post.get("id")) in topic_ids and isinstance(post.get("tags"), list)})
+    return tags
+
+
 def _current_forum_weekly() -> dict | None:
     value = STORE.get_meta(weekly_report.META_KEY)
     return json.loads(value) if value else None
@@ -1602,13 +1619,15 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(parsed.query)
             status = (query.get("status") or [None])[0]
             drafts = STORE.review_drafts(status or None, session["username"])
-            if any(item["reply_category"]["id"] == "other" for item in drafts):
-                board_tags = {str(post.get("id")): meeting_drafts.topic_tags(post)
-                              for post in legacy.timeline(legacy.load_cache())}
+            if drafts:
+                board_tags = _cached_review_topic_tags(drafts)
                 for item in drafts:
-                    if item["reply_category"]["id"] == "other" and item["topic_id"] in board_tags:
-                        item["reply_category"] = draft_situations.review_category(
-                            {"current_tags": board_tags[item["topic_id"]]}, item["template"])
+                    tags = board_tags.get(str(item["topic_id"]))
+                    if tags is not None:
+                        item["topic_bucket"] = draft_situations.review_topic_bucket(tags)
+                        if item["reply_category"]["id"] == "other":
+                            item["reply_category"] = draft_situations.review_category(
+                                {"current_tags": tags}, item["template"])
             self.json(200, {"drafts": drafts})
             return
         if path == "/api/drafts/item":

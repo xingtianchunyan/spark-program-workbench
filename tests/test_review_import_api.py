@@ -159,6 +159,35 @@ class ReviewImportApiTests(unittest.TestCase):
             status, queue = self.call("/api/drafts?status=pending")
         self.assertEqual(status, 200, queue)
         self.assertEqual(queue["drafts"][0]["reply_category"]["id"], "in_progress")
+        self.assertEqual(queue["drafts"][0]["topic_bucket"], "in_progress")
+
+    def test_queue_uses_original_talk_tags_and_only_known_untagged_posts_are_pre_review(self):
+        titles = ("Running", "Pending", "Untagged", "Submitted", "Unknown", "Saved tags", "Manual board row",
+                  "Unrelated label", "Conflicting tags")
+        for topic_id, title in enumerate(titles, 701):
+            basis = {"resolution": {"decision": "待定"}}
+            if title == "Saved tags":
+                basis["current_tags"] = ["in-progress"]
+            self.store.save_review_draft(str(topic_id), title, "", "Pending (待定通知)", "Body", basis=basis)
+
+        manual = {"id": 707, "tags": []}
+        board = {"all_posts": {"direct": [
+            {"id": 701, "tags": [{"slug": "in-progress"}, "Spark-Program"]},
+            {"id": 702, "tags": ["Pending"]}, {"id": 703, "tags": []},
+            {"id": 704, "tags": ["submitted"]}, {"id": 705},
+            {"id": 708, "tags": ["Spark-Program"]}, {"id": 709, "tags": ["Pending", "In-Progress"]},
+        ], "manual": [manual]}, "classified": {"pending": [
+            {"id": 701, "tags": ["Pending"]}, manual,
+        ]}}
+        with patch.object(server.legacy, "load_cache", return_value=board):
+            status, queue = self.call("/api/drafts?status=pending")
+
+        self.assertEqual(status, 200)
+        self.assertEqual({draft["title"]: draft["topic_bucket"] for draft in queue["drafts"]}, {
+            "Running": "in_progress", "Pending": "pending", "Untagged": "pre_review", "Submitted": "",
+            "Unknown": "", "Saved tags": "in_progress", "Manual board row": "", "Unrelated label": "",
+            "Conflicting tags": "",
+        })
 
 
 if __name__ == "__main__":
