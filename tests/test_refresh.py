@@ -62,15 +62,16 @@ class RefreshTests(unittest.TestCase):
                 return {"all_posts": {"spark": [article]}, "classified": {"completion": [article],
                         "in_progress": [], "closure": [], "spark_program": {}}, "errors": []}
         with tempfile.TemporaryDirectory() as tmp:
-            store = Store(Path(tmp) / "test.db")
-            with patch.object(server, "STORE", store), patch.object(server, "tracker_module", return_value=Tracker), \
-                 patch.object(server, "NOTION_TOKEN", ""), patch.object(server.legacy, "save_cache"), \
-                 patch.object(server.legacy, "load_data", return_value={"board_whitelist": {"10101": "completion"}}), \
-                 patch.object(server, "fetch_topic", side_effect=AssertionError("related post must not be fetched for automation")):
-                result = server.refresh_board("test")
-            self.assertEqual(store.query("SELECT * FROM projects"), [])
-            self.assertEqual(store.query("SELECT * FROM sync_jobs"), [])
-            self.assertEqual(result["transitions"], [])
+            with patch.object(storage, "DATA_PATH", Path(tmp) / "missing.json"):
+                store = Store(Path(tmp) / "test.db")
+                with patch.object(server, "STORE", store), patch.object(server, "tracker_module", return_value=Tracker), \
+                     patch.object(server, "NOTION_TOKEN", ""), patch.object(server.legacy, "save_cache"), \
+                     patch.object(server.legacy, "load_data", return_value={"board_whitelist": {"10101": "completion"}}), \
+                     patch.object(server, "fetch_topic", side_effect=AssertionError("related post must not be fetched for automation")):
+                    result = server.refresh_board("test")
+                self.assertEqual(store.query("SELECT * FROM projects"), [])
+                self.assertEqual(store.query("SELECT * FROM sync_jobs"), [])
+                self.assertEqual(result["transitions"], [])
 
     def test_timeline_refresh_http_route_does_not_reconcile_notion(self):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)

@@ -98,6 +98,7 @@ class ReviewFrontendContractTests(unittest.TestCase):
 
     def test_topic_category_filters_the_active_week_and_status(self):
         import subprocess
+        import tempfile
 
         buckets = self.javascript.index("const REVIEW_TOPIC_BUCKET_LABELS=")
         buckets_end = self.javascript.index("\n", buckets)
@@ -128,9 +129,14 @@ reviewQueueMode='reviewed';
 assert.deepEqual(applyReviewWeekFilter().map(d=>d.id),[4]);
 assert.equal($('#reviewCategory').value,'');
 assert.equal($('#reviewCategory').options[3].disabled,false);
+console.log('REVIEW_CATEGORY_TEST_OK');
 """
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp) / "review_category_test.js"
+            script_path.write_text(script, encoding="utf-8")
+            result = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REVIEW_CATEGORY_TEST_OK", result.stdout)
 
     def test_ai_drafting_link_is_between_meeting_agenda_and_review(self):
         nav = self.html.split('<nav id="nav">', 1)[1].split("</nav>", 1)[0]
