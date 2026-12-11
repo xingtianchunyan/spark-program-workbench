@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .forum import clean_html
+from .forum import _simplify_project_name, clean_html
 
 
 SECTIONS = {
@@ -61,6 +61,28 @@ PRE_REVIEW_ENDINGS = {
 LANGUAGES = ("en", "zh", "off")
 ZZ_SIGNATURE = "Best,\nHongzhou\nOn behalf of Spark committee\ncc @Hanssen @yixiu.ckbfans.bit @xingtianchunyan"
 LIAISON_SIGNATURE = "Best,\nxingtian\nOn behalf of the Spark Program Committee"
+PROPOSAL_REJECTION_FIRST = "Thank you for your continued interest in the Spark Program and for submitting the [project name] proposal."
+PROPOSAL_REJECTION_DECISION = (
+    "The committee has completed its review and, after careful discussion, regrets to reject the [project name] proposal at this time."
+)
+PROPOSAL_REJECTION_RULE = (
+    "正式拒绝提案时，工作台自动填入项目名和以下固定英文句。\n"
+    f"首次委员会公开回复时插入：{PROPOSAL_REJECTION_FIRST}\n"
+    f"每份提案拒绝稿均插入：{PROPOSAL_REJECTION_DECISION}\n"
+    "模型只写已确认的拒绝理由和后续安排。"
+)
+PROPOSAL_REJECTION_TEMPLATES = {"立项 · 拒绝", "Rejection (拒绝通知)", "[zz] 拒绝通知"}
+
+
+def proposal_rejection_template(name: str, role: dict | None = None) -> bool:
+    return name in PROPOSAL_REJECTION_TEMPLATES or bool(
+        role and role["matter"] == "application" and role["outcomes"] == ["rejected"])
+
+
+def proposal_rejection_lines(title: str) -> dict:
+    project = _simplify_project_name(title) or "【项目名称】"
+    return {"first": PROPOSAL_REJECTION_FIRST.replace("[project name]", project),
+            "decision": PROPOSAL_REJECTION_DECISION.replace("[project name]", project)}
 
 # These are instructions for individual sections; decisions and arrangements
 # are supplied separately for each draft.
@@ -174,6 +196,8 @@ def defaults(name: str, *, builtin: bool = False) -> dict:
                         closing=ZZ_SIGNATURE if name.startswith("[zz]") else LIAISON_SIGNATURE)
         if name == "简洁决议通知":
             sections["closing"] = "Best regards,\nXingtian Chunyan\nSpark Program Liaison"
+        if proposal_rejection_template(name):
+            sections["decision"] += "\n\n" + PROPOSAL_REJECTION_RULE
     return {"kind": kind, "opening": "en", "knowledge": "auto", "sections": sections}
 
 
@@ -378,15 +402,16 @@ def without_ending(content: str) -> str:
     return body
 
 
-def format_reply(content: str, opening: str, ending: str = "", signature: str = "") -> str:
+def format_reply(content: str, opening: str, ending: str = "", signature: str = "", *,
+                 fixed_decision: str = "") -> str:
     body = without_opening(content) if opening else content.strip()
     if ending:
         body = without_ending(body)
     elif signature:
         body, _ = split_legacy_signature(body)
-    if not body:
+    if not body and not fixed_decision:
         raise ValueError("AI 未返回可用的回复正文")
-    return "\n\n".join(part for part in (opening, body, ending, signature) if part)
+    return "\n\n".join(part for part in (opening, fixed_decision, body, ending, signature) if part)
 
 
 TECH_TERMS = (

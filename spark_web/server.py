@@ -2113,9 +2113,9 @@ class Handler(BaseHTTPRequestHandler):
                         content, error = tracker.call_ai_api(provider, api_key, prompt, plan["model"], timeout=timeout)
                         if error:
                             raise RuntimeError(error)
-                        if not content or not content.strip():
+                        if (not content or not content.strip()) and not plan.get("proposal_rejection"):
                             raise RuntimeError("AI 返回空草稿")
-                    content = review_basis.finish_draft(plan, content, sources)
+                    content = review_basis.finish_draft(plan, content or "", sources)
                     draft_id = _cache_review_draft(plan, content)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")

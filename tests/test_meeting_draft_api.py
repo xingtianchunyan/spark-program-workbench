@@ -488,14 +488,79 @@ class MeetingDraftApiTests(unittest.TestCase):
                 self.assertEqual(status, 200, result)
                 ending_key = "reply" if replied else "first"
                 ending = draft_templates.ENDINGS["en"][ending_key]
+                decision = (draft_templates.PROPOSAL_REJECTION_DECISION.replace("[project name]", "Alpha") + "\n\n"
+                            if replied else "")
                 self.assertEqual(result["content"],
-                                 f"Hi @alice,\n\n{new_opening}\n\n本次决定。\n\n{ending}\n\n"
+                                 f"Hi @alice,\n\n{new_opening}\n\n{decision}本次决定。\n\n{ending}\n\n"
                                  + draft_templates.LIAISON_SIGNATURE)
                 self.assertNotIn(old_opening, result["prompt"])
                 self.assertEqual(result["draft_context"]["history"]["committee_replies"], int(replied))
                 self.assertEqual(result["draft_context"]["ending_key"], ending_key)
                 saved = self.store.review_document(result["draft_id"])
                 self.assertEqual(saved["basis"]["draft_context"], result["draft_context"])
+
+    def test_formal_proposal_rejection_uses_the_same_fixed_lines_in_single_and_batch(self):
+        self.meeting["resolutions"][0].update(decision="拒绝", note="用途与现有项目重复。")
+        topic = {"id": 101, "title": "Spark Program Proposal: Alpha", "tags": [], "post_stream": {"posts": [
+            {"post_number": 1, "username": "alice", "cooked": "Proposal"},
+        ]}}
+        first = "Thank you for your continued interest in the Spark Program and for submitting the Alpha proposal."
+        decision = ("The committee has completed its review and, after careful discussion, "
+                    "regrets to reject the Alpha proposal at this time.")
+        echo = f"**{first}**\n\n{decision}\n[[basis:D]]\n\nThe use case overlaps with existing work.\n[[basis:N1]]"
+        with (patch.object(server.legacy, "fetch_topic", return_value=topic),
+              patch.object(server.legacy.project_tracking, "stage_history", return_value=[]),
+              patch.object(self.tracker, "call_ai_api", return_value=(echo, None))):
+            row = self.plan()["items"][0]
+            self.assertEqual(row["template"], "立项 · 拒绝")
+            single = {"template": role_reply_templates.AUTO_TEMPLATE, "topic_id": "101", "meeting_id": "m1"}
+            for payload in (single, self.draft_payload(row)):
+                status, generated = self.call("/api/ai/draft", payload)
+                self.assertEqual(status, 200, generated)
+                self.assertTrue(generated["content"].startswith(f"Hi @alice,\n\n{first}\n\n{decision}\n\n"))
+                self.assertEqual(generated["content"].count(first), 1)
+                self.assertEqual(generated["content"].count(decision), 1)
+                saved = self.store.review_document(generated["draft_id"])
+                self.assertEqual(saved["basis"]["paragraph_evidence"]["paragraphs"], [
+                    {"text": decision, "source_ids": ["D"]},
+                    {"text": "The use case overlaps with existing work.", "source_ids": ["N1"]},
+                ])
+            week = "2026-12-09"
+            self.store.save_meeting_opinion("101", week, "hanssen", "拒绝", "用途与现有项目重复。")
+            self.store.save_meeting_opinion("101", week, "xingtianchunyan", "拒绝", "同意。")
+            status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertEqual(status, 200, preview)
+            item = preview["items"][0]
+            self.assertEqual(item["template"], "立项 · 拒绝")
+            status, generated = self.call("/api/ai/draft", {
+                "template": item["template"], "topic_id": "101", "opinion_week": week, "opinion_batch": True,
+                "opinion_fingerprint": item["committee_opinions"]["fingerprint"]})
+            self.assertEqual(status, 200, generated)
+            self.assertTrue(generated["content"].startswith(f"Hi @alice,\n\n{first}\n\n{decision}\n\n"))
+            saved = self.store.review_document(generated["draft_id"])
+            self.assertEqual(saved["basis"]["paragraph_evidence"]["paragraphs"][0],
+                             {"text": decision, "source_ids": ["C1", "C2"]})
+            topic["tags"] = ["Rejection"]
+            with patch.object(server.legacy.project_tracking, "stage_history", return_value=[
+                    {"status": "Rejection", "summary": "当前 Talk 分类标签"}]):
+                status, generated = self.call("/api/ai/draft", single)
+            self.assertEqual(status, 200, generated)
+            self.assertIn(first, generated["content"])
+            topic["_fetch_incomplete"] = True
+            status, generated = self.call("/api/ai/draft", single)
+            self.assertEqual(status, 200, generated)
+            self.assertNotIn(first, generated["content"])
+            self.assertIn(decision, generated["content"])
+
+    def test_executing_project_funding_rejection_does_not_reject_its_proposal(self):
+        self.meeting["resolutions"][0].update(decision="拒绝", note="本次拒绝 M2 拨款申请。")
+        topic = {"id": 101, "title": "Alpha", "tags": ["In-Progress"]}
+        with patch.object(server.legacy, "fetch_topic", return_value=topic):
+            status, generated = self.call("/api/ai/draft", {
+                "template": role_reply_templates.AUTO_TEMPLATE, "topic_id": "101", "meeting_id": "m1"})
+        self.assertEqual(status, 200, generated)
+        self.assertEqual(generated["draft_context"]["draft_situation"]["request"]["ids"], ["funding"])
+        self.assertNotIn("regrets to reject the Alpha proposal", generated["content"])
 
     def test_template_sections_save_without_original_and_survive_reload(self):
         path = Path(self.tmp.name) / "template-data.json"

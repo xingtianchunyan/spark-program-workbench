@@ -33,7 +33,7 @@ REVIEW_CATEGORIES = {
 
 # Match the scope of the requested action, not isolated words such as “budget” in the proposal.
 _MATTER_PATTERNS = {
-    "application": r"立项|资助申请本身|proposal\s+(?:review|approval|revision)|grant application",
+    "application": r"立项|资助申请本身|拒绝(?:这份|该|此|本)?提案|proposal\s+(?:review|approval|revision|rejection)|(?:reject|decline)\s+(?:(?:this|the)\s+)?proposal|grant application",
     "milestone": r"里程碑.{0,8}(?:验收|审核|评审)|\bm[1-9]\d*\s*(?:验收|审核|评审|复核|讲解视频|verification|review)|(?:验收|审核|验证).{0,8}(?:m[1-9]|交付|里程碑|通过)|复核\s*demo|milestone\s+(?:approval|review|verification)|acceptance test",
     "funding": r"拨款|请款|放款|尾款|中期款|(?:同意|批准|暂缓|计划).{0,12}打款|资助申请金额|付款申请|资金申请|分批发放|disbursement|funding request|payment request",
     "payment": r"已(?:打款|付款|汇出|支付|发放)|交易哈希|确认收款|(?:has been|was) paid|transaction hash|payment sent",
@@ -178,6 +178,19 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
                       _field("unknown", OUTCOMES, "未提供明确的本次决定"))
     return {"project_stage": stage, "request": request, "conclusion": conclusion,
             "matched_clauses": evidence}
+
+
+def is_proposal_rejection(basis: dict, *, selected_rejection=False) -> bool:
+    result = basis["conclusion"]["id"]
+    subjects = basis["request"]["ids"]
+    if result == "itemized":
+        return basis["conclusion"].get("detail") == "拒绝" and any(
+            match["ids"] == ["application"] and match["outcome"] == "rejected"
+            for match in basis["matched_clauses"])
+    if subjects != ["application"] and (
+            subjects != ["unknown"] or basis["project_stage"]["id"] in {"in_progress", "completion", "closure"}):
+        return False
+    return result == "rejected" or (result == "unknown" and selected_rejection)
 
 
 def prompt_context(basis: dict) -> str:

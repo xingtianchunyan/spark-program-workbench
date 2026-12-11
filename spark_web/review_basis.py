@@ -88,6 +88,17 @@ def annotate_prompt(prompt, sources):
 def finish_draft(plan, content, sources):
     """Strip internal markings and attach only exact, unambiguous paragraph matches."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
+    rejection = plan.get("proposal_rejection") or {}
+    fixed_decision = rejection.get("decision", "")
+    if rejection:
+        patterns = [r"(?:\*\*)?" + r"\s+".join(map(re.escape, line.split())) + r"(?:\*\*)?"
+                    for line in rejection.values()]
+        blocks = []
+        for original in _PARAGRAPH_BREAK.split(content):
+            block = re.sub("|".join(patterns), "", original, flags=re.I)
+            if block == original or _MARKER.sub("", block).strip():
+                blocks.append(block)
+        content = "\n\n".join(blocks)
     body_parts = []
     for block in _PARAGRAPH_BREAK.split(content):
         cited = dict.fromkeys(
@@ -101,9 +112,8 @@ def finish_draft(plan, content, sources):
             body_parts[-1][1].extend(ids)
 
     clean_body = _MARKER.sub("", _MARKER_LINE.sub("", content))
-    if not clean_body.strip():
-        raise ValueError("AI 未返回可用的回复正文")
-    formatted = format_reply(clean_body, plan["opening"], plan["ending"], plan["signature"])
+    formatted = format_reply(clean_body, plan["opening"], plan["ending"], plan["signature"],
+                             fixed_decision=fixed_decision)
     counts = Counter(part.strip() for part in _PARAGRAPH_BREAK.split(formatted))
     input_counts = Counter(part.strip() for part, _ in body_parts)
     paragraphs = [
@@ -111,6 +121,13 @@ def finish_draft(plan, content, sources):
         for text, ids in body_parts
         if ids and counts[text.strip()] == 1 and input_counts[text.strip()] == 1
     ]
+    if fixed_decision:
+        decision_sources = ["D"] if "D" in sources else [
+            key for key, source in sources.items()
+            if key.startswith("C") and source["text"].splitlines()[0] == "拒绝"
+        ]
+        if decision_sources:
+            paragraphs.insert(0, {"text": fixed_decision, "source_ids": decision_sources})
     used = {key for item in paragraphs for key in item["source_ids"]}
     basis = plan.get("draft_basis")
     if basis is not None:

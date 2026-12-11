@@ -72,7 +72,7 @@ def verify_talk_credentials(username: str, password: str, timeout: int = 30) -> 
 def _simplify_project_name(value: str) -> str:
     """提取/写入共用的项目名归一化：去掉「Spark Program | / : / ｜ / -」等前缀，
     压缩多余空白并去首尾空格；保留原始大小写（展示用），匹配侧再自行 casefold。"""
-    name = re.sub(r"^spark\s*program\s*[|｜:：\-–—]\s*", "", (value or "").strip(), flags=re.I)
+    name = re.sub(r"^spark\s*program(?:\s+proposal)?\s*[|｜:：\-–—]\s*", "", (value or "").strip(), flags=re.I)
     return re.sub(r"\s+", " ", name).strip()
 
 

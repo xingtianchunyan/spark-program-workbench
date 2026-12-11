@@ -614,10 +614,26 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             raise weekly_report.PreReviewSkip("已发现委员会或联络员公开回复，请查看原帖")
         if not history["history_complete"]:
             raise ValueError("未能核实完整的 Talk 回复历史，请人工核对")
+    first_public_reply = history["opening_key"] == "first"
     history = draft_templates.check_opening_history(history, project_tracking.stage_history(topic_id))
+    rejection = None
+    if kind == "reply" and not payment and (not committee_opinions or resolution or choice.get("formal_review")):
+        selected_rejection = (not automatic and not resolution and draft_templates.proposal_rejection_template(
+            template_name, template.get("role_template")))
+        if draft_situations.is_proposal_rejection(basis, selected_rejection=selected_rejection):
+            rejection = draft_templates.proposal_rejection_lines(post.get("title") or (resolution or {}).get("project") or "")
+            if basis["conclusion"]["id"] == "unknown":
+                basis["conclusion"] = {"id": "rejected", "label": draft_situations.OUTCOMES["rejected"],
+                                       "source": "手选立项拒绝模板"}
+    first_rejection = bool(rejection and first_public_reply and not history["tracking_check"]["unconfirmed"])
+    if first_rejection:
+        history["opening_key"] = "first"
     direct_progress = (template_name.startswith("周报互动-")
                        or template.get("role_template", {}).get("matter") == "progress")
-    opening = draft_templates.opening_text(structure, history, post.get("author") or "", greeting_only=direct_progress)
+    opening = draft_templates.opening_text(structure, history, post.get("author") or "",
+                                          greeting_only=direct_progress or first_rejection)
+    if first_rejection:
+        opening = "\n\n".join(filter(None, (opening, rejection["first"])))
     ending_key, ending = draft_templates.reply_ending(structure, history)
     reference, _ = draft_templates.body_reference(structure, template_text)
     signature = ""
@@ -701,14 +717,14 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             sources=sources, style=style,
             proposal_excerpt=proposal_excerpt, ckb_price_usd=materials.get("ckb_price_usd", ""),
             applicant_reply=materials.get("applicant_reply"),
-            situation=basis, opinion_guidance=opinion_guidance)}]
+            situation=basis, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection))}]
     if weekly_material and stages:
         stages[0]["prompt"] += "\n\n" + weekly_report.prompt_material(weekly_material)
 
     return {
         "provider": provider, "model": model, "stages": stages,
         "template_name": template_name, "template_text": reference,
-        "fixed_body": fixed_body,
+        "fixed_body": fixed_body, "proposal_rejection": rejection,
         "post": {key: post.get(key, "") for key in ("title", "author", "full_url", "budget_amount")},
         "meeting_date": meeting_date, "is_pre_review": kind == "pre_review",
         "topic_id": topic_id, "opening": opening, "style": style,
@@ -735,7 +751,7 @@ def _standard_prompt(template_name: str, template_text: str,
                      structure: dict | None = None, opening: str = "", ending: str = "",
                      signature: str = "", sources=(), style: str = "",
                      proposal_excerpt: str = "", ckb_price_usd: str = "", applicant_reply: dict | None = None,
-                     situation: dict | None = None, opinion_guidance: str = "") -> str:
+                     situation: dict | None = None, opinion_guidance: str = "", proposal_rejection=False) -> str:
     structure = structure or draft_templates.defaults(template_name)
     reference, structured_body = draft_templates.body_reference(structure, template_text)
     sections = [
@@ -752,6 +768,9 @@ def _standard_prompt(template_name: str, template_text: str,
         sections[1] += "未关联会议时，仅可根据人工补充中明确记录的决定写正式结论。"
     if structure["kind"] == "report":
         sections.append("按报告模板逐节整理已核实的材料，区分申请人自述、验证情况和委员会结论。")
+    elif proposal_rejection:
+        sections.append("工作台会插入提案拒绝的固定句和适用的首次感谢。"
+                        "只写已确认的拒绝理由（最多三项）及后续安排，省略重复的拒绝结论和感谢。")
     else:
         sections.append("先说清本轮事项，按模板组织已经确认的事实和待办。需要说明理由时最多三条；"
                         "理由或下一步没有记录时直接省略。")
