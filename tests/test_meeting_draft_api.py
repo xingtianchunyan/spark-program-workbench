@@ -562,6 +562,54 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(generated["draft_context"]["draft_situation"]["request"]["ids"], ["funding"])
         self.assertNotIn("regrets to reject the Alpha proposal", generated["content"])
 
+    def test_pagepay_pending_uses_public_review_history_and_compact_drafting(self):
+        self.meeting["resolutions"][0].update(project="PagePay", decision="待定", note="立项待定。")
+        self.store.save_meeting_opinion("101", "2026-11-25", "yixiu.ckbfans.bit", "待定",
+                                        "原型已在 Fiber Devnet 运行。核对真实打印机、试点场地、付款与信任假设。")
+        self.store.save_meeting_opinion("101", "2026-11-25", "zz_tovarishch", "待定",
+                                        "演示用的是模拟打印机。先确认一台具体打印机和一处场地，"
+                                        "核对正常打印、卡纸和取消的出纸记录与 Fiber 账单。")
+        posts = [{"post_number": 1, "username": "Rendevor", "cooked": "<p>PagePay</p>"},
+                 {"post_number": 2, "username": "xingtianchunyan", "cooked": "I have set the status to Submitted."}]
+        topic = {"id": 101, "title": "PagePay", "tags": ["Pending"], "post_stream": {"posts": posts}}
+        body = (
+            "Hi @Rendevor,\n\nThank you for submitting PagePay.\n\nDear Rendevor,\n\n"
+            "Thank you for sharing the proposal.\n\n**Committee Decision**\n\n"
+            "Following the initial review, the committee has decided to **hold the grant approval pending additional information**. "
+            "This is not a rejection.\n\n**Main Revision Recommendations:**\n\n"
+            "1. Please test one real printer and compare printed pages with Fiber invoices.\n[[basis:C2]]\n\n"
+            "2. Please confirm one pilot venue.\n\nWe appreciate your interest in the Spark Program.\n\nBest,\nOld signer"
+        )
+        with (patch.object(server.legacy, "fetch_topic", return_value=topic),
+              patch.object(server.legacy.project_tracking, "stage_history", return_value=[]),
+              patch.object(self.tracker, "call_ai_api", return_value=(body, None))):
+            row = self.plan()["items"][0]
+            self.assertEqual(row["template"], "立项 · 待补材料")
+            single = {"topic_id": "101", "meeting_id": "m1", "template": role_reply_templates.AUTO_TEMPLATE}
+            first = "After review by the Spark Program committee, your proposal has been assigned a status of **Pending**."
+            again = "After review by the Spark Program committee, your proposal still assigned a status of **Pending**."
+            for payload in (single, self.draft_payload(row)):
+                status, generated = self.call("/api/ai/draft", payload)
+                self.assertEqual(status, 200, generated)
+                self.assertTrue(generated["content"].startswith(f"Hi @alice,\n\n{first}\n\n1. Please test"))
+                self.assertIn("一台具体打印机", generated["prompt"])
+                self.assertIn("把重复或重叠的委员意见合成", generated["prompt"])
+                for duplicate in ("Dear Rendevor", "Committee Decision", "Main Revision Recommendations",
+                                  "hold the grant approval", "Thank you for", "We appreciate"):
+                    self.assertNotIn(duplicate, generated["content"])
+            posts.append({"post_number": 3, "username": "xingtianchunyan", "cooked": first})
+            status, generated = self.call("/api/ai/draft", single)
+            self.assertEqual(status, 200, generated)
+            self.assertIn(again, generated["content"])
+            self.assertNotIn(first, generated["content"])
+            self.assertEqual(generated["draft_context"]["history"]["pending_posts"], [3])
+            posts.pop()
+            topic["_fetch_incomplete"] = True
+            status, generated = self.call("/api/ai/draft", single)
+            self.assertEqual(status, 200, generated)
+            self.assertIn(draft_templates.PROPOSAL_PENDING_UNCERTAIN, generated["content"])
+            self.assertNotIn(first, generated["content"])
+
     def test_template_sections_save_without_original_and_survive_reload(self):
         path = Path(self.tmp.name) / "template-data.json"
         template_name = "分段测试"

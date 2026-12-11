@@ -72,6 +72,31 @@ PROPOSAL_REJECTION_RULE = (
     "模型只写已确认的拒绝理由和后续安排。"
 )
 PROPOSAL_REJECTION_TEMPLATES = {"立项 · 拒绝", "Rejection (拒绝通知)", "[zz] 拒绝通知"}
+PROPOSAL_PENDING_FIRST = (
+    "After review by the Spark Program committee, your proposal has been assigned a status of **Pending**."
+)
+PROPOSAL_PENDING_AGAIN = (
+    "After review by the Spark Program committee, your proposal still assigned a status of **Pending**."
+)
+PROPOSAL_PENDING_UNCERTAIN = "The status of your proposal is **Pending**."
+PROPOSAL_PENDING_RULE = (
+    "工作台插入称呼和立项决定。有公开待定记录时用续轮句，首次设为待定时用首轮句。\n"
+    f"首轮：{PROPOSAL_PENDING_FIRST}\n续轮：{PROPOSAL_PENDING_AGAIN}"
+)
+PROPOSAL_PENDING_BODY = (
+    "只写决定句之后的正文。可用一句话点出值得肯定、已经核实的具体进展。"
+    "把重复或重叠的委员意见合成一份编号清单，优先列影响资助决定的两三项。"
+    "每项把实际问题、要补的材料或验证方式写在一起。已有共识的具体范围优先于委员扩展问题。"
+    "其余问题只有影响本轮判断才保留。下一步只有确有独立要求才单列，避免重复清单。"
+    "通常控制在 150 个英文词左右。省略章节标题、二次致谢、决定复述、落款和未确认的复审承诺。"
+)
+_PUBLIC_PENDING = re.compile(
+    r"\b(?:your|the|this) proposal(?:['’]s status)?\s+"
+    r"(?:has been assigned (?:a )?status of|still assigned (?:a )?status of|has been (?:classified|rated|marked) as|"
+    r"(?:is|remains|will remain)(?: (?:currently|still|classified as|rated as|marked as))*)\s+pending\b"
+    r"|\bkeep (?:your|the|this) proposal(?: (?:in|at|as))? pending\b"
+    r"|(?:提案|立项)[^。；\n]{0,24}(?:设为|设定为|标记为|维持|仍为|仍是|处于)[“”\"\s]*(?:pending|待定)", re.I
+)
 
 
 def proposal_rejection_template(name: str, role: dict | None = None) -> bool:
@@ -266,6 +291,7 @@ def reply_history(topic: dict, members: set[str]) -> dict:
     complete = bool(applicant and not incomplete)
     committee = []
     liaison = []
+    pending_posts = []
     applicant_replies = []
     for number, post in sorted(posts.items()):
         author = str(post.get("username") or "").casefold()
@@ -279,6 +305,8 @@ def reply_history(topic: dict, members: set[str]) -> dict:
                 liaison.append(number)
             else:
                 committee.append(number)
+                if _PUBLIC_PENDING.search(re.sub(r'[\x22“”「」*`]', "", text)):
+                    pending_posts.append(number)
 
     last_contact = max(committee + liaison, default=0)
     applicant_reply = next((number for number in reversed(applicant_replies) if number > last_contact), None)
@@ -291,6 +319,7 @@ def reply_history(topic: dict, members: set[str]) -> dict:
     else:
         opening_key = "first"
     return {"committee_replies": len(committee), "committee_posts": committee, "liaison_posts": liaison,
+            "pending_posts": pending_posts,
             "history_complete": complete, "applicant_reply": applicant_reply if last_contact else None,
             "latest_applicant_floor": applicant_reply if complete else None,
             "opening_key": opening_key}
@@ -370,6 +399,13 @@ def reply_ending(structure: dict, history: dict) -> tuple[str, str]:
 
 def without_opening(content: str) -> str:
     """Remove a greeting and an opening acknowledgement, keeping the substantive body."""
+    body = content.strip()
+    while (trimmed := _without_single_opening(body)) != body:
+        body = trimmed
+    return body
+
+
+def _without_single_opening(content: str) -> str:
     body = re.sub(r"(?i)^(?:hi|hello|dear)(?:[ \t]+[^\n,，!?。！？]*)?[,，!！]\s*", "",
                   content.strip(), count=1)
     body = re.sub(r"^@[^，\n]+，你好[！!]\s*", "", body, count=1)

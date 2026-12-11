@@ -182,15 +182,17 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
 
 def is_proposal_rejection(basis: dict, *, selected_rejection=False) -> bool:
     result = basis["conclusion"]["id"]
-    subjects = basis["request"]["ids"]
     if result == "itemized":
         return basis["conclusion"].get("detail") == "拒绝" and any(
             match["ids"] == ["application"] and match["outcome"] == "rejected"
             for match in basis["matched_clauses"])
-    if subjects != ["application"] and (
-            subjects != ["unknown"] or basis["project_stage"]["id"] in {"in_progress", "completion", "closure"}):
-        return False
-    return result == "rejected" or (result == "unknown" and selected_rejection)
+    return is_proposal_status_subject(basis) and (result == "rejected" or result == "unknown" and selected_rejection)
+
+
+def is_proposal_status_subject(basis: dict) -> bool:
+    subjects = basis["request"]["ids"]
+    return subjects == ["application"] or (
+        subjects == ["unknown"] and basis["project_stage"]["id"] not in {"in_progress", "completion", "closure"})
 
 
 def prompt_context(basis: dict) -> str:

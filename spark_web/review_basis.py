@@ -3,13 +3,24 @@
 import re
 from collections import Counter
 
-from .draft_templates import format_reply
+from .draft_templates import (
+    PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN, format_reply,
+)
 
 
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
 _SOURCE_BREAK = re.compile(r"\n[ \t]*\n|\n(?=[ \t]*(?:[-*]\s|\d+[.)、]\s*|#{1,6}\s))")
 _MARKER = re.compile(r"\[\[basis:([^\]\n]*)\]\]", re.IGNORECASE)
 _MARKER_LINE = re.compile(r"^[ \t]*" + _MARKER.pattern + r"[ \t]*(?:\n|$)", re.I | re.M)
+_PENDING_HEADINGS = re.compile(
+    r"^[ \t]*(?:#{1,6} +)?(?:\*\*)?(?:Committee Decision|Reason\s*/\s*Review|"
+    r"Main Revision Recommendations|Next Steps?)[ \t]*:?(?:\*\*)?:?[ \t]*(?:\n|$)", re.I | re.M,
+)
+_PENDING_BOILERPLATE = re.compile(
+    r"^(?:Following the initial review, the committee has decided to (?:\*\*)?"
+    r"hold the grant approval pending additional information(?:\*\*)?[.]\s*|"
+    r"This is not a rejection[.]\s*|We appreciate your interest in the Spark Program[.]\s*)+", re.I,
+)
 
 
 def generation_sources(plan, analysis=""):
@@ -89,13 +100,22 @@ def finish_draft(plan, content, sources):
     """Strip internal markings and attach only exact, unambiguous paragraph matches."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     rejection = plan.get("proposal_rejection") or {}
-    fixed_decision = rejection.get("decision", "")
-    if rejection:
+    pending = plan.get("proposal_pending", "")
+    fixed_decision = pending or rejection.get("decision", "")
+    if fixed_decision:
+        lines = tuple(rejection.values())
+        if pending:
+            content = _PENDING_HEADINGS.sub("", content)
+            notices = (PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_UNCERTAIN)
+            lines = (*notices, *(line.replace("**", "") for line in notices))
         patterns = [r"(?:\*\*)?" + r"\s+".join(map(re.escape, line.split())) + r"(?:\*\*)?"
-                    for line in rejection.values()]
+                    for line in lines]
+        echoes = re.compile("|".join(patterns), re.I)
         blocks = []
         for original in _PARAGRAPH_BREAK.split(content):
-            block = re.sub("|".join(patterns), "", original, flags=re.I)
+            block = echoes.sub("", original)
+            if pending:
+                block = _PENDING_BOILERPLATE.sub("", block.lstrip())
             if block == original or _MARKER.sub("", block).strip():
                 blocks.append(block)
         content = "\n\n".join(blocks)
@@ -122,9 +142,10 @@ def finish_draft(plan, content, sources):
         if ids and counts[text.strip()] == 1 and input_counts[text.strip()] == 1
     ]
     if fixed_decision:
+        vote = "待定" if pending else "拒绝"
         decision_sources = ["D"] if "D" in sources else [
             key for key, source in sources.items()
-            if key.startswith("C") and source["text"].splitlines()[0] == "拒绝"
+            if key.startswith("C") and source["text"].splitlines()[0] == vote
         ]
         if decision_sources:
             paragraphs.insert(0, {"text": fixed_decision, "source_ids": decision_sources})

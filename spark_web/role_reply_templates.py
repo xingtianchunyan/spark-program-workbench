@@ -37,6 +37,9 @@ def library() -> dict:
         sections = dict(case["sections"])
         if draft_templates.proposal_rejection_template(key, case):
             sections["decision"] = sections.get("decision", "") + "\n\n" + draft_templates.PROPOSAL_REJECTION_RULE
+        if case["matter"] == "application" and case["outcomes"] == ["deferred"]:
+            sections = {"decision": draft_templates.PROPOSAL_PENDING_RULE,
+                        "reasons": draft_templates.PROPOSAL_PENDING_BODY}
         rule = _SCENARIO_RULES[case["matter"]]
         example = f"可借用句式，按本次材料替换方括号字段；前提不成立时省去对应句。\n{case['example']}"
         sections["format"] = "\n\n".join(filter(None, (sections.get("format"), rule, example)))

@@ -318,7 +318,13 @@ def merged_templates() -> dict:
         original, instruction = application_rules[key]
         structure = draft_templates.defaults(original, builtin=True)
         structure["sections"]["decision"] = instruction + structure["sections"]["decision"]
-        merged[name] = {"desc": instruction, "template": instruction, "source_text": instruction, "structure": structure}
+        reference = instruction
+        if key == "deferred":
+            structure["sections"] = {"decision": draft_templates.PROPOSAL_PENDING_RULE,
+                                     "reasons": draft_templates.PROPOSAL_PENDING_BODY,
+                                     "closing": structure["sections"]["closing"]}
+            reference = draft_templates.PROPOSAL_PENDING_RULE
+        merged[name] = {"desc": instruction, "template": reference, "source_text": reference, "structure": structure}
     for name in ("拨款审批", "预算、范围或工期变更"):
         structure = draft_templates.defaults(name, builtin=True)
         reference = draft_templates.section_outline(structure["sections"])
@@ -617,6 +623,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     first_public_reply = history["opening_key"] == "first"
     history = draft_templates.check_opening_history(history, project_tracking.stage_history(topic_id))
     rejection = None
+    pending = ""
     if kind == "reply" and not payment and (not committee_opinions or resolution or choice.get("formal_review")):
         selected_rejection = (not automatic and not resolution and draft_templates.proposal_rejection_template(
             template_name, template.get("role_template")))
@@ -625,16 +632,25 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             if basis["conclusion"]["id"] == "unknown":
                 basis["conclusion"] = {"id": "rejected", "label": draft_situations.OUTCOMES["rejected"],
                                        "source": "手选立项拒绝模板"}
+        elif basis["conclusion"]["id"] == "deferred" and draft_situations.is_proposal_status_subject(basis):
+            if history["pending_posts"]:
+                pending = draft_templates.PROPOSAL_PENDING_AGAIN
+            elif history["history_complete"] and not history["tracking_check"]["unconfirmed"]:
+                pending = draft_templates.PROPOSAL_PENDING_FIRST
+            else:
+                pending = draft_templates.PROPOSAL_PENDING_UNCERTAIN
     first_rejection = bool(rejection and first_public_reply and not history["tracking_check"]["unconfirmed"])
     if first_rejection:
         history["opening_key"] = "first"
     direct_progress = (template_name.startswith("周报互动-")
                        or template.get("role_template", {}).get("matter") == "progress")
     opening = draft_templates.opening_text(structure, history, post.get("author") or "",
-                                          greeting_only=direct_progress or first_rejection)
+                                          greeting_only=direct_progress or first_rejection or bool(pending))
     if first_rejection:
         opening = "\n\n".join(filter(None, (opening, rejection["first"])))
     ending_key, ending = draft_templates.reply_ending(structure, history)
+    if pending:
+        ending_key = ending = ""
     reference, _ = draft_templates.body_reference(structure, template_text)
     signature = ""
     if kind != "report":
@@ -717,14 +733,15 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             sources=sources, style=style,
             proposal_excerpt=proposal_excerpt, ckb_price_usd=materials.get("ckb_price_usd", ""),
             applicant_reply=materials.get("applicant_reply"),
-            situation=basis, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection))}]
+            situation=basis, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection),
+            proposal_pending=bool(pending))}]
     if weekly_material and stages:
         stages[0]["prompt"] += "\n\n" + weekly_report.prompt_material(weekly_material)
 
     return {
         "provider": provider, "model": model, "stages": stages,
         "template_name": template_name, "template_text": reference,
-        "fixed_body": fixed_body, "proposal_rejection": rejection,
+        "fixed_body": fixed_body, "proposal_rejection": rejection, "proposal_pending": pending,
         "post": {key: post.get(key, "") for key in ("title", "author", "full_url", "budget_amount")},
         "meeting_date": meeting_date, "is_pre_review": kind == "pre_review",
         "topic_id": topic_id, "opening": opening, "style": style,
@@ -751,7 +768,8 @@ def _standard_prompt(template_name: str, template_text: str,
                      structure: dict | None = None, opening: str = "", ending: str = "",
                      signature: str = "", sources=(), style: str = "",
                      proposal_excerpt: str = "", ckb_price_usd: str = "", applicant_reply: dict | None = None,
-                     situation: dict | None = None, opinion_guidance: str = "", proposal_rejection=False) -> str:
+                     situation: dict | None = None, opinion_guidance: str = "",
+                     proposal_rejection=False, proposal_pending=False) -> str:
     structure = structure or draft_templates.defaults(template_name)
     reference, structured_body = draft_templates.body_reference(structure, template_text)
     sections = [
@@ -771,12 +789,16 @@ def _standard_prompt(template_name: str, template_text: str,
     elif proposal_rejection:
         sections.append("工作台会插入提案拒绝的固定句和适用的首次感谢。"
                         "只写已确认的拒绝理由（最多三项）及后续安排，省略重复的拒绝结论和感谢。")
+    elif proposal_pending:
+        instructions = [draft_templates.PROPOSAL_PENDING_BODY]
+        instructions.extend(structure["sections"][key] for key in ("reasons", "next_steps") if structure["sections"].get(key))
+        reference, structured_body = "\n\n".join(dict.fromkeys(instructions)), True
     else:
         sections.append("先说清本轮事项，按模板组织已经确认的事实和待办。需要说明理由时最多三条；"
                         "理由或下一步没有记录时直接省略。")
     if structured_body and structure["opening"] in ("en", "zh"):
         sections.append("正文使用英文。" if structure["opening"] == "en" else "正文使用中文。")
-    if opening:
+    if opening and not proposal_pending:
         sections.append("工作台会添加称呼，并按模板决定是否添加问候。正文从本次事项开始，省略重复称呼、"
                         "泛泛致谢和推测的沟通历史。对最近已核实更新的具体回应可以保留。")
     if opening and not structured_body:
@@ -806,7 +828,7 @@ def _standard_prompt(template_name: str, template_text: str,
         sections.append(f"## 本次人工补充（与决议一致时采用）\n{supplement_content}")
     if sources:
         sections.append("## 相关技术参考（仅核实事实）\n" + format_knowledge(sources))
-    if style:
+    if style and not proposal_pending:
         sections.append(f"## 措辞参考（仅语言风格）\n{style}")
     if ckb_price_usd:
         sections.append(f"## 换算参考\n1 CKB = {ckb_price_usd} USD。只有确认金额、币种及换算要求后才使用。")
