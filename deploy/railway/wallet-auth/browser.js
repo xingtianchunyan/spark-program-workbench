@@ -5,13 +5,20 @@ const supportedSigners = new Set([
   ccc.SignerSignType.JoyId,
 ]);
 
-export function connectWallet({ dialog, button, request, network, fail, complete }) {
+export function connectWallet({ button, request, network, fail, complete }) {
   const testnet = network === "testnet";
   const Client = testnet ? ccc.ClientPublicTestnet : ccc.ClientPublicMainnet;
   const prefix = testnet ? "ckt" : "ckb";
   const client = Client.open({
     urls: [`https://${network}.ckb.dev/`, `https://${network}.ckbapp.dev/`],
   });
+  const picker = document.createElement("dialog");
+  picker.className = "wallet-picker";
+  picker.setAttribute("aria-label", "选择 CKB 钱包");
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.className = "wallet-picker-dismiss";
+  dismiss.textContent = "返回";
   const connector = document.createElement("ccc-connector");
   connector.client = client.value;
   connector.name = "Spark Program Workbench";
@@ -25,7 +32,8 @@ export function connectWallet({ dialog, button, request, network, fail, complete
   const close = () => {
     if (closed) return;
     closed = true;
-    connector.remove();
+    picker.close();
+    picker.remove();
     void connection?.dispose().catch(() => {});
     void client.dispose().catch(() => {});
   };
@@ -34,8 +42,12 @@ export function connectWallet({ dialog, button, request, network, fail, complete
     if (event.target !== connector) return;
     // CCC closes the picker before it emits the successful connection event.
     event.stopPropagation();
-    connector.style.display = "none";
+    picker.close();
     button.disabled = false;
+  });
+  dismiss.onclick = () => picker.close();
+  picker.addEventListener("close", event => {
+    if (event.target === picker && !closed && !connection) button.disabled = false;
   });
   connector.addEventListener("select-client", event => {
     connector.client = event.client;
@@ -48,7 +60,7 @@ export function connectWallet({ dialog, button, request, network, fail, complete
     try {
       const signer = connection.value.signerInfo.signer;
       if (signer.client.addressPrefix !== prefix || !supportedSigners.has(signer.signType)) {
-        throw new Error("请选择与试站网络一致、支持消息签名的 CKB 钱包");
+        throw new Error("请选择与所选网络一致、支持 CKB 消息签名的钱包");
       }
       const address = await signer.getRecommendedAddress();
       const { message } = await request("/api/login/wallet/challenge", {
@@ -66,7 +78,7 @@ export function connectWallet({ dialog, button, request, network, fail, complete
   button.onclick = async () => {
     button.disabled = true;
     if (!selection) {
-      connector.style.display = "";
+      picker.showModal();
       return;
     }
     try {
@@ -80,6 +92,8 @@ export function connectWallet({ dialog, button, request, network, fail, complete
     }
   };
 
-  dialog.append(connector);
+  picker.append(connector, dismiss);
+  document.body.append(picker);
+  picker.showModal();
   return { close };
 }
