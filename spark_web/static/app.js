@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.14.5";
+const CLIENT_BUILD="2.14.6";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -17,25 +17,26 @@ function clientSignal(action){return fetch(`/api/client/${action}`,{method:'POST
 window.addEventListener('pageshow',()=>clientSignal('open'));
 window.addEventListener('pagehide',()=>{const body=new Blob([JSON.stringify({client_id:pageClientId})],{type:'application/json'});if(!navigator.sendBeacon('/api/client/close',body))clientSignal('close')});
 setInterval(()=>clientSignal('heartbeat'),15000);
-async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetwork:v.wallet_login,walletOnly:v.wallet_only,status:r.status});return v}
+async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,status:r.status});return v}
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
 function tag(s){return `<span class="tag ${esc(s)}">${esc(s||"unknown")}</span>`}
 function empty(text){return `<div class="empty">${esc(text)}</div>`}
 const titles={overview:["WORKBENCH","工作台总览"],tasks:["TASKS","任务管理"],board:["NERVOUS TALK","项目看板"],timeline:["PROJECT HISTORY","项目时间线"],templates:["REPLY SYSTEM","回复模板"],draft:["AI ASSISTANT","AI 起草"],review:["COMMITTEE REVIEW","审阅队列"],links:["RESOURCES","常用链接"],knowledge:["KNOWLEDGE BASE","知识库"],meetings:["COMMITTEE","会议纪要"],"meeting-items":["COMMITTEE QUEUE","上会项目"],notion:["AUTOMATION","Notion 同步"],audit:["SECURITY","审计记录"],settings:["CONFIGURATION","设置"]};
 function switchView(name){if(isGuest()&&!guestViews.has(name))return false;const current=$('.view.active');if(current?.id==='view-review'&&name!=='review'&&!mayLeaveReview())return false;$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===name));$$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${name}`));$("#sectionEyebrow").textContent=titles[name][0];$("#sectionTitle").textContent=titles[name][1];if(name==='audit')loadAudit();if(name==='meeting-items'){renderMeetingItems();loadForumWeekly();loadPreReviewDecisions();loadMeetingItems()}if(name==='board'&&!isGuest())loadPreReviewDecisions();if(name==='draft')loadOpinionDraftWeeks().catch(()=>{});if(name==='knowledge')ensureKbChunks();if(name==='notion'&&!state.notion_overview)loadNotionOverview();return true}
 
-function askTeamLogin(message='', walletNetwork='', allowAccessCode=true){
+function askTeamLogin(message='', walletNetworks=[], allowAccessCode=true){
+  const hasWallet=walletNetworks.length>0;
   return new Promise((resolve,reject)=>{
     const box=document.createElement('dialog');
     box.className='team-login';
     box.innerHTML=`
-      <h2>${walletNetwork ? '登录工作台' : '输入一次性访问密钥'}</h2>
-      ${walletNetwork ? '<p class="muted" id="walletLoginHint"></p><button type="button" id="walletLogin" class="primary">连接 CKB 钱包</button>' : ''}
+      <h2>${hasWallet ? '登录工作台' : '输入一次性访问密钥'}</h2>
+      ${hasWallet ? '<p class="muted">请选择钱包所在网络，然后签署登录消息。</p><label>CKB 网络<select id="walletNetwork"></select></label><button type="button" id="walletLogin" class="primary">连接 CKB 钱包</button>' : ''}
       <p class="login-error" role="alert"></p>
       ${allowAccessCode ? `<form>
         <label>一次性访问密钥<input name="access_code" type="password" autocomplete="one-time-code"
           spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" required></label>
-        <div class="actions"><button type="submit" ${walletNetwork ? '' : 'class="primary"'}>用密钥登录</button></div>
+        <div class="actions"><button type="submit" ${hasWallet ? '' : 'class="primary"'}>用密钥登录</button></div>
       </form>` : ''}`;
     const input=box.querySelector('[name=access_code]');
     const error=box.querySelector('.login-error');
@@ -44,8 +45,10 @@ function askTeamLogin(message='', walletNetwork='', allowAccessCode=true){
     error.textContent=message;
     const cleanup=()=>{if(input)input.value='';wallet?.close();box.close();box.remove()};
     if(walletButton){
-      box.querySelector('#walletLoginHint').textContent=
-        `用 CKB ${walletNetwork==='testnet' ? '测试网' : '主网'}钱包签署登录消息。无需发送交易。`;
+      const networkSelect=box.querySelector('#walletNetwork');
+      for(const network of walletNetworks){
+        networkSelect.add(new Option(network==='testnet'?'测试网':'主网',network));
+      }
       const fail=err=>{
         wallet?.close();
         wallet=undefined;
@@ -56,15 +59,24 @@ function askTeamLogin(message='', walletNetwork='', allowAccessCode=true){
       };
       const connect=async()=>{
         walletButton.disabled=true;
+        networkSelect.disabled=true;
         error.textContent='';
         try{
           const {connectWallet}=await import('/static/wallet-auth.js');
           if(!box.open)return;
-          wallet=connectWallet({dialog:box,button:walletButton,request:api,network:walletNetwork,fail,
+          wallet=connectWallet({button:walletButton,request:api,network:networkSelect.value,fail,
             complete:walletSession=>{cleanup();resolve({walletSession})}});
         }catch(err){
           fail(err);
-        }
+        }finally{networkSelect.disabled=false}
+      };
+      networkSelect.onchange=()=>{
+        wallet?.close();
+        wallet=undefined;
+        error.textContent='';
+        walletButton.textContent='连接 CKB 钱包';
+        walletButton.disabled=false;
+        walletButton.onclick=connect;
       };
       walletButton.onclick=connect;
     }
@@ -87,16 +99,16 @@ async function load(){
   try{state=await api('/api/workbench')}
   catch(error){
     if(error.status!==401)throw error;
-    if(error.walletOnly&&!error.walletNetwork)throw new Error('钱包登录暂不可用');
+    if(error.walletOnly&&!error.walletNetworks?.length)throw new Error('钱包登录暂不可用');
     if(error.walletOnly)autoCode='';
-    await teamLogin({autoCode,walletNetwork:error.walletNetwork,walletOnly:error.walletOnly});
+    await teamLogin({autoCode,walletNetworks:error.walletNetworks,walletOnly:error.walletOnly});
     state=await api('/api/workbench');
   }
   csrf=state.session.csrf_token;
   render();
   if(!isGuest()){loadForumSettings();loadReviewBadge();loadAsrStatus()}
 }
-async function teamLogin({autoCode,walletNetwork='',walletOnly=false}){
+async function teamLogin({autoCode,walletNetworks=[],walletOnly=false}){
   requirePasswordTransport();
   let message='';
   if(autoCode){
@@ -104,7 +116,7 @@ async function teamLogin({autoCode,walletNetwork='',walletOnly=false}){
     catch(error){message=error.message}
   }
   while(true){
-    const credentials=await askTeamLogin(message,walletNetwork,!walletOnly);
+    const credentials=await askTeamLogin(message,walletNetworks,!walletOnly);
     if(credentials.walletSession)return credentials.walletSession;
     try{return await api('/api/login',{method:'POST',body:JSON.stringify(credentials)})}
     catch(error){message=error.message}
@@ -118,6 +130,10 @@ function render(){
   if(guest&&!guestViews.has($('.view.active')?.id.replace('view-','')))switchView('overview');
   const logout=$('#logout');
   logout.hidden=!state.config.team_mode;
+  const refresh=$('#refresh');
+  refresh.disabled=session.role==='viewer';
+  refresh.title=refresh.disabled?'当前账号为只读角色，刷新和同步需要操作权限':'';
+
   logout.textContent=session.auth_method==='wallet'?'退出钱包登录':'退出登录';
   $('.sidebar-foot small').hidden=state.config.team_mode;
   $('#userBadge').textContent=guest?'访客':`${session.username} · ${session.role}`;

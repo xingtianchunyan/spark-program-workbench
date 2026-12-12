@@ -18,8 +18,8 @@ CHALLENGE_SECONDS = 180
 MAX_CHALLENGES = 256
 VERIFIER = Path(__file__).with_name("wallet-auth-verify.cjs")
 BROWSER_BUNDLE = Path(__file__).with_name("static") / "wallet-auth.js"
-NETWORK = setting("SPARK_CKB_WALLET_NETWORK", "mainnet").strip()
-_PREFIXES = {"mainnet": "ckb1", "testnet": "ckt1"}
+_NETWORK_BY_PREFIX = {"ckb1": "mainnet", "ckt1": "testnet"}
+NETWORKS = tuple(_NETWORK_BY_PREFIX.values())
 
 # CCC emits canonical lowercase CKB addresses.
 _ADDRESS = re.compile(r"(?:ckb|ckt)1[023456789acdefghjklmnpqrstuvwxyz]{20,160}")
@@ -34,6 +34,7 @@ _ACTIVE_VERIFICATIONS = BoundedSemaphore(2)
 class Challenge:
     origin: str
     address: str
+    network: str
     message: str
     expires: dt.datetime
 
@@ -45,13 +46,14 @@ def _unique_pairs(pairs: list[tuple[str, str]]) -> dict[str, str]:
     return result
 
 
-def valid_address(address: object) -> bool:
-    return (isinstance(address, str) and NETWORK in _PREFIXES and
-            address.startswith(_PREFIXES[NETWORK]) and bool(_ADDRESS.fullmatch(address)))
+def address_network(address: object) -> str | None:
+    if isinstance(address, str) and _ADDRESS.fullmatch(address):
+        return _NETWORK_BY_PREFIX[address[:4]]
+    return None
 
 
 def available() -> bool:
-    return NETWORK in _PREFIXES and VERIFIER.is_file() and BROWSER_BUNDLE.is_file()
+    return VERIFIER.is_file() and BROWSER_BUNDLE.is_file()
 
 
 def bindings(members: set[str]) -> dict[str, str]:
@@ -70,7 +72,7 @@ def bindings(members: set[str]) -> dict[str, str]:
             if name not in members or not isinstance(addresses, list) or not addresses:
                 return {}
             for address in addresses:
-                if not valid_address(address) or address in result:
+                if not address_network(address) or address in result:
                     return {}
                 result[address] = name
         return result
@@ -79,20 +81,21 @@ def bindings(members: set[str]) -> dict[str, str]:
 
 
 def issue(origin: str, address: str) -> tuple[str, Challenge]:
-    if not valid_address(address):
-        raise ValueError("请选择与试站网络一致的 CKB 地址")
+    network = address_network(address)
+    if not network:
+        raise ValueError("请选择有效的 CKB 主网或测试网地址")
     now = dt.datetime.now(dt.timezone.utc)
     expires = now + dt.timedelta(seconds=CHALLENGE_SECONDS)
     message = (
         "Spark Program Workbench — Sign-in\n"
         f"Website: {origin}\n"
-        f"CKB {NETWORK} address: {address}\n"
+        f"CKB {network} address: {address}\n"
         "Purpose: Sign in to the workbench. No transaction.\n"
         f"Nonce: {secrets.token_urlsafe(32)}\n"
         f"Expires: {expires.isoformat()}"
     )
     token = secrets.token_urlsafe(32)
-    challenge = Challenge(origin, address, message, expires)
+    challenge = Challenge(origin, address, network, message, expires)
     with _PENDING_LOCK:
         for expired in [key for key, value in _PENDING.items() if value.expires <= now]:
             del _PENDING[expired]
@@ -125,7 +128,7 @@ def verify(challenge: Challenge, signature: object) -> bool:
     if not _ACTIVE_VERIFICATIONS.acquire(blocking=False):
         raise PermissionError("钱包验签繁忙，请重新发起登录")
     try:
-        payload = {"address": challenge.address, "message": challenge.message, "network": NETWORK,
+        payload = {"address": challenge.address, "message": challenge.message, "network": challenge.network,
                    "signature": {"signType": sign_type, "identity": identity, "signature": value}}
         result = subprocess.run(
             ["node", str(VERIFIER)], input=json.dumps(payload, ensure_ascii=False),

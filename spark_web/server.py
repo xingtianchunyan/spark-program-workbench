@@ -1340,8 +1340,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         policy = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:"
         if content_type.startswith("text/html") and _wallet_login_available():
-            network = wallet_auth.NETWORK
-            policy += f"; connect-src 'self' https://{network}.ckb.dev https://{network}.ckbapp.dev"
+            rpc_origins = " ".join(f"https://{network}.{host}" for network in wallet_auth.NETWORKS
+                                   for host in ("ckb.dev", "ckbapp.dev"))
+            policy += f"; connect-src 'self' {rpc_origins}"
         self.send_header("Content-Security-Policy", policy)
         self.send_header("Cache-Control", "no-store")
         for key, value in (extra_headers or {}).items():
@@ -1541,7 +1542,7 @@ class Handler(BaseHTTPRequestHandler):
             if not session:
                 response = {"error": "请先登录"}
                 if _wallet_login_available():
-                    response["wallet_login"] = wallet_auth.NETWORK
+                    response["wallet_login"] = wallet_auth.NETWORKS
                 if WALLET_ONLY_LOGIN:
                     response["wallet_only"] = True
                 self.json(401, response)
