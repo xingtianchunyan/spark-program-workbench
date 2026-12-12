@@ -21,7 +21,7 @@ class PublicAutoLoginFrontendTests(unittest.TestCase):
         self.assertIn("if(autoCode)", self.javascript)
         self.assertIn("if(error.walletOnly)autoCode=''", self.javascript)
         self.assertIn("body:JSON.stringify({access_code:autoCode})", self.javascript)
-        self.assertIn("askTeamLogin(message,walletNetwork,!walletOnly)", self.javascript)
+        self.assertIn("askTeamLogin(message,walletNetworks,!walletOnly)", self.javascript)
         self.assertNotIn("/admin/recovery", self.javascript)
 
 

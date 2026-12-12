@@ -17,29 +17,29 @@ from spark_web.storage import Store
 ORIGIN = "https://spark-pilot.example"
 ADDRESS = "ckt1" + "q" * 45
 OTHER = "ckt1" + "p" * 45
+MAINNET = "ckb1" + "q" * 45
 CHALLENGE = "/api/login/wallet/challenge"
 LOGIN = "/api/login/wallet"
 
 
 class WalletAuthTests(unittest.TestCase):
-    def test_allowlist_rejects_duplicates_unknown_users_and_wrong_network(self):
-        with patch.object(wallet_auth, "NETWORK", "testnet"), \
-             patch.object(wallet_auth, "VERIFIER", Path(__file__)), \
+    def test_allowlist_accepts_both_networks_and_rejects_duplicates_and_invalid_entries(self):
+        with patch.object(wallet_auth, "VERIFIER", Path(__file__)), \
              patch.object(wallet_auth, "BROWSER_BUNDLE", Path(__file__)):
             for mapping in ({"hanssen": ADDRESS, "zz_tovarishch": ADDRESS},
-                            {"outsider": ADDRESS}, {"hanssen": "ckb" + ADDRESS[3:]}):
+                            {"outsider": ADDRESS}, {"hanssen": "abc" + ADDRESS[3:]}):
                 with self.subTest(mapping=mapping), patch.object(
                         wallet_auth, "setting", return_value=json.dumps(mapping)):
                     self.assertEqual(wallet_auth.bindings(server.legacy.COMMITTEE_MEMBERS), {})
             with patch.object(wallet_auth, "setting", return_value=json.dumps({"hanssen": ADDRESS})):
                 self.assertEqual(wallet_auth.bindings(server.legacy.COMMITTEE_MEMBERS),
                                  {ADDRESS: "hanssen"})
-            with patch.object(wallet_auth, "setting", return_value=json.dumps({"hanssen": [ADDRESS, OTHER]})):
+            with patch.object(wallet_auth, "setting", return_value=json.dumps({"hanssen": [ADDRESS, MAINNET]})):
                 self.assertEqual(wallet_auth.bindings(server.legacy.COMMITTEE_MEMBERS),
-                                 {ADDRESS: "hanssen", OTHER: "hanssen"})
+                                 {ADDRESS: "hanssen", MAINNET: "hanssen"})
 
     def test_challenge_binds_origin_address_expiry_and_cannot_be_reused(self):
-        with patch.object(wallet_auth, "NETWORK", "testnet"), patch.object(wallet_auth, "_PENDING", {}):
+        with patch.object(wallet_auth, "_PENDING", {}):
             token, challenge = wallet_auth.issue(ORIGIN, ADDRESS)
             self.assertIn(ORIGIN, challenge.message)
             self.assertIn(ADDRESS, challenge.message)
@@ -64,14 +64,13 @@ class WalletLoginEndpointTests(unittest.TestCase):
         with store.transaction() as conn:
             conn.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
                          ("committee-editor", "fixture", "operator", "hanssen", 1, server.utcnow()))
-        self.bindings = {ADDRESS: "hanssen"}
+        self.bindings = {ADDRESS: "hanssen", MAINNET: "hanssen"}
         for p in (
             patch.object(server, "STORE", store),
             patch.object(server, "TEAM_MODE", True),
             patch.object(server, "WALLET_BINDINGS", self.bindings),
             patch.object(server, "WALLET_ONLY_LOGIN", False),
             patch.object(server, "_LOGIN_ATTEMPTS", {}),
-            patch.object(wallet_auth, "NETWORK", "testnet"),
             patch.object(wallet_auth, "_PENDING", {}),
             patch.dict("os.environ", {"SPARK_TEAM_HTTPS_ORIGIN": ORIGIN}),
         ):
@@ -103,7 +102,7 @@ class WalletLoginEndpointTests(unittest.TestCase):
 
     def test_same_origin_wallet_login_reuses_existing_role_and_revoking_binding_closes_session(self):
         self.assertEqual(self.api(CHALLENGE, {"address": ADDRESS}, origin="https://other.example")[0], 403)
-        self.assertEqual(self.api("/api/workbench")[1]["wallet_login"], "testnet")
+        self.assertEqual(self.api("/api/workbench")[1]["wallet_login"], ["mainnet", "testnet"])
         status, challenge, pending = self.api(CHALLENGE, {"address": ADDRESS})
         self.assertEqual(status, 200)
         self.assertIn("HttpOnly; Secure; SameSite=Strict", pending)
@@ -125,6 +124,22 @@ class WalletLoginEndpointTests(unittest.TestCase):
         self.bindings.clear()
         self.assertEqual(self.api("/api/workbench", cookie=session)[0], 401)
 
+    def test_both_bound_addresses_open_the_same_workbench_account(self):
+        with patch.object(server, "WALLET_ONLY_LOGIN", True), patch.object(wallet_auth, "verify", return_value=True) as verify:
+            for address, network in ((ADDRESS, "testnet"), (MAINNET, "mainnet")):
+                with self.subTest(network=network):
+                    status, challenge, pending = self.api(CHALLENGE, {"address": address})
+                    self.assertEqual(status, 200)
+                    self.assertIn(f"CKB {network}", challenge["message"])
+                    status, _, cookie = self.api(LOGIN, {"signature": {}}, cookie=pending)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(verify.call_args.args[0].network, network)
+                    status, data, _ = self.api("/api/workbench", cookie=cookie)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(data["session"]["username"], "committee-editor")
+                    self.assertEqual(data["session"]["role"], "operator")
+                    self.assertEqual(self.api("/api/drafts", cookie=cookie)[0], 200)
+
     def test_unbound_and_invalid_signatures_cannot_create_a_session(self):
         _, _, pending = self.api(CHALLENGE, {"address": OTHER})
         with patch.object(wallet_auth, "verify") as verify:
@@ -144,7 +159,7 @@ class WalletLoginEndpointTests(unittest.TestCase):
         with patch.object(server, "WALLET_ONLY_LOGIN", True), \
              patch.object(wallet_auth, "available", return_value=True), \
              patch.object(server.legacy, "load_cache", return_value=board):
-            self.assertEqual(self.api("/api/workbench")[1]["wallet_login"], "testnet")
+            self.assertEqual(self.api("/api/workbench")[1]["wallet_login"], ["mainnet", "testnet"])
             self.assertTrue(self.api("/api/workbench")[1]["wallet_only"])
             _, _, pending = self.api(CHALLENGE, {"address": OTHER})
             with patch.object(wallet_auth, "verify", return_value=False):
