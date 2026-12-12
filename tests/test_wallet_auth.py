@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from spark_web import server, wallet_auth
+from spark_web import access_codes, server, wallet_auth
 from spark_web.storage import Store
 
 ORIGIN = "https://spark-pilot.example"
@@ -34,6 +34,9 @@ class WalletAuthTests(unittest.TestCase):
             with patch.object(wallet_auth, "setting", return_value=json.dumps({"hanssen": ADDRESS})):
                 self.assertEqual(wallet_auth.bindings(server.legacy.COMMITTEE_MEMBERS),
                                  {ADDRESS: "hanssen"})
+            with patch.object(wallet_auth, "setting", return_value=json.dumps({"hanssen": [ADDRESS, OTHER]})):
+                self.assertEqual(wallet_auth.bindings(server.legacy.COMMITTEE_MEMBERS),
+                                 {ADDRESS: "hanssen", OTHER: "hanssen"})
 
     def test_challenge_binds_origin_address_expiry_and_cannot_be_reused(self):
         with patch.object(wallet_auth, "NETWORK", "testnet"), patch.object(wallet_auth, "_PENDING", {}):
@@ -57,6 +60,7 @@ class WalletLoginEndpointTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         store = Store(Path(temp.name) / "wallet.db")
+        self.root = Path(temp.name)
         with store.transaction() as conn:
             conn.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
                          ("committee-editor", "fixture", "operator", "hanssen", 1, server.utcnow()))
@@ -65,6 +69,8 @@ class WalletLoginEndpointTests(unittest.TestCase):
             patch.object(server, "STORE", store),
             patch.object(server, "TEAM_MODE", True),
             patch.object(server, "WALLET_BINDINGS", self.bindings),
+            patch.object(server, "WALLET_ONLY_LOGIN", False),
+            patch.object(server, "_LOGIN_ATTEMPTS", {}),
             patch.object(wallet_auth, "NETWORK", "testnet"),
             patch.object(wallet_auth, "_PENDING", {}),
             patch.dict("os.environ", {"SPARK_TEAM_HTTPS_ORIGIN": ORIGIN}),
@@ -79,14 +85,16 @@ class WalletLoginEndpointTests(unittest.TestCase):
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
 
-    def api(self, path, data=None, *, cookie="", origin=ORIGIN):
+    def api(self, path, data=None, *, cookie="", origin=ORIGIN, csrf="", method=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         headers = {"Host": "spark-pilot.example", "X-Forwarded-Proto": "https",
                    "Origin": origin, "Content-Type": "application/json"}
         if cookie:
             headers["Cookie"] = cookie.split(";", 1)[0]
+        if csrf:
+            headers["X-CSRF-Token"] = csrf
         try:
-            conn.request("POST" if data is not None else "GET", path,
+            conn.request(method or ("POST" if data is not None else "GET"), path,
                          json.dumps(data) if data is not None else None, headers)
             response = conn.getresponse()
             return response.status, json.loads(response.read()), response.getheader("Set-Cookie", "")
@@ -127,3 +135,60 @@ class WalletLoginEndpointTests(unittest.TestCase):
             self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie=pending)[0], 403)
         self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie=pending)[0], 403)
         self.assertEqual(server.STORE.query("SELECT token_hash FROM sessions"), [])
+
+    def test_guest_projection_forbids_internal_apis_and_logout_revokes_session(self):
+        self.bindings.clear()
+        post = {"id": 12345, "title": "Public title", "url": "https://other.invalid",
+                "ai_classify_reason": "Internal reasoning", "excerpt": "Cached draft"}
+        board = {"classified": {"in_progress": [post]}, "errors": ["internal error"]}
+        with patch.object(server, "WALLET_ONLY_LOGIN", True), \
+             patch.object(wallet_auth, "available", return_value=True), \
+             patch.object(server.legacy, "load_cache", return_value=board):
+            self.assertEqual(self.api("/api/workbench")[1]["wallet_login"], "testnet")
+            self.assertTrue(self.api("/api/workbench")[1]["wallet_only"])
+            _, _, pending = self.api(CHALLENGE, {"address": OTHER})
+            with patch.object(wallet_auth, "verify", return_value=False):
+                self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie=pending)[0], 403)
+            _, _, pending = self.api(CHALLENGE, {"address": OTHER})
+            with patch.object(wallet_auth, "verify", return_value=True):
+                status, login, session = self.api(LOGIN, {"signature": {}}, cookie=pending)
+            self.assertEqual(status, 200)
+            status, workbench, _ = self.api("/api/workbench", cookie=session)
+            self.assertEqual(status, 200)
+            self.assertEqual(workbench["session"]["role"], "guest")
+            self.assertEqual(set(workbench), {"board", "timeline", "config", "session"})
+            expected = {"id": 12345, "title": "Public title", "url": "https://talk.nervos.org/t/12345"}
+            self.assertEqual(workbench["board"]["classified"]["in_progress"], [expected])
+            self.assertEqual(workbench["timeline"], [expected])
+            for path in ("/api/state", "/api/drafts", "/api/meeting-items", "/api/notion/overview",
+                         "/api/settings/forum", "/api/knowledge", "/api/audit"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.api(path, cookie=session)[0], 401)
+            csrf = login["csrf_token"]
+            self.assertEqual(self.api("/api/refresh", {}, cookie=session, csrf=csrf)[0], 403)
+            self.assertEqual(self.api("/api/tasks/1", cookie=session, csrf=csrf, method="DELETE")[0], 403)
+            self.assertEqual(self.api("/api/logout", {}, cookie=session)[0], 403)
+            status, _, expired = self.api("/api/logout", {}, cookie=session, csrf=csrf)
+            self.assertEqual(status, 200)
+            self.assertIn("Max-Age=0; Secure", expired)
+            self.assertEqual(self.api("/api/workbench", cookie=session)[0], 401)
+
+    def test_wallet_only_mode_rejects_access_codes_and_legacy_admin_sessions(self):
+        with server.STORE.transaction() as conn:
+            conn.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
+                         ("committee-admin", "fixture", "administrator", "xingtianchunyan", 1, server.utcnow()))
+        with patch.object(server, "SESSION_SECRET", "fixture"):
+            issued = access_codes.issue_batch(ORIGIN, store=server.STORE, secret="fixture", root=self.root)
+            admin_code = {"access_code": issued["codes"]["xingtianchunyan"]}
+            member_code = {"access_code": issued["codes"]["hanssen"]}
+            status, _, session = self.api("/api/login", admin_code)
+            self.assertEqual(status, 200)
+            self.assertEqual(self.api("/api/workbench", cookie=session)[1]["session"]["role"], "administrator")
+
+            with patch.object(server, "WALLET_ONLY_LOGIN", True):
+                self.assertEqual(self.api("/api/login", member_code)[0], 404)
+                self.assertEqual(self.api("/api/login/recovery", member_code)[0], 403)
+                self.assertEqual(self.api("/admin/recovery")[0], 404)
+                self.assertEqual(self.api("/api/workbench", cookie=session)[0], 401)
+
+            self.assertEqual(self.api("/api/login", member_code)[0], 200)
