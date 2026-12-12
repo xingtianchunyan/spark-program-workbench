@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-BUILD_VERSION = "2.14.5"
+BUILD_VERSION = "2.14.6"
 _RAILWAY_VOLUME = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH")
 DATA_DIR = Path(os.environ.get("SPARK_DATA_DIR") or (Path(_RAILWAY_VOLUME) / "state" if _RAILWAY_VOLUME else ROOT))
 ENV_PATH = DATA_DIR / ".env"
