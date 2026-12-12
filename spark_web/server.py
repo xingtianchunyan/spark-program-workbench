@@ -23,7 +23,7 @@ from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN
 from . import access_codes, chain, draft_situations, draft_templates, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
-from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, weekly_report
+from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, utcnow
@@ -106,6 +106,7 @@ funding_amount/total_funding 用帖子原文的数字与币种；wallet 是 CKB 
 STATIC = Path(__file__).resolve().parent / "static"
 WORKSPACE = load_workspace_config()
 STORE = Store()
+WALLET_BINDINGS = wallet_auth.bindings(legacy.COMMITTEE_MEMBERS) if TEAM_MODE else {}
 LOCAL_CSRF = secrets.token_urlsafe(32)
 TRACKER_MODULE = None
 REFRESH_LOCK = threading.Lock()
@@ -1213,6 +1214,10 @@ class Handler(BaseHTTPRequestHandler):
             FROM sessions s JOIN users u USING(username) WHERE s.token_hash=?""", (token_hash,))
         if rows and rows[0]["enabled"] and rows[0]["expires_at"] > utcnow() and (
                 _committee_talk_name(rows[0]["forum_username"]) in legacy.COMMITTEE_MEMBERS):
+            if token.value.startswith("ckb-wallet."):
+                address = token.value.split(".", 2)[1]
+                if WALLET_BINDINGS.get(address) != _committee_talk_name(rows[0]["forum_username"]):
+                    return None
             return rows[0]
         return None
 
@@ -1241,8 +1246,10 @@ class Handler(BaseHTTPRequestHandler):
             return True
         raise PermissionError("请从本机地址或已配置的私有 HTTPS 入口访问，勿通过局域网 HTTP 输入访问密钥或 Talk 密码")
 
-    def _login_response(self, username: str, secure: bool = False) -> None:
+    def _login_response(self, username: str, secure: bool = False, *, wallet_address: str = "") -> None:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        if wallet_address:
+            token = f"ckb-wallet.{wallet_address}.{token}"
         token_hash = _team_token_hash(token)
         expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=12)).isoformat()
         with STORE.transaction() as conn:
@@ -1261,7 +1268,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:")
+        policy = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:"
+        if WALLET_BINDINGS and content_type.startswith("text/html"):
+            network = wallet_auth.NETWORK
+            policy += f"; connect-src 'self' https://{network}.ckb.dev https://{network}.ckbapp.dev"
+        self.send_header("Content-Security-Policy", policy)
         self.send_header("Cache-Control", "no-store")
         for key, value in (extra_headers or {}).items():
             self.send_header(key, value)
@@ -1454,7 +1465,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/workbench":
             session = self._session()
             if not session:
-                self.json(401, {"error": "请先登录"})
+                response = {"error": "请先登录"}
+                if WALLET_BINDINGS:
+                    response["wallet_login"] = wallet_auth.NETWORK
+                self.json(401, response)
                 return
             value = legacy.public_state(quick_links())
             value.update(enrich_jobs_state(STORE.list_state()))
@@ -1759,6 +1773,34 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.body_json()
                 count = client_event(path.rsplit("/", 1)[-1], str(data.get("client_id", "")))
                 self.json(200, {"ok": True, "active_pages": count})
+                return
+            if path in {"/api/login/wallet/challenge", "/api/login/wallet"}:
+                if not WALLET_BINDINGS:
+                    self.json(404, {"error": "钱包登录尚未启用"})
+                    return
+                if not self._password_transport():
+                    raise PermissionError("钱包登录需要工作台的 HTTPS 入口")
+                origin = self.headers.get("Origin", "")
+                data = self.body_json(max_bytes=12000)
+                pending_cookie = self._cookies().get(wallet_auth.COOKIE)
+                prior = wallet_auth.consume(pending_cookie.value, origin) if pending_cookie else None
+                if path.endswith("/challenge"):
+                    token, challenge = wallet_auth.issue(origin, data.get("address"))
+                    body = json.dumps({"message": challenge.message}, ensure_ascii=False).encode("utf-8")
+                    pending = (f"{wallet_auth.COOKIE}={token}; HttpOnly; Secure; SameSite=Strict; "
+                               f"Path=/; Max-Age={wallet_auth.CHALLENGE_SECONDS}")
+                    self._send(200, body, "application/json; charset=utf-8", {"Set-Cookie": pending})
+                    return
+                if not prior:
+                    raise PermissionError("钱包登录请求已过期或已使用，请重新发起")
+                member = WALLET_BINDINGS.get(prior.address)
+                if not member or not wallet_auth.verify(prior, data.get("signature")):
+                    raise PermissionError("钱包签名无效或钱包未绑定委员账号")
+                user = _ensure_talk_user(member)
+                if not user:
+                    raise PermissionError("委员账号不可用")
+                STORE.audit(user["username"], "committee_wallet_login", member, {})
+                self._login_response(user["username"], secure=True, wallet_address=prior.address)
                 return
             if path == "/api/login":
                 if not TEAM_MODE:
