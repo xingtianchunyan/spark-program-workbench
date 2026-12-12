@@ -5,7 +5,6 @@ import os, re, json, datetime
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 KDIR = os.path.join(BASE, "knowledge")
-OUT = os.path.join(KDIR, "index.json")
 
 # 关键词 → 标签（命中标题或正文即打标）
 TAG_RULES = {
@@ -108,23 +107,28 @@ def load_chunks_with_content(kdir=None):
     return result
 
 
-def main():
+def main(knowledge_dir=KDIR):
+    out = os.path.join(knowledge_dir, "index.json")
     all_chunks = []
-    for root, _, files in os.walk(KDIR):
+    for root, _, files in os.walk(knowledge_dir):
         for fn in sorted(files):
             if not fn.endswith(".md"):
                 continue
             path = os.path.join(root, fn)
-            rel = os.path.relpath(path, KDIR).replace("\\", "/")
+            rel = os.path.relpath(path, knowledge_dir).replace("\\", "/")
             all_chunks.extend(chunk_file(path, rel))
     idx = {
         "generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "chunk_count": len(all_chunks),
         "chunks": all_chunks,
     }
-    with open(OUT, "w", encoding="utf-8") as f:
+    with open(out, "w", encoding="utf-8") as f:
         json.dump(idx, f, ensure_ascii=False, indent=1)
-    print(f"OK: {OUT} ({len(all_chunks)} chunks)")
+    print(f"OK: {out} ({len(all_chunks)} chunks)")
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--knowledge-dir", default=KDIR)
+    main(parser.parse_args().knowledge_dir)
