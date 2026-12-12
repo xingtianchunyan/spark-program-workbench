@@ -4,7 +4,6 @@ import argparse
 import datetime as dt
 import errno
 import hashlib
-import importlib.util
 import json
 import mimetypes
 import os
@@ -810,12 +809,7 @@ def auto_shutdown_monitor(server: ThreadingHTTPServer) -> None:
 def tracker_module():
     global TRACKER_MODULE
     if TRACKER_MODULE is None:
-        path = ROOT / "spark_task_tracker.py"
-        spec = importlib.util.spec_from_file_location("spark_legacy", path)
-        module = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
-        spec.loader.exec_module(module)
-        TRACKER_MODULE = module
+        TRACKER_MODULE = legacy.tracker_module()
     return TRACKER_MODULE
 
 
@@ -2945,8 +2939,8 @@ class Handler(BaseHTTPRequestHandler):
                 script = ROOT / "build_knowledge_index.py"
                 if not script.is_file():
                     raise FileNotFoundError("未找到 build_knowledge_index.py")
-                proc = subprocess.run([sys.executable, str(script)], cwd=str(ROOT),
-                                      capture_output=True, text=True, timeout=300)
+                proc = subprocess.run([sys.executable, str(script), "--knowledge-dir", str(legacy.knowledge_root())],
+                                      cwd=str(ROOT), capture_output=True, text=True, timeout=300)
                 self.json(200, {"returncode": proc.returncode,
                                 "stdout": (proc.stdout or "")[-2000:], "stderr": (proc.stderr or "")[-2000:]})
                 return
