@@ -1,0 +1,28 @@
+{
+	admin off
+	auto_https off
+}
+
+:{$PORT} {
+	@health {
+		host healthcheck.railway.app
+		method GET
+		path /api/health
+	}
+	handle @health {
+		reverse_proxy 127.0.0.1:8765
+	}
+
+	@public {
+		host {$RAILWAY_PUBLIC_DOMAIN}
+		header X-Forwarded-Proto https
+	}
+	handle @public {
+		header Strict-Transport-Security "max-age=31536000"
+		reverse_proxy 127.0.0.1:8765 {
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	respond "Use the Railway HTTPS address." 403
+}
