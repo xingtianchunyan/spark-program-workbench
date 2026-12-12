@@ -47,7 +47,7 @@ def rationale(analysis):
 
 def build_analysis_prompt(post: dict, funding_rules: str, *,
                           review_knowledge: str = "", supplement: str = "",
-                          topic: dict | None = None) -> str:
+                          topic: dict | None = None, official_reference: dict | None = None) -> str:
     topic = topic or {}
     content = post.get("content_full") or post.get("content") or ""
     if len(content) > 16000:
@@ -82,6 +82,13 @@ def build_analysis_prompt(post: dict, funding_rules: str, *,
         materials.append("## 主帖中提供的 GitHub 链接\n" + "\n".join(post["github_links"]))
     if corrections:
         materials.append("## 申请人近期补充（最新楼层在前）\n" + "\n\n".join(corrections))
+    if official_reference:
+        sections = [f"### {title}\n{official_reference[field][:4000]}"
+                    for field, title in (("main_post", "公开主帖"), ("template_post", "公开提案模板"))
+                    if official_reference.get(field)]
+        if sections:
+            materials.append("## 历史公开规则参考\n用于核对公开规则背景。当前审核标准以上文审查要求为准，不按模板排版评分。\n"
+                             + "\n\n".join(sections))
     if supplement.strip():
         materials.append(f"## 联络员补充材料\n{supplement.strip()}")
     if review_knowledge.strip():

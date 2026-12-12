@@ -216,3 +216,24 @@ class MeetingResolutionPromptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MigratedKnowledgeTests(unittest.TestCase):
+    def test_volume_knowledge_and_reference_feed_the_web_pre_review_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(legacy, "_TRACKER_MODULE", None):
+            data = Path(tmp)
+            rules = data / "knowledge" / "spark" / "rules.md"
+            rules.parent.mkdir(parents=True)
+            rules.write_text("## 资金档位\nThis review guidance was loaded from the writable volume.", encoding="utf-8")
+            (data / "spark_pre_review_reference.json").write_text(
+                json.dumps({"main_post": "Migrated official announcement", "template_post": "Migrated official template"}),
+                encoding="utf-8",
+            )
+            with patch.object(legacy, "DATA_DIR", data):
+                self.assertEqual(legacy.knowledge_root(), rules.parent.parent)
+                self.assertEqual(legacy.read_knowledge("spark/rules.md")["content"], rules.read_text(encoding="utf-8"))
+                self.assertTrue(any(chunk["file"] == "spark/rules.md" for chunk in legacy.knowledge_chunks()))
+                prompt = legacy._pre_review_analysis_prompt({"title": "Example"})
+                self.assertIn("This review guidance was loaded from the writable volume.", prompt)
+                self.assertIn("Migrated official announcement", prompt)
+                self.assertIn("Migrated official template", prompt)

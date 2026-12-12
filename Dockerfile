@@ -19,7 +19,7 @@ COPY --from=wallet /usr/local/bin/node /usr/local/bin/node
 COPY --from=wallet /app/spark_web/static/wallet-auth.js ./spark_web/static/
 COPY --from=wallet /app/spark_web/wallet-auth-verify.cjs ./spark_web/
 COPY knowledge ./knowledge
-COPY spark_task_tracker.py committee_phrasing_skill.md notion_workspace.json notion_preview.json ./
+COPY spark_task_tracker.py build_knowledge_index.py committee_phrasing_skill.md notion_workspace.json notion_preview.json ./
 COPY deploy/railway/Caddyfile deploy/railway/start.py ./deploy/railway/
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 XDG_DATA_HOME=/tmp/caddy-data XDG_CONFIG_HOME=/tmp/caddy-config
