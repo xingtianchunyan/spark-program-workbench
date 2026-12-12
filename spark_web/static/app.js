@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.14.4";
+const CLIENT_BUILD="2.14.5";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -7,6 +7,8 @@ let preReviewImportJobs={},preReviewPoll=0,weeklyUploadBusy=false,boardImportBus
 let weeklyAgendaWeek='',weeklyAutoPreReview=false;
 const boardImportSelected=new Set(),meetingOpinionEdits=new Map();
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
+const guestViews=new Set(['overview','board','timeline']);
+const isGuest=()=>state?.session?.role==='guest';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 const fmtDate=s=>s?new Date(s).toLocaleString("zh-CN",{hour12:false}):"—";
@@ -15,14 +17,14 @@ function clientSignal(action){return fetch(`/api/client/${action}`,{method:'POST
 window.addEventListener('pageshow',()=>clientSignal('open'));
 window.addEventListener('pagehide',()=>{const body=new Blob([JSON.stringify({client_id:pageClientId})],{type:'application/json'});if(!navigator.sendBeacon('/api/client/close',body))clientSignal('close')});
 setInterval(()=>clientSignal('heartbeat'),15000);
-async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetwork:v.wallet_login});return v}
+async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetwork:v.wallet_login,walletOnly:v.wallet_only,status:r.status});return v}
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
 function tag(s){return `<span class="tag ${esc(s)}">${esc(s||"unknown")}</span>`}
 function empty(text){return `<div class="empty">${esc(text)}</div>`}
 const titles={overview:["WORKBENCH","工作台总览"],tasks:["TASKS","任务管理"],board:["NERVOUS TALK","项目看板"],timeline:["PROJECT HISTORY","项目时间线"],templates:["REPLY SYSTEM","回复模板"],draft:["AI ASSISTANT","AI 起草"],review:["COMMITTEE REVIEW","审阅队列"],links:["RESOURCES","常用链接"],knowledge:["KNOWLEDGE BASE","知识库"],meetings:["COMMITTEE","会议纪要"],"meeting-items":["COMMITTEE QUEUE","上会项目"],notion:["AUTOMATION","Notion 同步"],audit:["SECURITY","审计记录"],settings:["CONFIGURATION","设置"]};
-function switchView(name){const current=$('.view.active');if(current?.id==='view-review'&&name!=='review'&&!mayLeaveReview())return false;$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===name));$$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${name}`));$("#sectionEyebrow").textContent=titles[name][0];$("#sectionTitle").textContent=titles[name][1];if(name==='audit')loadAudit();if(name==='meeting-items'){renderMeetingItems();loadForumWeekly();loadPreReviewDecisions();loadMeetingItems()}if(name==='board')loadPreReviewDecisions();if(name==='draft')loadOpinionDraftWeeks().catch(()=>{});if(name==='knowledge')ensureKbChunks();if(name==='notion'&&!state.notion_overview)loadNotionOverview();return true}
+function switchView(name){if(isGuest()&&!guestViews.has(name))return false;const current=$('.view.active');if(current?.id==='view-review'&&name!=='review'&&!mayLeaveReview())return false;$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===name));$$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${name}`));$("#sectionEyebrow").textContent=titles[name][0];$("#sectionTitle").textContent=titles[name][1];if(name==='audit')loadAudit();if(name==='meeting-items'){renderMeetingItems();loadForumWeekly();loadPreReviewDecisions();loadMeetingItems()}if(name==='board'&&!isGuest())loadPreReviewDecisions();if(name==='draft')loadOpinionDraftWeeks().catch(()=>{});if(name==='knowledge')ensureKbChunks();if(name==='notion'&&!state.notion_overview)loadNotionOverview();return true}
 
-function askTeamLogin(message='', walletNetwork=''){
+function askTeamLogin(message='', walletNetwork='', allowAccessCode=true){
   return new Promise((resolve,reject)=>{
     const box=document.createElement('dialog');
     box.className='team-login';
@@ -30,20 +32,20 @@ function askTeamLogin(message='', walletNetwork=''){
       <h2>${walletNetwork ? '登录工作台' : '输入一次性访问密钥'}</h2>
       ${walletNetwork ? '<p class="muted" id="walletLoginHint"></p><button type="button" id="walletLogin" class="primary">连接 CKB 钱包</button>' : ''}
       <p class="login-error" role="alert"></p>
-      <form>
+      ${allowAccessCode ? `<form>
         <label>一次性访问密钥<input name="access_code" type="password" autocomplete="one-time-code"
           spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" required></label>
         <div class="actions"><button type="submit" ${walletNetwork ? '' : 'class="primary"'}>用密钥登录</button></div>
-      </form>`;
+      </form>` : ''}`;
     const input=box.querySelector('[name=access_code]');
     const error=box.querySelector('.login-error');
     const walletButton=box.querySelector('#walletLogin');
     let wallet;
     error.textContent=message;
-    const cleanup=()=>{input.value='';wallet?.close();box.close();box.remove()};
+    const cleanup=()=>{if(input)input.value='';wallet?.close();box.close();box.remove()};
     if(walletButton){
       box.querySelector('#walletLoginHint').textContent=
-        `用已绑定的 CKB ${walletNetwork==='testnet' ? '测试网' : '主网'}钱包签署登录消息。无需发送交易。`;
+        `用 CKB ${walletNetwork==='testnet' ? '测试网' : '主网'}钱包签署登录消息。无需发送交易。`;
       const fail=err=>{
         wallet?.close();
         wallet=undefined;
@@ -66,7 +68,8 @@ function askTeamLogin(message='', walletNetwork=''){
       };
       walletButton.onclick=connect;
     }
-    box.querySelector('form').onsubmit=e=>{
+    const form=box.querySelector('form');
+    if(form)form.onsubmit=e=>{
       e.preventDefault();
       const access_code=input.value.trim();
       cleanup();
@@ -75,12 +78,66 @@ function askTeamLogin(message='', walletNetwork=''){
     box.oncancel=()=>{cleanup();reject(new Error('已取消登录'))};
     document.body.append(box);
     box.showModal();
-    (walletButton||input).focus();
+    (walletButton||input)?.focus();
   });
 }
 function takeAccessCodeFromUrl(){const params=new URLSearchParams(window.location.hash.replace(/^#/,''));const code=(params.get('access_code')||'').trim();if(window.location.hash){history.replaceState(null,'',window.location.pathname+window.location.search)}return code}
-async function load(){let autoCode=takeAccessCodeFromUrl();try{state=await api("/api/workbench")}catch(e){if(!/登录/.test(e.message))throw e;requirePasswordTransport();const walletNetwork=e.walletNetwork||'';let login=null;let message='';if(autoCode){try{login=await api("/api/login",{method:"POST",body:JSON.stringify({access_code:autoCode})})}catch(error){message=error.message}autoCode=''}while(!login){const credentials=await askTeamLogin(message,walletNetwork);if(credentials.walletSession){login=credentials.walletSession;break}try{login=await api("/api/login",{method:"POST",body:JSON.stringify(credentials)})}catch(error){message=error.message;continue}}csrf=login.csrf_token;state=await api("/api/workbench")}autoCode='';csrf=state.session.csrf_token;render();loadForumSettings();loadReviewBadge();loadAsrStatus()}
-function render(){renderOverview();renderTasks();renderBoardTabs();renderBoard();renderTimeline();renderProjectTracking();renderTemplates();renderDraftOptions();renderLinks();renderKnowledge();renderMeetings();renderNotion();renderSettings();$("#userBadge").textContent=`${state.session.username} · ${state.session.role}`;$("#connection").textContent=state.config.notion_configured?(state.config.auto_notion?"Notion 自动执行":"Notion 手动模式"):"Notion 待配置"}
+async function load(){
+  let autoCode=takeAccessCodeFromUrl();
+  try{state=await api('/api/workbench')}
+  catch(error){
+    if(error.status!==401)throw error;
+    if(error.walletOnly&&!error.walletNetwork)throw new Error('钱包登录暂不可用');
+    if(error.walletOnly)autoCode='';
+    await teamLogin({autoCode,walletNetwork:error.walletNetwork,walletOnly:error.walletOnly});
+    state=await api('/api/workbench');
+  }
+  csrf=state.session.csrf_token;
+  render();
+  if(!isGuest()){loadForumSettings();loadReviewBadge();loadAsrStatus()}
+}
+async function teamLogin({autoCode,walletNetwork='',walletOnly=false}){
+  requirePasswordTransport();
+  let message='';
+  if(autoCode){
+    try{return await api('/api/login',{method:'POST',body:JSON.stringify({access_code:autoCode})})}
+    catch(error){message=error.message}
+  }
+  while(true){
+    const credentials=await askTeamLogin(message,walletNetwork,!walletOnly);
+    if(credentials.walletSession)return credentials.walletSession;
+    try{return await api('/api/login',{method:'POST',body:JSON.stringify(credentials)})}
+    catch(error){message=error.message}
+  }
+}
+function render(){
+  const guest=isGuest(),session=state.session;
+  document.body.classList.toggle('guest-access',guest);
+  $$('.nav-item').forEach(item=>{item.hidden=guest&&!guestViews.has(item.dataset.view)});
+  $$('[data-committee-only]').forEach(item=>{item.hidden=guest});
+  if(guest&&!guestViews.has($('.view.active')?.id.replace('view-','')))switchView('overview');
+  const logout=$('#logout');
+  logout.hidden=!state.config.team_mode;
+  logout.textContent=session.auth_method==='wallet'?'退出钱包登录':'退出登录';
+  $('.sidebar-foot small').hidden=state.config.team_mode;
+  $('#userBadge').textContent=guest?'访客':`${session.username} · ${session.role}`;
+  $('#connection').textContent=guest?'只读访问':state.config.notion_configured?(state.config.auto_notion?'Notion 自动执行':'Notion 手动模式'):'Notion 待配置';
+  renderOverview();renderBoardTabs();renderBoard();renderTimeline();
+  if(guest){switchTimelineTab('posts');return}
+  renderTasks();renderProjectTracking();renderTemplates();renderDraftOptions();renderLinks();renderKnowledge();renderMeetings();renderNotion();renderSettings();
+}
+$('#logout').onclick=async()=>{
+  if($('.view.active')?.id==='view-review'&&!mayLeaveReview())return;
+  const button=$('#logout');
+  button.disabled=true;
+  try{
+    await api('/api/logout',{method:'POST',body:'{}'});
+    location.replace('/');
+  }catch(error){
+    button.disabled=false;
+    toast(error.message,true);
+  }
+};
 
 function boardClassified(){return state.board?.classified||{}}
 function preReview(){return boardClassified().spark_program?.pre_review||[]}
@@ -133,7 +190,7 @@ function renderBoard(){
     if(input.checked)boardImportSelected.add(input.dataset.id);else boardImportSelected.delete(input.dataset.id);
     updateBoardPreReviewTools();
   });
-  $$('#boardGrid .card').forEach(card=>{
+  if(!isGuest())$$('#boardGrid .card').forEach(card=>{
     let clickTimer;
     card.onclick=event=>{
       if(event.target.closest('input,button,a,select,label'))return;
@@ -149,13 +206,14 @@ function renderBoard(){
 }
 function projectCard(p,canImport){
   const pre=boardPrefix(p),id=String(p.id),wl=whitelistMap();
+  if(isGuest())return `<article class="card"><h3>${guestTopicLink(p)}</h3><p>${esc(p.author||p.original_poster_username||'未知作者')} · ${esc((p.created_at||'').slice(0,10))}</p><div class="meta">${(p.tags||[]).map(tag).join('')}${tag((p.posts_count||0)+' 回复')}</div></article>`;
   const selection=canImport?`<label class="inline-check"><input class="check board-import-check" data-id="${esc(id)}" type="checkbox" ${boardImportSelected.has(id)?'checked':''}>纳入预审</label>`:'';
   return `<article class="card" data-topic="${esc(id)}" data-url="${esc(p.url||'')}"><h3><label class="inline-check" title="加入白名单"><input class="check wl-check" data-id="${esc(id)}" type="checkbox" ${wl[id]?'checked':''}></label> ${pre?`<span class="board-prefix ${pre.cls}">[${esc(pre.text)}]</span> `:''}<button class="jump-tracking card-track" data-topic="${esc(id)}" title="查看项目跟踪">${esc(p.title)}</button> <a href="${esc(p.url)}" target="_blank" rel="noreferrer" title="打开原帖" aria-label="打开原帖">↗</a></h3><p>${esc(p.author||p.original_poster_username||'未知作者')} · ${esc((p.created_at||'').slice(0,10))}${p.ai_classify_reason?` · ${esc(p.ai_classify_reason)}`:''}</p><div class="meta">${(p.tags||[]).map(x=>tag(x)).join('')}${tag((p.posts_count||0)+' 回复')}</div><div class="actions"><button class="use-draft" data-url="${esc(p.url)}">用于起草</button>${selection}</div></article>`;
 }
 function updateBoardPreReviewTools(){
   const panel=$('#boardPreReviewTools'),job=preReviewImportJobs.board;
   panel.hidden=boardBucket!=='pre_review';
-  if(panel.hidden)return;
+  if(panel.hidden||isGuest())return;
   const checkboxes=$$('.board-import-check'),selectAll=$('#boardPreReviewSelectAll');
   const checked=checkboxes.filter(input=>input.checked).length;
   const viewer=state?.session?.role==='viewer';
@@ -192,12 +250,13 @@ $('#boardPreReviewOpen').onclick=()=>{
   preReviewWeek=preReviewImportJobs.board?.week||preReviewWeek;
   switchView('meeting-items');
 };
+function guestTopicLink(post){return `<a href="${esc(post.url)}" target="_blank" rel="noreferrer">${esc(post.title)}</a>`}
 function updateWlBar(){$("#wlCount").textContent=`已选中 ${wlSelected.size} 个帖子`;$("#wlAdd").disabled=wlSelected.size===0||!$("#wlTarget").value}
 async function addWhitelist(){const target=$("#wlTarget").value;if(!target||wlSelected.size===0)return;try{const v=await api('/api/board/whitelist',{method:'POST',body:JSON.stringify({ids:[...wlSelected],target})});wlSelected.clear();$("#wlStatus").textContent=`已添加 ${v.added?.length||0} 个帖子 → ${target}`;await load()}catch(e){toast(e.message,true)}}
 
 let timelineRejectionsCollapsed=true;
-function renderTimeline(){const q=$("#timelineSearch").value.toLowerCase(),limit=Number($("#timelineLimit").value||50),rejectedIds=new Set((boardClassified().rejection||[]).map(p=>String(p.id)));const matched=(state.timeline||[]).filter(p=>!q||[p.title,p.author,(p.tags||[]).join(' ')].join(' ').toLowerCase().includes(q)),rejected=matched.filter(p=>rejectedIds.has(String(p.id))),rows=(timelineRejectionsCollapsed?matched.filter(p=>!rejectedIds.has(String(p.id))):matched).slice(0,limit);$("#toggleRejectedTimeline").textContent=timelineRejectionsCollapsed?`展开被拒绝帖子 (${rejected.length})`:'折叠被拒绝帖子';$("#timelineFoldStatus").textContent=timelineRejectionsCollapsed&&rejected.length?`已隐藏 ${rejected.length} 条 Rejection 记录`:'';$("#timelineRows").innerHTML=rows.map(p=>`<tr class="timeline-track-row" data-topic="${esc(String(p.id))}"><td>${esc((p.created_at||'').slice(0,10))}</td><td><button class="jump-tracking timeline-track-title" data-topic="${esc(String(p.id))}" title="查看项目跟踪">${esc(p.title)}</button> <a href="${esc(p.url)}" target="_blank" rel="noreferrer" title="打开原帖" aria-label="打开原帖">↗</a></td><td>${esc(p.author)}</td><td>${(p.tags||[]).map(tag).join(' ')}</td><td>${p.posts_count||0}</td></tr>`).join('')||`<tr><td colspan="5">${empty(timelineRejectionsCollapsed&&rejected.length?'其余记录为空；被拒绝帖子已折叠':'暂无数据')}</td></tr>`}
-function switchTimelineTab(name,refreshFunding=true){$$('[data-timeline-tab]').forEach(x=>x.classList.toggle('active',x.dataset.timelineTab===name));$("#timelinePostsPane").hidden=name!=='posts';$("#timelineTrackingPane").hidden=name!=='tracking';if(name==='tracking'){renderProjectTracking();if(refreshFunding)syncTrackingFunding(true)}}
+function renderTimeline(){const q=$("#timelineSearch").value.toLowerCase(),limit=Number($("#timelineLimit").value||50),rejectedIds=new Set((boardClassified().rejection||[]).map(p=>String(p.id)));const matched=(state.timeline||[]).filter(p=>!q||[p.title,p.author,(p.tags||[]).join(' ')].join(' ').toLowerCase().includes(q)),rejected=matched.filter(p=>rejectedIds.has(String(p.id))),rows=(timelineRejectionsCollapsed?matched.filter(p=>!rejectedIds.has(String(p.id))):matched).slice(0,limit);$("#toggleRejectedTimeline").textContent=timelineRejectionsCollapsed?`展开被拒绝帖子 (${rejected.length})`:'折叠被拒绝帖子';$("#timelineFoldStatus").textContent=timelineRejectionsCollapsed&&rejected.length?`已隐藏 ${rejected.length} 条 Rejection 记录`:'';$("#timelineRows").innerHTML=rows.map(p=>`<tr class="timeline-track-row" data-topic="${esc(String(p.id))}"><td>${esc((p.created_at||'').slice(0,10))}</td><td>${isGuest()?guestTopicLink(p):`<button class="jump-tracking timeline-track-title" data-topic="${esc(String(p.id))}" title="查看项目跟踪">${esc(p.title)}</button> <a href="${esc(p.url)}" target="_blank" rel="noreferrer" title="打开原帖" aria-label="打开原帖">↗</a>`}</td><td>${esc(p.author)}</td><td>${(p.tags||[]).map(tag).join(' ')}</td><td>${p.posts_count||0}</td></tr>`).join('')||`<tr><td colspan="5">${empty(timelineRejectionsCollapsed&&rejected.length?'其余记录为空；被拒绝帖子已折叠':'暂无数据')}</td></tr>`}
+function switchTimelineTab(name,refreshFunding=true){if(isGuest()&&name!=='posts')return;$$('[data-timeline-tab]').forEach(x=>x.classList.toggle('active',x.dataset.timelineTab===name));$("#timelinePostsPane").hidden=name!=='posts';$("#timelineTrackingPane").hidden=name!=='tracking';if(name==='tracking'){renderProjectTracking();if(refreshFunding)syncTrackingFunding(true)}}
 function trackingHistory(row){const stages=row.stages||[],pending=row.pending_rounds||[];if(!stages.length)return '<span class="muted">尚未抓取帖子阶段</span>';return `<details class="tracking-history"><summary>${stages.length} 个阶段 · Pending ${pending.length} 次</summary>${stages.map(e=>`<div><span>${esc(e.date||'—')}</span> ${tag(e.status)} ${e.url?`<a href="${esc(e.url)}" target="_blank" rel="noreferrer">#${esc(e.post_number||'tag')}</a>`:''}<small>${esc(e.summary||'')}</small></div>`).join('')}</details>`}
 function relatedPostTarget(id){const target=whitelistMap()[String(id)];if(!['pre_review','submitted','pending','in_progress','rejection','completion','closure'].includes(target))return '';const c=boardClassified(),post=(state.timeline||[]).find(p=>String(p.id)===String(id))||Object.values(c).flatMap(x=>Array.isArray(x)?x:[]).find(p=>String(p.id)===String(id));if(!post)return '';const author=String(post.original_poster_username||post.username||post.author||'').toLowerCase().trim();if(!author||['xingtianchunyan','zz_tovarishch','yixiu.ckbfans.bit','hanssen'].includes(author))return '';const tags=(post.tags||[]).map(t=>String(t).toLowerCase().replaceAll('_','-'));if(tags.some(t=>['pre-review','submitted','pending','in-progress','rejection','completion','closure'].includes(t)))return '';return ({pre_review:'Pre-review',submitted:'Submitted',pending:'Pending',in_progress:'In-Progress',rejection:'Rejection',completion:'Completion',closure:'Closure'})[target]}
 function trackingCategory(row){const id=String(row.topic_id),c=boardClassified();if(relatedPostTarget(id)||row.current_status==='申请人有话说')return '申请人有话说';for(const [bucket,label] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection']])if((c[bucket]||[]).some(post=>String(post.id)===id))return label;if((c.spark_program?.pre_review||[]).some(post=>String(post.id)===id))return 'Pre-review';return row.current_status||'Unknown'}

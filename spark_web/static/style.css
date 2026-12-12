@@ -281,3 +281,5 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .role-template-sources{font-size:12px;margin-bottom:12px}
 .role-template-sources ul{margin:5px 0 0;padding-left:19px}
 .draft-situation-choices{margin:0 0 12px}
+.nav-item[hidden], [data-committee-only][hidden] { display: none; }
+.guest-access #view-overview .grid-2 { grid-template-columns: minmax(0, 1fr); }
