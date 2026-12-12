@@ -21,7 +21,7 @@ class PublicAutoLoginFrontendTests(unittest.TestCase):
         self.assertIn("if(autoCode)", self.javascript)
         self.assertIn("autoCode=''", self.javascript)
         self.assertIn("body:JSON.stringify({access_code:autoCode})", self.javascript)
-        self.assertIn("askTeamLogin(message)", self.javascript)
+        self.assertIn("askTeamLogin(message,walletNetwork)", self.javascript)
 
 
 if __name__ == "__main__":

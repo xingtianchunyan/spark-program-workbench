@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import datetime as dt
+import http.client
+import json
+import tempfile
+import threading
+import unittest
+from dataclasses import replace
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from spark_web import server, wallet_auth
+from spark_web.storage import Store
+
+ORIGIN = "https://spark-pilot.example"
+ADDRESS = "ckt1" + "q" * 45
+OTHER = "ckt1" + "p" * 45
+CHALLENGE = "/api/login/wallet/challenge"
+LOGIN = "/api/login/wallet"
+
+
+class WalletAuthTests(unittest.TestCase):
+    def test_allowlist_rejects_duplicates_unknown_users_and_wrong_network(self):
+        with patch.object(wallet_auth, "NETWORK", "testnet"), \
+             patch.object(wallet_auth, "VERIFIER", Path(__file__)), \
+             patch.object(wallet_auth, "BROWSER_BUNDLE", Path(__file__)):
+            for mapping in ({"hanssen": ADDRESS, "zz_tovarishch": ADDRESS},
+                            {"outsider": ADDRESS}, {"hanssen": "ckb" + ADDRESS[3:]}):
+                with self.subTest(mapping=mapping), patch.object(
+                        wallet_auth, "setting", return_value=json.dumps(mapping)):
+                    self.assertEqual(wallet_auth.bindings(server.legacy.COMMITTEE_MEMBERS), {})
+            with patch.object(wallet_auth, "setting", return_value=json.dumps({"hanssen": ADDRESS})):
+                self.assertEqual(wallet_auth.bindings(server.legacy.COMMITTEE_MEMBERS),
+                                 {ADDRESS: "hanssen"})
+
+    def test_challenge_binds_origin_address_expiry_and_cannot_be_reused(self):
+        with patch.object(wallet_auth, "NETWORK", "testnet"), patch.object(wallet_auth, "_PENDING", {}):
+            token, challenge = wallet_auth.issue(ORIGIN, ADDRESS)
+            self.assertIn(ORIGIN, challenge.message)
+            self.assertIn(ADDRESS, challenge.message)
+            self.assertIn("CKB testnet", challenge.message)
+            self.assertNotIn(token, challenge.message)
+            self.assertIsNone(wallet_auth.consume(token, "https://other.example"))
+            self.assertIsNone(wallet_auth.consume(token, ORIGIN))
+            token, challenge = wallet_auth.issue(ORIGIN, ADDRESS)
+            self.assertEqual(wallet_auth.consume(token, ORIGIN), challenge)
+            self.assertIsNone(wallet_auth.consume(token, ORIGIN))
+            token, challenge = wallet_auth.issue(ORIGIN, ADDRESS)
+            wallet_auth._PENDING[token] = replace(challenge, expires=challenge.expires - dt.timedelta(minutes=10))
+            self.assertIsNone(wallet_auth.consume(token, ORIGIN))
+
+
+class WalletLoginEndpointTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = Store(Path(temp.name) / "wallet.db")
+        with store.transaction() as conn:
+            conn.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",
+                         ("committee-editor", "fixture", "operator", "hanssen", 1, server.utcnow()))
+        self.bindings = {ADDRESS: "hanssen"}
+        for p in (
+            patch.object(server, "STORE", store),
+            patch.object(server, "TEAM_MODE", True),
+            patch.object(server, "WALLET_BINDINGS", self.bindings),
+            patch.object(wallet_auth, "NETWORK", "testnet"),
+            patch.object(wallet_auth, "_PENDING", {}),
+            patch.dict("os.environ", {"SPARK_TEAM_HTTPS_ORIGIN": ORIGIN}),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.port = httpd.server_address[1]
+        worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+    def api(self, path, data=None, *, cookie="", origin=ORIGIN):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        headers = {"Host": "spark-pilot.example", "X-Forwarded-Proto": "https",
+                   "Origin": origin, "Content-Type": "application/json"}
+        if cookie:
+            headers["Cookie"] = cookie.split(";", 1)[0]
+        try:
+            conn.request("POST" if data is not None else "GET", path,
+                         json.dumps(data) if data is not None else None, headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read()), response.getheader("Set-Cookie", "")
+        finally:
+            conn.close()
+
+    def test_same_origin_wallet_login_reuses_existing_role_and_revoking_binding_closes_session(self):
+        self.assertEqual(self.api(CHALLENGE, {"address": ADDRESS}, origin="https://other.example")[0], 403)
+        self.assertEqual(self.api("/api/workbench")[1]["wallet_login"], "testnet")
+        status, challenge, pending = self.api(CHALLENGE, {"address": ADDRESS})
+        self.assertEqual(status, 200)
+        self.assertIn("HttpOnly; Secure; SameSite=Strict", pending)
+        self.assertIn(ADDRESS, challenge["message"])
+        self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie="")[0], 403)
+        with patch.object(wallet_auth, "verify", return_value=True) as verify:
+            status, login, session = self.api(LOGIN, {"signature": {}}, cookie=pending)
+            self.assertEqual(status, 200)
+            self.assertTrue(login["csrf_token"])
+            self.assertIn("HttpOnly; SameSite=Strict", session)
+            self.assertIn("Secure", session)
+            self.assertEqual(verify.call_args.args[0].message, challenge["message"])
+            self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie=pending)[0], 403)
+            self.assertEqual(verify.call_count, 1)
+        status, workbench, _ = self.api("/api/workbench", cookie=session)
+        self.assertEqual(status, 200)
+        self.assertEqual(workbench["session"]["role"], "operator")
+        self.assertEqual(workbench["session"]["forum_username"], "hanssen")
+        self.bindings.clear()
+        self.assertEqual(self.api("/api/workbench", cookie=session)[0], 401)
+
+    def test_unbound_and_invalid_signatures_cannot_create_a_session(self):
+        _, _, pending = self.api(CHALLENGE, {"address": OTHER})
+        with patch.object(wallet_auth, "verify") as verify:
+            self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie=pending)[0], 403)
+            verify.assert_not_called()
+        _, _, pending = self.api(CHALLENGE, {"address": ADDRESS})
+        with patch.object(wallet_auth, "verify", return_value=False):
+            self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie=pending)[0], 403)
+        self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie=pending)[0], 403)
+        self.assertEqual(server.STORE.query("SELECT token_hash FROM sessions"), [])
