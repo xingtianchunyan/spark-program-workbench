@@ -145,6 +145,20 @@ Netlify 提供一个可长期收藏的 `*.netlify.app` 入口。成员打开入�
 
 自行部署时，在 `deploy/netlify` 中执行 `npm ci` 和 `netlify deploy --prod`。在链接到该项目的目录运行 `netlify blobs:set workbench-gateway publisher-sha256 <配对摘要>` 即可登记摘要。用本机的新摘要覆盖后，入口会接受使用新配置的电脑同步地址。
 
+### Railway 试站
+
+用仓库根目录的 `Dockerfile` 部署一个独立服务。上传源码前，先为该服务挂载持久卷到 `/data`，将 `PORT` 设为 `8080`，然后创建 Railway 自带的 HTTPS 域名，目标端口也是 `8080`。在服务设置中启用 Serverless，将健康检查设为 `/api/health`。部署后在状态页确认健康检查通过。试站启动时开启团队模式，关闭自动 Notion 写入。
+
+试站的数据库、业务 JSON 和会话密钥存放在 `/data/state`。在服务内用管理命令给负责起草和测试的委员配置角色，再签发独立的测试密钥。
+
+```sh
+cd /app
+python3 -m spark_web.manage_users xingtianchunyan --role administrator --forum-username xingtianchunyan
+python3 -m spark_web.access_codes --url "https://$RAILWAY_PUBLIC_DOMAIN"
+```
+
+角色配置使用独立的本地密码，网页仍按现有一次性密钥登录。签发命令只显示保存路径。在服务内私下读取 `/data/state/current_access.txt`，按成员分别发送。登录会话有效 12 小时。用手工测试稿和批注检查重启前后内容是否一致。
+
 ## 运行测试
 
 ```powershell
