@@ -171,14 +171,7 @@ SPARK_DATA_DIR=/data/state python3 -m spark_web.manage_users xingtianchunyan --r
 
 同一个地址只能绑定一次。首页点「连接 CKB 钱包」，选钱包后点「签名并登录」。登录后可在页面右上角点「退出钱包登录」。管理员删除或更改绑定并部署后，受影响的原钱包会话失效。
 
-管理员可以访问 `/admin/recovery` 使用一次性密钥恢复登录。需要重新签发时，在 Railway 服务内执行：
-
-```sh
-cd /app
-SPARK_DATA_DIR=/data/state python3 -m spark_web.access_codes --url "https://$RAILWAY_PUBLIC_DOMAIN"
-```
-
-签发命令只显示保存路径。管理员私下读取 `/data/state/current_access.txt` 中本人对应的密钥。恢复入口只接受工作台角色为 `administrator` 的委员密钥。
+Railway 版仅支持钱包登录。管理员更换或遗失钱包时，在 Railway 服务的 **Variables** 中更新本人在 `SPARK_CKB_WALLET_BINDINGS` 里的地址并部署，再用新钱包登录。一次性访问密钥适用于本机运行的团队版。
 
 连接与消息验签使用 CCC。原生 CKB 钱包的消息签名可离线验签。JoyID 的消息签名和凭证与地址的归属在服务端分别核对，归属检查依赖 JoyID 对应网络的官方凭证服务。Docker 构建会从锁定的依赖版本生成浏览器和服务端文件。
 
