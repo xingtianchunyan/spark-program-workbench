@@ -15,16 +15,71 @@ function clientSignal(action){return fetch(`/api/client/${action}`,{method:'POST
 window.addEventListener('pageshow',()=>clientSignal('open'));
 window.addEventListener('pagehide',()=>{const body=new Blob([JSON.stringify({client_id:pageClientId})],{type:'application/json'});if(!navigator.sendBeacon('/api/client/close',body))clientSignal('close')});
 setInterval(()=>clientSignal('heartbeat'),15000);
-async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw new Error(v.error||`HTTP ${r.status}`);return v}
+async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetwork:v.wallet_login});return v}
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
 function tag(s){return `<span class="tag ${esc(s)}">${esc(s||"unknown")}</span>`}
 function empty(text){return `<div class="empty">${esc(text)}</div>`}
 const titles={overview:["WORKBENCH","工作台总览"],tasks:["TASKS","任务管理"],board:["NERVOUS TALK","项目看板"],timeline:["PROJECT HISTORY","项目时间线"],templates:["REPLY SYSTEM","回复模板"],draft:["AI ASSISTANT","AI 起草"],review:["COMMITTEE REVIEW","审阅队列"],links:["RESOURCES","常用链接"],knowledge:["KNOWLEDGE BASE","知识库"],meetings:["COMMITTEE","会议纪要"],"meeting-items":["COMMITTEE QUEUE","上会项目"],notion:["AUTOMATION","Notion 同步"],audit:["SECURITY","审计记录"],settings:["CONFIGURATION","设置"]};
 function switchView(name){const current=$('.view.active');if(current?.id==='view-review'&&name!=='review'&&!mayLeaveReview())return false;$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===name));$$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${name}`));$("#sectionEyebrow").textContent=titles[name][0];$("#sectionTitle").textContent=titles[name][1];if(name==='audit')loadAudit();if(name==='meeting-items'){renderMeetingItems();loadForumWeekly();loadPreReviewDecisions();loadMeetingItems()}if(name==='board')loadPreReviewDecisions();if(name==='draft')loadOpinionDraftWeeks().catch(()=>{});if(name==='knowledge')ensureKbChunks();if(name==='notion'&&!state.notion_overview)loadNotionOverview();return true}
 
-function askTeamLogin(message=''){return new Promise((resolve,reject)=>{const box=document.createElement('dialog');box.className='team-login';box.innerHTML='<h2>输入一次性访问密钥</h2><p class="muted">请向本地管理员获取分配给你本人的访问密钥。每把密钥限时且只能使用一次，无需输入 Talk 账号或密码。</p><p class="login-error" role="alert"></p><form><label>访问密钥<input name="access_code" type="password" autocomplete="one-time-code" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" required></label><div class="actions"><button type="submit" class="primary">登录工作台</button></div></form>';document.body.append(box);box.querySelector('.login-error').textContent=message;const cleanup=()=>{box.close();box.remove()};box.querySelector('form').onsubmit=e=>{e.preventDefault();const input=box.querySelector('[name=access_code]'),access_code=input.value.trim();input.value='';cleanup();resolve({access_code})};box.oncancel=()=>{cleanup();reject(new Error('已取消登录'))};box.showModal();box.querySelector('[name=access_code]').focus()})}
+function askTeamLogin(message='', walletNetwork=''){
+  return new Promise((resolve,reject)=>{
+    const box=document.createElement('dialog');
+    box.className='team-login';
+    box.innerHTML=`
+      <h2>${walletNetwork ? '登录工作台' : '输入一次性访问密钥'}</h2>
+      ${walletNetwork ? '<p class="muted" id="walletLoginHint"></p><button type="button" id="walletLogin" class="primary">连接 CKB 钱包</button>' : ''}
+      <p class="login-error" role="alert"></p>
+      <form>
+        <label>一次性访问密钥<input name="access_code" type="password" autocomplete="one-time-code"
+          spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" required></label>
+        <div class="actions"><button type="submit" ${walletNetwork ? '' : 'class="primary"'}>用密钥登录</button></div>
+      </form>`;
+    const input=box.querySelector('[name=access_code]');
+    const error=box.querySelector('.login-error');
+    const walletButton=box.querySelector('#walletLogin');
+    let wallet;
+    error.textContent=message;
+    const cleanup=()=>{input.value='';wallet?.close();box.close();box.remove()};
+    if(walletButton){
+      box.querySelector('#walletLoginHint').textContent=
+        `用已绑定的 CKB ${walletNetwork==='testnet' ? '测试网' : '主网'}钱包签署登录消息。无需发送交易。`;
+      const fail=err=>{
+        wallet?.close();
+        wallet=undefined;
+        error.textContent=err.message||'钱包登录失败，请重试';
+        walletButton.textContent='连接 CKB 钱包';
+        walletButton.disabled=false;
+        walletButton.onclick=connect;
+      };
+      const connect=async()=>{
+        walletButton.disabled=true;
+        error.textContent='';
+        try{
+          const {connectWallet}=await import('/static/wallet-auth.js');
+          if(!box.open)return;
+          wallet=connectWallet({dialog:box,button:walletButton,request:api,network:walletNetwork,fail,
+            complete:walletSession=>{cleanup();resolve({walletSession})}});
+        }catch(err){
+          fail(err);
+        }
+      };
+      walletButton.onclick=connect;
+    }
+    box.querySelector('form').onsubmit=e=>{
+      e.preventDefault();
+      const access_code=input.value.trim();
+      cleanup();
+      resolve({access_code});
+    };
+    box.oncancel=()=>{cleanup();reject(new Error('已取消登录'))};
+    document.body.append(box);
+    box.showModal();
+    (walletButton||input).focus();
+  });
+}
 function takeAccessCodeFromUrl(){const params=new URLSearchParams(window.location.hash.replace(/^#/,''));const code=(params.get('access_code')||'').trim();if(window.location.hash){history.replaceState(null,'',window.location.pathname+window.location.search)}return code}
-async function load(){let autoCode=takeAccessCodeFromUrl();try{state=await api("/api/workbench")}catch(e){if(!/登录/.test(e.message))throw e;requirePasswordTransport();let login=null;let message='';if(autoCode){try{login=await api("/api/login",{method:"POST",body:JSON.stringify({access_code:autoCode})})}catch(error){message=error.message}autoCode=''}while(!login){const credentials=await askTeamLogin(message);try{login=await api("/api/login",{method:"POST",body:JSON.stringify(credentials)})}catch(error){message=error.message;continue}}csrf=login.csrf_token;state=await api("/api/workbench")}autoCode='';csrf=state.session.csrf_token;render();loadForumSettings();loadReviewBadge();loadAsrStatus()}
+async function load(){let autoCode=takeAccessCodeFromUrl();try{state=await api("/api/workbench")}catch(e){if(!/登录/.test(e.message))throw e;requirePasswordTransport();const walletNetwork=e.walletNetwork||'';let login=null;let message='';if(autoCode){try{login=await api("/api/login",{method:"POST",body:JSON.stringify({access_code:autoCode})})}catch(error){message=error.message}autoCode=''}while(!login){const credentials=await askTeamLogin(message,walletNetwork);if(credentials.walletSession){login=credentials.walletSession;break}try{login=await api("/api/login",{method:"POST",body:JSON.stringify(credentials)})}catch(error){message=error.message;continue}}csrf=login.csrf_token;state=await api("/api/workbench")}autoCode='';csrf=state.session.csrf_token;render();loadForumSettings();loadReviewBadge();loadAsrStatus()}
 function render(){renderOverview();renderTasks();renderBoardTabs();renderBoard();renderTimeline();renderProjectTracking();renderTemplates();renderDraftOptions();renderLinks();renderKnowledge();renderMeetings();renderNotion();renderSettings();$("#userBadge").textContent=`${state.session.username} · ${state.session.role}`;$("#connection").textContent=state.config.notion_configured?(state.config.auto_notion?"Notion 自动执行":"Notion 手动模式"):"Notion 待配置"}
 
 function boardClassified(){return state.board?.classified||{}}
