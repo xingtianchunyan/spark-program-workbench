@@ -19,7 +19,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env
+from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
 from . import access_codes, chain, draft_situations, draft_templates, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
@@ -107,6 +107,9 @@ STATIC = Path(__file__).resolve().parent / "static"
 WORKSPACE = load_workspace_config()
 STORE = Store()
 WALLET_BINDINGS = wallet_auth.bindings(legacy.COMMITTEE_MEMBERS) if TEAM_MODE else {}
+WALLET_ONLY_LOGIN = TEAM_MODE and setting_bool("SPARK_WALLET_ONLY_LOGIN")
+PUBLIC_BOARD_BUCKETS = ("submitted", "pending", "in_progress", "rejection", "completion", "closure")
+PUBLIC_SPARK_BUCKETS = ("pre_review", "non_proposal", "official")
 LOCAL_CSRF = secrets.token_urlsafe(32)
 TRACKER_MODULE = None
 REFRESH_LOCK = threading.Lock()
@@ -178,9 +181,38 @@ def _resolve_login_user(code: str) -> dict | None:
     return _ensure_talk_user(name)
 
 
+def _guest_workbench(session: dict) -> dict:
+    """Project only public forum metadata from the board cache."""
+    board = legacy.load_cache()
+    fields = ("id", "title", "author", "original_poster_username", "created_at", "tags", "posts_count")
+
+    def public_posts(posts: list[dict]) -> list[dict]:
+        return [
+            {**{field: post[field] for field in fields if field in post},
+             "url": f"https://talk.nervos.org/t/{post['id']}"}
+            for post in posts if re.fullmatch(r"[0-9]+", str(post.get("id")))
+        ]
+
+    classified = board.get("classified") or {}
+    public_classified = {key: public_posts(classified.get(key) or []) for key in PUBLIC_BOARD_BUCKETS}
+    spark = classified.get("spark_program") or {}
+    public_classified["spark_program"] = {key: public_posts(spark.get(key) or []) for key in PUBLIC_SPARK_BUCKETS}
+    return {
+        "board": {"classified": public_classified, "last_update": board.get("last_update")},
+        "timeline": public_posts(legacy.timeline(board)),
+        "session": {"username": "访客", "role": "guest", "auth_method": "wallet",
+                    "csrf_token": session["csrf_token"]},
+        "config": {"team_mode": True},
+    }
+
+
 def _team_token_hash(token: str) -> str:
     # Previous sessions may have been issued for non-committee or local-password logins.
     return hashlib.sha256(("talk-committee-v1:" + token).encode()).hexdigest()
+
+
+def _wallet_login_available() -> bool:
+    return bool(WALLET_BINDINGS) or (WALLET_ONLY_LOGIN and wallet_auth.available())
 
 
 def _topic_text_cached(topic_id: str) -> dict:
@@ -1218,7 +1250,22 @@ class Handler(BaseHTTPRequestHandler):
                 address = token.value.split(".", 2)[1]
                 if WALLET_BINDINGS.get(address) != _committee_talk_name(rows[0]["forum_username"]):
                     return None
-            return rows[0]
+                return {**rows[0], "auth_method": "wallet"}
+            if not WALLET_ONLY_LOGIN:
+                return {**rows[0], "auth_method": "access_code"}
+        return None
+
+    def _guest_session(self) -> dict | None:
+        if not WALLET_ONLY_LOGIN:
+            return None
+        token = self._cookies().get("spark_session")
+        if token and token.value.startswith("ckb-guest."):
+            rows = STORE.query(
+                "SELECT csrf_token FROM wallet_guest_sessions WHERE token_hash=? AND expires_at>?",
+                (_team_token_hash(token.value), utcnow()),
+            )
+            if rows:
+                return rows[0]
         return None
 
     def _actor(self) -> str:
@@ -1246,18 +1293,41 @@ class Handler(BaseHTTPRequestHandler):
             return True
         raise PermissionError("请从本机地址或已配置的私有 HTTPS 入口访问，勿通过局域网 HTTP 输入访问密钥或 Talk 密码")
 
-    def _login_response(self, username: str, secure: bool = False, *, wallet_address: str = "") -> None:
+    def _login_response(self, username: str | None, secure: bool = False, *, wallet_address: str = "") -> None:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        if wallet_address:
+        if username is None:
+            token = f"ckb-guest.{token}"
+        elif wallet_address:
             token = f"ckb-wallet.{wallet_address}.{token}"
         token_hash = _team_token_hash(token)
         expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=12)).isoformat()
         with STORE.transaction() as conn:
-            conn.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
-                         (token_hash, username, csrf, expires, utcnow()))
+            if username is None:
+                conn.execute("DELETE FROM wallet_guest_sessions WHERE expires_at<=?", (utcnow(),))
+                conn.execute("INSERT INTO wallet_guest_sessions VALUES(?,?,?)", (token_hash, csrf, expires))
+            else:
+                conn.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
+                             (token_hash, username, csrf, expires, utcnow()))
         body = json.dumps({"ok": True, "csrf_token": csrf}).encode("utf-8")
         self._send(200, body, "application/json; charset=utf-8",
                    {"Set-Cookie": f"spark_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200"
+                                  + ("; Secure" if secure else "")})
+
+    def _logout(self) -> None:
+        secure = self._password_transport()
+        session = self._guest_session() or self._session()
+        if session:
+            self.require_csrf(session)
+        token = self._cookies().get("spark_session")
+        if token:
+            token_hash = _team_token_hash(token.value)
+            with STORE.transaction() as conn:
+                if token.value.startswith("ckb-guest."):
+                    conn.execute("DELETE FROM wallet_guest_sessions WHERE token_hash=?", (token_hash,))
+                else:
+                    conn.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+        self._send(200, b'{"ok":true}', "application/json; charset=utf-8",
+                   {"Set-Cookie": "spark_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
                                   + ("; Secure" if secure else "")})
 
     def _send(self, status: int, body: bytes, content_type: str,
@@ -1269,7 +1339,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         policy = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:"
-        if WALLET_BINDINGS and content_type.startswith("text/html"):
+        if content_type.startswith("text/html") and _wallet_login_available():
             network = wallet_auth.NETWORK
             policy += f"; connect-src 'self' https://{network}.ckb.dev https://{network}.ckbapp.dev"
         self.send_header("Content-Security-Policy", policy)
@@ -1463,11 +1533,17 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, state)
             return
         if path == "/api/workbench":
+            guest = self._guest_session()
+            if guest:
+                self.json(200, _guest_workbench(guest))
+                return
             session = self._session()
             if not session:
                 response = {"error": "请先登录"}
-                if WALLET_BINDINGS:
+                if _wallet_login_available():
                     response["wallet_login"] = wallet_auth.NETWORK
+                if WALLET_ONLY_LOGIN:
+                    response["wallet_only"] = True
                 self.json(401, response)
                 return
             value = legacy.public_state(quick_links())
@@ -1482,6 +1558,7 @@ class Handler(BaseHTTPRequestHandler):
             }
             value["session"] = {"username": session["username"], "role": session["role"],
                                 "csrf_token": session["csrf_token"],
+                                "auth_method": session.get("auth_method"),
                                 "forum_username": session.get("forum_username"),
                                 "draft_identity": drafting_characters.identity(session.get("forum_username"))}
             value["config"] = {"version": BUILD_VERSION, "team_mode": TEAM_MODE, "notion_configured": bool(NOTION_TOKEN),
@@ -1746,7 +1823,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, {"templates": legacy.merged_templates()})
             return
         if path == "/" or path.startswith("/static/"):
-            name = "index.html" if path == "/" else path.removeprefix("/static/")
+            name = path.removeprefix("/static/") if path.startswith("/static/") else "index.html"
             target = (STATIC / name).resolve()
             if STATIC.resolve() not in target.parents and target != STATIC.resolve():
                 self.json(404, {"error": "not found"})
@@ -1774,8 +1851,11 @@ class Handler(BaseHTTPRequestHandler):
                 count = client_event(path.rsplit("/", 1)[-1], str(data.get("client_id", "")))
                 self.json(200, {"ok": True, "active_pages": count})
                 return
+            if path == "/api/logout" and TEAM_MODE:
+                self._logout()
+                return
             if path in {"/api/login/wallet/challenge", "/api/login/wallet"}:
-                if not WALLET_BINDINGS:
+                if not _wallet_login_available():
                     self.json(404, {"error": "钱包登录尚未启用"})
                     return
                 if not self._password_transport():
@@ -1794,8 +1874,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not prior:
                     raise PermissionError("钱包登录请求已过期或已使用，请重新发起")
                 member = WALLET_BINDINGS.get(prior.address)
-                if not member or not wallet_auth.verify(prior, data.get("signature")):
-                    raise PermissionError("钱包签名无效或钱包未绑定委员账号")
+                if (not member and not WALLET_ONLY_LOGIN) or not wallet_auth.verify(prior, data.get("signature")):
+                    raise PermissionError("钱包签名无效或钱包未获准登录")
+                if not member:
+                    self._login_response(None, secure=True)
+                    return
                 user = _ensure_talk_user(member)
                 if not user:
                     raise PermissionError("委员账号不可用")
@@ -1805,6 +1888,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/login":
                 if not TEAM_MODE:
                     self.json(400, {"error": "本地模式无需登录"})
+                    return
+                if WALLET_ONLY_LOGIN:
+                    self.json(404, {"error": "此登录入口未启用"})
                     return
                 secure = self._password_transport()
                 if _login_throttled(self.client_address[0]):

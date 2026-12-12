@@ -149,28 +149,29 @@ Netlify 提供一个可长期收藏的 `*.netlify.app` 入口。成员打开入�
 
 用仓库根目录的 `Dockerfile` 部署一个独立服务。上传源码前，先为该服务挂载持久卷到 `/data`，将 `PORT` 设为 `8080`，然后创建 Railway 自带的 HTTPS 域名，目标端口也是 `8080`。在服务设置中启用 Serverless，将健康检查设为 `/api/health`。部署后在状态页确认健康检查通过。试站启动时开启团队模式，关闭自动 Notion 写入。
 
-试站的数据库、业务 JSON 和会话密钥存放在 `/data/state`。在服务内用管理命令给负责起草和测试的委员配置角色，再签发独立的测试密钥。
+试站的数据库、业务 JSON 和会话密钥存放在 `/data/state`。在服务内用管理命令给委员配置角色。
 
 ```sh
 cd /app
-python3 -m spark_web.manage_users xingtianchunyan --role administrator --forum-username xingtianchunyan
-python3 -m spark_web.access_codes --url "https://$RAILWAY_PUBLIC_DOMAIN"
+SPARK_DATA_DIR=/data/state python3 -m spark_web.manage_users xingtianchunyan --role administrator --forum-username xingtianchunyan
 ```
 
-角色配置使用独立的本地密码，网页支持一次性密钥登录。签发命令只显示保存路径。在服务内私下读取 `/data/state/current_access.txt`，按成员分别发送。登录会话有效 12 小时。用手工测试稿和批注检查重启前后内容是否一致。
+角色配置使用独立的本地密码。登录会话有效 12 小时。用手工测试稿和批注检查重启前后内容是否一致。
 
 #### CKB 钱包登录
 
-用已核对的 CKB 地址绑定现有的 Talk 委员账号。成员可以连接钱包，签署一次限时登录消息，然后进入原有工作台会话。钱包登录沿用该委员的角色、署名和审阅记录。签名在钱包内完成，整个过程不提交链上交易。
+访问者可以连接支持 CKB 消息签名的钱包，签署一次限时登录消息。访客可只读查看总览、项目看板和论坛帖子时间线。已绑定的地址可访问完整工作台，沿用对应委员的角色、署名和审阅记录。签名在钱包内完成，整个过程不提交链上交易。
 
 在 Railway 的服务 **Variables** 中配置这两个变量，再应用部署：
 
 | 变量 | 值 |
 | --- | --- |
 | `SPARK_CKB_WALLET_NETWORK` | 试站可用 `testnet`，使用 `ckt1…` 地址。默认 `mainnet`，使用 `ckb1…` 地址。每个服务实例选一种网络。 |
-| `SPARK_CKB_WALLET_BINDINGS` | JSON 对象，键是委员的 Talk 账号，值是通过可信渠道核对过的、CCC 钱包连接器显示的完整地址。比如 `{"xingtianchunyan":"<该委员的 CKB 地址>"}`。模板里的占位值要换成真实地址。 |
+| `SPARK_CKB_WALLET_BINDINGS` | JSON 对象，键是委员的 Talk 账号，值是 CCC 钱包连接器显示的完整地址或地址数组。例如 `{"xingtianchunyan":["<地址 1>","<地址 2>"],"hanssen":"<地址 3>"}`。保留原有条目，把占位值换成同一网络的真实地址，再从 Railway 应用变量变更并部署。 |
 
-可以先绑定一个人试登。请使用本人可签名的地址，同一个地址只能绑定一个委员。工作台首页显示「连接 CKB 钱包」后，选择支持 CKB 消息签名的钱包，再点「签名并登录」。一次性密钥仍可用于恢复。管理员更新或删除地址绑定并部署后，该旧地址的工作台钱包会话失效。
+同一个地址只能绑定一次。首页点「连接 CKB 钱包」，选钱包后点「签名并登录」。登录后可在页面右上角点「退出钱包登录」。管理员删除或更改绑定并部署后，受影响的原钱包会话失效。
+
+Railway 版仅支持钱包登录。管理员更换或遗失钱包时，在 Railway 服务的 **Variables** 中更新本人在 `SPARK_CKB_WALLET_BINDINGS` 里的地址并部署，再用新钱包登录。一次性访问密钥适用于本机运行的团队版。
 
 连接与消息验签使用 CCC。原生 CKB 钱包的消息签名可离线验签。JoyID 的消息签名和凭证与地址的归属在服务端分别核对，归属检查依赖 JoyID 对应网络的官方凭证服务。Docker 构建会从锁定的依赖版本生成浏览器和服务端文件。
 

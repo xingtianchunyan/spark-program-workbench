@@ -17,11 +17,12 @@ class PublicAutoLoginFrontendTests(unittest.TestCase):
         self.assertIn("history.replaceState", self.javascript)
         self.assertIn("let autoCode=takeAccessCodeFromUrl()", self.javascript)
 
-    def test_auto_code_is_single_use_and_falls_back_to_manual_login(self):
+    def test_production_home_never_offers_code_login(self):
         self.assertIn("if(autoCode)", self.javascript)
-        self.assertIn("autoCode=''", self.javascript)
+        self.assertIn("if(error.walletOnly)autoCode=''", self.javascript)
         self.assertIn("body:JSON.stringify({access_code:autoCode})", self.javascript)
-        self.assertIn("askTeamLogin(message,walletNetwork)", self.javascript)
+        self.assertIn("askTeamLogin(message,walletNetwork,!walletOnly)", self.javascript)
+        self.assertNotIn("/admin/recovery", self.javascript)
 
 
 if __name__ == "__main__":

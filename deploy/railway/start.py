@@ -55,6 +55,7 @@ def main() -> int:
     prepare_state(state, user)
     environment = {**os.environ, "SPARK_DATA_DIR": str(state),
                    "SPARK_TEAM_MODE": "1", "SPARK_TEAM_HTTPS_ORIGIN": f"https://{domain}",
+                   "SPARK_WALLET_ONLY_LOGIN": "1",
                    "SPARK_NOTION_AUTO_EXECUTE": "0", "RAILWAY_PUBLIC_DOMAIN": domain}
     permissions = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
     stopped = Event()

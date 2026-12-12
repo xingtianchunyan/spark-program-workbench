@@ -1,4 +1,4 @@
-"""One-time CKB login challenges and address bindings for the committee."""
+"""One-time CKB login challenges and committee wallet bindings."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ BROWSER_BUNDLE = Path(__file__).with_name("static") / "wallet-auth.js"
 NETWORK = setting("SPARK_CKB_WALLET_NETWORK", "mainnet").strip()
 _PREFIXES = {"mainnet": "ckb1", "testnet": "ckt1"}
 
-# CCC emits the canonical lowercase CKB mainnet address.
+# CCC emits canonical lowercase CKB addresses.
 _ADDRESS = re.compile(r"(?:ckb|ckt)1[023456789acdefghjklmnpqrstuvwxyz]{20,160}")
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _SIGN_TYPES = {"CkbSecp256k1", "JoyId"}
@@ -50,20 +50,30 @@ def valid_address(address: object) -> bool:
             address.startswith(_PREFIXES[NETWORK]) and bool(_ADDRESS.fullmatch(address)))
 
 
+def available() -> bool:
+    return NETWORK in _PREFIXES and VERIFIER.is_file() and BROWSER_BUNDLE.is_file()
+
+
 def bindings(members: set[str]) -> dict[str, str]:
     """Load the deployment allowlist as address -> Talk identity."""
     raw = setting("SPARK_CKB_WALLET_BINDINGS")
-    if not raw or not VERIFIER.is_file() or not BROWSER_BUNDLE.is_file():
+    if not raw or not available():
         return {}
     try:
         values = json.loads(raw, object_pairs_hook=_unique_pairs)
-        if not isinstance(values, dict) or any(
-            name not in members or not valid_address(address)
-            for name, address in values.items()
-        ):
+        if not isinstance(values, dict):
             return {}
-        result = {address: name for name, address in values.items()}
-        return result if len(result) == len(values) else {}
+        result = {}
+        for name, addresses in values.items():
+            if isinstance(addresses, str):
+                addresses = [addresses]
+            if name not in members or not isinstance(addresses, list) or not addresses:
+                return {}
+            for address in addresses:
+                if not valid_address(address) or address in result:
+                    return {}
+                result[address] = name
+        return result
     except (ValueError, RecursionError):
         return {}
 
@@ -74,10 +84,10 @@ def issue(origin: str, address: str) -> tuple[str, Challenge]:
     now = dt.datetime.now(dt.timezone.utc)
     expires = now + dt.timedelta(seconds=CHALLENGE_SECONDS)
     message = (
-        "Spark Program Workbench — Committee sign-in\n"
+        "Spark Program Workbench — Sign-in\n"
         f"Website: {origin}\n"
         f"CKB {NETWORK} address: {address}\n"
-        "Purpose: Sign in to the committee workbench. No transaction.\n"
+        "Purpose: Sign in to the workbench. No transaction.\n"
         f"Nonce: {secrets.token_urlsafe(32)}\n"
         f"Expires: {expires.isoformat()}"
     )
