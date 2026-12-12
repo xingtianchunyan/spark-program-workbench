@@ -35,3 +35,5 @@ tunnel.url
 current_access.txt
 .runtime/
 tools/cloudflared.exe
+/spark_web/static/wallet-auth.js
+/spark_web/wallet-auth-verify.cjs

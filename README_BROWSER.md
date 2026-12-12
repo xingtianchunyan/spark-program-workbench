@@ -157,7 +157,30 @@ python3 -m spark_web.manage_users xingtianchunyan --role administrator --forum-u
 python3 -m spark_web.access_codes --url "https://$RAILWAY_PUBLIC_DOMAIN"
 ```
 
-角色配置使用独立的本地密码，网页仍按现有一次性密钥登录。签发命令只显示保存路径。在服务内私下读取 `/data/state/current_access.txt`，按成员分别发送。登录会话有效 12 小时。用手工测试稿和批注检查重启前后内容是否一致。
+角色配置使用独立的本地密码，网页支持一次性密钥登录。签发命令只显示保存路径。在服务内私下读取 `/data/state/current_access.txt`，按成员分别发送。登录会话有效 12 小时。用手工测试稿和批注检查重启前后内容是否一致。
+
+#### CKB 钱包登录
+
+用已核对的 CKB 地址绑定现有的 Talk 委员账号。成员可以连接钱包，签署一次限时登录消息，然后进入原有工作台会话。钱包登录沿用该委员的角色、署名和审阅记录。签名在钱包内完成，整个过程不提交链上交易。
+
+在 Railway 的服务 **Variables** 中配置这两个变量，再应用部署：
+
+| 变量 | 值 |
+| --- | --- |
+| `SPARK_CKB_WALLET_NETWORK` | 试站可用 `testnet`，使用 `ckt1…` 地址。默认 `mainnet`，使用 `ckb1…` 地址。每个服务实例选一种网络。 |
+| `SPARK_CKB_WALLET_BINDINGS` | JSON 对象，键是委员的 Talk 账号，值是通过可信渠道核对过的、CCC 钱包连接器显示的完整地址。比如 `{"xingtianchunyan":"<该委员的 CKB 地址>"}`。模板里的占位值要换成真实地址。 |
+
+可以先绑定一个人试登。请使用本人可签名的地址，同一个地址只能绑定一个委员。工作台首页显示「连接 CKB 钱包」后，选择支持 CKB 消息签名的钱包，再点「签名并登录」。一次性密钥仍可用于恢复。管理员更新或删除地址绑定并部署后，该旧地址的工作台钱包会话失效。
+
+连接与消息验签使用 CCC。原生 CKB 钱包的消息签名可离线验签。JoyID 的消息签名和凭证与地址的归属在服务端分别核对，归属检查依赖 JoyID 对应网络的官方凭证服务。Docker 构建会从锁定的依赖版本生成浏览器和服务端文件。
+
+本地验证 CCC 签名时可以运行：
+
+```sh
+npm --prefix deploy/railway/wallet-auth ci --ignore-scripts
+npm --prefix deploy/railway/wallet-auth run build
+npm --prefix deploy/railway/wallet-auth test
+```
 
 ## 运行测试
 
