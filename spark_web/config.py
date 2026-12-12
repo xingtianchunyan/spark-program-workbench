@@ -8,12 +8,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_VERSION = "2.14.4"
-ENV_PATH = ROOT / ".env"
+_RAILWAY_VOLUME = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH")
+DATA_DIR = Path(os.environ.get("SPARK_DATA_DIR") or (Path(_RAILWAY_VOLUME) / "state" if _RAILWAY_VOLUME else ROOT))
+ENV_PATH = DATA_DIR / ".env"
 WORKSPACE_CONFIG_PATH = ROOT / "notion_workspace.json"
-DATA_PATH = ROOT / "spark_task_data.json"
-CACHE_PATH = ROOT / "spark_project_cache.json"
-DB_PATH = ROOT / "spark_workbench.db"
-PROJECT_TRACKING_PATH = ROOT / "project_tracking.json"
+DATA_PATH = DATA_DIR / "spark_task_data.json"
+CACHE_PATH = DATA_DIR / "spark_project_cache.json"
+DB_PATH = DATA_DIR / "spark_workbench.db"
+PROJECT_TRACKING_PATH = DATA_DIR / "project_tracking.json"
 
 
 def load_env(path: Path = ENV_PATH) -> dict[str, str]:

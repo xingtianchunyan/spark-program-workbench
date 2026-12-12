@@ -193,7 +193,7 @@ def main(argv=None, *, store: Store | None = None, secret: str | None = None,
     issued = issue_batch(
         args.url, store=store or Store(),
         secret=config.SESSION_SECRET if secret is None else secret,
-        root=config.ROOT if root is None else root,
+        root=config.DATA_DIR if root is None else root,
         ttl_minutes=args.ttl_minutes,
     )
     print(f"访问域名与四把一次性密钥已写入：{issued['path']}")

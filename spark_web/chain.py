@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .config import ROOT
+from .config import DATA_DIR
 
 
 MAIN_WALLET_ADDRESS = (
@@ -59,11 +59,11 @@ ADDRESS_RE = re.compile(r"\b(?:ckb1|ckt1)[02-9ac-hj-np-z02-9ac-hj-np-z1l]{20,}\b
 BEIJING_TZ = dt.timezone(dt.timedelta(hours=8))
 
 # 链上扫描结果缓存（含每条 tx 完整字段、游标、时间戳）；已加入 .gitignore
-SCAN_CACHE_PATH = ROOT / "chain_scan_cache.json"
+SCAN_CACHE_PATH = DATA_DIR / "chain_scan_cache.json"
 
 # 本地项目多签清单：未配置 Notion Token 时多签检索的兜底数据源
 # （{地址: 项目名}，已加入 .gitignore；配置 Token 后 Notion 项目列表优先）
-LOCAL_WALLETS_PATH = ROOT / "project_wallets.json"
+LOCAL_WALLETS_PATH = DATA_DIR / "project_wallets.json"
 
 
 def local_project_wallets(path: Any = None) -> dict[str, str]:

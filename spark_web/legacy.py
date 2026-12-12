@@ -9,7 +9,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from .config import CACHE_PATH, DATA_PATH, ENV_PATH, ROOT, load_env
+from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import clean_html, fetch_topic, fetch_topic_posts
 from . import draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import first_payment, meeting_agenda, role_reply_templates, weekly_report
@@ -1274,7 +1274,7 @@ def link_talk(meeting_id: str, index: int, url: str) -> dict:
                 raise KeyError("决议项不存在")
             date = meeting.get("date", "unknown")
             safe_date = re.sub(r'[\\/:*?"<>|]', '_', date)
-            dir_path = ROOT / "meetings" / safe_date
+            dir_path = DATA_DIR / "meetings" / safe_date
             dir_path.mkdir(parents=True, exist_ok=True)
             filepath = dir_path / f"{slug}_{post_id}.md"
             filepath.write_text(
