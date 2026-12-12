@@ -1,0 +1,22 @@
+{
+  "name": "spark-workbench-wallet-auth",
+  "private": true,
+  "scripts": {
+    "build": "esbuild browser.js --bundle --minify --format=esm --target=es2022 --outfile=../../../spark_web/static/wallet-auth.js && esbuild verify.js --bundle --platform=node --format=cjs --target=node24 --outfile=../../../spark_web/wallet-auth-verify.cjs",
+    "test": "node --test verify.test.js"
+  },
+  "dependencies": {
+    "@ckb-ccc/connector": "2.4.1",
+    "@ckb-ccc/shell": "1.4.0",
+    "@joyid/ckb": "1.1.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "ethers": {
+      "ws": "8.23.2"
+    }
+  },
+  "type": "module"
+}
