@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
   FOREIGN KEY(username) REFERENCES users(username)
 );
+CREATE TABLE IF NOT EXISTS wallet_guest_sessions (
+  token_hash TEXT PRIMARY KEY, csrf_token TEXT NOT NULL, expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_guest_sessions_expiry ON wallet_guest_sessions(expires_at);
 CREATE TABLE IF NOT EXISTS access_codes (
   code_hash TEXT PRIMARY KEY,
   username TEXT NOT NULL,
