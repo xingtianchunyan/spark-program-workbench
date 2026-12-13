@@ -586,7 +586,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
         resolution=resolution, opinions=committee_opinions, supplement=supplement_content,
         matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
-        initial_review=meeting_drafts.initial_review_topic(topic_full, bool(internal_pre_review)))
+        initial_review=meeting_drafts.initial_review_topic(topic_full, bool(internal_pre_review)),
+        confirm_formal_review=payload.get("confirm_formal_review") is True)
     template_name = choice["template"]
     template = templates[template_name]
     template_text, structure = template["template"], template["structure"]
@@ -705,8 +706,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         context["committee_opinions"] = {key: committee_opinions[key] for key in ("week", "decision", "conflict")}
         context["committee_opinions"]["count"] = len(committee_opinions["items"])
         context["committee_opinions"]["formal_review"] = choice.get("formal_review", False)
-        opinion_guidance = meeting_agenda.opinion_prompt(committee_opinions, recorded_decision=bool(resolution),
-                                                        formal_review=choice.get("formal_review", False))
+        if choice.get("formal_review"):
+            context["committee_opinions"].update(decision=choice["formal_decision"], conflict=False)
+        opinion_guidance = meeting_agenda.opinion_prompt(
+            committee_opinions, recorded_decision=bool(resolution),
+            formal_decision=choice.get("formal_decision", ""), wording=choice.get("formal_wording", ""))
 
     # A selected persona supplies style; otherwise only legacy text templates
     # use a short excerpt of the workspace-wide wording guidance.

@@ -2303,6 +2303,10 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get("weekly_pre_review") or data.get("pre_review_decision_id"):
                         raise ValueError("AI 预审为内部材料，请从上会项目按委员会立项评审起草。")
                     opinions, week = _draft_opinions(data)
+                    if data.get("confirm_formal_review") is True and (
+                            not opinions or not data.get("opinion_fingerprint")
+                            or data.get("draft_outcome") not in {"approved", "deferred", "rejected"}):
+                        raise ValueError("请根据最新的委员意见确认本次结论")
                     topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
                     target = None
                     if "target_id" in data:
@@ -2347,6 +2351,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(200, {"content": content, "prompt": prompt,
                                     "draft_id": draft_id, "topic_id": topic_id, "draft_basis": plan.get("draft_basis"),
                                     "draft_context": plan["draft_context"]})
+                    return
+                except meeting_drafts.CommitteeReviewConfirmation as exc:
+                    self.json(400, {"error": str(exc), "review_confirmation": exc.details})
                     return
                 except weekly_report.PreReviewSkip as exc:
                     self.json(200, {"weekly_skipped": str(exc)})

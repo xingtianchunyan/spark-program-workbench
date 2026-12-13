@@ -7,8 +7,8 @@ import json
 import re
 from typing import Callable
 
+from . import draft_situations, first_payment, meeting_agenda, role_reply_templates
 from .draft_templates import latest_applicant_reply, reply_history
-from . import draft_situations, first_payment, role_reply_templates
 
 
 SIMPLE_TEMPLATE = "简洁决议通知"
@@ -33,6 +33,12 @@ PRE_REVIEW = re.compile(r"预审反馈|联络员预审", re.I)
 
 class DraftNeedsConfirmation(ValueError):
     pass
+
+
+class CommitteeReviewConfirmation(DraftNeedsConfirmation):
+    def __init__(self, snapshot):
+        super().__init__("委员会表态尚未形成明确多数，请确认本轮立项评审结论。")
+        self.details = {key: snapshot[key] for key in ("fingerprint", "votes", "suggested_decision")}
 
 
 def _topic_id(value: str) -> str:
@@ -123,7 +129,7 @@ def _template_choice(resolution: dict) -> tuple[str, str, str]:
 def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, requested: str = "",
                          role_author: str = "", fallback: str = "", batch: bool = False,
                          resolution=None, opinions=None, supplement="", matter="", outcome="",
-                         initial_review=False) -> dict:
+                         initial_review=False, confirm_formal_review=False) -> dict:
     if resolution:
         action, meeting_template, reason = _template_choice(resolution)
         if action != "generate":
@@ -159,7 +165,7 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
                 raise first_payment.FirstPaymentError("本轮材料含多笔不同期次的打款，请单独提供要通知的那一笔。")
             payment = payment or later_payment
         if payment:
-            if ((opinions or {}).get("conflict") and not resolution
+            if (len((opinions or {}).get("votes", {})) > 1 and not resolution
                     or basis["conclusion"]["id"] in {"deferred", "rejected", "closed"}):
                 raise first_payment.FirstPaymentError("打款材料与本次决议或表态有冲突，请先核对。")
             source = "本次提供的打款记录"
@@ -182,29 +188,34 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             preferred = None
             automatic = True
     if kind == "reply" and initial_review and not resolution:
-        votes = [row for row in (opinions or {}).get("items", []) if row["decision"]]
-        agreed = draft_situations.MEETING_OUTCOMES.get((opinions or {}).get("decision"))
-        if (opinions or {}).get("conflict"):
-            raise DraftNeedsConfirmation("委员对初次立项评审的表态有分歧，请先核对委员会结论。")
-        if not agreed:
+        if not opinions:
             raise DraftNeedsConfirmation("尚无明确的初次立项评审结论，请先在上会项目登记委员表态。")
-        if len({row["username"] for row in votes}) < 2 and (batch or agreed != outcome):
-            raise DraftNeedsConfirmation("目前只有一位委员表态。可在单帖起草里手动确认相同的本次结论。")
-        if outcome and outcome != agreed:
-            raise DraftNeedsConfirmation("手选结论与委员会立项评审不一致，请核对。")
+        outcomes = {value: draft_situations.MEETING_OUTCOMES[value] for value in meeting_agenda.PRIMARY_OPINIONS}
+        confirmed = opinions["decision"] if opinions["confirmed_majority"] else ""
+        if confirmed and outcome and outcomes[confirmed] != outcome:
+            raise DraftNeedsConfirmation("手选结论与委员会立项评审多数意见不一致，请核对。")
+        selected = next((value for value, key in outcomes.items() if key == outcome), "")
+        if not confirmed:
+            if batch or not selected or not (confirm_formal_review or selected == opinions["decision"]):
+                raise CommitteeReviewConfirmation(opinions)
+            confirmed = selected
+
+        agreed = outcomes[confirmed]
+        votes = [row for row in opinions["items"] if meeting_agenda.OPINION_GROUP.get(row["decision"]) == confirmed]
         conditions = any(CONDITIONAL_APPROVAL.search(row["note"]) for row in votes)
+        wording = next((row["decision"] for row in votes if row["decision"] != confirmed), "")
         name = APPLICATION_TEMPLATES["conditional" if agreed == "approved" and conditions else agreed]
         if requested in APPLICATION_TEMPLATES.values() and requested != name:
             raise DraftNeedsConfirmation(f"手选模板与立项评审结论不一致，本轮对应「{name}」。")
         source = "上会项目的委员会初次正式评审"
         basis["request"] = {"ids": ["application"], "label": "立项申请", "source": source}
         basis["conclusion"] = {"id": agreed, "label": draft_situations.OUTCOMES[agreed],
-                               "source": source, "detail": opinions["decision"]}
+                               "source": source, "detail": wording or confirmed}
         basis["matched_clauses"] = [{"ids": ["application"], "outcome": agreed, "source": source, "text": row["note"][:240]}
                                     for row in votes if row["note"]]
         return {"template": name, "draft_situation": basis, "applicant_reply": None,
-                "reason": basis["conclusion"]["source"] + " · " + name, "warnings": [],
-                "formal_review": True}
+                "reason": source + " · " + name, "warnings": [], "formal_review": True,
+                "formal_decision": confirmed, "formal_wording": wording}
     if preferred is not None and batch:
         role = preferred.get("role_template") or {}
         subjects = basis["request"]["ids"]

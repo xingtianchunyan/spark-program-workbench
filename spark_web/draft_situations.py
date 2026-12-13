@@ -230,7 +230,7 @@ def review_category(basis: dict, template: str) -> dict:
         key = "pre_review"
     elif resolution.get("decision") in MEETING_OUTCOMES:
         key = MEETING_OUTCOMES[resolution["decision"]]
-    elif opinions.get("conflict"):
+    elif opinions.get("conflict") and not (context.get("committee_opinions") or {}).get("formal_review"):
         key = "disputed"
     else:
         conclusion = (situation.get("conclusion") or {}).get("id")

@@ -3,11 +3,17 @@
 import hashlib
 import json
 import re
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
 
 BEIJING = timezone(timedelta(hours=8))
-OPINIONS = ("通过", "待定", "拒绝")
+PRIMARY_OPINIONS = ("通过", "待定", "拒绝")
+OPINION_GROUP = {**{value: value for value in PRIMARY_OPINIONS},
+                 "待定 · 需补证": "待定", "拒绝 · 可重提": "拒绝"}
+_NOTE_LEANING = re.compile(
+    r"^\s*(?:[-*]\s*)?(?:我\s*)?(?:个人\s*)?(?:倾向(?:于)?|偏向|建议)\s*[「“\"']?"
+    r"(待定|pending\b|拒绝|reject(?:ion|ed)?\b|(?:有条件)?通过|approv(?:e|ed|al)\b)", re.I)
 OPINION_LIMIT = 4000
 
 
@@ -47,8 +53,8 @@ def validate_week(week: str) -> str:
 
 
 def validate_opinion(decision: str, note: str) -> tuple[str, str]:
-    if not isinstance(decision, str) or (decision and decision not in OPINIONS):
-        raise ValueError("请选择通过、待定或拒绝")
+    if not isinstance(decision, str) or (decision and decision not in OPINION_GROUP):
+        raise ValueError("请选择有效的委员表态")
     if not isinstance(note, str) or len(note) > OPINION_LIMIT:
         raise ValueError(f"意见最多 {OPINION_LIMIT} 字")
     note = note.strip()
@@ -57,17 +63,38 @@ def validate_opinion(decision: str, note: str) -> tuple[str, str]:
     return decision, note
 
 
+def _note_leaning(note: str) -> str:
+    match = _NOTE_LEANING.match(note)
+    if not match:
+        return ""
+    value = match[1].casefold()
+    if value in PRIMARY_OPINIONS:
+        return value
+    if value == "pending":
+        return "待定"
+    return "拒绝" if value.startswith("reject") else "通过"
+
+
+def _majority(tally) -> str:
+    return next((decision for decision, count in tally.items() if count * 2 > tally.total()), "")
+
+
 def opinion_snapshot(week: str, rows) -> dict | None:
     if not rows:
         return None
     items = [dict(row) for row in rows]
-    votes = {row["decision"] for row in items if row["decision"] in OPINIONS}
+    votes = Counter(OPINION_GROUP[row["decision"]] for row in items if row["decision"] in OPINION_GROUP)
+    signals = votes + Counter(hint for row in items if not row["decision"]
+                              if (hint := _note_leaning(row["note"])))
+    decision = _majority(votes)
     raw = json.dumps([week, items], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return {"week": week, "items": items, "decision": next(iter(votes)) if len(votes) == 1 else "",
-            "conflict": len(votes) > 1, "fingerprint": hashlib.sha256(raw.encode()).hexdigest()}
+    return {"week": week, "items": items, "decision": decision, "votes": dict(votes),
+            "confirmed_majority": bool(decision and votes[decision] >= 2),
+            "suggested_decision": _majority(signals), "conflict": len(votes) > 1 and not decision,
+            "fingerprint": hashlib.sha256(raw.encode()).hexdigest()}
 
 
-def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False, formal_review=False) -> str:
+def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False, formal_decision="", wording="") -> str:
     rows = [f"- {item['username']} · {item['decision'] or '仅文字意见'}\n  {item['note'] or '无具体意见'}"
             for item in snapshot["items"]]
     rules = [
@@ -75,9 +102,13 @@ def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False, formal_re
         "高于周报、主帖、知识库、模板和人工补充。仅采用明确记录且相容的意见，涉及分歧的理由或安排留待核对。",
         "这些是内部材料。对外正文省略委员姓名、票数、意见原文及内部表决过程。",
     ]
-    if formal_review:
-        rules.append("这些表态是本项目委员会初次正式立项评审的记录。按已核对的本轮结论起草，"
-                     "只使用委员已确认的条件或理由。AI 预审属于内部参考。")
+    if formal_decision:
+        guidance = {
+            "拒绝 · 可重提": "本轮拒绝。如委员有明确的重提建议，简要写出，避免暗示本案仍待补件。",
+            "待定 · 需补证": "本轮暂缓。列出当前提案需补的证据，避免承诺补齐即通过。",
+        }.get(wording, "按本轮结论和已有依据起草。")
+        rules.append(f"初次正式立项评审结论为「{formal_decision}」。{guidance}"
+                     "不同的表态只用于提取相容理由，不改写结论。AI 预审属于内部参考。")
     elif recorded_decision:
         rules.append("正式结论取自同一议项的已关联会议决议。会前表态可补充理由，不改写正式结论。")
     else:

@@ -17,7 +17,7 @@ function clientSignal(action){return fetch(`/api/client/${action}`,{method:'POST
 window.addEventListener('pageshow',()=>clientSignal('open'));
 window.addEventListener('pagehide',()=>{const body=new Blob([JSON.stringify({client_id:pageClientId})],{type:'application/json'});if(!navigator.sendBeacon('/api/client/close',body))clientSignal('close')});
 setInterval(()=>clientSignal('heartbeat'),15000);
-async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,status:r.status});return v}
+async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,status:r.status});return v}
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
 function tag(s){return `<span class="tag ${esc(s)}">${esc(s||"unknown")}</span>`}
 function empty(text){return `<div class="empty">${esc(text)}</div>`}
@@ -696,6 +696,26 @@ function showDraftContext(context){
   $('#draftContext').hidden=!context;
   $('#draftContextContent').textContent=draftContextLines(context).join('\n');
 }
+function confirmCommitteeReview(confirmation){
+  return new Promise(resolve=>{
+    const box=document.createElement('dialog');
+    box.innerHTML='<h2>确认本轮立项评审结论</h2><p></p><label>起草结论 <select><option value="">请选择</option><option value="approved">通过</option><option value="deferred">待定</option><option value="rejected">拒绝</option></select></label><form class="actions"><button type="submit" class="primary" disabled>按此结论起草</button><button type="button">取消</button></form>';
+    const labels={通过:'approved',待定:'deferred',拒绝:'rejected'};
+    const tally=Object.entries(confirmation.votes).map(([label,total])=>label+' '+total+' 票');
+    const suggested=confirmation.suggested_decision;
+    box.querySelector('p').textContent=(tally.length?'明确表态 · '+tally.join(' · '):'暂无明确表态')+
+      (suggested?'。建议按「'+suggested+'」起草，请核对委员留言。':'。请结合委员留言选择结论。');
+    const select=box.querySelector('select'),submit=box.querySelector('[type=submit]');
+    select.value=labels[suggested]||'';
+    submit.disabled=!select.value;
+    select.onchange=()=>{submit.disabled=!select.value};
+    function finish(value){box.close();box.remove();resolve(value)}
+    box.querySelector('form').onsubmit=event=>{event.preventDefault();if(select.value)finish(select.value)};
+    box.querySelector('[type=button]').onclick=()=>finish('');
+    box.oncancel=event=>{event.preventDefault();finish('')};
+    document.body.append(box);box.showModal();select.focus();
+  });
+}
 async function generateDraft(){
   const button=$('#generateDraft'),template=$('#draftTemplate').value;
   if(meetingDraftBusy||button.dataset.running)return;
@@ -715,8 +735,19 @@ async function generateDraft(){
     $('#draftStatus').textContent='生成中';showDraftContext(null);
     $('#draftOutput').value='';$('#draftPrompt').value='';
     $('#analysisDetails').hidden=true;$('#draftAnalysis').value='';
-    const request={method:'POST',body:JSON.stringify({...payload,...choice})};
-    const result=internal?await api('/api/ai/pre-review/decision',request):await api('/api/ai/draft',request);
+    const path=internal?'/api/ai/pre-review/decision':'/api/ai/draft';
+    const submit=confirmed=>api(path,{method:'POST',body:JSON.stringify({...payload,...choice,...confirmed})});
+    let result;
+    try{
+      result=await submit({});
+    }catch(error){
+      const confirmation=error.reviewConfirmation;
+      if(internal||!confirmation)throw error;
+      const outcome=await confirmCommitteeReview(confirmation);
+      if(!outcome){$('#draftStatus').textContent='已取消起草';return}
+      result=await submit({draft_outcome:outcome,confirm_formal_review:true,
+        opinion_fingerprint:confirmation.fingerprint});
+    }
     if(result.weekly_skipped)throw new Error(result.weekly_skipped);
     if(internal){
       const record=result.decision;
@@ -1190,7 +1221,7 @@ function renderMeetingItems(){
   $('#miStatus').textContent=lastMeetingItems?.updated_at?'最后分析：'+fmtDate(lastMeetingItems.updated_at):'';
   if(miFollowTopic)applyMiFollowTopic();
 }
-const MEETING_OPINIONS=['通过','待定','拒绝'];
+const MEETING_OPINIONS=['通过','待定','待定 · 需补证','拒绝','拒绝 · 可重提'];
 function renderMeetingOpinions(pane,topicId,week){
   const key=week+':'+topicId,section=document.createElement('section');
   section.className='mi-opinions';

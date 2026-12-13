@@ -239,6 +239,59 @@ class MeetingDraftApiTests(unittest.TestCase):
                 **payload, "template": role_reply_templates.AUTO_TEMPLATE, "draft_outcome": "approved"})[0], 400)
             self.assertEqual(len(self.ai_calls), 2)
 
+    def test_initial_review_selects_rejection_with_two_votes_against_one_pending(self):
+        week = "2026-12-09"
+        topic = self.pre_review_fixture()
+        payload = {"topic_id": "101", "opinion_week": week, "knowledge_mode": "off",
+                   "template": role_reply_templates.AUTO_TEMPLATE}
+        self.store.save_meeting_opinion("101", week, "hanssen", "待定", "先核对验收方式")
+        self.store.save_meeting_opinion("101", week, "yixiu.ckbfans.bit", "拒绝", "需求尚未验证")
+        status, saved = self.call("/api/meeting-items/opinions", {
+            "topic_id": "101", "week": week, "decision": "拒绝 · 可重提", "note": "如有新的使用场景可重提"})
+        self.assertEqual(status, 200, saved)
+        with patch.object(server.legacy, "fetch_topic", return_value=topic):
+            status, planned = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertEqual(status, 200, planned)
+            row = planned["items"][0]
+            self.assertEqual((row["decision"], row["template"], row["selected"]), ("拒绝", "立项 · 拒绝", True))
+            status, generated = self.call("/api/ai/draft", payload)
+        self.assertEqual(status, 200, generated)
+        self.assertIn("初次正式立项评审结论为「拒绝」", generated["prompt"])
+        self.assertIn("如委员有明确的重提建议", generated["prompt"])
+        self.assertIn("先核对验收方式", generated["prompt"])
+        self.assertEqual(generated["draft_context"]["selected_template"], row["template"])
+        self.assertEqual(len(self.ai_calls), 1)
+
+    def test_initial_review_suggests_pending_from_comment_without_counting_it(self):
+        week = "2026-12-09"
+        topic = self.pre_review_fixture()
+        payload = {"topic_id": "101", "opinion_week": week, "knowledge_mode": "off",
+                   "template": role_reply_templates.AUTO_TEMPLATE}
+        self.store.save_meeting_opinion("101", week, "hanssen", "待定 · 需补证", "偏向拒绝，除非有实际探索")
+        self.store.save_meeting_opinion("101", week, "zz_tovarishch", "拒绝", "现有工具已覆盖")
+        self.store.save_meeting_opinion("101", week, "yixiu.ckbfans.bit", "", "我倾向于 Pending，理由是需具体 API 场景")
+        with patch.object(server.legacy, "fetch_topic", return_value=topic):
+            status, response = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 400, response)
+            choice = response["review_confirmation"]
+            self.assertEqual(choice["votes"], {"待定": 1, "拒绝": 1})
+            self.assertEqual(choice["suggested_decision"], "待定")
+            self.assertEqual(len(self.ai_calls), 0)
+            confirmed = {**payload, "draft_outcome": "deferred", "confirm_formal_review": True,
+                         "opinion_fingerprint": choice["fingerprint"]}
+            status, drafted = self.call("/api/ai/draft", confirmed)
+            self.assertEqual(status, 200, drafted)
+            self.assertEqual(drafted["draft_context"]["selected_template"], "立项 · 待补材料")
+            self.assertIn("列出当前提案需补的证据，避免承诺补齐即通过", drafted["prompt"])
+            self.assertIn("需具体 API 场景", drafted["prompt"])
+            self.assertEqual(self.store.review_document(drafted["draft_id"])["reply_category"]["id"], "deferred")
+            self.store.save_meeting_opinion("101", week, "yixiu.ckbfans.bit", "待定", "需具体 API 场景")
+            self.assertEqual(self.call("/api/ai/draft", confirmed)[0], 409)
+            status, drafted = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 200, drafted)
+            self.assertEqual(drafted["draft_context"]["selected_template"], "立项 · 待补材料")
+            self.assertEqual(len(self.ai_calls), 2)
+
     def test_active_funding_waits_without_applying_the_proposal_pending_template(self):
         old_name = "Pending (打回待完善)"
         status, catalog = self.call("/api/templates")
