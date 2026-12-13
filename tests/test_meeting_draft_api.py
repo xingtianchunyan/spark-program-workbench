@@ -215,7 +215,7 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertEqual((status, preview["items"][0]["status"]), (200, "needs_review"))
             self.assertEqual(self.call("/api/ai/draft", {
                 **payload, "template": role_reply_templates.AUTO_TEMPLATE})[0], 400)
-            self.store.save_meeting_opinion("101", week, "xingtianchunyan", "通过", "同意现有条件。")
+            self.store.save_meeting_opinion("101", week, "zz_tovarishch", "通过", "同意现有条件。")
             status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
             row = preview["items"][0]
             self.assertEqual((status, row["template"], row["selected"]), (200, "立项 · 有条件通过", True))
@@ -232,7 +232,7 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertNotIn("INTERNAL_AI_ONLY", single["prompt"])
             self.assertEqual(batch["draft_context"]["pre_review_recommendation"], "直接拒绝")
             self.assertIn("On behalf of the Spark Program Committee", batch["content"])
-            self.store.save_meeting_opinion("101", week, "xingtianchunyan", "拒绝", "需复核。")
+            self.store.save_meeting_opinion("101", week, "zz_tovarishch", "拒绝", "需复核。")
             status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
             self.assertEqual((status, preview["items"][0]["status"]), (200, "needs_review"))
             self.assertEqual(self.call("/api/ai/draft", {
@@ -246,14 +246,16 @@ class MeetingDraftApiTests(unittest.TestCase):
                    "template": role_reply_templates.AUTO_TEMPLATE}
         self.store.save_meeting_opinion("101", week, "hanssen", "待定", "先核对验收方式")
         self.store.save_meeting_opinion("101", week, "yixiu.ckbfans.bit", "拒绝", "需求尚未验证")
-        status, saved = self.call("/api/meeting-items/opinions", {
-            "topic_id": "101", "week": week, "decision": "拒绝 · 可重提", "note": "如有新的使用场景可重提"})
-        self.assertEqual(status, 200, saved)
+        self.store.save_meeting_opinion("101", week, "zz_tovarishch", "拒绝 · 可重提", "如有新的使用场景可重提")
+        self.store.save_meeting_opinion("101", week, "xingtianchunyan", "待定", "请附项目地址")
         with patch.object(server.legacy, "fetch_topic", return_value=topic):
             status, planned = self.call("/api/ai/opinion-drafts/plan", {"week": week})
             self.assertEqual(status, 200, planned)
             row = planned["items"][0]
             self.assertEqual((row["decision"], row["template"], row["selected"]), ("拒绝", "立项 · 拒绝", True))
+            self.assertEqual(row["committee_opinions"]["votes"], {"拒绝": 2, "待定": 1})
+            self.assertIn("请附项目地址", next(item["note"] for item in row["committee_opinions"]["items"]
+                                                  if item["username"] == "xingtianchunyan"))
             status, generated = self.call("/api/ai/draft", payload)
         self.assertEqual(status, 200, generated)
         self.assertIn("初次正式立项评审结论为「拒绝」", generated["prompt"])
@@ -585,7 +587,7 @@ class MeetingDraftApiTests(unittest.TestCase):
                 ])
             week = "2026-12-09"
             self.store.save_meeting_opinion("101", week, "hanssen", "拒绝", "用途与现有项目重复。")
-            self.store.save_meeting_opinion("101", week, "xingtianchunyan", "拒绝", "同意。")
+            self.store.save_meeting_opinion("101", week, "zz_tovarishch", "拒绝", "同意。")
             status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
             self.assertEqual(status, 200, preview)
             item = preview["items"][0]
@@ -1030,7 +1032,15 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(self.call(path, {**payload, "decision": "通过"}, csrf=False)[0], 403)
         self.assertEqual(self.call(path, {**payload, "decision": "完成"})[0], 400)
         self.assertEqual(self.call(path, {**payload, "week": "2026-12-08", "decision": "通过"})[0], 400)
-        self.assertEqual(self.call(path, {**payload, "decision": "通过", "note": "认可验证方式"})[0], 200)
+        self.store.save_meeting_opinion("101", payload["week"], "xingtianchunyan", "通过", "早前留言")
+        previous = self.call(path + "?topic_id=101&week=2026-12-02")[1]
+        self.assertFalse(previous["can_vote"])
+        self.assertEqual(previous["items"][0]["decision"], "")
+        self.assertEqual(self.call(path, {**payload, "decision": "通过", "note": "认可验证方式"})[0], 403)
+        self.assertEqual(self.call(path, {**payload, "note": "认可验证方式"})[0], 200)
+        status, second = self.call(path, {**payload, "decision": "待定 · 需补证"}, token=token)
+        self.assertEqual(status, 200, second)
+        self.assertTrue(second["can_vote"])
         self.assertEqual(self.call(path, {**payload, "decision": "待定", "note": "请核对预算",
                                          "username": "xingtianchunyan"}, token=token)[0], 200)
         self.assertEqual(self.call(path, {**payload, "decision": "拒绝", "note": "验收不清楚"}, token=token)[0], 200)
@@ -1040,14 +1050,14 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["username"], "xingtianchunyan")
         self.assertEqual({row["username"]: (row["decision"], row["note"]) for row in data["items"]},
-                         {"xingtianchunyan": ("通过", "认可验证方式"), "hanssen": ("拒绝", "验收不清楚")})
+                         {"xingtianchunyan": ("", "认可验证方式"), "hanssen": ("拒绝", "验收不清楚")})
         self.assertEqual(self.call(path + "?topic_id=101&week=2026-12-09")[1]["items"], [])
         self.assertEqual(self.store.review_drafts(), [])
 
     def test_opinion_batch_uses_saved_current_topic_and_week_and_classifies_drafts(self):
         week = "2026-11-25"
-        self.store.save_meeting_opinion("101", week, "xingtianchunyan", "通过", "请说明验证路径 TOPIC_ALPHA")
-        self.store.save_meeting_opinion("202", week, "xingtianchunyan", "通过", "同意讨论")
+        self.store.save_meeting_opinion("101", week, "zz_tovarishch", "通过", "请说明验证路径 TOPIC_ALPHA")
+        self.store.save_meeting_opinion("202", week, "zz_tovarishch", "通过", "同意讨论")
         self.store.save_meeting_opinion("202", week, "hanssen", "拒绝", "请复核 TOPIC_BETA_ONLY")
         self.store.save_meeting_opinion("101", "2026-11-18", "hanssen", "拒绝", "PRIOR_WEEK_ONLY")
         path = "/api/ai/opinion-drafts/plan"

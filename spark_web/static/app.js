@@ -1235,7 +1235,7 @@ function renderMeetingOpinions(pane,topicId,week){
   const save=section.querySelector('.mi-save-opinion'),status=section.querySelector('.mi-opinion-status');
   const buttons=section.querySelector('.mi-opinion-buttons'),list=section.querySelector('.mi-opinion-list');
   section.querySelector('.mi-opinion-week').textContent=reviewWeekLabel(week)+' · 供委员参考';
-  let ownDecision='',busy=false,loaded=false;
+  let ownDecision='',canVote=false,busy=false,loaded=false;
   const decisionButtons=MEETING_OPINIONS.map(decision=>{
     const button=document.createElement('button');button.type='button';button.textContent=decision;
     button.onclick=()=>saveOpinion(decision);buttons.append(button);
@@ -1243,12 +1243,14 @@ function renderMeetingOpinions(pane,topicId,week){
   });
   const controls=()=>{
     reload.disabled=busy;editor.disabled=busy||!loaded;save.disabled=editor.disabled;
+    buttons.style.display=canVote?'':'none';
     decisionButtons.forEach((button,i)=>{
       button.disabled=editor.disabled;
       button.setAttribute('aria-pressed',String(ownDecision===MEETING_OPINIONS[i]));
     });
   };
   const show=value=>{
+    canVote=value.can_vote===true;
     const own=value.items.find(item=>item.username===value.username);
     ownDecision=own?.decision||'';
     editor.value=meetingOpinionEdits.get(key)??own?.note??'';

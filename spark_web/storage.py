@@ -387,7 +387,8 @@ class Store:
         for row in self.query("""SELECT topic_id, username, decision, note, updated_at FROM meeting_opinions
                                WHERE week=? ORDER BY topic_id,username""", (week,)):
             grouped.setdefault(row.pop("topic_id"), []).append(row)
-        return {topic_id: opinion_snapshot(week, rows) for topic_id, rows in grouped.items()}
+        return {topic_id: snapshot for topic_id, rows in grouped.items()
+                if (snapshot := opinion_snapshot(week, rows))}
 
     def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str) -> None:
         with self.transaction() as conn:

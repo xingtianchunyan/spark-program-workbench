@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 
 
 BEIJING = timezone(timedelta(hours=8))
+VOTING_MEMBERS = frozenset({"hanssen", "yixiu.ckbfans.bit", "zz_tovarishch"})
 PRIMARY_OPINIONS = ("通过", "待定", "拒绝")
 OPINION_GROUP = {**{value: value for value in PRIMARY_OPINIONS},
                  "待定 · 需补证": "待定", "拒绝 · 可重提": "拒绝"}
@@ -79,12 +80,20 @@ def _majority(tally) -> str:
     return next((decision for decision, count in tally.items() if count * 2 > tally.total()), "")
 
 
-def opinion_snapshot(week: str, rows) -> dict | None:
-    if not rows:
-        return None
+def opinion_items(rows) -> list[dict]:
     items = [dict(row) for row in rows]
+    for row in items:
+        if row["username"] not in VOTING_MEMBERS:
+            row["decision"] = ""
+    return [row for row in items if row["decision"] or row["note"]]
+
+
+def opinion_snapshot(week: str, rows) -> dict | None:
+    items = opinion_items(rows)
+    if not items:
+        return None
     votes = Counter(OPINION_GROUP[row["decision"]] for row in items if row["decision"] in OPINION_GROUP)
-    signals = votes + Counter(hint for row in items if not row["decision"]
+    signals = votes + Counter(hint for row in items if row["username"] in VOTING_MEMBERS and not row["decision"]
                               if (hint := _note_leaning(row["note"])))
     decision = _majority(votes)
     raw = json.dumps([week, items], ensure_ascii=False, sort_keys=True, separators=(",", ":"))

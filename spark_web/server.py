@@ -564,6 +564,15 @@ _diarization_installing = False
 _asr_progress_file: Path | None = None  # 转写子进程的进度文件（diarize 模式）
 
 
+def _meeting_opinion_can_vote(session: dict) -> bool:
+    return _committee_talk_name(session.get("forum_username")) in meeting_agenda.VOTING_MEMBERS
+
+
+def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
+    return {"items": meeting_agenda.opinion_items(STORE.meeting_opinions(topic_id, week)),
+            "username": _meeting_opinion_identity(session), "can_vote": _meeting_opinion_can_vote(session)}
+
+
 def _asr_progress() -> dict:
     if not (_asr_busy and _asr_progress_file):
         return {}
@@ -1851,8 +1860,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.json(400, {"error": str(exc)})
                 return
-            self.json(200, {"items": STORE.meeting_opinions(topic_id, week),
-                            "username": _meeting_opinion_identity(session)})
+            self.json(200, _meeting_opinion_payload(topic_id, week, session))
             return
         if path == "/api/ai/opinion-drafts/weeks":
             if not self._session():
@@ -2069,10 +2077,12 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.body_json()
                 topic_id, week = meeting_agenda.opinion_key(str(data.get("topic_id") or ""), str(data.get("week") or ""))
                 decision, note = meeting_agenda.validate_opinion(data.get("decision", ""), data.get("note", ""))
+                if decision and not _meeting_opinion_can_vote(session):
+                    raise PermissionError("当前账号可留言，快速表态仅开放给有投票权的委员")
                 username = _meeting_opinion_identity(session)
                 STORE.save_meeting_opinion(topic_id, week, username, decision, note)
                 STORE.audit(username, "meeting_opinion_saved", topic_id, {"week": week, "decision": decision})
-                self.json(200, {"items": STORE.meeting_opinions(topic_id, week), "username": username})
+                self.json(200, _meeting_opinion_payload(topic_id, week, session))
                 return
             if path == "/api/refresh":
                 if session["role"] == "viewer":
