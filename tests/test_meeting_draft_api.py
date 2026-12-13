@@ -277,7 +277,11 @@ class MeetingDraftApiTests(unittest.TestCase):
             first.replace("[project name]", "Alpha Sync"),
             decision.replace("[project name]", title),
             decision.replace("[project name]", "Alpha Sync"),
-            "The proposal does not explain why this work is necessary.\n[[basis:C1]]",
+            "After reviewing the proposal, the committee has decided not to approve the project for funding "
+            "at this time. The decision is based on the following reasons:\n"
+            "1. The proposal does not explain why this work is necessary.\n[[basis:C1]]",
+            "The committee has decided not to fund the proposal because the expected benefit is unclear.\n[[basis:C1]]",
+            "The committee rejected the assumption that the existing tools had no equivalent feature.\n[[basis:C1]]",
             "The committee believes it is too early to expand to more platforms, and suggests revisiting the idea "
             "once there is more evidence of demand.\n[[basis:C2]]",
             "Should you wish to proceed, please provide a demonstration before resubmitting.",
@@ -294,6 +298,12 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(content.count("regrets to reject"), 1)
         self.assertIn("does not explain why this work is necessary", content)
         self.assertIn("too early to expand to more platforms.", content)
+        self.assertNotIn("has decided not to approve", content)
+        self.assertNotIn("decision is based", content)
+        self.assertNotIn("has decided not to fund", content)
+        self.assertIn("The expected benefit is unclear.", content)
+        self.assertIn("rejected the assumption", content)
+        self.assertIn("最多两条已确认的理由", drafted["prompt"])
         self.assertNotIn("suggests revisiting", content)
         self.assertNotIn("Should you wish to proceed", content)
         self.assertNotIn("离线模式", drafted["prompt"])

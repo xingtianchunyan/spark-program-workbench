@@ -30,6 +30,24 @@ _REJECTION_ECHOES = tuple(
     .replace(r"\ ", r"\s+") + r"(?:\*\*)?"
     for template in (PROPOSAL_REJECTION_FIRST, PROPOSAL_REJECTION_DECISION)
 )
+# The workbench already inserts the outcome. Strip a model-written decision
+# only at the start of a paragraph, keeping any reason attached to it.
+_REJECTION_DECISION_LEAD = re.compile(
+    r"^[ \t]*(?:\*\*)?"
+    r"(?:(?:after|following) (?:reviewing|(?:careful )?review of) [^,\n]+,\s*)?"
+    r"(?:the (?:spark program )?committee|we)\s+"
+    r"(?:(?:has|have)\s+)?(?:(?:decided|determined)\s+(?:that it would\s+|to\s+)?)?"
+    r"(?:not (?:to )?(?:approve|fund|support|proceed with)|"
+    r"(?:is|are) unable to (?:approve|fund|support)|declines? to (?:approve|fund|support)|"
+    r"reject(?:s|ed)?|decline(?:s|d)?)\s+"
+    r"(?:this|the|your)\s+(?=[^.?!\n]*\b(?:proposal|project|application|funding request)\b)[^.?!\n]+?"
+    r"(?:[,;]?\s+(?:because|due to)\s+|[.!?](?:\*\*)?(?:\s+|$))", re.I,
+)
+_REJECTION_REASON_LEAD = re.compile(
+    r"^\s*(?:\*\*)?(?:(?:the|this|our) decision is based on (?:the )?following (?:reasons|points)|"
+    r"(?:the )?(?:main |key )?reasons (?:are as follows|are)|for the following reasons)"
+    r"\s*[:.]\s*(?:\*\*)?\s*", re.I,
+)
 _REJECTION_INVITATION = re.compile(
     r"(?im)(?:^|(?<=[.!?。！？])\s+)(?:[ \t]*(?:[-*] |\d+[.)] )?(?:\*\*)?)"
     r"(?:should you wish|if you (?:wish|would like|want|choose|decide)|"
@@ -41,6 +59,18 @@ _REJECTION_INVITATION = re.compile(
     r"[^\n]*"
 )
 _REVISIT_TAIL = re.compile(r",?\s+and\s+(?:suggests?|recommends?)\s+(?:revisiting|reconsidering)\b[^\n]*[.](?=\s*(?:\[\[basis:|$))", re.I)
+
+
+def _without_rejection_lead(block):
+    if match := _REJECTION_DECISION_LEAD.match(block):
+        prefix = match.group().rstrip()
+        rest = block[match.end():]
+        if prefix.lower().endswith("because") and rest:
+            return rest[0].upper() + rest[1:]
+        if prefix.lower().endswith("due to") and rest:
+            return "The concern is " + rest
+        block = rest
+    return _REJECTION_REASON_LEAD.sub("", block)
 
 
 def generation_sources(plan, analysis=""):
@@ -139,6 +169,8 @@ def finish_draft(plan, content, sources):
             block = echoes.sub("", original)
             if pending:
                 block = _PENDING_BOILERPLATE.sub("", block.lstrip())
+            elif rejection:
+                block = _without_rejection_lead(block.lstrip())
             if plan.get("rejection_reasons_only"):
                 block = _REVISIT_TAIL.sub(".", _REJECTION_INVITATION.sub("", block))
             if block == original or _MARKER.sub("", block).strip():

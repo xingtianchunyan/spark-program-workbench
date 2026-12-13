@@ -815,8 +815,9 @@ def _standard_prompt(template_name: str, template_text: str,
     if structure["kind"] == "report":
         sections.append("按报告模板逐节整理已核实的材料，区分申请人自述、验证情况和委员会结论。")
     elif proposal_rejection:
-        body = "仅写已确认的拒绝理由（最多三项）。" if rejection_reasons_only else "写已确认的拒绝理由和已授权的后续安排。"
-        sections.append("工作台插入称呼、首次感谢和拒绝决定。正文从理由开始，省略这些固定句。" + body)
+        body = ("最多两条已确认的理由，每条一到两句。直接点出缺口，语气礼貌，省略标题和引导句。"
+                if rejection_reasons_only else "简述已确认的理由和已授权的后续安排。")
+        sections.append("工作台插入称呼、首次感谢和拒绝决定。直接从理由开始，不得换一种说法复述决定。" + body)
         if rejection_reasons_only:
             reference, structured_body = structure["sections"].get("reasons", ""), True
     elif proposal_pending:
