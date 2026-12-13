@@ -9,6 +9,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 import traceback
@@ -18,8 +19,8 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .config import AUTO_NOTION, BUILD_VERSION, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
-from . import access_codes, chain, draft_situations, draft_templates, drafting_characters, role_reply_templates
+from .config import AUTO_NOTION, BUILD_VERSION, DATA_DIR, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
+from . import access_codes, chain, data_export, draft_situations, draft_templates, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts, post_with_password)
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, wallet_auth, weekly_report
@@ -1344,6 +1345,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _export_data(self) -> None:
+        with data_export.build_archive(STORE.path, DATA_DIR, legacy.knowledge_root()) as archive:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{archive.name}"')
+            self.send_header("Content-Length", str(archive.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            with archive.open("rb") as stream:
+                try:
+                    shutil.copyfileobj(stream, self.wfile)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
     def json(self, status: int, value: object) -> None:
         self._send(status, json.dumps(value, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
@@ -1902,6 +1918,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             session = self.require_auth()
             self.require_csrf(session)
+            if path == "/api/data/export":
+                if session["role"] not in {"operator", "approver", "administrator"}:
+                    raise PermissionError("当前账号不能导出全部数据")
+                self._export_data()
+                return
             if path == "/api/forum-weekly":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能导入论坛巡查周报")

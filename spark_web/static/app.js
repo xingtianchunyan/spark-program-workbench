@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.14.8";
+const CLIENT_BUILD="2.14.9";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -1363,7 +1363,7 @@ chainPreview={mode:null,only:[]};let totalRows=0,totalExisting=0;
 const sections=items.map(m=>{totalRows+=(m.rows||[]).length;totalExisting+=m.existing||0;return `<div class="chain-row"><strong>${esc(m.project||m.multisig)}</strong><br><span class="muted">${esc(m.multisig||'')} · 已有 ${m.existing||0} 行</span>${(m.rows||[]).map(r=>chainRowHtml(r)).join('')}</div>`});
 box.innerHTML=chainCacheNote(v.updated_at,totalRows)+`<div class="chain-summary"><span>已知项目多签 <strong>${items.length}</strong> 个</span><span>内联库已有 ${totalExisting} 行</span></div>`+(sections.join('')||empty('缓存结果为空'));st.textContent='已显示上次多签扫描缓存'}catch(e){st.textContent='';toast(e.message,true)}}
 
-function renderSettings(){$("#settingProvider").value=state.ai?.provider||'siliconflow';$("#settingModel").value=state.ai?.model||'';$("#settingAutoNotion").checked=!!state.config?.auto_notion;$("#settingTeamMode").checked=!!state.config?.team_mode;$("#systemFacts").innerHTML=`<div><span>程序版本</span><strong>${esc(state.config.version||'未知')}</strong></div><div><span>服务地址</span><strong>${esc(location.host)}</strong></div><div><span>页面关闭</span><strong>自动释放端口</strong></div><div><span>团队模式</span><strong>${state.config.team_mode?'已开启':'关闭'}</strong></div><div><span>Notion Token</span><strong>${state.config.notion_configured?'已配置':'未配置'}</strong></div><div><span>自动写入</span><strong>${state.config.auto_notion?'开启':'关闭'}</strong></div><div><span>AI Key</span><strong>${state.ai?.has_key?'已配置':'未配置'}</strong></div>`}
+function renderSettings(){$("#dataExportPanel").hidden=!["operator","approver","administrator"].includes(state.session?.role);$("#settingProvider").value=state.ai?.provider||'siliconflow';$("#settingModel").value=state.ai?.model||'';$("#settingAutoNotion").checked=!!state.config?.auto_notion;$("#settingTeamMode").checked=!!state.config?.team_mode;$("#systemFacts").innerHTML=`<div><span>程序版本</span><strong>${esc(state.config.version||'未知')}</strong></div><div><span>服务地址</span><strong>${esc(location.host)}</strong></div><div><span>页面关闭</span><strong>自动释放端口</strong></div><div><span>团队模式</span><strong>${state.config.team_mode?'已开启':'关闭'}</strong></div><div><span>Notion Token</span><strong>${state.config.notion_configured?'已配置':'未配置'}</strong></div><div><span>自动写入</span><strong>${state.config.auto_notion?'开启':'关闭'}</strong></div><div><span>AI Key</span><strong>${state.ai?.has_key?'已配置':'未配置'}</strong></div>`}
 async function loadForumSettings(){try{state.forum_settings=await api('/api/settings/forum');renderForumSettings()}catch(e){/* 旧版本服务端或无权限时静默 */}}
 function renderForumSettings(){const v=state.forum_settings||{},team=state.config?.team_mode,input=$("#settingTalkUsername");if(input&&document.activeElement!==input){input.value=(team?state.session?.forum_username:v.talk_username)||'';input.disabled=!!team}const hint=$("#forumSettingsHint");if(hint)hint.textContent=(team?'团队身份由管理员配置；':'')+'正式发布时单次输入本人 Talk 密码，不需要个人 API Key。'+(v.talk_password_saved?' 检测到旧版存储的密码，工作台不再使用，请按部署文档清理。':'');const hf=$('#hfTokenHint');if(hf)hf.textContent=v.hf_token_configured?'HF Token 已配置：说话人分离模型可直接下载':'未配置 HF Token：说话人分离需要在 huggingface.co/settings/tokens 申请（read 权限即可）'}
 async function loadAudit(){try{const v=await api('/api/audit');$("#auditRows").innerHTML=(v.events||[]).map(x=>`<tr><td>${esc(fmtDate(x.created_at))}</td><td>${esc(x.actor)}</td><td>${esc(x.action)}</td><td>${esc(x.target)}</td><td><small>${esc(x.details_json)}</small></td></tr>`).join('')||`<tr><td colspan="5">${empty('暂无审计记录')}</td></tr>`}catch(e){toast(e.message,true)}}
@@ -1461,6 +1461,28 @@ $("#execute").onclick=async()=>{try{const data=JSON.parse($("#payload").value),p
 $("#reconcileNotion").onclick=async()=>{const b=$("#reconcileNotion");try{b.disabled=true;b.textContent='正在检索四个表单…';const v=await api('/api/notion/reconcile',{method:'POST',body:'{}'});await load();state.notion_overview=v;renderNotionSources();const parts=Object.entries(v.sources||{}).map(([k,s])=>`${NOTION_SOURCE_NAMES[k]||k} ${s.count} 行`).join('，'),conflicts=v.conflicts||[];toast(`检索完成：${parts}${(v.verified_jobs||[]).length?`\n完整回读后核验作业 ${v.verified_jobs.length} 条`:''}${(v.matched_projects||[]).length?`\n回填稳定项目映射 ${v.matched_projects.length} 个`:''}${conflicts.length?`\n冲突 ${conflicts.length} 项：不会自动写入，请先人工合并`:''}`,conflicts.length>0)}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='重新检索并对账'}};
 $("#scanChainMain").onclick=scanChainMain;$("#scanChainMultisig").onclick=scanChainMultisig;$("#showChainMainCache").onclick=showChainMainCache;$("#showChainMultisigCache").onclick=showChainMultisigCache;
 {const ns=$("#notionSources");if(ns){ns.addEventListener('mouseover',e=>{const row=e.target.closest('.compact-row');if(row)locatePreviewRow(row)});ns.addEventListener('mouseout',e=>{if(!ns.contains(e.relatedTarget))clearRowHighlight()})}}
+$("#exportAllData").onclick=async()=>{
+  const button=$("#exportAllData"),status=$("#exportAllDataStatus");
+  button.disabled=true;
+  status.textContent="正在打包数据…";
+  try{
+    const response=await fetch('/api/data/export',{
+      method:'POST',headers:{'X-CSRF-Token':csrf},cache:'no-store'
+    });
+    if(!response.ok){
+      const result=await response.json().catch(()=>({}));
+      throw new Error(result.error||`导出失败（HTTP ${response.status}）`);
+    }
+    const link=document.createElement('a');
+    const url=URL.createObjectURL(await response.blob());
+    link.href=url;
+    link.download=response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]||'spark-workbench-data.zip';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    status.textContent="数据已打包，已开始下载。";
+  }catch(error){status.textContent=error.message}
+  finally{button.disabled=false}
+};
 $("#saveSettings").onclick=async()=>{try{const v=await api('/api/settings/ai',{method:'POST',body:JSON.stringify({provider:$("#settingProvider").value,model:$("#settingModel").value,api_key:$("#settingKey").value})});$("#settingKey").value='';await load();toast(v)}catch(e){toast(e.message,true)}};
 $("#saveLocalSettings").onclick=async()=>{try{const v=await api('/api/settings/local',{method:'POST',body:JSON.stringify({auto_notion:$("#settingAutoNotion").checked,team_mode:$("#settingTeamMode").checked})});await load();$("#localSettingsHint").textContent=v.restart_required?'团队模式已保存，重启本地服务后生效；Notion 自动写入已立即生效':'Notion 自动写入开关已立即生效';toast('开关已保存'+(v.restart_required?'（团队模式需重启服务生效）':''))}catch(e){toast(e.message,true)}};
 $("#saveForumSettings").onclick=async()=>{try{if(state.config?.team_mode)throw new Error('团队模式请联系管理员绑定论坛账号');const username=$("#settingTalkUsername").value.trim();if(!username)throw new Error('请填写 Talk 用户名');await api('/api/settings/forum',{method:'POST',body:JSON.stringify({talk_username:username})});await load();toast('Talk 用户名已保存')}catch(e){toast(e.message,true)}};
