@@ -4,8 +4,10 @@ import re
 from collections import Counter
 
 from .draft_templates import (
-    PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN, format_reply,
+    PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN,
+    PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply,
 )
+from .meeting_agenda import OPINION_GROUP
 
 
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
@@ -21,6 +23,24 @@ _PENDING_BOILERPLATE = re.compile(
     r"hold the grant approval pending additional information(?:\*\*)?[.]\s*|"
     r"This is not a rejection[.]\s*|We appreciate your interest in the Spark Program[.]\s*)+", re.I,
 )
+
+
+_REJECTION_ECHOES = tuple(
+    r"(?:\*\*)?" + re.escape(template).replace(re.escape("[project name]"), r"[^\n]+?")
+    .replace(r"\ ", r"\s+") + r"(?:\*\*)?"
+    for template in (PROPOSAL_REJECTION_FIRST, PROPOSAL_REJECTION_DECISION)
+)
+_REJECTION_INVITATION = re.compile(
+    r"(?im)(?:^|(?<=[.!?。！？])\s+)(?:[ \t]*(?:[-*] |\d+[.)] )?(?:\*\*)?)"
+    r"(?:should you wish|if you (?:wish|would like|want|choose|decide)|"
+    r"(?:we|the committee) (?:would |may )?(?:welcome|encourage|invite)\b|"
+    r"(?:we|the committee) suggests? (?:that you|first|revisiting|reapplying|resubmitting)\b|"
+    r"please (?:resubmit|submit|provide|share|revise|consider)\b|"
+    r"you (?:may|can|are welcome to) (?:reapply|resubmit|submit)\b|"
+    r"(?:如果|若|如)你.{0,10}(?:希望|想|愿意)|欢迎(?:重提|重新提交)|请(?:补充|重新提交))"
+    r"[^\n]*"
+)
+_REVISIT_TAIL = re.compile(r",?\s+and\s+(?:suggests?|recommends?)\s+(?:revisiting|reconsidering)\b[^\n]*[.](?=\s*(?:\[\[basis:|$))", re.I)
 
 
 def generation_sources(plan, analysis=""):
@@ -44,7 +64,8 @@ def generation_sources(plan, analysis=""):
         for number, part in enumerate(parts, 1):
             add(f"{prefix}{number}", label, part)
 
-    for number, opinion in enumerate((basis.get("committee_opinions") or {}).get("items", []), 1):
+    opinion_material = plan.get("opinion_material", basis.get("committee_opinions")) or {}
+    for number, opinion in enumerate(opinion_material.get("items", []), 1):
         add(f"C{number}", f"会前意见 · {opinion['username']}",
             "\n".join(part for part in (opinion["decision"], opinion["note"]) if part))
 
@@ -110,12 +131,16 @@ def finish_draft(plan, content, sources):
             lines = (*notices, *(line.replace("**", "") for line in notices))
         patterns = [r"(?:\*\*)?" + r"\s+".join(map(re.escape, line.split())) + r"(?:\*\*)?"
                     for line in lines]
+        if rejection:
+            patterns.extend(_REJECTION_ECHOES)
         echoes = re.compile("|".join(patterns), re.I)
         blocks = []
         for original in _PARAGRAPH_BREAK.split(content):
             block = echoes.sub("", original)
             if pending:
                 block = _PENDING_BOILERPLATE.sub("", block.lstrip())
+            if plan.get("rejection_reasons_only"):
+                block = _REVISIT_TAIL.sub(".", _REJECTION_INVITATION.sub("", block))
             if block == original or _MARKER.sub("", block).strip():
                 blocks.append(block)
         content = "\n\n".join(blocks)
@@ -145,7 +170,7 @@ def finish_draft(plan, content, sources):
         vote = "待定" if pending else "拒绝"
         decision_sources = ["D"] if "D" in sources else [
             key for key, source in sources.items()
-            if key.startswith("C") and source["text"].splitlines()[0] == vote
+            if key.startswith("C") and OPINION_GROUP.get(source["text"].splitlines()[0]) == vote
         ]
         if decision_sources:
             paragraphs.insert(0, {"text": fixed_decision, "source_ids": decision_sources})

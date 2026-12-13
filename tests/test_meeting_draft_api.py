@@ -259,10 +259,45 @@ class MeetingDraftApiTests(unittest.TestCase):
             status, generated = self.call("/api/ai/draft", payload)
         self.assertEqual(status, 200, generated)
         self.assertIn("初次正式立项评审结论为「拒绝」", generated["prompt"])
-        self.assertIn("如委员有明确的重提建议", generated["prompt"])
-        self.assertIn("先核对验收方式", generated["prompt"])
+        self.assertIn("如赞成拒绝的委员有明确的重提建议", generated["prompt"])
+        self.assertNotIn("先核对验收方式", generated["prompt"])
         self.assertEqual(generated["draft_context"]["selected_template"], row["template"])
         self.assertEqual(len(self.ai_calls), 1)
+
+    def test_plain_committee_rejection_removes_template_echo_and_resubmission_invitation(self):
+        week = "2026-12-09"
+        title = "Alpha Sync: Portable Notes Across Devices"
+        topic = {**self.pre_review_fixture(), "title": title}
+        self.store.save_meeting_opinion("101", week, "hanssen", "拒绝", "已有工具能完成相同工作。")
+        self.store.save_meeting_opinion("101", week, "yixiu.ckbfans.bit", "拒绝", "暂不需要扩展到更多平台。")
+        self.store.save_meeting_opinion("101", week, "zz_tovarishch", "待定", "请补充离线模式的测试记录。")
+        first = draft_templates.PROPOSAL_REJECTION_FIRST
+        decision = draft_templates.PROPOSAL_REJECTION_DECISION
+        echo = "\n\n".join((
+            first.replace("[project name]", "Alpha Sync"),
+            decision.replace("[project name]", title),
+            decision.replace("[project name]", "Alpha Sync"),
+            "The proposal does not explain why this work is necessary.\n[[basis:C1]]",
+            "The committee believes it is too early to expand to more platforms, and suggests revisiting the idea "
+            "once there is more evidence of demand.\n[[basis:C2]]",
+            "Should you wish to proceed, please provide a demonstration before resubmitting.",
+        ))
+        payload = {"topic_id": "101", "opinion_week": week, "knowledge_mode": "off",
+                   "template": role_reply_templates.AUTO_TEMPLATE}
+        with (patch.object(server.legacy, "fetch_topic", return_value=topic),
+              patch.object(server.legacy.project_tracking, "stage_history", return_value=[]),
+              patch.object(self.tracker, "call_ai_api", return_value=(echo, None))):
+            status, drafted = self.call("/api/ai/draft", payload)
+        self.assertEqual(status, 200, drafted)
+        content = drafted["content"]
+        self.assertEqual(content.count("Thank you for your continued interest"), 1)
+        self.assertEqual(content.count("regrets to reject"), 1)
+        self.assertIn("does not explain why this work is necessary", content)
+        self.assertIn("too early to expand to more platforms.", content)
+        self.assertNotIn("suggests revisiting", content)
+        self.assertNotIn("Should you wish to proceed", content)
+        self.assertNotIn("离线模式", drafted["prompt"])
+        self.assertIn("省略补件、继续推进、重提、复审建议", drafted["prompt"])
 
     def test_initial_review_suggests_pending_from_comment_without_counting_it(self):
         week = "2026-12-09"

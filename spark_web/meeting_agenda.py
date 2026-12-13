@@ -113,9 +113,10 @@ def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False, formal_de
     ]
     if formal_decision:
         guidance = {
-            "拒绝 · 可重提": "本轮拒绝。如委员有明确的重提建议，简要写出，避免暗示本案仍待补件。",
+            "拒绝 · 可重提": "本轮拒绝。如赞成拒绝的委员有明确的重提建议，简要写出，避免暗示本案仍待补件。",
+            "拒绝": "理由后结束。省略补件、继续推进、重提、复审建议和有条件邀请。",
             "待定 · 需补证": "本轮暂缓。列出当前提案需补的证据，避免承诺补齐即通过。",
-        }.get(wording, "按本轮结论和已有依据起草。")
+        }.get(wording or formal_decision, "按本轮结论和已有依据起草。")
         rules.append(f"初次正式立项评审结论为「{formal_decision}」。{guidance}"
                      "不同的表态只用于提取相容理由，不改写结论。AI 预审属于内部参考。")
     elif recorded_decision:

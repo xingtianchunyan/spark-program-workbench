@@ -610,7 +610,15 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     mode = "off" if payment else str(payload.get("knowledge_mode") or structure["knowledge"])
     if mode not in draft_templates.KNOWLEDGE_MODES:
         raise ValueError("知识检索方式无效")
-    opinion_notes = "\n".join(item["note"] for item in (committee_opinions or {}).get("items", []))
+    committee_rejection = choice.get("formal_decision") == "拒绝"
+    reasons_only = committee_rejection and not choice.get("formal_wording")
+    opinion_material = committee_opinions
+    if committee_rejection:
+        opinion_material = {**committee_opinions, "items": [
+            row for row in committee_opinions["items"]
+            if meeting_agenda.OPINION_GROUP.get(row["decision"]) == "拒绝"
+        ]}
+    opinion_notes = "\n".join(item["note"] for item in (opinion_material or {}).get("items", []))
     notes = f"{opinion_notes}\n{(resolution or {}).get('note', '')}\n{supplement_content}"
     sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes)
     routine_pre_review = payload.get("weekly_pre_review")
@@ -709,7 +717,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         if choice.get("formal_review"):
             context["committee_opinions"].update(decision=choice["formal_decision"], conflict=False)
         opinion_guidance = meeting_agenda.opinion_prompt(
-            committee_opinions, recorded_decision=bool(resolution),
+            opinion_material, recorded_decision=bool(resolution),
             formal_decision=choice.get("formal_decision", ""), wording=choice.get("formal_wording", ""))
 
     # A selected persona supplies style; otherwise only legacy text templates
@@ -740,7 +748,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             proposal_excerpt=proposal_excerpt, ckb_price_usd=materials.get("ckb_price_usd", ""),
             applicant_reply=materials.get("applicant_reply"),
             situation=basis, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection),
-            proposal_pending=bool(pending))}]
+            proposal_pending=bool(pending), rejection_reasons_only=reasons_only)}]
     if weekly_material and stages:
         stages[0]["prompt"] += "\n\n" + weekly_report.prompt_material(weekly_material)
 
@@ -748,6 +756,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         "provider": provider, "model": model, "stages": stages,
         "template_name": template_name, "template_text": reference,
         "fixed_body": fixed_body, "proposal_rejection": rejection, "proposal_pending": pending,
+        "rejection_reasons_only": reasons_only, "opinion_material": opinion_material,
         "post": {key: post.get(key, "") for key in ("title", "author", "full_url", "budget_amount")},
         "meeting_date": meeting_date, "is_pre_review": kind == "pre_review",
         "topic_id": topic_id, "opening": opening, "style": style,
@@ -788,7 +797,7 @@ def _standard_prompt(template_name: str, template_text: str,
                      signature: str = "", sources=(), style: str = "",
                      proposal_excerpt: str = "", ckb_price_usd: str = "", applicant_reply: dict | None = None,
                      situation: dict | None = None, opinion_guidance: str = "",
-                     proposal_rejection=False, proposal_pending=False) -> str:
+                     proposal_rejection=False, proposal_pending=False, rejection_reasons_only=False) -> str:
     structure = structure or draft_templates.defaults(template_name)
     reference, structured_body = draft_templates.body_reference(structure, template_text)
     sections = [
@@ -806,8 +815,10 @@ def _standard_prompt(template_name: str, template_text: str,
     if structure["kind"] == "report":
         sections.append("按报告模板逐节整理已核实的材料，区分申请人自述、验证情况和委员会结论。")
     elif proposal_rejection:
-        sections.append("工作台会插入提案拒绝的固定句和适用的首次感谢。"
-                        "只写已确认的拒绝理由（最多三项）及后续安排，省略重复的拒绝结论和感谢。")
+        body = "仅写已确认的拒绝理由（最多三项）。" if rejection_reasons_only else "写已确认的拒绝理由和已授权的后续安排。"
+        sections.append("工作台插入称呼、首次感谢和拒绝决定。正文从理由开始，省略这些固定句。" + body)
+        if rejection_reasons_only:
+            reference, structured_body = structure["sections"].get("reasons", ""), True
     elif proposal_pending:
         instructions = [draft_templates.PROPOSAL_PENDING_BODY]
         instructions.extend(structure["sections"][key] for key in ("reasons", "next_steps") if structure["sections"].get(key))
