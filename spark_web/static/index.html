@@ -147,23 +147,11 @@
     <select id="reviewCategory" aria-label="按帖子标签分类筛选"><option value="">全部分类</option></select>
   </div>
   <div class="review-header">
-    <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewReplyCategory" class="tag" hidden></span><span id="reviewTitle"></span><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a></div>
+    <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewReplyCategory" class="tag" hidden></span><span id="reviewTitle"></span><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a><a id="reviewPublishedLink" target="_blank" rel="noreferrer" hidden></a><span id="reviewPublicationCandidates" class="muted" hidden></span></div>
     <div class="review-actions">
       <span class="review-mode-group" id="reviewModeGroup"><button data-review-mode="all">全部对照</button><button data-review-mode="proposal">提案对照</button><button data-review-mode="meeting">会议对照</button><button data-review-mode="draft" class="active">仅草稿</button></span>
-      <button id="reviewAddManual">＋ 手动添加</button><button id="reviewPhrases">✎ 常用句式</button><button id="reviewPrev">← 上一份</button><button id="reviewMark" class="primary">✓ 完成审阅并继续</button><button id="reviewApprove">👍 同意草稿</button><button id="reviewNext">下一份 →</button><button id="reviewDelete" class="danger">删除草稿</button><button id="reviewClose">返回</button>
+      <button id="reviewAddManual">＋ 手动添加</button><button id="reviewPhrases">✎ 常用句式</button><button id="reviewPrev">← 上一份</button><button id="reviewMark" class="primary">✓ 完成审阅并继续</button><button id="reviewApprove">👍 同意草稿</button><button id="reviewNext">下一份 →</button><button id="reviewDelete" class="danger">删除草稿</button><button id="reviewPublicationOpen" type="button" hidden>标记为已发布</button><button id="reviewClose">返回</button>
     </div>
-  </div>
-  <label id="reviewPublishedPicker" hidden>已发布草稿
-    <select id="reviewPublishedList" aria-label="选择已发布草稿"></select>
-  </label>
-  <div id="reviewPublication" class="review-publication" hidden>
-    <a id="reviewPublishedLink" target="_blank" rel="noreferrer" hidden></a>
-    <form id="reviewPublicationForm" class="actions" hidden>
-      <label>论坛回帖链接 <input id="reviewPublicationUrl" type="url" placeholder="https://talk.nervos.org/t/…/…" required></label>
-      <button id="reviewPublicationSubmit" type="submit">标记为已发布</button>
-      <button id="reviewPublicationRevoke" type="button" hidden>撤销关联</button>
-    </form>
-    <div id="reviewPublicationCandidates" class="muted" hidden></div>
   </div>
   <div id="reviewPeers" class="review-peers" hidden></div>
   <div id="reviewEmpty" class="review-empty" hidden><strong>当前列表为空</strong><p class="muted">你仍可切换待审和已审阅列表，或点击「手动添加」放入新草稿。</p></div>
@@ -190,6 +178,18 @@
   <p class="muted review-hint">快捷键：选中正文后可添加批注 · Ctrl / ⌘ + S 保存 · Esc 返回起草页</p>
 </section>
 </main></div>
+<dialog id="reviewPublicationDialog" aria-labelledby="reviewPublicationTitle">
+  <form id="reviewPublicationForm">
+    <h2 id="reviewPublicationTitle">标记为已发布</h2>
+    <label>论坛回帖链接 <input id="reviewPublicationUrl" type="url" placeholder="https://talk.nervos.org/t/…/…" required autofocus></label>
+    <div class="actions">
+      <button id="reviewPublicationSubmit" class="primary" type="submit">标记为已发布</button>
+      <button id="reviewPublicationRevoke" class="danger" type="button" hidden>撤销关联</button>
+      <button id="reviewPublicationCancel" type="button">取消</button>
+    </div>
+    <p id="reviewPublicationError" role="alert" hidden></p>
+  </form>
+</dialog>
 <dialog id="reviewSharedBasisDialog"><form method="dialog"><div class="panel-head"><h2>整稿起草材料</h2><button>关闭</button></div><p class="muted">以下材料用于整份草稿，当前段落没有单独记录出处。</p><div id="reviewSharedBasis"></div></form></dialog>
 <dialog id="taskDialog"><form method="dialog"><h2 id="taskDialogTitle">任务</h2><input type="hidden" id="taskId"><label>任务名称<input id="taskTitle" required></label><div class="form-row"><label>类型<input id="taskType"></label><label>项目<input id="taskProject"></label></div><label>截止日期<input id="taskDeadline" type="date"></label><label>链接<input id="taskLink"></label><label>备注<textarea id="taskNote" class="short"></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="saveTask" class="primary">保存</button></div></form></dialog>
 <dialog id="importMeetingDialog"><form method="dialog"><h2>导入会议纪要文本</h2><label>粘贴会议纪要<textarea id="importMeetingRaw" class="medium"></textarea></label><div class="actions"><button type="button" id="parseRegex">⚡ 正则解析</button><button type="button" id="parseAi">🤖 AI 智能解析</button><span id="importStatus" class="muted"></span></div><label>解析预览<textarea id="importPreview" class="medium mono" readonly></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="confirmImportMeeting" class="primary">💾 确认导入</button></div></form></dialog>

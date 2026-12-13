@@ -1569,8 +1569,11 @@ function reviewControls(){
   const canLink=reviewDocument&&['reviewed','published'].includes(reviewDocument.viewer_status)&&
     ['operator','approver','administrator'].includes(state.session?.role);
   const published=reviewDocument?.published_url;
-  $('#reviewPublication').hidden=!(canLink||published||!$('#reviewPublicationCandidates').hidden);
-  $('#reviewPublicationForm').hidden=!canLink;
+  $('#reviewPublicationOpen').hidden=!canLink;
+  $('#reviewPublicationOpen').disabled=!active;
+  $('#reviewPublicationOpen').textContent=published?'编辑楼层关联':'标记为已发布';
+  $('#reviewPublicationTitle').textContent=$('#reviewPublicationOpen').textContent;
+  $('#reviewPublicationCancel').disabled=!active;
   $('#reviewPublicationUrl').disabled=!active;
   $('#reviewPublicationSubmit').disabled=!active;
   $('#reviewPublicationSubmit').textContent=published?'更新楼层关联':'标记为已发布';
@@ -1697,7 +1700,7 @@ function renderReviewPeers(value){
     box.append(row);
   }
 }
-function mayLeaveReview(){return !reviewBusy&&!$('#reviewCommentDialog').open&&!$('#reviewSharedBasisDialog').open&&(!reviewDirty()||confirm('草稿还有未保存的修改。放弃修改并离开？'))}
+function mayLeaveReview(){return !reviewBusy&&!$('#reviewCommentDialog').open&&!$('#reviewSharedBasisDialog').open&&!$('#reviewPublicationDialog').open&&(!reviewDirty()||confirm('草稿还有未保存的修改。放弃修改并离开？'))}
 function selectReviewQuote(editor,start,end){
   editor.focus();
   editor.setSelectionRange(start,end);
@@ -1974,13 +1977,6 @@ async function showReviewItem(){
   setReviewEditing(false);reviewEditor().value='';$('#reviewProposal').textContent='';
   renderReviewBasis(null);renderReviewComments();renderReviewPeers(null);reviewControls();
   renderReviewPublication(null);
-  const picker=$('#reviewPublishedList');
-  $('#reviewPublishedPicker').hidden=reviewQueueMode!=='published'||!reviewList.length;
-  if(!$('#reviewPublishedPicker').hidden){
-    picker.replaceChildren(...reviewList.map(draft=>new Option(
-      `${draft.title||'(无标题)'} · 回复 #${draft.reply_number} · 第 ${draft.published_floor} 楼`,String(draft.id))));
-    if(reviewList[reviewIndex])picker.value=String(reviewList[reviewIndex].id);
-  }
   if(!reviewList.length){
     reviewIndex=0;$('#reviewCounter').textContent='0 / 0';
     $('#reviewTitle').textContent=reviewQueueMode==='published'?'该周暂无已发布草稿':reviewQueueMode==='pending'?'该周暂无待审草稿':'该周暂无已审阅草稿';
@@ -1996,7 +1992,7 @@ async function showReviewItem(){
   const category=REVIEW_TOPIC_BUCKET_LABELS[d.topic_bucket]||'';
   $('#reviewReplyCategory').hidden=!category;
   $('#reviewReplyCategory').textContent=category;
-  $('#reviewTitle').textContent=`${d.title||'(无标题)'} · 回复 #${d.reply_number||d.id}${d.published_floor?' · 已发布 · 第 '+d.published_floor+' 楼':''} · 模板 ${d.template||'无'}`;
+  $('#reviewTitle').textContent=`${d.title||'(无标题)'} · 回复 #${d.reply_number||d.id} · 模板 ${d.template||'无'}`;
   $('#reviewOpenOriginal').href=/^\d+$/.test(d.topic_id)?`https://talk.nervos.org/t/${d.topic_id}`:'#';
   reviewStatus('正在加载草稿…');reviewControls();
   renderReviewMeetings(d);
@@ -2268,16 +2264,24 @@ async function completeReviewAction(path,payload={}){
   }catch(e){reviewStatus(e.message)}
   finally{reviewBusy=false;reviewControls()}
 }
+function reviewPublicationError(message){
+  const error=$('#reviewPublicationError');
+  error.textContent=message;
+  error.hidden=!message;
+}
 async function updateReviewPublication(revoke=false){
   if(!reviewDocument||reviewBusy)return;
   if(revoke&&!confirm('撤销这份草稿的发布关联？'))return;
-  const draft=reviewDocument;
+  const draft=reviewDocument,dialog=$('#reviewPublicationDialog');
   const url=$('#reviewPublicationUrl').value;
+  reviewPublicationError('');
   reviewBusy=true;reviewControls();
   try{
     const updated=await api('/api/drafts/publication'+(revoke?'/revoke':''),{
       method:'POST',body:JSON.stringify({id:draft.id,revision:draft.revision,url})
     });
+    dialog.close();
+    applyReviewDocument(updated);
     await refreshReviewQueues();
     reviewBusy=false;
     reviewCategory='';
@@ -2286,15 +2290,21 @@ async function updateReviewPublication(revoke=false){
     applyReviewWeekFilter();
     await selectReviewQueue(destination,Math.max(0,reviewList.findIndex(item=>item.id===draft.id)));
     toast(revoke?'已撤销发布关联':'已关联论坛楼层');
-  }catch(error){reviewStatus(error.message)}
-  finally{reviewBusy=false;reviewControls()}
+  }catch(error){
+    if(dialog.open)reviewPublicationError(error.message);
+    else toast('楼层关联已保存，刷新队列失败：'+error.message,true);
+  }finally{reviewBusy=false;reviewControls()}
 }
+$('#reviewPublicationOpen').onclick=()=>{
+  if($('#reviewPublicationOpen').disabled||$('#reviewPublicationOpen').hidden)return;
+  reviewPublicationError('');
+  $('#reviewPublicationUrl').value=reviewDocument.published_url||'';
+  $('#reviewPublicationDialog').showModal();
+};
 $('#reviewPublicationForm').onsubmit=event=>{event.preventDefault();updateReviewPublication()};
 $('#reviewPublicationRevoke').onclick=()=>updateReviewPublication(true);
-$('#reviewPublishedList').onchange=event=>{
-  const next=reviewList.findIndex(draft=>String(draft.id)===event.target.value);
-  if(next>=0&&mayLeaveReview()){reviewIndex=next;showReviewItem()}
-};
+$('#reviewPublicationCancel').onclick=()=>$('#reviewPublicationDialog').close();
+$('#reviewPublicationDialog').oncancel=event=>{if(reviewBusy)event.preventDefault()};
 function markReviewed(){
   completeReviewAction(reviewQueueMode==='pending'?'/api/drafts/reviewed':'/api/drafts/reopen');
 }
@@ -2344,7 +2354,7 @@ $$('[data-review-queue]').forEach(button=>button.onclick=()=>selectReviewQueue(b
 $('#reviewClose').onclick=closeReview;
 window.addEventListener('beforeunload',e=>{if(reviewDirty()||reviewBusy){e.preventDefault();e.returnValue=''}});
 document.addEventListener('keydown',e=>{
-  if(!$('#view-review').classList.contains('active')||e.isComposing||$('#reviewCommentDialog').open||$('#manualDraftDialog').open||$('#reviewSharedBasisDialog').open)return;
+  if(!$('#view-review').classList.contains('active')||e.isComposing||$('#reviewCommentDialog').open||$('#manualDraftDialog').open||$('#reviewSharedBasisDialog').open||$('#reviewPublicationDialog').open)return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();saveReviewEdit();return}
   if(e.key==='Escape'){closeReview();return}
   if(e.target.closest?.('input,textarea,select,button,a,[contenteditable]'))return;
