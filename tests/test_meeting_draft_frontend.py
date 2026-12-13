@@ -35,7 +35,7 @@ class MeetingDraftFrontendContractTests(unittest.TestCase):
         self.assertIn("row.status='failed'", self.javascript)
         self.assertIn("row.status='success'", self.javascript)
         self.assertIn("loadReviewBadge()", self.javascript)
-        self.assertIn("row.requires_confirmation", self.javascript)
+        self.assertIn("await chooseDraftGeneration(payload", self.javascript)
         self.assertIn("confirm(", self.javascript)
         self.assertIn("meetingDraftBusy", self.javascript)
 
@@ -88,12 +88,11 @@ const api=async(path, request)=>{
   await changeMeetingDraftTemplate(row,'new');
   assert.equal(row.template,'new');
   assert.equal(row.selected,true);
-  assert.equal(row.requires_confirmation,false);
   assert.deepEqual(row.warnings,[]);
-  response={selected:false,requires_confirmation:true,warnings:['protected']};
+  response={selected:true,requires_confirmation:false,warnings:['existing']};
   await changeMeetingDraftTemplate(row,'new');
-  assert.equal(row.selected,false);
-  assert.equal(row.requires_confirmation,true);
+  assert.equal(row.selected,true);
+  assert.deepEqual(row.warnings,['existing']);
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)

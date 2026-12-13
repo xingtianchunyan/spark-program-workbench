@@ -31,8 +31,8 @@ class ReviewFrontendContractTests(unittest.TestCase):
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.14.9"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.14.9"', self.config)
+        self.assertIn('CLIENT_BUILD="2.15.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.15.0"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):
@@ -112,7 +112,7 @@ const drafts={
            {id:2,created_at:'2026-12-02',topic_bucket:'pending'},
            {id:3,created_at:reviewWeek,topic_bucket:'in_progress',reply_category:{id:'deferred'}},
            {id:5,created_at:reviewWeek,topic_bucket:''}],
-  reviewed:[{id:4,created_at:reviewWeek,topic_bucket:'pre_review'}]};
+  reviewed:[{id:4,created_at:reviewWeek,topic_bucket:'pre_review'}],published:[]};
 const reviewQueues=drafts,reviewWeekKey=value=>value,reviewWeeks=()=>['2026-12-09','2026-12-02'];
 const reviewWeekCount=mode=>drafts[mode].filter(d=>d.created_at===reviewWeek).length;
 const renderReviewWeekBar=()=>{};

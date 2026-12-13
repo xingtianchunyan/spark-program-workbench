@@ -188,8 +188,12 @@ class MeetingDraftApiTests(unittest.TestCase):
                 self.assertNotIn("### 公开样本与观察", result["prompt"])
                 draft_ids.add(result["draft_id"])
                 if account == "hanssen":
-                    status, revised = self.call("/api/ai/draft", {**payload, "character": "zz_tovarishch"},
-                                                token=token, csrf=csrf)
+                    choices = self.call("/api/ai/drafts/choices", payload, token=token, csrf=csrf)[1]["drafts"]
+                    selected = next(item for item in choices if item["id"] == result["draft_id"])
+                    self.assertGreater(selected["reply_number"], 1)
+                    status, revised = self.call("/api/ai/draft", {
+                        **payload, "character": "zz_tovarishch", "target_id": selected["id"],
+                        "target_revision": selected["revision"]}, token=token, csrf=csrf)
                     self.assertEqual(status, 200, revised)
                     self.assertEqual(revised["draft_id"], result["draft_id"])
                     self.assertEqual(revised["draft_context"]["style_character"], "zz_tovarishch")
@@ -433,10 +437,11 @@ class MeetingDraftApiTests(unittest.TestCase):
         doc = self.store.review_document(draft["draft_id"], "operator")
         self.store.edit_review_draft(doc["id"], doc["revision"], "保留人工修改", "operator")
         guard = "/api/ai/drafts/template-guard"
-        self.assertEqual(self.call(guard, payload)[1]["requires_confirmation"], True)
+        self.assertEqual(self.call(guard, payload)[1]["requires_confirmation"], False)
         other = "简洁决议通知" if row["template"] != "简洁决议通知" else "里程碑评审"
         self.assertEqual(self.call(guard, {**payload, "template": other})[1],
-                         {"selected": True, "requires_confirmation": False, "warnings": []})
+                         {"selected": True, "requires_confirmation": False,
+                          "warnings": ["生成前可选择新建回复或重新生成已有草稿"]})
 
     def test_sequential_partial_failure_preserves_success_and_audits_errors(self):
         rows = self.plan()["items"]

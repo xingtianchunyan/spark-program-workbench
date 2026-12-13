@@ -20,19 +20,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .config import AUTO_NOTION, BUILD_VERSION, DATA_DIR, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
-from . import access_codes, chain, data_export, draft_situations, draft_templates, drafting_characters, role_reply_templates
+from . import access_codes, ai_usage, chain, data_export, draft_situations, draft_templates, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
-                    fetch_topic, normalized_posts, post_with_password)
-from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, wallet_auth, weekly_report
+                    fetch_topic, normalized_posts)
+from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview
-from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, utcnow
+from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
 
 REQUIRED_WEEKLY = ("topic_id", "project_name", "update_key", "date", "progress")
 REQUIRED_COMPLETION = ("topic_id", "project_name", "team", "start_date", "completion_date",
                        "funding_amount", "wallet", "total_funding", "expected_completion", "status")
+
+
+def _call_ai(operation: str, *args, **kwargs):
+    with ai_usage.operation(operation):
+        return tracker_module().call_ai_api(*args, **kwargs)
 
 
 def enrich_notion_payload(workflow: str, payload: dict) -> dict:
@@ -234,7 +239,7 @@ def _topic_text_cached(topic_id: str) -> dict:
     return value
 
 
-def _cache_review_draft(plan: dict, content: str, analysis: str = "") -> int | None:
+def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: str = "", target: dict | None = None) -> int | None:
     """生成成功后保存草稿，保留已有的人工修改和审阅记录。"""
     topic_id = str(plan.get("topic_id") or "")
     content = (content or "").strip()
@@ -243,7 +248,9 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "") -> int | N
     title = str((plan.get("post") or {}).get("title") or "")
     url = str((plan.get("post") or {}).get("full_url") or f"https://talk.nervos.org/t/{topic_id}")
     return STORE.save_review_draft(topic_id, title, url, str(plan.get("template_name") or ""),
-                                   content, analysis or "", basis=plan.get("draft_basis"))
+                                   content, analysis, basis=plan.get("draft_basis"), replace_untouched=False,
+                                   reply_week=week, target_id=target["id"] if target else None,
+                                   target_revision=target["revision"] if target else "")
 
 
 def _cached_review_topic_tags(drafts: list[dict]) -> dict[str, list[str]]:
@@ -330,6 +337,13 @@ def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
     return snapshot, week
 
 
+def _draft_choice_hint(topic_id: str, week: str) -> dict:
+    existing = STORE.query("""SELECT id FROM review_drafts WHERE topic_id=? AND reply_week=?
+        AND published_post_id IS NULL LIMIT 1""", (topic_id, week))
+    return {"selected": True, "requires_confirmation": False,
+            "warnings": ["生成前可选择新建回复或重新生成已有草稿"] if existing else []}
+
+
 def _validate_draft_template(template: str, templates: dict) -> None:
     if template and template != role_reply_templates.AUTO_TEMPLATE and template not in templates:
         raise ValueError("请选择有效模板")
@@ -395,7 +409,7 @@ def _generate_pre_review_decision(payload: dict, actor: str, *, week: str = "", 
         raise ValueError("请使用预审模板生成预审决议")
     provider = plan["provider"]
     ai_key = load_env().get("SPARK_KIMI_API_KEY" if provider == "kimi" else "SPARK_AI_API_KEY")
-    analysis, error = tracker_module().call_ai_api(
+    analysis, error = _call_ai("pre_review",
         provider, ai_key, plan["stages"][0]["prompt"], plan["model"], timeout=300)
     if error:
         raise RuntimeError(error)
@@ -761,6 +775,26 @@ def scheduled_refresh_loop() -> None:
             traceback.print_exc()
 
 
+def publication_scan_loop() -> None:
+    while True:
+        try:
+            now = dt.datetime.now(SCHEDULER_TZ)
+            if now.hour >= 4:
+                with STORE.transaction() as conn:
+                    claimed = conn.execute("""INSERT INTO meta(key,value) VALUES ('publication_scan_day',?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<excluded.value""",
+                        (now.date().isoformat(),)).rowcount
+                if claimed:
+                    authors = set(legacy.COMMITTEE_MEMBERS)
+                    authors.update(row["forum_username"] for row in STORE.query(
+                        "SELECT forum_username FROM users WHERE enabled=1 AND forum_username IS NOT NULL"))
+                    result = review_publication.scan_publications(STORE, fetch_topic, authors)
+                    STORE.audit("scheduler", "review_publication_scan", now.date().isoformat(), result)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(SCHEDULER_INTERVAL)
+
+
 def client_event(action: str, client_id: str) -> int:
     global CLIENT_EVER_CONNECTED, CLIENT_EMPTY_SINCE
     if not client_id or len(client_id) > 128 or not all(ch.isalnum() or ch in "-_" for ch in client_id):
@@ -994,6 +1028,20 @@ def enrich_jobs_state(state: dict) -> dict:
     return state
 
 
+def _cached_sync_extraction(operation: str, topic_id: str, topic: dict, arguments: tuple, extract):
+    # Only reuse results obtained from the same complete public material and extraction arguments.
+    key = f"sync_ai:{operation}:{topic_id}"
+    fingerprint = checksum([normalized_posts(topic), topic.get("title"), topic.get("slug"), arguments])
+    cached = json.loads(STORE.get_meta(key) or "{}")
+    if cached.get("fingerprint") == fingerprint:
+        return cached["value"]
+    with ai_usage.operation(operation):
+        value = extract(topic, *arguments)
+    if value is not None and not (topic.get("_fetch_error") or topic.get("_fetch_incomplete")):
+        STORE.set_meta(key, json.dumps({"fingerprint": fingerprint, "value": value}, ensure_ascii=False))
+    return value
+
+
 def refresh_board(actor: str = "local-admin") -> dict:
     global LAST_REFRESH_AT
     if not REFRESH_LOCK.acquire(blocking=False):
@@ -1087,7 +1135,8 @@ def refresh_board(actor: str = "local-admin") -> dict:
                 key = STORE.queue_job(topic_id, "in_progress")
                 try:
                     topic = fetch_topic(topic_id)
-                    payload = enrich_notion_payload("new-project", extract_new_project(topic))
+                    with ai_usage.operation("notion_new_project"):
+                        payload = enrich_notion_payload("new-project", extract_new_project(topic))
                     STORE.set_job_payload(key, payload)
                     if AUTO_NOTION and NOTION_TOKEN:
                         automation().execute_new_project(payload, actor)
@@ -1114,8 +1163,9 @@ def refresh_board(actor: str = "local-admin") -> dict:
                     try:
                         job = pending[0]
                         topic = fetch_topic(topic_id)
-                        payload = json.loads(job["payload_json"]) if job.get("payload_json") else extract_new_project(topic)
-                        payload = enrich_notion_payload("new-project", payload)
+                        with ai_usage.operation("notion_new_project"):
+                            payload = (json.loads(job["payload_json"]) if job.get("payload_json")
+                                       else enrich_notion_payload("new-project", extract_new_project(topic)))
                         STORE.set_job_payload(job["idempotency_key"], payload)
                         if AUTO_NOTION and NOTION_TOKEN:
                             automation().execute_new_project(payload, actor)
@@ -1132,7 +1182,20 @@ def refresh_board(actor: str = "local-admin") -> dict:
                 if int(post.get("posts_count") or 0) > cursor:
                     try:
                         topic = fetch_topic(topic_id)
-                        update = extract_weekly_update(topic, cursor)
+                        posts = normalized_posts(topic, cursor)
+                        if not posts:
+                            continue
+                        last = max(row["post_number"] for row in posts)
+                        key = f"nervos:{topic_id}:weekly:posts-{cursor + 1}-{last}:v1"
+                        queued = STORE.query("SELECT status,payload_json FROM sync_jobs WHERE idempotency_key=?", (key,))
+                        if queued and queued[0]["status"] in {"verified", "ignored"}:
+                            continue
+                        if queued and queued[0]["payload_json"]:
+                            if AUTO_NOTION and NOTION_TOKEN:
+                                automation().execute_weekly_update(json.loads(queued[0]["payload_json"]), actor)
+                            continue
+                        with ai_usage.operation("notion_weekly_update"):
+                            update = extract_weekly_update(topic, cursor)
                         if update:
                             update.update({"topic_id": topic_id, "project_name": project["title"]})
                             key = STORE.queue_job(topic_id, "weekly", update)
@@ -1177,11 +1240,12 @@ def refresh_board(actor: str = "local-admin") -> dict:
                             base = {**recovered, **{k: v for k, v in base.items() if v}}
                         except Exception as exc:
                             result["errors"].append(f"{bucket} {topic_id} Notion 基础字段回读失败: {exc}")
-                    payload = extract_completion(topic, base, target_status)
+                    payload = _cached_sync_extraction("notion_completion", topic_id, topic, (base, target_status), extract_completion)
                     missing = [name for name in REQUIRED_COMPLETION if not payload.get(name)]
                     if missing:
                         try:
-                            for name, value in _extract_from_posts(topic, missing).items():
+                            extra = _cached_sync_extraction("notion_completion_supplement", topic_id, topic, (missing,), _extract_from_posts)
+                            for name, value in extra.items():
                                 if not payload.get(name) and value not in (None, "", []):
                                     payload[name] = value
                         except Exception as exc:
@@ -1910,7 +1974,6 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 data = self.body_json()
                 code = str(data.get("access_code", "")).strip()
-                # 密钥直接绑定委员会身份；Talk 密码只在成员主动正式发布时单独使用。
                 user = _resolve_login_user(code)
                 if not user:
                     raise PermissionError("登录未通过：访问密钥无效、已使用、已过期或已撤销。")
@@ -1926,15 +1989,22 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/forum-weekly":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能导入论坛巡查周报")
+                with _PRE_REVIEW_IMPORT_LOCK:
+                    if "weekly" in _ACTIVE_PRE_REVIEW_IMPORTS:
+                        raise ReviewConflict("上一次周报仍在生成预审决议")
                 started_at = utcnow()
                 query = {key: values[-1] for key, values in urllib.parse.parse_qs(parsed.query).items()}
                 draft_options = _pre_review_import_options(query)
                 report = weekly_report.parse_docx(self.body_bytes(weekly_report.MAX_UPLOAD_BYTES, "Word 周报"))
                 provider, key, model = legacy.ai_credentials()
-                if key:
+                current_report = _current_forum_weekly() or {}
+                same_report = current_report.get("entries") == report["entries"]
+                if same_report and current_report.get("topic_kinds"):
+                    report["topic_kinds"] = current_report["topic_kinds"]
+                elif key:
                     def classify(prompt):
                         try:
-                            answer, error = tracker_module().call_ai_api(provider, key, prompt, model, timeout=20)
+                            answer, error = _call_ai("weekly_report_classification", provider, key, prompt, model, timeout=20)
                             return answer if not error else ""
                         except Exception:
                             return ""
@@ -2173,8 +2243,7 @@ class Handler(BaseHTTPRequestHandler):
                     meeting, templates=templates,
                     topic_loader=legacy.fetch_topic,
                     post_matcher=legacy.find_post_by_project_name,
-                    draft_guard=lambda topic_id, template: STORE.review_regeneration_guard(
-                        topic_id, template, signer["account"] if signer else "", week if topic_id in opinions else ""),
+                    draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week),
                     committee_members=legacy.COMMITTEE_MEMBERS,
                     role_author=signer["account"] if signer and (requested or data.get("use_role_templates") is True) else "",
                     pre_review_topics={row["topic_id"] for row in _pre_review_decisions() if row["week"] == week},
@@ -2197,20 +2266,24 @@ class Handler(BaseHTTPRequestHandler):
                     topic_loader=legacy.fetch_topic, role_author=account, committee_members=legacy.COMMITTEE_MEMBERS,
                     requested_template=requested,
                     pre_review_topics={row["topic_id"] for row in _pre_review_decisions() if row["week"] == week},
-                    draft_guard=lambda topic_id, template: STORE.review_regeneration_guard(
-                        topic_id, template, account, week))
+                    draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week))
                 self.json(200, result)
+                return
+            if path == "/api/ai/drafts/choices":
+                data = self.body_json()
+                topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
+                _, week = _draft_opinions(data)
+                drafts = STORE.draft_generation_choices(topic_id, week, session["username"])
+                self.json(200, {"week": week, "drafts": drafts})
                 return
             if path == "/api/ai/drafts/template-guard":
                 data = self.body_json()
                 template = str(data.get("template") or "")
                 if template not in legacy.merged_templates():
                     raise ValueError("请选择有效模板")
-                topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or ""))
-                opinion, week = _draft_opinions(data)
-                signer = drafting_characters.identity(session.get("forum_username"))
-                self.json(200, STORE.review_regeneration_guard(
-                    topic_id, template, (signer or {}).get("account", ""), week if opinion else ""))
+                topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
+                _, week = _draft_opinions(data)
+                self.json(200, _draft_choice_hint(topic_id, week))
                 return
             if path == "/api/ai/weekly-pre-review/plan":
                 self.json(200, _weekly_pre_review_plan(_current_forum_weekly()))
@@ -2231,6 +2304,12 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("AI 预审为内部材料，请从上会项目按委员会立项评审起草。")
                     opinions, week = _draft_opinions(data)
                     topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
+                    target = None
+                    if "target_id" in data:
+                        if type(data["target_id"]) is not int or not isinstance(data.get("target_revision"), str):
+                            raise ValueError("请选择要重新生成的草稿及其版本")
+                        target = STORE.draft_generation_target(
+                            topic_id, week, data["target_id"], data["target_revision"])
                     plan = legacy.ai_draft_plan(
                         data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
                         forum_username=forum_username, committee_opinions=opinions,
@@ -2240,7 +2319,6 @@ class Handler(BaseHTTPRequestHandler):
                     env = load_env()
                     provider = plan["provider"]
                     api_key = env.get("SPARK_KIMI_API_KEY") if provider == "kimi" else env.get("SPARK_AI_API_KEY")
-                    tracker = tracker_module()
                     long_running = "超时" in plan["template_name"] or "[zz]" in plan["template_name"]
                     timeout = 300 if long_running else 120
 
@@ -2255,19 +2333,19 @@ class Handler(BaseHTTPRequestHandler):
                         content = plan["fixed_body"]
                     else:
                         prompt = review_basis.annotate_prompt(plan["stages"][0]["prompt"], sources)
-                        content, error = tracker.call_ai_api(provider, api_key, prompt, plan["model"], timeout=timeout)
+                        content, error = _call_ai("reply_draft", provider, api_key, prompt, plan["model"], timeout=timeout)
                         if error:
                             raise RuntimeError(error)
                         if (not content or not content.strip()) and not plan.get("proposal_rejection"):
                             raise RuntimeError("AI 返回空草稿")
                     content = review_basis.finish_draft(plan, content or "", sources)
-                    draft_id = _cache_review_draft(plan, content)
+                    draft_id = _cache_review_draft(plan, content, week=week, target=target)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")
                     STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
                                 audit_details(draft_id=draft_id))
                     self.json(200, {"content": content, "prompt": prompt,
-                                    "draft_id": draft_id, "draft_basis": plan.get("draft_basis"),
+                                    "draft_id": draft_id, "topic_id": topic_id, "draft_basis": plan.get("draft_basis"),
                                     "draft_context": plan["draft_context"]})
                     return
                 except weekly_report.PreReviewSkip as exc:
@@ -2290,7 +2368,7 @@ class Handler(BaseHTTPRequestHandler):
                 env = load_env()
                 api_key = env.get("SPARK_KIMI_API_KEY") if settings["provider"] == "kimi" else env.get("SPARK_AI_API_KEY")
                 prompt = "将下列内容在中文和英文之间互译，保持 Markdown、链接、数字和专有名词；只输出译文：\n\n" + text
-                content, error = tracker_module().call_ai_api(settings["provider"], api_key, prompt,
+                content, error = _call_ai("translate", settings["provider"], api_key, prompt,
                                                                settings["model"], timeout=120)
                 if error:
                     raise RuntimeError(error)
@@ -2317,7 +2395,7 @@ class Handler(BaseHTTPRequestHandler):
                     "4. 每个段落开头保留原文的时间戳标记（如【03:12】），便于回查录音。\n"
                     "5. 直接输出整理后的文本，不要输出任何解释或前后缀。\n\n"
                     f"术语表：\n{glossary or '（无）'}\n\n原始转写：\n{text[:50000]}")
-                content, error = tracker_module().call_ai_api(settings["provider"], api_key, prompt,
+                content, error = _call_ai("transcript_polish", settings["provider"], api_key, prompt,
                                                                 settings["model"], timeout=300)
                 if error:
                     raise RuntimeError(error)
@@ -2338,7 +2416,7 @@ class Handler(BaseHTTPRequestHandler):
                 prompt = ("请将以下委员会会议整理为简洁、可执行的 Markdown 纪要，包含讨论摘要、决定、负责人和后续行动；"
                           "不得编造缺失事实。\n\n决议：\n" + json.dumps(resolutions, ensure_ascii=False, indent=2) +
                           "\n\n会议转写：\n" + transcript)
-                content, error = tracker_module().call_ai_api(settings["provider"], api_key, prompt,
+                content, error = _call_ai("meeting_summary", settings["provider"], api_key, prompt,
                                                                settings["model"], timeout=120)
                 if error:
                     raise RuntimeError(error)
@@ -2389,7 +2467,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.body_json()
                 username = str(data.get("talk_username") or "").strip()
                 if str(data.get("talk_password") or "").strip():
-                    raise ValueError("工作台不保存论坛密码；登录或发布时可单次输入")
+                    raise ValueError("工作台不在设置中保存论坛密码")
                 if data.get("talk_api_key"):
                     raise ValueError("Nervos Talk 发布不使用个人 API Key")
                 current = legacy.forum_binding()
@@ -2495,6 +2573,24 @@ class Handler(BaseHTTPRequestHandler):
                     replace_untouched=False)
                 STORE.audit(session["username"], "review_draft_saved", topic_id, {"draft_id": draft_id})
                 self.json(200, {"ok": True, "id": draft_id})
+                return
+            if path in {"/api/drafts/publication", "/api/drafts/publication/revoke"}:
+                if session["role"] not in {"operator", "approver", "administrator"}:
+                    raise PermissionError("当前角色无权更新发布关联")
+                data = self.body_json()
+                draft_id, revision = data.get("id"), data.get("revision")
+                if type(draft_id) is not int or not isinstance(revision, str):
+                    raise ValueError("缺少草稿编号或版本")
+                draft = STORE.review_document(draft_id, session["username"])
+                post = None
+                if path == "/api/drafts/publication":
+                    if draft["viewer_status"] not in {"reviewed", "published"}:
+                        raise ReviewConflict("请先完成草稿审阅")
+                    post = review_publication.resolve_reply(str(data.get("url") or ""), draft["topic_id"])
+                result = STORE.set_draft_publication(draft_id, revision, session["username"], post)
+                STORE.audit(session["username"], "review_publication_linked" if post else "review_publication_revoked",
+                            str(draft_id), {"post_id": (post or {}).get("id") or draft["published_post_id"]})
+                self.json(200, result)
                 return
             if path in {"/api/drafts/edit", "/api/drafts/comment", "/api/drafts/comment/update",
                         "/api/drafts/comment/delete"}:
@@ -2800,26 +2896,6 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "task_toggled", str(task_id), {"done": not bool(task["done"])})
                 self.json(200, {"ok": True})
                 return
-            if path == "/api/forum/post":
-                if session["role"] not in {"operator", "approver", "administrator"}:
-                    raise PermissionError("当前角色无发帖权限")
-                self._password_transport()
-                data = self.body_json()
-                if data.get("confirmation") != "正式发布":
-                    raise PermissionError("必须输入“正式发布”进行确认")
-                forum_username = session.get("forum_username")
-                if not forum_username:
-                    raise PermissionError("当前工作台账号未绑定自己的 Nervos Talk 用户名")
-                topic_id, raw, password = str(data.get("topic_id") or ""), data.get("raw"), data.get("password")
-                if not re.fullmatch(r"[1-9][0-9]{0,17}", topic_id) or not isinstance(raw, str) or not raw.strip():
-                    raise ValueError("请提供有效的 Nervos Talk 帖子和非空草稿")
-                if not isinstance(password, str) or not password:
-                    raise ValueError("请单次输入绑定账号的 Talk 密码")
-                response = post_with_password(topic_id, raw, forum_username, password)
-                STORE.audit(session["username"], "forum_posted", topic_id,
-                            {"forum_username": forum_username, "post_id": response.get("id")})
-                self.json(200, {"post_id": response.get("id"), "post_number": response.get("post_number")})
-                return
             if path == "/api/tasks/batch":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能批量操作任务")
@@ -2920,7 +2996,7 @@ class Handler(BaseHTTPRequestHandler):
                         f"会议记录：\n{text[:8000]}\n\n"
                         "请只返回JSON，不要解释。"
                     )
-                    content, error = tracker_module().call_ai_api(provider, api_key, prompt,
+                    content, error = _call_ai("meeting_parse", provider, api_key, prompt,
                                                                   "deepseek-ai/DeepSeek-V4-Flash", timeout=120)
                     if error:
                         raise RuntimeError(error)
@@ -3048,6 +3124,7 @@ def main() -> None:
     if args.auto_shutdown:
         threading.Thread(target=auto_shutdown_monitor, args=(server,), daemon=True).start()
     threading.Thread(target=scheduled_refresh_loop, daemon=True).start()
+    threading.Thread(target=publication_scan_loop, daemon=True).start()
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

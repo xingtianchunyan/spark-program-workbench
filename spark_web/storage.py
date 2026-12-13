@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .config import DATA_PATH, DB_PATH
+from .meeting_agenda import week_start
 
 
 PRE_REVIEW_META_PREFIX = "pre_review_decision:"
@@ -99,6 +100,14 @@ CREATE TABLE IF NOT EXISTS review_drafts (
   status TEXT NOT NULL DEFAULT 'pending',
   created_at TEXT NOT NULL,
   reviewed_at TEXT, reviewed_by TEXT
+);
+CREATE TABLE IF NOT EXISTS review_draft_versions (
+  draft_id INTEGER NOT NULL, revision TEXT NOT NULL, snapshot_json TEXT NOT NULL,
+  saved_at TEXT NOT NULL, PRIMARY KEY(draft_id, revision)
+);
+CREATE TABLE IF NOT EXISTS review_draft_sequences (
+  topic_id TEXT NOT NULL, week TEXT NOT NULL, last_number INTEGER NOT NULL,
+  PRIMARY KEY(topic_id, week)
 );
 CREATE TABLE IF NOT EXISTS review_draft_comments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -194,6 +203,8 @@ def _review_view(row, reviews, username: str, now: str | None = None, *, include
 
     own = next((dict(review) for review in reviews if review["username"] == username), None)
     pending_since = (own or {}).get("pending_since") or row["created_at"]
+    if not own and row["review_started_at"]:
+        pending_since = row["review_started_at"]
     due_at = (_review_time(pending_since) + REVIEW_WINDOW).isoformat()
     if own and own.get("decision"):
         my_review = {key: own.get(key) for key in ("decision", "target_username", "reviewed_at")}
@@ -220,6 +231,8 @@ def _review_view(row, reviews, username: str, now: str | None = None, *, include
         basis = {}
     document = dict(row)
     document.pop("basis_json", None)
+    if document.get("published_post_id"):
+        viewer_status = "published"
     return {**document, "status": viewer_status, "viewer_status": viewer_status,
             "my_review": my_review, "other_reviews": other_reviews,
             "reviewed_at": my_review["reviewed_at"] if my_review else None,
@@ -258,6 +271,29 @@ class Store:
                 conn.execute("ALTER TABLE review_drafts ADD COLUMN edited_at TEXT")
             if "basis_json" not in draft_columns:
                 conn.execute("ALTER TABLE review_drafts ADD COLUMN basis_json TEXT NOT NULL DEFAULT '{}'")
+            for column, sql_type in {
+                "reply_week": "TEXT", "reply_number": "INTEGER", "review_started_at": "TEXT", "published_post_id": "INTEGER",
+                "published_floor": "INTEGER", "published_url": "TEXT", "published_at": "TEXT",
+                "published_by": "TEXT", "publication_candidates": "TEXT",
+                "ignored_publication_id": "INTEGER",
+            }.items():
+                if column not in draft_columns:
+                    conn.execute(f"ALTER TABLE review_drafts ADD COLUMN {column} {sql_type}")
+            conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS review_drafts_reply_number
+                ON review_drafts(topic_id, reply_week, reply_number)""")
+            conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS review_drafts_published_post
+                ON review_drafts(published_post_id) WHERE published_post_id IS NOT NULL""")
+            for row in conn.execute("""SELECT id,topic_id,created_at,basis_json FROM review_drafts
+                                       WHERE reply_week IS NULL ORDER BY created_at,id""").fetchall():
+                try:
+                    basis = json.loads(row["basis_json"]) or {}
+                    week = week_start(basis.get("meeting_date") or
+                                      (basis.get("committee_opinions") or {}).get("week") or row["created_at"])
+                except (AttributeError, TypeError, ValueError):
+                    week = week_start(row["created_at"])
+                number = self._next_reply_number(conn, row["topic_id"], week)
+                conn.execute("UPDATE review_drafts SET reply_week=?,reply_number=? WHERE id=?",
+                             (week, number, row["id"]))
             comment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_draft_comments)")}
             for column in ("updated_by", "updated_at", "deleted_by", "deleted_at"):
                 if column not in comment_columns:
@@ -370,7 +406,7 @@ class Store:
             return {"selected": True, "requires_confirmation": False, "warnings": []}
         replaceable = self.query(f"""SELECT d.id FROM review_drafts d
             WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER} AND {_SAME_OPINION_WEEK}
-            AND d.status='pending' AND d.edited_at IS NULL
+            AND d.status='pending' AND d.published_post_id IS NULL AND d.edited_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
             AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
                             WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
@@ -381,9 +417,36 @@ class Store:
         return {"selected": False, "requires_confirmation": True,
                 "warnings": ["已有同 Topic 与模板的人工修改、批注或审阅记录；确认后新建草稿并保留原稿"]}
 
+    @staticmethod
+    def _next_reply_number(conn, topic_id: str, week: str) -> int:
+        return conn.execute("""INSERT INTO review_draft_sequences VALUES (?,?,1)
+            ON CONFLICT(topic_id,week) DO UPDATE SET last_number=last_number+1
+            RETURNING last_number""", (topic_id, week)).fetchone()[0]
+
+    def draft_generation_choices(self, topic_id: str, week: str, actor: str) -> list[dict]:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN")
+            choices = []
+            for row in conn.execute("""SELECT id FROM review_drafts WHERE topic_id=? AND reply_week=?
+                    AND published_post_id IS NULL ORDER BY reply_number""", (topic_id, week)):
+                value = self._review_document(conn, row["id"], actor)
+                choices.append({key: value[key] for key in ("id", "reply_number", "created_at", "revision", "status")})
+            return choices
+        finally:
+            conn.close()
+
+    def draft_generation_target(self, topic_id: str, week: str, draft_id: int, revision: str) -> dict:
+        draft = self.review_document(draft_id)
+        if (draft["topic_id"] != topic_id or draft["reply_week"] != week or draft["published_post_id"]
+                or draft["revision"] != revision):
+            raise ReviewConflict("所选草稿已变更、已发布或不属于该项目与周次，请重新选择")
+        return draft
+
     def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
                           content: str, analysis: str = "", basis: dict | None = None,
-                          replace_untouched: bool = True) -> int:
+                          replace_untouched: bool = True, *, reply_week: str = "",
+                          target_id: int | None = None, target_revision: str = "") -> int:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
         content = review_text(content)
         basis = basis or {}
@@ -391,6 +454,8 @@ class Store:
         signer_account = ((basis.get("draft_context") or {}).get("signer") or {}).get("account", "")
         opinions = basis.get("committee_opinions") or {}
         week = opinions.get("week", "")
+        now = utcnow()
+        reply_week = reply_week or week_start(basis.get("meeting_date") or week or now)
         with self.transaction() as conn:
             if opinions:
                 from .meeting_agenda import opinion_snapshot
@@ -406,11 +471,28 @@ class Store:
                                        (PRE_REVIEW_META_PREFIX + decision.get("storage_id", topic_id),)).fetchone()
                 if not current or json.loads(current["value"])["id"] != decision["id"]:
                     raise ReviewConflict("预审决议已变更，请从上会项目重新打开")
+            if target_id is not None:
+                row = conn.execute("SELECT * FROM review_drafts WHERE id=?", (target_id,)).fetchone()
+                if (not row or row["topic_id"] != topic_id or row["reply_week"] != reply_week
+                        or row["published_post_id"] or _review_revision(row) != target_revision):
+                    raise ReviewConflict("所选草稿已变更或已发布，请重新选择")
+                reviews = conn.execute("SELECT * FROM review_draft_reviews WHERE draft_id=?", (target_id,))
+                snapshot = {**dict(row), "reviews": [dict(review) for review in reviews]}
+                conn.execute("INSERT INTO review_draft_versions VALUES (?,?,?,?)",
+                             (target_id, target_revision, json.dumps(snapshot, ensure_ascii=False), now))
+                conn.execute("""UPDATE review_drafts SET title=?,source_url=?,template=?,draft_content=?,
+                    analysis=?,basis_json=?,status='pending',edited_at=?,reviewed_at=NULL,reviewed_by=NULL,
+                    publication_candidates=NULL,ignored_publication_id=NULL,review_started_at=? WHERE id=?""",
+                    (title, source_url, template, content, analysis, basis_json, now, now, target_id))
+                conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?", (target_id,))
+                conn.execute("""UPDATE review_draft_comments SET start_offset=NULL,end_offset=NULL
+                    WHERE draft_id=?""", (target_id,))
+                return target_id
             existing = None
             if replace_untouched:
                 existing = conn.execute(f"""SELECT d.id FROM review_drafts d
                     WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER} AND {_SAME_OPINION_WEEK}
-                    AND d.status='pending' AND d.edited_at IS NULL
+                    AND d.status='pending' AND d.published_post_id IS NULL AND d.edited_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
                     AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
                                     WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
@@ -421,16 +503,60 @@ class Store:
                              (title, source_url, content, analysis, basis_json, utcnow(), existing["id"]))
                 return int(existing["id"])
             cursor = conn.execute("""INSERT INTO review_drafts
-                (topic_id, title, source_url, template, draft_content, analysis, basis_json, status, created_at)
-                VALUES (?,?,?,?,?,?,?,'pending',?)""",
-                (topic_id, title, source_url, template, content, analysis, basis_json, utcnow()))
+                (topic_id,title,source_url,template,draft_content,analysis,basis_json,status,created_at,reply_week,reply_number)
+                VALUES (?,?,?,?,?,?,?,'pending',?,?,?)""",
+                (topic_id, title, source_url, template, content, analysis, basis_json, now, reply_week,
+                 self._next_reply_number(conn, topic_id, reply_week)))
             return int(cursor.lastrowid)
 
+    def publication_drafts(self) -> list[dict]:
+        return self.query("""SELECT d.*, EXISTS (SELECT 1 FROM review_draft_reviews r
+            WHERE r.draft_id=d.id AND r.decision IS NOT NULL) AS explicitly_reviewed
+            FROM review_drafts d WHERE d.published_post_id IS NULL ORDER BY d.topic_id,d.id""")
+
+    def set_draft_publication(self, draft_id: int, revision: str, actor: str,
+                              post: dict | None, *, automatic: bool = False) -> dict:
+        with self.transaction() as conn:
+            document = self._review_document(conn, draft_id, actor)
+            if document["revision"] != revision:
+                raise ReviewConflict("草稿版本已变更，请重新打开")
+            if post is None:
+                if not document["published_post_id"]:
+                    raise ReviewConflict("此草稿没有发布关联")
+                conn.execute("""UPDATE review_drafts SET published_post_id=NULL,published_floor=NULL,
+                    published_url=NULL,published_at=NULL,published_by=NULL,publication_candidates=NULL,
+                    ignored_publication_id=? WHERE id=?""", (document["published_post_id"], draft_id))
+            else:
+                if automatic:
+                    reviewed = conn.execute("""SELECT 1 FROM review_draft_reviews
+                        WHERE draft_id=? AND decision IS NOT NULL""", (draft_id,)).fetchone()
+                    if not reviewed or document["published_post_id"] or post["id"] == document["ignored_publication_id"]:
+                        raise ReviewConflict("草稿审阅或发布状态已变更")
+                elif document["viewer_status"] not in {"reviewed", "published"}:
+                    raise ReviewConflict("请先完成草稿审阅")
+                used = conn.execute("SELECT id FROM review_drafts WHERE published_post_id=? AND id<>?",
+                                    (post["id"], draft_id)).fetchone()
+                if used:
+                    raise ReviewConflict("该楼层已关联另一份草稿")
+                conn.execute("""UPDATE review_drafts SET published_post_id=?,published_floor=?,
+                    published_url=?,published_at=?,published_by=?,publication_candidates=NULL,
+                    ignored_publication_id=NULL WHERE id=?""",
+                    (post["id"], post["post_number"], post["url"], post["created_at"] or utcnow(), actor, draft_id))
+            return self._review_document(conn, draft_id, actor)
+
+    def save_publication_candidates(self, draft_id: int, revision: str, candidates: list[dict]) -> None:
+        with self.transaction() as conn:
+            draft = conn.execute("SELECT * FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
+            if draft and not draft["published_post_id"] and _review_revision(draft) == revision:
+                conn.execute("UPDATE review_drafts SET publication_candidates=? WHERE id=?",
+                             (json.dumps(candidates), draft_id))
+
     def review_drafts(self, status: str | None = None, username: str = "local-admin") -> list[dict]:
-        if status not in {None, "pending", "reviewed"}:
+        if status not in {None, "pending", "reviewed", "published"}:
             raise ValueError("无效的审阅队列状态")
-        rows = self.query("""SELECT id,topic_id,title,source_url,template,status,created_at,reviewed_at,reviewed_by,basis_json
-            FROM review_drafts ORDER BY created_at""")
+        rows = self.query("""SELECT id,topic_id,title,source_url,template,status,created_at,edited_at,reviewed_at,reviewed_by,
+            basis_json,reply_week,reply_number,review_started_at,published_post_id,published_floor,published_url,published_at,published_by
+            FROM review_drafts ORDER BY created_at,id""")
         reviews = self.query("SELECT * FROM review_draft_reviews ORDER BY reviewed_at,username")
         grouped = {}
         for review in reviews:
@@ -575,7 +701,8 @@ class Store:
         if not reviewer.strip():
             raise ValueError("缺少审阅人")
         with self.transaction() as conn:
-            self._review_document(conn, draft_id, reviewer)
+            if self._review_document(conn, draft_id, reviewer)["published_post_id"]:
+                raise ReviewConflict("请先撤销发布关联")
             now = utcnow()
             conn.execute("""INSERT INTO review_draft_reviews
                 (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
@@ -587,6 +714,9 @@ class Store:
 
     def delete_review_draft(self, draft_id: int) -> None:
         with self.transaction() as conn:
+            if self._review_document(conn, draft_id)["published_post_id"]:
+                raise ReviewConflict("请先撤销发布关联")
+            conn.execute("DELETE FROM review_draft_versions WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_draft_comments WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_drafts WHERE id=?", (draft_id,))

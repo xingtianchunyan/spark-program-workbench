@@ -7,6 +7,8 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from . import ai_usage
 from typing import Any
 
 from .config import setting
@@ -168,6 +170,7 @@ def ai_json(prompt: str) -> dict:
                      {"role": "user", "content": prompt}],
         "temperature": 0.1,
     }, headers={"Authorization": f"Bearer {key}"}, timeout=120)
+    ai_usage.record(response, "siliconflow" if "siliconflow" in endpoint else "kimi", model, prompt)
     content = response.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
     match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", content, re.S)
     if match:

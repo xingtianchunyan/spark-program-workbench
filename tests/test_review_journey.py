@@ -156,19 +156,27 @@ class ReviewJourneyTests(unittest.TestCase):
                 self.assertEqual(len(call(hanssen, "/api/drafts?status=pending")[1]["drafts"]), 1)
                 self.assertEqual(len(call(zz, "/api/drafts?status=reviewed")[1]["drafts"]), 1)
 
-                payload = {"topic_id": "123", "raw": "test-only", "confirmation": "正式发布"}
-                with patch.object(server, "post_with_password", return_value={"id": 1, "post_number": 2}) as publish:
-                    self.assertEqual(call(hanssen, "/api/forum/post", {**payload, "password": "fixture-pass"},
-                                          hanssen_csrf)[0], 403)
+                path = "/api/drafts/publication"
+                url = "https://talk.nervos.org/t/123/2"
+                post = {"id": 101, "post_number": 2, "url": url, "created_at": server.utcnow()}
+                revision = store.review_document(draft_id)["revision"]
+                payload = {"id": draft_id, "revision": revision, "url": url}
+                with patch.object(server.review_publication, "resolve_reply", return_value=post) as resolve:
+                    self.assertEqual(call(hanssen, path, payload, hanssen_csrf)[0], 403)
                     self.assertEqual(call(hanssen, "/api/login",
                                           {"access_code": codes["xingtianchunyan"]})[0], 200)
                     operator_home = call(hanssen, "/api/workbench")[1]
                     operator_csrf = operator_home["session"]["csrf_token"]
-                    self.assertEqual(call(hanssen, "/api/forum/post", payload, operator_csrf)[0], 400)
-                    self.assertEqual(call(hanssen, "/api/forum/post",
-                        {**payload, "password": "fixture-pass", "username": "other-user"},
-                        operator_csrf)[0], 200)
-                    publish.assert_called_once_with("123", "test-only", "xingtianchunyan", "fixture-pass")
+                    self.assertEqual(call(hanssen, "/api/forum/post", {}, operator_csrf)[0], 404)
+                    self.assertEqual(call(hanssen, path, payload, operator_csrf)[0], 409)
+                    self.assertEqual(call(hanssen, "/api/drafts/reviewed", payload, operator_csrf)[0], 200)
+                    self.assertEqual(call(hanssen, path, payload, operator_csrf)[0], 200)
+                    resolve.assert_called_once_with(url, "123")
+                    published = call(zz, "/api/drafts?status=published")[1]["drafts"]
+                    self.assertEqual((published[0]["published_floor"], published[0]["published_url"]), (2, url))
+                    self.assertEqual(call(zz, "/api/drafts?status=reviewed")[1]["drafts"], [])
+                    self.assertEqual(call(hanssen, path + "/revoke", payload, operator_csrf)[0], 200)
+                    self.assertEqual(call(zz, "/api/drafts?status=published")[1]["drafts"], [])
                     status, deleted_draft = call(
                         hanssen, f"/api/drafts/{draft_id}", csrf=operator_csrf, method="DELETE")
                     self.assertEqual((status, deleted_draft), (200, {"ok": True}))

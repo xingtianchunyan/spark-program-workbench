@@ -771,6 +771,8 @@ def call_ai_api(provider, api_key, prompt, model=None, timeout=90):
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             result = jsonlib.loads(resp.read().decode())
+        from spark_web.ai_usage import record
+        record(result, provider, model, prompt)
         content = result.get("choices", [{}])[0].get("message", {}).get("content", "")
         if not content:
             return None, "API 返回了空内容"
