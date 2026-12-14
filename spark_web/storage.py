@@ -79,6 +79,12 @@ CREATE TABLE IF NOT EXISTS access_codes (
   revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_access_codes_batch ON access_codes(batch_id);
+CREATE TABLE IF NOT EXISTS async_minutes (
+  id INTEGER PRIMARY KEY, topic_id TEXT NOT NULL, week TEXT NOT NULL, title TEXT NOT NULL,
+  at TEXT NOT NULL, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL, summary TEXT NOT NULL, opinions TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_async_week ON async_minutes(topic_id,week,id);
+CREATE TABLE IF NOT EXISTS applicant_floors(topic_id TEXT PRIMARY KEY, floors TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meeting_opinions (
   topic_id TEXT NOT NULL,
   week TEXT NOT NULL,
@@ -366,6 +372,15 @@ class Store:
                     )
             conn.execute("INSERT INTO meta VALUES ('legacy_imported_v1', ?)", (utcnow(),))
 
+    @contextmanager
+    def read_snapshot(self):
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN")
+            yield conn
+        finally:
+            conn.close()
+
     def query(self, sql: str, params: tuple = ()) -> list[dict]:
         conn = self._connect()
         try:
@@ -390,12 +405,15 @@ class Store:
         return {topic_id: snapshot for topic_id, rows in grouped.items()
                 if (snapshot := opinion_snapshot(week, rows))}
 
-    def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str) -> None:
+    def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str,
+                             *, agenda_title: str = "") -> None:
+        from .business_records import record
         with self.transaction() as conn:
             conn.execute("""INSERT INTO meeting_opinions VALUES(?,?,?,?,?,?)
                           ON CONFLICT(topic_id, week, username) DO UPDATE
                           SET decision=excluded.decision, note=excluded.note, updated_at=excluded.updated_at""",
                          (topic_id, week, username, decision, note, utcnow()))
+            record(conn, topic_id, week, utcnow(), agenda_title)
 
     def review_regeneration_guard(self, topic_id: str, template: str, signer_account: str = "",
                                   opinion_week: str = "") -> dict:
@@ -466,6 +484,9 @@ class Store:
                 current_opinions = opinion_snapshot(week, rows)
                 if not current_opinions or current_opinions["fingerprint"] != opinions["fingerprint"]:
                     raise ReviewConflict("会前意见已更新，请重新读取后起草")
+                if (basis.get("draft_context", {}).get("committee_opinions") or {}).get("formal_review"):
+                    from .business_records import record
+                    record(conn, topic_id, week, now, title, basis)
             decision = basis.get("pre_review_decision")
             if decision:
                 current = conn.execute("SELECT value FROM meta WHERE key=?",

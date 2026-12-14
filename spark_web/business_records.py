@@ -1,0 +1,233 @@
+"""Weekly records. Keep async decisions separate from manually edited resolutions."""
+from collections import defaultdict
+from datetime import date, timedelta
+import hashlib
+import json
+import re
+
+from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
+from .meeting_drafts import resolution_fingerprint, _topic_id
+
+
+def snapshot(conn, topic, week):
+    rows = conn.execute("""SELECT username,decision,note,updated_at FROM meeting_opinions
+        WHERE topic_id=? AND week=? ORDER BY username""", (topic, week))
+    return opinion_snapshot(week, rows)
+
+
+def record(conn, topic, week, at, title="", basis=None):
+    """Append on actual changes, in the same transaction as the vote or draft."""
+    previous = conn.execute("""SELECT * FROM async_minutes WHERE topic_id=? AND week=?
+                              ORDER BY id DESC LIMIT 1""", (topic, week)).fetchone()
+    context = (basis or {}).get("draft_context") or {}
+    formal = (context.get("committee_opinions") or {}).get("formal_review")
+    if not (previous or title or formal):
+        return
+    current = snapshot(conn, topic, week)
+    if not current:
+        return
+    outcome = current["decision"] if current["confirmed_majority"] else ""
+    if formal:
+        outcome = context["committee_opinions"]["decision"]
+    summary = context.get("minutes_summary", "")
+    if previous and previous["fingerprint"] == current["fingerprint"]:
+        if not formal or not summary and previous["outcome"] == outcome:
+            return
+        if previous["summary"] == summary and previous["outcome"] == outcome:
+            return
+    if not outcome and not previous:
+        return
+    conn.execute("""INSERT INTO async_minutes
+        (topic_id,week,title,at,fingerprint,outcome,summary,opinions) VALUES(?,?,?,?,?,?,?,?)""",
+        (topic, week, title or (previous["title"] if previous else topic), at, current["fingerprint"],
+         outcome, summary, json.dumps(current, ensure_ascii=False)))
+
+
+def take_minutes(plan, content):
+    """Only explicitly delimited internal notes may be archived. Never publish a broken block."""
+    if not re.search(r"\[+\s*/?\s*minutes\b", content, re.I):
+        return content
+    if not (plan.get("writing") or {}).get("archive"):
+        raise ValueError("意外的内部纪要标记，未保存到草稿")
+    match = re.search(r"(?is)\[\[minutes\]\](.*?)\[\[/minutes\]\]", content)
+    if not match:
+        raise ValueError("内部纪要标记不完整，未保存到草稿")
+    body = (content[:match.start()] + content[match.end():]).strip()
+    if not body or re.search(r"\[+\s*/?\s*minutes\b", body, re.I):
+        raise ValueError("纪要与公开回复未正确分隔")
+    note = re.sub(r"\[\[basis:[^\]]*\]\]", "", match[1], flags=re.I).strip()
+    if note:
+        plan["draft_basis"]["draft_context"]["minutes_summary"] = note[:1200]
+    return body
+
+
+def meeting_topic(resolution):
+    return _topic_id(resolution.get("main_post_url"))
+
+
+def date_week(value):
+    try:
+        return week_start(str(value))
+    except (ValueError, TypeError, OverflowError):
+        return ""
+
+
+def project(store, meetings, pre_reviews=(), tracking=None):
+    """One read snapshot, no writes on page load. Historical records need no data rewrite."""
+    groups = {}
+    def group(week, topic, title=""):
+        key = (week, str(topic))
+        if key not in groups:
+            groups[key] = dict(week=week, topic_id=str(topic), title="", history=[], drafts=[],
+                               publications=[], alerts=[], tasks=[], formal=[], outcome="", votes={})
+        row = groups[key]
+        row["title"] = row["title"] or title
+        return row
+
+    titles = {(p["week"], str(p["topic_id"])): p.get("title") for p in pre_reviews}
+    by_week = defaultdict(list)
+    resolutions = {}
+    for meeting in meetings:
+        meeting.pop("async_entries", None)
+        week = date_week(meeting.get("date"))
+        if not week:
+            continue
+        by_week[week].append(meeting)
+        for index, res in enumerate(meeting.get("resolutions") or []):
+            topic = meeting_topic(res)
+            if not topic:
+                continue
+            row = group(week, topic, res.get("project"))
+            row["formal"].append(dict(date=meeting["date"], outcome=res.get("decision"), note=res.get("note"),
+                                      budget=res.get("budget"), meeting_id=meeting["id"]))
+            resolutions[(str(meeting["id"]), index)] = resolution_fingerprint(meeting["id"], index, res)
+    with store.read_snapshot() as conn:
+        done = {r["key"] for r in conn.execute("SELECT key FROM meta WHERE key GLOB 'record_done:*'")}
+        opinions = defaultdict(list)
+        for r in conn.execute("SELECT * FROM meeting_opinions ORDER BY username"):
+            item = dict(r)
+            opinions[(item.pop("week"), item.pop("topic_id"))].append(item)
+        for r in conn.execute("SELECT * FROM async_minutes ORDER BY id"):
+            row = group(r["week"], r["topic_id"], r["title"])
+            row["history"].append(dict(at=r["at"], outcome=r["outcome"], summary=r["summary"],
+                                       opinions=json.loads(r["opinions"])["items"]))
+            row["outcome"] = r["outcome"]
+        latest = {}
+        for key, items in opinions.items():
+            op = opinion_snapshot(key[0], items)
+            if not op:
+                continue
+            latest[key] = op["fingerprint"]
+            row = group(*key, titles.get(key))
+            row.update(votes=op["votes"], opinions=op["items"])
+            if key in titles and op["confirmed_majority"] and not row["history"]:
+                row["outcome"] = op["decision"]
+                row["history"].append(dict(at=max(i["updated_at"] for i in items),
+                                           outcome=op["decision"], opinions=op["items"], summary=""))
+        approvals = defaultdict(set)
+        for r in conn.execute("""SELECT r.draft_id,lower(u.forum_username) AS member FROM review_draft_reviews r
+                JOIN users u ON u.username=r.username WHERE r.decision IN ('approved','endorsed')"""):
+            if r["member"] in VOTING_MEMBERS:
+                approvals[r["draft_id"]].add(r["member"])
+        for draft in conn.execute("""SELECT id,topic_id,title,reply_week,reply_number,basis_json,
+                published_floor,published_at FROM review_drafts ORDER BY id"""):
+            topic, week = draft["topic_id"], draft["reply_week"]
+            if not topic.isdigit() or not week:
+                continue
+            row = group(week, topic, draft["title"])
+            try:
+                basis = json.loads(draft["basis_json"] or "{}")
+            except ValueError:
+                basis = {}
+            if not isinstance(basis, dict):
+                basis = {}
+            op = basis.get("committee_opinions") or {}
+            ctx = basis.get("draft_context") or {}
+            formal = (ctx.get("committee_opinions") or {}).get("formal_review")
+            if formal and not row["history"] and op:
+                old = ctx["committee_opinions"]["decision"]
+                row["history"].append(dict(at=max((i.get("updated_at","") for i in op["items"]),default=""),
+                                           outcome=old, summary=ctx.get("minutes_summary",""), opinions=op["items"]))
+                row["outcome"] = old if op.get("fingerprint") == latest.get((week,topic)) else ""
+            reasons = []
+            if op and op.get("fingerprint") != latest.get((week,topic)):
+                reasons.append("评审意见已变化")
+            if basis.get("resolution") and basis.get("meeting_id"):
+                key = (str(basis["meeting_id"]), basis.get("resolution_index"))
+                if resolutions.get(key) != resolution_fingerprint(*key, basis["resolution"]):
+                    reasons.append("会议决议已变化")
+            if formal and row["formal"]:
+                reasons.append("已有正式会议记录，请核对")
+            floor = draft["published_floor"]
+            if reasons:
+                row["alerts"].append("回复 #{} · {}{}".format(draft["reply_number"],"、".join(reasons),
+                                     "，已发布请检查是否需更正" if floor else "，发布前请复核"))
+            entry = dict(id=draft["id"], number=draft["reply_number"], floor=floor, reasons=reasons,
+                         ready=len(approvals[draft["id"]]) >= 2 and not reasons)
+            row["drafts"].append(entry)
+            if floor:
+                actual = date_week(draft["published_at"]) or week
+                pub = dict(floor=floor, date=draft["published_at"], reply_week=week)
+                row["publications"].append(pub)
+                if actual != week:
+                    group(actual, topic, draft["title"])["publications"].append(pub)
+        floors = {r["topic_id"]:json.loads(r["floors"]) for r in conn.execute("SELECT * FROM applicant_floors")}
+    last = {}
+    for row in groups.values():
+        topic = row["topic_id"]
+        for pub in row["publications"]:
+            if topic not in last or (pub["floor"], row["week"]) > (last[topic][0],last[topic][1]["week"]):
+                last[topic] = (pub["floor"], row)
+    for topic, (floor, row) in last.items():
+        row["new_floors"] = [n for n in floors.get(topic,[]) if n > floor]
+    for row in groups.values():
+        row["title"] = row["title"] or "#" + row["topic_id"]
+        if row["history"]:
+            if not row["outcome"]:
+                row["alerts"].append("原决议已失效，待复核")
+            if row["outcome"] == "通过" and any(re.search(r"条件|预算|比例|分期|金额", i["note"])
+                                               for i in row.get("opinions", [])):
+                row["alerts"].append("请核对资助条件及预算，表态不代表付款")
+            row["summary"] = row["history"][-1]["summary"]
+            if not by_week[row["week"]]:
+                end = (date.fromisoformat(row["week"]) + timedelta(days=6)).isoformat()
+                auto = dict(id="async-"+row["week"], date=end, title="委员会周纪要 · "+row["week"]+" 至 "+end,
+                            resolutions=[], automatic=True)
+                meetings.append(auto)
+                by_week[row["week"]].append(auto)
+            target = next((m for m in by_week[row["week"]] if any(meeting_topic(r)==row["topic_id"]
+                           for r in (m.get("resolutions") or []))), by_week[row["week"]][0])
+            target.setdefault("async_entries", []).append(row)
+        if row["alerts"]:
+            row["tasks"].append("复核决议与回复")
+        if row.get("new_floors"):
+            row["tasks"].append("核对申请人新增回复")
+        for item in row["formal"]:
+            note = str(item["note"] or "")
+            if item["outcome"] == "完成":
+                row["tasks"].append("核对结项记录及 Notion")
+            if re.search(r"(批准|同意|安排).{0,12}(拨付|打款|支付|拨款)", note) and not re.search("已付|已打款|已支付|暂不|不同意", note):
+                row["tasks"].append("跟进付款并核对交易")
+            if re.search(r"(请|要求|等待).{0,12}(提交|补充|提供)", note) and not row.get("new_floors"):
+                row["tasks"].append("跟踪申请人补充材料")
+        no_reply = any(re.search(r"无需回复|不回复|暂无沟通",str(f["note"])) for f in row["formal"])
+        if (row["outcome"] or row["formal"]) and not row["drafts"] and not no_reply:
+            row["tasks"].append("起草正式回复")
+        for draft in row["drafts"]:
+            if draft["ready"] and not draft["floor"]:
+                row["tasks"].append("确认发布回复 #"+str(draft["number"]))
+    projects = {str(p.get("topic_id")):p for p in (tracking or {}).get("projects",[]) if isinstance(p,dict)}
+    for row in groups.values():
+        info = projects.get(row["topic_id"], {})
+        row["project"] = {k: info[k] for k in ("current_status","proposed_amount","actual_amount",
+                          "proposed_amount_source","actual_amount_source") if info.get(k) not in (None,"")}
+        row["tasks"] = list(dict.fromkeys(row["tasks"]))
+        row["task_keys"] = {}
+        for task in row["tasks"]:
+            payload = [row["topic_id"],row["week"],task,row["formal"],row.get("new_floors"),
+                       latest.get((row["week"],row["topic_id"])),row["drafts"]]
+            key = "record_done:" + hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+            if key not in done:
+                row["task_keys"][task] = key
+        row["tasks"] = list(row["task_keys"])
+    return sorted(groups.values(), key=lambda x:x["week"], reverse=True)

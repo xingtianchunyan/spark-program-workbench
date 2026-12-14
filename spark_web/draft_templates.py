@@ -481,39 +481,99 @@ def _mentions(text: str, term: str) -> bool:
     return term in text
 
 
-def select_knowledge(tracker, mode: str, kind: str, post: dict, notes: str) -> list[dict]:
-    """Select short CKB excerpts by specific terms. Generic mentions of CKB are ignored."""
-    if mode == "off" or (mode == "auto" and kind != "pre_review" and not EXPLANATION.search(notes)):
+# Unknown files require an explicit opt-in before their contents leave the workbench.
+def knowledge_scope(path):
+    if path in ("ckb/core-concepts.md", "ckb/asset-protocols.md", "ckb/dev-stack.md",
+                "ckb/existing-projects.md"):
+        return "both"
+    if path in ("ckb/review-playbook.md", "spark/precedents.md", "spark/rules.md"):
+        return "pre_review"
+    return "manual"
+
+
+def safe_scope(path, scope):
+    if scope not in ("manual", "both", "pre_review", "reply"):
+        return "manual"
+    if path.startswith("style/") or path.startswith("@"):
+        return "manual"
+    if knowledge_scope(path) == "pre_review" and scope != "manual":
+        return "pre_review"
+    return scope
+
+
+_LOOKUP = re.compile(r"核对|查证|验证|类似|重[复合]|已有|已支持|已覆盖|区别|可复用|现有|上游|"
+                     r"\b(?:verify|existing|duplicate|already|similar|upstream|support[s]?)\b", re.I)
+_STOP = set("spark program proposal project application the for and based with from via using new "
+            "ckb nervos this have their will does tool only use can test build please about "
+            "team review committee work already existing compare verify more explain".split())
+
+
+def _specific(text):
+    return set(t for t in re.findall(r"[a-z][a-z0-9_-]{2,}", text.casefold()) if t not in _STOP)
+
+
+def select_knowledge(tracker, mode: str, kind: str, post: dict, notes: str, *, scopes=None) -> list[dict]:
+    """Rank direct topic evidence. Historical and review materials stay in pre-review."""
+    internal = kind == "pre_review"
+    if mode == "off" or (mode == "auto" and not internal and not (
+            EXPLANATION.search(notes) or _LOOKUP.search(notes))):
         return []
     title = str(post.get("title") or "").casefold()
-    if kind == "pre_review" or mode == "topic":
-        question = "\n".join([title, *(post.get("headings") or []),
-                             str(post.get("content_full") or post.get("content") or ""), notes]).casefold()
-    else:
-        title = ""
-        question = notes.casefold()
-    signals = [(term, hints, 2 if _mentions(title, term) else 1)
-               for terms, hints in TECH_TERMS for term in terms if _mentions(question, term)]
-    if not signals:
+    full = "\n".join([title, *(post.get("headings") or []),
+                      str(post.get("content_full") or post.get("content") or "")]).casefold()
+    notes = notes.casefold()
+    terms = {term for group, _ in TECH_TERMS for term in group}
+    direct = {term for term in terms if _mentions(notes, term)}
+    prefer_notes = mode == "auto" and not internal and direct
+    query = notes if prefer_notes else full + "\n" + notes
+    signals = {term for term in terms if _mentions(query, term)}
+    names = _specific(notes if prefer_notes else title + " " + notes)
+    if not signals and not names:
         return []
     ranked = []
     for chunk in tracker.load_knowledge_chunks():
-        if not chunk["file"].startswith("ckb/") or chunk["heading"] == "文件说明":
+        path, heading = chunk["file"], chunk["heading"]
+        scope = safe_scope(path, (scopes or {}).get(path, knowledge_scope(path)))
+        if scope not in ("both", "pre_review" if internal else "reply"):
             continue
-        heading = chunk["heading"].casefold()
-        content = chunk["content"].casefold()
-        score = sum(weight * (4 if _mentions(heading, term) else
-                              2 if _mentions(content, term) and any(hint in heading for hint in hints) else
-                              1 if _mentions(content, term) else 0)
-                    for term, hints, weight in signals)
-        if score:
-            ranked.append((score, chunk))
-    selected = []
+        if heading in ("文件说明", "使用注意", "资金档位标准"):
+            continue
+        if not internal and re.search("判例|预审|红旗|评审|拒绝|资助标准", heading):
+            continue
+        body, head = chunk["content"], heading.casefold()
+        text = body.casefold()
+        found = {t for t in signals if _mentions(head, t) or _mentions(text, t)}
+        exact = names & _specific(head + " " + text)
+        if not found and not exact:
+            continue
+        if not found and len(exact) < 2 and not any(_mentions(head,t) for t in exact):
+            continue
+        score = sum((6 if _mentions(head,t) else 1) * (3 if t in direct else 2 if _mentions(title,t) else 1)
+                    for t in found)
+        score += sum(5 if _mentions(head,t) else 2 for t in exact - found)
+        if path == "spark/precedents.md" and re.search(r"相似|类似|已有|重复|重叠|同类",query):
+            score += 6
+        ranked.append((score, chunk, exact | found))
+    selected, seen = [], set()
     remaining = 3200
-    for _, chunk in sorted(ranked, key=lambda entry: -entry[0])[:3]:
-        if remaining <= 0:
+    for score, chunk, matches in sorted(ranked, key=lambda entry: -entry[0]):
+        if len(selected) == 3 or remaining <= 0:
             break
-        text = chunk["content"][:min(1200, remaining)]
+        if chunk["file"] == "spark/precedents.md" and any(
+                item["file"] == chunk["file"] for item in selected):
+            continue
+        if selected and score < ranked_max / 4 and not matches - seen:
+            continue
+        if not selected:
+            ranked_max = score
+        text = chunk["content"]
+        length = min(1200, remaining)
+        if len(text) > length:
+            focus = max(matches, key=lambda t: (int(t in names and t not in terms),len(t),t))
+            pos = text.casefold().find(focus)
+            start = min(max(0,pos-length//3),len(text)-length)
+            text = text[start:start+length]
         selected.append({"file": chunk["file"], "heading": chunk["heading"], "content": text})
+        seen.update(matches)
         remaining -= len(text)
     return selected

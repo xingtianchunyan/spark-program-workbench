@@ -55,6 +55,7 @@ class MeetingDraftApiTests(unittest.TestCase):
             return "测试草稿正文", None
 
         self.tracker = SimpleNamespace(
+            load_knowledge_chunks=lambda: [],
             TEMPLATES={
                 "Approved (通过通知)": {"desc": "通过", "template": "Decision: [本次决议]"},
                 "Pending (打回待完善)": {"desc": "待定", "template": "Decision: [本次决议]"},

@@ -27,6 +27,7 @@ const context = {
   preReviewDecisions: scenario.decisions,
   preReviewWeek: '',
   currentAgendaWeek: scenario.current,
+  state: {records: []},
   weeklyAgendaWeek: scenario.weekly,
   preReviewImportJobs: scenario.imports,
   localStorage,

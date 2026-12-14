@@ -25,7 +25,7 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
                     fetch_topic, normalized_posts)
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
-from . import notion_preview
+from . import notion_preview, business_records
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -566,6 +566,29 @@ _asr_progress_file: Path | None = None  # 转写子进程的进度文件（diari
 
 def _meeting_opinion_can_vote(session: dict) -> bool:
     return _committee_talk_name(session.get("forum_username")) in meeting_agenda.VOTING_MEMBERS
+
+
+def _records():
+    meetings = [dict(m) for m in legacy.load_data().get("meetings", []) if isinstance(m, dict)]
+    records = business_records.project(STORE, meetings, _pre_review_decisions(), project_tracking.load())
+    return {"records": records, "meetings": meetings}
+
+
+def _agenda_title(topic_id, week):
+    pre = _pre_review_decision(topic_id, week=week)
+    if pre:
+        return pre.get("title") or "#" + topic_id
+    report = _current_forum_weekly()
+    if report and meeting_agenda.report_week(report) == week:
+        for item in _forum_weekly_payload(report)["agenda"]:
+            if str(item.get("topic_id")) == topic_id and item.get("bucket") == "pre_review":
+                return item.get("title") or "#" + topic_id
+    if week == _meeting_week(None):
+        items = legacy.meeting_items_get(refresh_if_empty=False).get("items") or {}
+        for item in items.get("pre_review", []):
+            if str(item.get("post_id")) == topic_id:
+                return item.get("title") or "#" + topic_id
+    return ""
 
 
 def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
@@ -1634,6 +1657,8 @@ class Handler(BaseHTTPRequestHandler):
             value.update(enrich_jobs_state(STORE.list_state()))
             value["timeline"] = legacy.timeline(value.get("board") or {})
             value["project_tracking"] = project_tracking.load()
+            value["records"] = business_records.project(STORE, value.setdefault("meetings", []),
+                                                       _pre_review_decisions(), value["project_tracking"])
             value["draft_situation_options"] = {
                 "matters": {key: label for key, label in draft_situations.MATTERS.items()
                             if key not in {"unknown", "pre_review"}},
@@ -1819,6 +1844,8 @@ class Handler(BaseHTTPRequestHandler):
             except KeyError:
                 self.json(404, {"error": "草稿不存在"})
                 return
+            draft["record_alerts"] = next((r["alerts"] for r in _records()["records"]
+                if r["topic_id"] == draft["topic_id"] and r["week"] == draft["reply_week"]), [])
             if query.get("proposal") == ["0"]:
                 self.json(200, draft)
                 return
@@ -1867,6 +1894,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(401, {"error": "请先登录"})
                 return
             self.json(200, {"current_week": _meeting_week(None), "weeks": STORE.meeting_opinion_weeks()})
+            return
+        if path == "/api/business-records":
+            if not self._session():
+                self.json(401, {"error": "请先登录"})
+                return
+            self.json(200, _records())
             return
         if path == "/api/meeting-items":
             if not self._session():
@@ -2080,7 +2113,7 @@ class Handler(BaseHTTPRequestHandler):
                 if decision and not _meeting_opinion_can_vote(session):
                     raise PermissionError("当前账号可留言，快速表态仅开放给有投票权的委员")
                 username = _meeting_opinion_identity(session)
-                STORE.save_meeting_opinion(topic_id, week, username, decision, note)
+                STORE.save_meeting_opinion(topic_id, week, username, decision, note, agenda_title=_agenda_title(topic_id, week))
                 STORE.audit(username, "meeting_opinion_saved", topic_id, {"week": week, "decision": decision})
                 self.json(200, _meeting_opinion_payload(topic_id, week, session))
                 return
@@ -2100,6 +2133,16 @@ class Handler(BaseHTTPRequestHandler):
                             {"posts": len(timeline), "errors": len(board.get("errors") or [])})
                 self.json(200, {"board": board, "timeline": timeline,
                                 "errors": board.get("errors") or []})
+                return
+            if path == "/api/business-records/complete":
+                if session["role"] not in {"operator", "administrator", "approver"}:
+                    raise PermissionError("没有处理待办的权限")
+                key = self.body_json().get("key")
+                if not any(key in row["task_keys"].values() for row in _records()["records"]):
+                    raise ReviewConflict("待办已更新，请刷新后重试")
+                STORE.set_meta(key, utcnow())
+                STORE.audit(session["username"], "record_task_completed", key, {})
+                self.json(200, {"ok": True})
                 return
             if path == "/api/tasks":
                 if session["role"] == "viewer":
@@ -2352,7 +2395,8 @@ class Handler(BaseHTTPRequestHandler):
                             raise RuntimeError(error)
                         if (not content or not content.strip()) and not plan.get("proposal_rejection"):
                             raise RuntimeError("AI 返回空草稿")
-                    content = review_basis.finish_draft(plan, content or "", sources)
+                    content = business_records.take_minutes(plan, content or "")
+                    content = review_basis.finish_draft(plan, content, sources)
                     draft_id = _cache_review_draft(plan, content, week=week, target=target)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")
@@ -2990,7 +3034,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(200, value)
                 return
             if path == "/api/meeting-items/refresh":
-                self.json(200, legacy.meeting_items_refresh())
+                refreshed = legacy.meeting_items_refresh()
+                with STORE.transaction() as conn:
+                    conn.executemany("INSERT OR REPLACE INTO applicant_floors VALUES(?,?)",
+                        [(key, json.dumps(value)) for key, value in refreshed.get("author_floors", {}).items()])
+                self.json(200, refreshed)
                 return
             if path == "/api/meeting-items/summarize":
                 self.json(200, legacy.meeting_items_summarize())
@@ -3046,18 +3094,20 @@ class Handler(BaseHTTPRequestHandler):
                     raise PermissionError("只读用户不能生成措辞知识")
                 self.json(200, {"content": legacy.generate_tone_knowledge()})
                 return
+            if path == "/api/knowledge/scope":
+                if session["role"] not in {"administrator", "operator"}:
+                    raise PermissionError("无权更改知识库使用范围")
+                data = self.body_json()
+                path, scope = str(data.get("path") or ""), str(data.get("scope") or "")
+                legacy.set_knowledge_scope(path, scope)
+                STORE.audit(session["username"], "knowledge_scope", path, {"scope": scope})
+                self.json(200, {"ok":True})
+                return
             if path == "/api/knowledge/rebuild":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能重建知识库索引")
-                import subprocess
-                import sys
-                script = ROOT / "build_knowledge_index.py"
-                if not script.is_file():
-                    raise FileNotFoundError("未找到 build_knowledge_index.py")
-                proc = subprocess.run([sys.executable, str(script), "--knowledge-dir", str(legacy.knowledge_root())],
-                                      cwd=str(ROOT), capture_output=True, text=True, timeout=300)
-                self.json(200, {"returncode": proc.returncode,
-                                "stdout": (proc.stdout or "")[-2000:], "stderr": (proc.stderr or "")[-2000:]})
+                count = legacy.rebuild_knowledge()
+                self.json(200, {"returncode": 0, "stdout": f"已重建 {count} 个知识块", "stderr": ""})
                 return
             self.json(404, {"error": "not found"})
         except chain.ChainError as exc:

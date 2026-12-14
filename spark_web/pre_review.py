@@ -92,7 +92,7 @@ def build_analysis_prompt(post: dict, funding_rules: str, *,
     if supplement.strip():
         materials.append(f"## 联络员补充材料\n{supplement.strip()}")
     if review_knowledge.strip():
-        materials.append(f"## 按需检索的技术和生态资料\n{review_knowledge.strip()}")
+        materials.append(f"## 按需检索的技术和生态资料\n历史案例和检查清单只用于定位核查点，不能推定本项目事实或委员会决定。\n{review_knowledge.strip()}")
     added_materials = "\n\n".join(materials)
     current_topic = topic.get("id") or post.get("topic_id")
     calibration = "\n".join(case for case in _CALIBRATION if f"/t/{current_topic}/" not in case)

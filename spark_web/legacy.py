@@ -204,6 +204,37 @@ def knowledge_root() -> Path:
     return migrated if migrated.is_dir() else ROOT / "knowledge"
 
 
+def rebuild_knowledge():
+    """Build the metadata export from the same chunks used for retrieval."""
+    from build_knowledge_index import load_chunks_with_content
+    with _LOCK:
+        root = knowledge_root()
+        chunks = load_chunks_with_content(str(root))
+        for chunk in chunks:
+            chunk.pop("content", None)
+        _atomic_json(root / "index.json", {"generated": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                                          "chunk_count": len(chunks), "chunks": chunks})
+        tracker_module()._KNOWLEDGE_CACHE = {"chunks": [], "mtime": 0}
+        return len(chunks)
+
+
+def knowledge_scopes():
+    try:
+        result = json.loads((knowledge_root() / "scopes.json").read_text(encoding="utf-8"))
+        return result if isinstance(result, dict) else {}
+    except FileNotFoundError:
+        return {}
+
+
+def set_knowledge_scope(path, scope):
+    if not _knowledge_path(path).is_file() or scope != draft_templates.safe_scope(path, scope):
+        raise ValueError("该文件不支持此使用范围")
+    with _LOCK:
+        settings = knowledge_scopes()
+        settings[path] = scope
+        _atomic_json(knowledge_root() / "scopes.json", settings)
+
+
 def knowledge_files() -> list[dict]:
     root = knowledge_root()
     values: list[dict] = []
@@ -213,6 +244,12 @@ def knowledge_files() -> list[dict]:
     skill = ROOT / "committee_phrasing_skill.md"
     if skill.exists():
         values.append({"path": "@committee_phrasing_skill.md", "size": skill.stat().st_size})
+    scopes = knowledge_scopes()
+    for item in values:
+        path = item["path"]
+        item["scope"] = draft_templates.safe_scope(path, scopes.get(path, draft_templates.knowledge_scope(path)))
+        item["choices"] = [v for v in ("manual","pre_review","reply","both")
+                           if draft_templates.safe_scope(path,v) == v]
     return values
 
 
@@ -241,6 +278,8 @@ def write_knowledge(relative: str, content: str) -> dict:
     temp = target.with_suffix(target.suffix + ".tmp")
     temp.write_text(str(content), encoding="utf-8")
     os.replace(temp, target)
+    if _TRACKER_MODULE is not None:
+        _TRACKER_MODULE._KNOWLEDGE_CACHE = {"chunks": [], "mtime": 0}
     return {"ok": True, "path": relative}
 
 
@@ -631,7 +670,15 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     reasons_only = bool(writing and formal == "拒绝" and not writing["invitation"])
     opinion_notes = "\n".join(item["note"] for item in (opinion_material or {}).get("items", []))
     notes = f"{opinion_notes}\n{(resolution or {}).get('note', '')}\n{supplement_content}"
-    sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes)
+    if writing and writing["mode"] == "brief" and mode == "auto":
+        mode = "off"
+    sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes, scopes=knowledge_scopes())
+    if writing and mode != "off":
+        technical = set(re.findall(r"\b[A-Z][A-Z0-9]{2,}\b", notes)) - {"CKB", "USD"}
+        evidence = " ".join(x["content"] for x in sources).casefold()
+        missing = sorted(t for t in technical if t.casefold() not in evidence)
+        if missing:
+            writing["warnings"].append("技术资料未覆盖，请人工核实：" + "、".join(missing))
     routine_pre_review = payload.get("weekly_pre_review")
     if routine_pre_review or payload.get("board_pre_review"):
         if kind != "pre_review" or meeting:
@@ -724,6 +771,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     draft_basis = {"current_tags": meeting_drafts.topic_tags(topic_full), **(draft_basis or {}), "draft_context": context}
     if writing:
         context["writing"] = writing
+        if choice.get("formal_review"):
+            writing["archive"] = True
     if internal_pre_review and kind == "reply":
         context["pre_review_recommendation"] = internal_pre_review["outcome"]
     opinion_guidance = ""
@@ -769,6 +818,10 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             applicant_reply=materials.get("applicant_reply"),
             situation=({**basis, "matched_clauses": []} if writing else basis), writing=writing, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection),
             proposal_pending=bool(pending), rejection_reasons_only=reasons_only)}]
+    if writing and writing.get("archive"):
+        stages[0]["prompt"] += ("\n\n另在公开正文后单独输出 [[minutes]]中文决议依据[[/minutes]]。"
+            "只概括正文采用的具体评审理由及已确认建议，保留关键限定，不含姓名、投票、署名或引用标记。"
+            "最多300字，不增加新理由。无具体理由时留空。")
     if weekly_material and stages:
         stages[0]["prompt"] += "\n\n" + weekly_report.prompt_material(weekly_material)
 
@@ -888,7 +941,7 @@ def _standard_prompt(template_name: str, template_text: str,
     if supplement_content:
         sections.append(f"## 本次人工补充（与决议一致时采用）\n{supplement_content}")
     if sources:
-        sections.append("## 相关技术参考（仅核实事实）\n" + format_knowledge(sources))
+        sections.append("## 相关技术参考（仅核实事实）\n只核对已提出的术语和技术事实，不能据此新增拒绝理由、条件或承诺。未核实的细节不得写成已验证。\n" + format_knowledge(sources))
     if style and (writing or not proposal_pending):
         sections.append(f"## 措辞参考（仅语言风格）\n{style}")
     if ckb_price_usd:
@@ -1469,6 +1522,7 @@ def meeting_items_refresh() -> dict:
         if str(post.get("id")) not in with_status
     )
 
+    author_floors = {}
     meeting_items: dict[str, list] = {key: [] for key in _MEETING_BUCKETS}
 
     for cat_key, post in all_posts:
@@ -1490,6 +1544,8 @@ def meeting_items_refresh() -> dict:
         if not op_posts:
             continue
 
+        author_floors[str(post_id)] = sorted({p["post_number"] for p in op_posts
+            if isinstance(p.get("post_number"), int) and not p.get("deleted_at") and p.get("post_type",1)==1})
         last_op_post = max(op_posts, key=lambda p: p.get("post_number", 0))
         last_op_post_number = last_op_post.get("post_number", 0)
         last_op_time = last_op_post.get("created_at", "")
@@ -1557,6 +1613,7 @@ def meeting_items_refresh() -> dict:
     for key in meeting_items:
         meeting_items[key].sort(key=lambda x: x.get("last_op_time", ""), reverse=False)
 
+    _MEETING_ITEMS["author_floors"] = author_floors
     _MEETING_ITEMS["items"] = meeting_items
     _MEETING_ITEMS["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
     return dict(_MEETING_ITEMS)
