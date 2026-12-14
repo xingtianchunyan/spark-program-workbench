@@ -49,7 +49,7 @@ class Records(unittest.TestCase):
                  "decision":"拒绝"},"minutes_summary":"中文摘要"}}
         ids = [self.store.save_review_draft("101","Alpha","","reply","public",basis=basis,
                                             replace_untouched=False,reply_week=WEEK) for _ in range(2)]
-        self.assertFalse(records.project(self.store,[])[0]["drafts"][0]["ready"])
+        self.assertEqual(records.project(self.store,[])[0]["drafts"][0]["count"],0)
         d = self.store.mark_review_draft(ids[0],"a")
         post = dict(id=58,post_number=10,url="https://talk.nervos.org/t/101/10",created_at="2026-12-15T16:01:00Z")
         self.store.set_draft_publication(ids[0],d["revision"],"a",post)
@@ -73,6 +73,52 @@ class Records(unittest.TestCase):
         for broken in ("Public [[minutes]]内部", "Public [[/minutes]]", "[[minutes]]内部[[/minutes]]"):
             with self.assertRaises(ValueError):
                 records.take_minutes(plan,broken)
+
+
+    def test_round_history_and_concurrent_comment(self):
+        from spark_web.storage import ReviewConflict
+        i = self.store.save_review_draft("101","Alpha","","reply","Original",reply_week=WEEK)
+        doc = self.store.review_document(i)
+        comment = self.store.comment_on_review_draft(i,doc["revision"],0,3,"Check","hanssen")
+        with self.assertRaises(ReviewConflict):
+            self.store.change_round(i,doc["round_token"],"local-admin")
+        cid = comment["comments"][0]["id"]
+        self.store.change_round(i,comment["round_token"],"local-admin",comment_id=cid,disposition="已采纳")
+        self.store.mark_review_draft(i,"hanssen")
+        self.store.mark_review_draft(i,"xingtianchunyan")
+        self.store.mark_review_draft(i,"zz_tovarishch",decision="endorsed",target_username="hanssen")
+        edited = self.store.edit_review_draft(i,doc["revision"],"Revision")
+        self.assertEqual(edited["reviewers"],["hanssen","zz_tovarishch"])
+        self.assertTrue(edited["modified"])
+        self.assertTrue(any("修改待提交" in t for t in records.project(self.store,[])[0]["tasks"]))
+        new = self.store.change_round(i,edited["round_token"],"local-admin")
+        self.assertEqual(new["round_number"],2)
+        self.assertFalse(new["comments"] or new["reviewers"] or new["modified"])
+        self.assertEqual(new["history"][0]["comments"][0]["quote"],"Ori")
+        self.assertIn("+Revision",new["history"][0]["diff"])
+        self.assertEqual(self.store.review_document(i,"hanssen")["viewer_status"],"pending")
+        self.assertNotEqual(doc["review_due_at"],new["review_due_at"])
+        self.assertEqual(Store(self.store.path).review_document(i)["history"],new["history"])
+
+    def test_same_outcome_is_informational(self):
+        for name in ("hanssen","zz_tovarishch"):
+            self.vote(name,"拒绝")
+        op = self.store.weekly_meeting_opinions(WEEK)["101"]
+        i = self.store.save_review_draft("101","Alpha","","reply","Original",reply_week=WEEK,
+                                         basis={"committee_opinions":op})
+        self.vote("yixiu.ckbfans.bit","拒绝")
+        def current():
+            return records.project(self.store,[])[0]["drafts"][0]
+        self.assertTrue(current()["notices"])
+        self.assertFalse(current()["reasons"])
+        for name in ("hanssen","zz_tovarishch"):
+            self.vote(name,"待定")
+        self.assertTrue(current()["reasons"])
+        self.store.change_round(i,self.store.review_document(i)["round_token"],"local-admin",
+                                decision_ack=current()["decision_stamp"])
+        self.assertFalse(current()["reasons"])
+        self.vote("hanssen","拒绝")
+        self.assertTrue(current()["reasons"])
 
 
 class Retrieval(unittest.TestCase):

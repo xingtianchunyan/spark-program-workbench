@@ -574,6 +574,14 @@ def _records():
     return {"records": records, "meetings": meetings}
 
 
+def _review_context(draft):
+    item = next((d for r in _records()["records"] if r["topic_id"] == draft["topic_id"]
+                 and r["week"] == draft["reply_week"] for d in r["drafts"] if d["id"] == draft["id"]), {})
+    draft.update(record_alerts=item.get("reasons", []), record_notices=item.get("notices", []),
+                 decision_stamp=item.get("decision_stamp"))
+    return draft
+
+
 def _agenda_title(topic_id, week):
     pre = _pre_review_decision(topic_id, week=week)
     if pre:
@@ -1844,8 +1852,7 @@ class Handler(BaseHTTPRequestHandler):
             except KeyError:
                 self.json(404, {"error": "草稿不存在"})
                 return
-            draft["record_alerts"] = next((r["alerts"] for r in _records()["records"]
-                if r["topic_id"] == draft["topic_id"] and r["week"] == draft["reply_week"]), [])
+            _review_context(draft)
             if query.get("proposal") == ["0"]:
                 self.json(200, draft)
                 return
@@ -2652,6 +2659,28 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "review_publication_linked" if post else "review_publication_revoked",
                             str(draft_id), {"post_id": (post or {}).get("id") or draft["published_post_id"]})
                 self.json(200, result)
+                return
+            if path in {"/api/drafts/round", "/api/drafts/comment/resolve"}:
+                if session["role"] not in {"operator", "approver", "administrator"}:
+                    raise PermissionError("没有处理批注或提交新一轮的权限")
+                data = self.body_json()
+                draft_id = data.get("id")
+                if type(draft_id) is not int:
+                    raise ValueError("缺少草稿编号")
+                if path.endswith("/round"):
+                    current = _review_context(STORE.review_document(draft_id,session["username"]))
+                    if current["decision_stamp"] != data.get("decision_stamp"):
+                        raise ReviewConflict("决议有更新，请刷新核对")
+                    fields = {"decision_ack":current["decision_stamp"]}
+                    action = "review_round_submitted"
+                else:
+                    if type(data.get("comment_id")) is not int:
+                        raise ValueError("缺少批注编号")
+                    fields = {"comment_id":data["comment_id"],"disposition":data.get("disposition")}
+                    action = "review_comment_handled"
+                result = STORE.change_round(draft_id,data.get("round_token"),session["username"],**fields)
+                STORE.audit(session["username"],action,str(draft_id),fields)
+                self.json(200,_review_context(result))
                 return
             if path in {"/api/drafts/edit", "/api/drafts/comment", "/api/drafts/comment/update",
                         "/api/drafts/comment/delete"}:

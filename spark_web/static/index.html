@@ -147,7 +147,7 @@
     <select id="reviewCategory" aria-label="按帖子标签分类筛选"><option value="">全部分类</option></select>
   </div>
   <div class="review-header">
-    <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewReplyCategory" class="tag" hidden></span><span id="reviewTitle"></span><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a><a id="reviewPublishedLink" target="_blank" rel="noreferrer" hidden></a><span id="reviewPublicationCandidates" class="muted" hidden></span></div>
+    <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewReplyCategory" class="tag" hidden></span><span id="reviewLamp" hidden></span><small id="reviewVersion"></small><span id="reviewTitle"></span><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a><a id="reviewPublishedLink" target="_blank" rel="noreferrer" hidden></a><span id="reviewPublicationCandidates" class="muted" hidden></span></div>
     <div class="review-actions">
       <span class="review-mode-group" id="reviewModeGroup"><button data-review-mode="all">全部对照</button><button data-review-mode="proposal">提案对照</button><button data-review-mode="meeting">会议对照</button><button data-review-mode="draft" class="active">仅草稿</button></span>
       <button id="reviewAddManual">＋ 手动添加</button><button id="reviewPhrases">✎ 常用句式</button><button id="reviewPrev">← 上一份</button><button id="reviewMark" class="primary">✓ 完成审阅并继续</button><button id="reviewApprove">👍 同意草稿</button><button id="reviewNext">下一份 →</button><button id="reviewDelete" class="danger">删除草稿</button><button id="reviewPublicationOpen" type="button" hidden>标记为已发布</button><button id="reviewClose">返回</button>
@@ -159,14 +159,14 @@
     <div class="review-pane" id="reviewPaneProposal" hidden><h4>提案原文（Nervos Talk）</h4><div id="reviewProposal" class="review-body"></div></div>
     <div class="review-pane" id="reviewPaneDraft">
       <h4>回复草稿</h4>
-      <div class="review-edit-actions"><button id="reviewEditMode" type="button" disabled>编辑正文</button><button id="reviewSave" disabled>保存修改</button><button id="reviewCopyDraft" type="button" hidden>复制草稿</button><button id="reviewCommentAdd" disabled>添加批注</button><button id="reviewCommentsToggle" aria-controls="reviewCommentsPane" aria-expanded="true">批注（0）</button><span id="reviewEditStatus" class="muted" role="status"></span></div>
+      <div class="review-edit-actions"><button id="reviewEditMode" type="button" disabled>编辑正文</button><button id="reviewSave" disabled>保存修改</button><button id="reviewNewRound" type="button" hidden>提交新一轮审阅</button><button id="reviewCopyDraft" type="button" hidden>复制草稿</button><button id="reviewCommentAdd" disabled>添加批注</button><button id="reviewCommentsToggle" aria-controls="reviewCommentsPane" aria-expanded="true">批注（0）</button><span id="reviewEditStatus" class="muted" role="status"></span></div>
       <div class="review-editor-layout">
         <p id="recordWarning" class="pre-wrap" role="status" hidden></p><section id="reviewBasis" class="review-basis" aria-label="正文和逐段起草依据" hidden>
           <div class="review-basis-header"><span>起草依据</span><span>正文</span></div>
           <div id="reviewBasisContent"></div>
         </section>
         <textarea id="reviewDraft" aria-label="编辑回复草稿正文" spellcheck="false" disabled hidden></textarea>
-        <aside id="reviewCommentsPane" aria-label="草稿批注"><div id="reviewComments"></div></aside>
+        <aside id="reviewCommentsPane" aria-label="草稿批注"><div id="reviewComments"></div><div id="roundHistory"></div></aside>
       </div>
     </div>
     <div class="review-pane" id="reviewPaneMeeting" hidden>

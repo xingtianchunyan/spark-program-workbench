@@ -13,6 +13,38 @@ class ReviewFrontendContractTests(unittest.TestCase):
         cls.css = (ROOT / "spark_web/static/style.css").read_text(encoding="utf-8")
         cls.config = (ROOT / "spark_web/config.py").read_text(encoding="utf-8")
 
+    def test_progress_and_personal_tabs(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js required")
+        js = self.javascript
+        source = js[js.index("function reviewProgress("):js.index("async function changeReviewRound(")]
+        script = """
+const assert = require('node:assert/strict');
+const lamp={dataset:{}},version={},historyPanel={replaceChildren(){}};
+const $=id=>({'#reviewLamp':lamp,'#reviewVersion':version,'#roundHistory':historyPanel})[id];
+const state={session:{}};
+let reviewQueueMode='pending';
+const d={history:[],comments:[],reviewers:[],other_reviews:[],viewer_status:'pending',round_number:1};
+function check(color){
+  renderRound(d);
+  assert.equal(lamp.hidden,false);
+  assert.equal(lamp.dataset.color,color);
+}
+check('red');
+d.comments=[{body:'comment'}];check('orange');
+d.reviewers=['a'];check('orange');
+d.comments[0].disposition='已采纳';check('blue');
+d.modified=true;check('orange');
+d.modified=false;d.record_alerts=['change'];check('orange');
+for(const tab of ['reviewed','published']){
+  reviewQueueMode=tab;d.viewer_status=tab;renderRound(d);assert.equal(lamp.hidden,true);
+}
+"""
+        subprocess.run([node,"-e",source+script],check=True,timeout=10)
+
     def test_empty_queue_and_dual_list_framework_exist(self):
         for element_id in ("reviewPendingTab", "reviewReviewedTab", "reviewEmpty",
                            "reviewApprove", "reviewPeers"):
@@ -31,8 +63,8 @@ class ReviewFrontendContractTests(unittest.TestCase):
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.17.0"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.17.0"', self.config)
+        self.assertIn('CLIENT_BUILD="2.18.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.18.0"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):

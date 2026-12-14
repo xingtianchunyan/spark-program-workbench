@@ -301,3 +301,11 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .record-detail,#asyncMinutes,#recordTasks{padding:9px 12px;margin:6px 0;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
 .record-detail summary,#recordTasks summary{cursor:pointer;font-size:13px}
 #recordWarning{color:#ffca80;padding:6px 10px;border-left:3px solid currentColor}
+#reviewVersion,#reviewLamp{font-size:12px;color:var(--muted);white-space:nowrap}
+#reviewLamp::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--lamp);margin-right:6px}
+#reviewLamp[data-color=red]{--lamp:#ff6875}
+#reviewLamp[data-color=blue]{--lamp:#68aaff}
+#reviewLamp[data-color=orange]{--lamp:#ffa64a}
+#roundHistory details{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#roundHistory summary{cursor:pointer;color:var(--muted);font-size:12px}
+#roundHistory p{white-space:pre-wrap;font-size:13px;line-height:1.6}

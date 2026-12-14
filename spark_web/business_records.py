@@ -6,7 +6,7 @@ import json
 import re
 
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
-from .meeting_drafts import resolution_fingerprint, _topic_id
+from .meeting_drafts import _topic_id
 
 
 def snapshot(conn, topic, week):
@@ -72,6 +72,11 @@ def date_week(value):
         return ""
 
 
+def decision_fields(res):
+    # Links, titles and presentation edits do not change the actual resolution.
+    return tuple(" ".join(str(res.get(k) or "").split()) for k in ("decision","round","budget","note"))
+
+
 def project(store, meetings, pre_reviews=(), tracking=None):
     """One read snapshot, no writes on page load. Historical records need no data rewrite."""
     groups = {}
@@ -100,7 +105,7 @@ def project(store, meetings, pre_reviews=(), tracking=None):
             row = group(week, topic, res.get("project"))
             row["formal"].append(dict(date=meeting["date"], outcome=res.get("decision"), note=res.get("note"),
                                       budget=res.get("budget"), meeting_id=meeting["id"]))
-            resolutions[(str(meeting["id"]), index)] = resolution_fingerprint(meeting["id"], index, res)
+            resolutions[(str(meeting["id"]), index)] = decision_fields(res)
     with store.read_snapshot() as conn:
         done = {r["key"] for r in conn.execute("SELECT key FROM meta WHERE key GLOB 'record_done:*'")}
         opinions = defaultdict(list)
@@ -112,11 +117,12 @@ def project(store, meetings, pre_reviews=(), tracking=None):
             row["history"].append(dict(at=r["at"], outcome=r["outcome"], summary=r["summary"],
                                        opinions=json.loads(r["opinions"])["items"]))
             row["outcome"] = r["outcome"]
-        latest = {}
+        latest, outcomes = {}, {}
         for key, items in opinions.items():
             op = opinion_snapshot(key[0], items)
             if not op:
                 continue
+            outcomes[key] = op["decision"] if op["confirmed_majority"] else ""
             latest[key] = op["fingerprint"]
             row = group(*key, titles.get(key))
             row.update(votes=op["votes"], opinions=op["items"])
@@ -124,13 +130,19 @@ def project(store, meetings, pre_reviews=(), tracking=None):
                 row["outcome"] = op["decision"]
                 row["history"].append(dict(at=max(i["updated_at"] for i in items),
                                            outcome=op["decision"], opinions=op["items"], summary=""))
-        approvals = defaultdict(set)
-        for r in conn.execute("""SELECT r.draft_id,lower(u.forum_username) AS member FROM review_draft_reviews r
-                JOIN users u ON u.username=r.username WHERE r.decision IN ('approved','endorsed')"""):
+        pending = defaultdict(list)
+        for c in conn.execute("""SELECT draft_id,id,updated_at,handled_at FROM review_draft_comments
+                WHERE deleted_at IS NULL AND COALESCE(disposition,'') NOT IN ('已采纳','不采纳')"""):
+            pending[c["draft_id"]].append(tuple(c))
+        completed = defaultdict(set)
+        for r in conn.execute("""SELECT r.draft_id,lower(CASE WHEN u.username IS NULL THEN r.username
+                ELSE u.forum_username END) AS member FROM review_draft_reviews r
+                LEFT JOIN users u ON u.username=r.username WHERE r.decision IS NOT NULL"""):
             if r["member"] in VOTING_MEMBERS:
-                approvals[r["draft_id"]].add(r["member"])
+                completed[r["draft_id"]].add(r["member"])
         for draft in conn.execute("""SELECT id,topic_id,title,reply_week,reply_number,basis_json,
-                published_floor,published_at FROM review_drafts ORDER BY id"""):
+                published_floor,published_at,decision_ack,edited_at,
+                round_base IS NOT NULL AND round_base<>draft_content AS modified FROM review_drafts ORDER BY id"""):
             topic, week = draft["topic_id"], draft["reply_week"]
             if not topic.isdigit() or not week:
                 continue
@@ -149,21 +161,36 @@ def project(store, meetings, pre_reviews=(), tracking=None):
                 row["history"].append(dict(at=max((i.get("updated_at","") for i in op["items"]),default=""),
                                            outcome=old, summary=ctx.get("minutes_summary",""), opinions=op["items"]))
                 row["outcome"] = old if op.get("fingerprint") == latest.get((week,topic)) else ""
-            reasons = []
+            reasons, notices = [], []
+            outcome = outcomes.get((week, topic), "")
+            original = op.get("decision") or (ctx.get("committee_opinions") or {}).get("decision")
             if op and op.get("fingerprint") != latest.get((week,topic)):
-                reasons.append("评审意见已变化")
+                if outcome and outcome == original:
+                    notices.append("评审意见有更新，决议方向未变")
+                else:
+                    reasons.append("评审决议已变化")
+            linked = None
             if basis.get("resolution") and basis.get("meeting_id"):
                 key = (str(basis["meeting_id"]), basis.get("resolution_index"))
-                if resolutions.get(key) != resolution_fingerprint(*key, basis["resolution"]):
+                linked = resolutions.get(key)
+                if linked != decision_fields(basis["resolution"]):
                     reasons.append("会议决议已变化")
-            if formal and row["formal"]:
+            formal_state = [decision_fields({"decision":f["outcome"],"budget":f["budget"],"note":f["note"]})
+                            for f in row["formal"]] if formal else []
+            if any(f[0]!=original or f[2] or f[3] for f in formal_state):
                 reasons.append("已有正式会议记录，请核对")
+            stamp = hashlib.sha256(json.dumps([outcome if op else None,linked,formal_state]).encode()).hexdigest()
+            if draft["decision_ack"]:
+                reasons = [] if draft["decision_ack"] == stamp else ["决议与本轮提交时不一致"]
             floor = draft["published_floor"]
             if reasons:
                 row["alerts"].append("回复 #{} · {}{}".format(draft["reply_number"],"、".join(reasons),
                                      "，已发布请检查是否需更正" if floor else "，发布前请复核"))
+            comments = pending[draft["id"]]
             entry = dict(id=draft["id"], number=draft["reply_number"], floor=floor, reasons=reasons,
-                         ready=len(approvals[draft["id"]]) >= 2 and not reasons)
+                         notices=notices, decision_stamp=stamp, count=len(completed[draft["id"]]),
+                         modified=bool(draft["modified"]), unresolved=len(comments),
+                         activity=hashlib.sha256(str((comments,draft["edited_at"])).encode()).hexdigest())
             row["drafts"].append(entry)
             if floor:
                 actual = date_week(draft["published_at"]) or week
@@ -198,11 +225,13 @@ def project(store, meetings, pre_reviews=(), tracking=None):
             target = next((m for m in by_week[row["week"]] if any(meeting_topic(r)==row["topic_id"]
                            for r in (m.get("resolutions") or []))), by_week[row["week"]][0])
             target.setdefault("async_entries", []).append(row)
-        if row["alerts"]:
+        # Do not generate retrospective follow-ups from imported meeting minutes.
+        active = row["week"] >= "2026-12-09"
+        if row["alerts"] and (active or row["drafts"]):
             row["tasks"].append("复核决议与回复")
         if row.get("new_floors"):
             row["tasks"].append("核对申请人新增回复")
-        for item in row["formal"]:
+        for item in (row["formal"] if active else []):
             note = str(item["note"] or "")
             if item["outcome"] == "完成":
                 row["tasks"].append("核对结项记录及 Notion")
@@ -211,11 +240,16 @@ def project(store, meetings, pre_reviews=(), tracking=None):
             if re.search(r"(请|要求|等待).{0,12}(提交|补充|提供)", note) and not row.get("new_floors"):
                 row["tasks"].append("跟踪申请人补充材料")
         no_reply = any(re.search(r"无需回复|不回复|暂无沟通",str(f["note"])) for f in row["formal"])
-        if (row["outcome"] or row["formal"]) and not row["drafts"] and not no_reply:
+        if active and (row["outcome"] or row["formal"]) and not row["drafts"] and not no_reply:
             row["tasks"].append("起草正式回复")
         for draft in row["drafts"]:
-            if draft["ready"] and not draft["floor"]:
-                row["tasks"].append("确认发布回复 #"+str(draft["number"]))
+            if draft["floor"]:
+                continue
+            label = "回复 #"+str(draft["number"])
+            if draft["unresolved"]:
+                row["tasks"].append(f"{label} · {draft['unresolved']} 条批注待处理")
+            if draft["modified"]:
+                row["tasks"].append(label+" · 修改待提交新一轮审阅")
     projects = {str(p.get("topic_id")):p for p in (tracking or {}).get("projects",[]) if isinstance(p,dict)}
     for row in groups.values():
         info = projects.get(row["topic_id"], {})
