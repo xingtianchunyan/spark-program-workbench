@@ -104,3 +104,19 @@ def reply_signature(signer: dict, language: str, original: str, kind: str) -> st
         elif signer["account"] == "xingtianchunyan" and "spark program liaison" in original.casefold():
             parts.append("星火计划联络员" if chinese else "Spark Program Liaison")
     return "\n".join(parts)
+
+# Public replies never inherit private review examples or a persona's preferred outcome.
+_FORMAL = {
+    "xingtianchunyan": ("first", "礼貌简明，短段落，具体感谢后先交代决定。", "用委员会口吻，不使用个人预审话术。"),
+    "zz_tovarishch": ("first", "先交代处理对象和结果，按理由分段。", "仅在涉及款项时区分已付、已批准待付和待审核。"),
+    "hanssen": ("last", "直接、具体，短句说明技术边界。", "仅按材料区分协议、SDK、应用、演示，不自行要求补证。"),
+    "yixiu.ckbfans.bit": ("last", "先解释场景与实际价值，再给出结论。", "保留有依据的使用路径与参与方式，不自行添加邀请。"),
+}
+for _item in DEFAULT_CHARACTERS:
+    _position, _tone, _guide = _FORMAL[account_key(_item["id"])]
+    _item.update(decision_position=_position, basic_style=_tone, formal_style=_guide)
+
+
+def public_profile(character):
+    profile = character or next(item for item in DEFAULT_CHARACTERS if item["id"] == "xingtianchunyan")
+    return {**profile, "decision_position": "last" if profile.get("decision_position") == "last" else "first"}

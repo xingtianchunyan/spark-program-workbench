@@ -160,7 +160,7 @@ class MeetingDraftApiTests(unittest.TestCase):
         payload = {"template": "Approved (通过通知)", "topic_id": "101", "knowledge_mode": "off",
                    "supplement": "按确认的决议说明本次批准", "forum_username": "someone-else"}
         examples = {
-            "xingtianchunyan": ("xingtianchunyan", "xingtian", "预审联络员"),
+            "xingtianchunyan": ("xingtianchunyan", "xingtian", "礼貌简明"),
             "zz_tovarishch": ("zz_tovarishch", "Hongzhou", "已批准待付"),
             "hanssen": ("Hanssen", "Hanssen", "协议、SDK、应用、演示"),
             "yixiu.ckbfans.bit": ("yixiu.ckbfans.bit", "Yixiu", "参与方式"),
@@ -200,6 +200,84 @@ class MeetingDraftApiTests(unittest.TestCase):
                     self.assertTrue(revised["content"].endswith("Best,\nHanssen\nOn behalf of the Spark Program Committee"))
         self.assertEqual(len(draft_ids), 4)
         self.assertEqual(len(self.store.review_drafts()), 4)
+
+    def test_public_edit_reuses_a_grounded_reply_and_keeps_contribution(self):
+        week = "2026-12-09"
+        payload = {"topic_id": "101", "opinion_week": week, "knowledge_mode": "off",
+                   "template": role_reply_templates.AUTO_TEMPLATE}
+        review = ("感谢你分享最初的工具样例。\n\n我们认可自动化的价值，但仍有重叠。\n\n"
+                  "目前仅有示例 A，尚未验证实际需求。\n\n鼓励向已有仓库贡献用例。")
+        for name, vote, note in (
+                ("hanssen", "拒绝", "独立工具的维护成本尚不明确。"),
+                ("yixiu.ckbfans.bit", "拒绝", review),
+                ("zz_tovarishch", "待定", "补充私有验证清单")):
+            self.store.save_meeting_opinion("101", week, name, vote, note)
+        body = ("[[thanks]] Thank you for sharing the initial examples.\n[[basis:C2]]\n\n"
+                "Example A has not yet demonstrated demand.\n[[basis:C2]]\n\n"
+                "Maintenance costs remain unclear.\n[[basis:C1]]\n\n"
+                "[[closing]] We encourage you to contribute verified cases to existing repositories.\n[[basis:C2]]")
+        with (patch.object(server.legacy, "fetch_topic", return_value=self.pre_review_fixture()),
+              patch.object(server.legacy.project_tracking, "stage_history", return_value=[]),
+              patch.object(self.tracker, "call_ai_api", return_value=(body, None)) as ai):
+            for role in ("xingtianchunyan", "yixiu.ckbfans.bit", "Hanssen", "zz_tovarishch"):
+                status, result = self.call("/api/ai/draft", {**payload, "character": role})
+                self.assertEqual(status, 200, result)
+                w = result["draft_context"]["writing"]
+                self.assertEqual((w["mode"], w["base"]), ("edit", "yixiu.ckbfans.bit"))
+                self.assertEqual(result["prompt"].count("维护成本尚不明确"), 1)
+                self.assertNotIn("补充私有验证清单", result["prompt"])
+                self.assertNotIn("如果你愿意继续", result["prompt"])
+                text = result["content"]
+                self.assertTrue(text.index("initial examples") < text.index("regrets to reject"))
+                self.assertEqual(text.index("regrets to reject") > text.index("not yet"),
+                                 role in ("Hanssen", "yixiu.ckbfans.bit"))
+                self.assertIn("contribute verified cases", text)
+                self.assertIn("Best,\nxingtian", text)
+                self.assertNotIn("[[", text)
+                self.assertEqual(text.count("Thank you"), 1)
+                self.assertIn("C2", result["draft_basis"]["paragraph_evidence"]["sources"])
+            self.assertEqual(ai.call_count, 4)
+            status, result = self.call("/api/ai/draft", {**payload, "writing_mode": "edit",
+                                                        "writing_base": "zz_tovarishch"})
+            self.assertEqual(status, 400)
+            self.assertEqual(ai.call_count, 4)
+            status, result = self.call("/api/ai/draft", {**payload, "writing_mode": "compose"})
+            self.assertEqual(result["draft_context"]["writing"]["mode"], "compose")
+
+    def test_two_explicit_votes_required_to_invite_a_new_application(self):
+        week = "2026-12-09"
+        payload = {"topic_id": "101", "opinion_week": week, "knowledge_mode": "off",
+                   "template": role_reply_templates.AUTO_TEMPLATE}
+        self.store.save_meeting_opinion("101", week, "hanssen", "拒绝 · 可重提", "缺少使用场景")
+        body = "Please consider contributing to existing repositories. You may resubmit the proposal."
+        with (patch.object(server.legacy, "fetch_topic", return_value=self.pre_review_fixture()),
+              patch.object(self.tracker, "call_ai_api", return_value=(body, None))):
+            for vote in ("拒绝", "拒绝 · 可重提"):
+                self.store.save_meeting_opinion("101", week, "zz_tovarishch", vote, "已有工具覆盖")
+                status, result = self.call("/api/ai/draft", payload)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["draft_context"]["writing"]["mode"], "compose")
+                self.assertIn("contributing", result["content"])
+                self.assertEqual("may resubmit" in result["content"], vote != "拒绝")
+
+    def test_edit_selection_short_names_and_private_material(self):
+        from spark_web import committee_writing as cw
+        for title, expected in [("Tool-kit: Long Title", "Tool-kit"), ("A-B — Description", "A-B"),
+                                ("Spark Program | A-B C", "A-B C"), ("App｜简介", "App")]:
+            self.assertEqual(draft_templates.reply_project_name(title), expected)
+        profile = drafting_characters.public_profile(None)
+        note = "感谢你提交完整的案例。\n我们认可这个方向的价值。\n不过目前的工具已经能解决问题。"
+        rows = [{"username": user, "decision": "拒绝", "note": note + "\n仅供内部：秘密"}
+                for user in ("hanssen", "zz_tovarishch")]
+        for user in ("hanssen", "zz_tovarishch"):
+            material, info = cw.prepare({"items": rows, "votes": {"拒绝": 2}}, "拒绝", {},
+                                        {"account": user}, profile, "")
+            self.assertEqual(info["base"], user)
+            self.assertNotIn("秘密", str(material))
+        rows[0]["note"] = "范围不符"
+        rows[1]["note"] = ""
+        _, info = cw.prepare({"items": rows, "votes": {"拒绝": 2}}, "拒绝", {}, None, profile, "")
+        self.assertEqual(info["mode"], "brief")
 
     def test_initial_review_uses_same_formal_template_for_single_and_batch(self):
         topic = self.pre_review_fixture()
@@ -259,7 +337,7 @@ class MeetingDraftApiTests(unittest.TestCase):
             status, generated = self.call("/api/ai/draft", payload)
         self.assertEqual(status, 200, generated)
         self.assertIn("初次正式立项评审结论为「拒绝」", generated["prompt"])
-        self.assertIn("如赞成拒绝的委员有明确的重提建议", generated["prompt"])
+        self.assertNotIn("如赞成拒绝的委员有明确的重提建议", generated["prompt"])
         self.assertNotIn("先核对验收方式", generated["prompt"])
         self.assertEqual(generated["draft_context"]["selected_template"], row["template"])
         self.assertEqual(len(self.ai_calls), 1)
@@ -297,17 +375,18 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(content.count("Thank you for your continued interest"), 1)
         self.assertEqual(content.count("regrets to reject"), 1)
         self.assertIn("does not explain why this work is necessary", content)
-        self.assertIn("too early to expand to more platforms.", content)
+        self.assertIn("too early to expand to more platforms", content)
         self.assertNotIn("has decided not to approve", content)
         self.assertNotIn("decision is based", content)
         self.assertNotIn("has decided not to fund", content)
         self.assertIn("The expected benefit is unclear.", content)
         self.assertIn("rejected the assumption", content)
-        self.assertIn("最多两条已确认的理由", drafted["prompt"])
-        self.assertNotIn("suggests revisiting", content)
+        self.assertNotIn("最多两条已确认的理由", drafted["prompt"])
+        self.assertIn("suggests revisiting", content)
+        self.assertTrue(drafted["draft_context"]["writing"]["warnings"])
         self.assertNotIn("Should you wish to proceed", content)
         self.assertNotIn("离线模式", drafted["prompt"])
-        self.assertIn("省略补件、继续推进、重提、复审建议", drafted["prompt"])
+        self.assertIn("禁止邀请补件、重提或复审", drafted["prompt"])
 
     def test_initial_review_suggests_pending_from_comment_without_counting_it(self):
         week = "2026-12-09"

@@ -104,17 +104,17 @@ def opinion_snapshot(week: str, rows) -> dict | None:
 
 
 def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False, formal_decision="", wording="") -> str:
-    rows = [f"- {item['username']} · {item['decision'] or '仅文字意见'}\n  {item['note'] or '无具体意见'}"
-            for item in snapshot["items"]]
+    rows = [f"- C{index} {item['username']} · {item['decision'] or '仅文字意见'}\n  {item['note'] or '无具体意见'}"
+            for index, item in enumerate(snapshot["items"], 1)]
     rules = [
         "委员在上会项目保存的表态与具体意见是首要参考。优先采用与本议项有关的理由、问题和下一步，"
         "高于周报、主帖、知识库、模板和人工补充。仅采用明确记录且相容的意见，涉及分歧的理由或安排留待核对。",
-        "这些是内部材料。对外正文省略委员姓名、票数、意见原文及内部表决过程。",
+        "这些是内部材料。对外正文省略委员姓名、票数及内部表决过程。",
     ]
     if formal_decision:
         guidance = {
             "拒绝 · 可重提": "本轮拒绝。如赞成拒绝的委员有明确的重提建议，简要写出，避免暗示本案仍待补件。",
-            "拒绝": "理由后结束。省略补件、继续推进、重提、复审建议和有条件邀请。",
+            "拒绝": "禁止邀请补件、重提或复审。保留有明确依据且与重开本案无关的建设性建议。",
             "待定 · 需补证": "本轮暂缓。列出当前提案需补的证据，避免承诺补齐即通过。",
         }.get(wording or formal_decision, "按本轮结论和已有依据起草。")
         rules.append(f"初次正式立项评审结论为「{formal_decision}」。{guidance}"

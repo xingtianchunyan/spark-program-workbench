@@ -104,8 +104,13 @@ def proposal_rejection_template(name: str, role: dict | None = None) -> bool:
         role and role["matter"] == "application" and role["outcomes"] == ["rejected"])
 
 
+def reply_project_name(title: str) -> str:
+    name = _simplify_project_name(re.sub(r"^\[Spark Program\]\s*", "", title, flags=re.I))
+    return re.split(r"[:：|｜–—]|\s+-\s+", name, maxsplit=1)[0].strip() or name
+
+
 def proposal_rejection_lines(title: str) -> dict:
-    project = _simplify_project_name(title) or "【项目名称】"
+    project = reply_project_name(title) or "【项目名称】"
     return {"first": PROPOSAL_REJECTION_FIRST.replace("[project name]", project),
             "decision": PROPOSAL_REJECTION_DECISION.replace("[project name]", project)}
 
@@ -439,7 +444,7 @@ def without_ending(content: str) -> str:
 
 
 def format_reply(content: str, opening: str, ending: str = "", signature: str = "", *,
-                 fixed_decision: str = "") -> str:
+                 fixed_decision: str = "", decision_last=False) -> str:
     body = without_opening(content) if opening else content.strip()
     if ending:
         body = without_ending(body)
@@ -447,7 +452,8 @@ def format_reply(content: str, opening: str, ending: str = "", signature: str = 
         body, _ = split_legacy_signature(body)
     if not body and not fixed_decision:
         raise ValueError("AI 未返回可用的回复正文")
-    return "\n\n".join(part for part in (opening, fixed_decision, body, ending, signature) if part)
+    middle = (body, fixed_decision) if decision_last else (fixed_decision, body)
+    return "\n\n".join(part for part in (opening, *middle, ending, signature) if part)
 
 
 TECH_TERMS = (

@@ -48,17 +48,32 @@ _REJECTION_REASON_LEAD = re.compile(
     r"(?:the )?(?:main |key )?reasons (?:are as follows|are)|for the following reasons)"
     r"\s*[:.]\s*(?:\*\*)?\s*", re.I,
 )
-_REJECTION_INVITATION = re.compile(
-    r"(?im)(?:^|(?<=[.!?。！？])\s+)(?:[ \t]*(?:[-*] |\d+[.)] )?(?:\*\*)?)"
-    r"(?:should you wish|if you (?:wish|would like|want|choose|decide)|"
-    r"(?:we|the committee) (?:would |may )?(?:welcome|encourage|invite)\b|"
-    r"(?:we|the committee) suggests? (?:that you|first|revisiting|reapplying|resubmitting)\b|"
-    r"please (?:resubmit|submit|provide|share|revise|consider)\b|"
-    r"you (?:may|can|are welcome to) (?:reapply|resubmit|submit)\b|"
-    r"(?:如果|若|如)你.{0,10}(?:希望|想|愿意)|欢迎(?:重提|重新提交)|请(?:补充|重新提交))"
-    r"[^\n]*"
-)
-_REVISIT_TAIL = re.compile(r",?\s+and\s+(?:suggests?|recommends?)\s+(?:revisiting|reconsidering)\b[^\n]*[.](?=\s*(?:\[\[basis:|$))", re.I)
+_REOPEN = re.compile(
+    r"\b(?:resubmit\w*|reapply\w*|re-apply|re-submit\w*|resubmission|reapplication)\b|"
+    r"\b(?:updated|revised|next|new) (?:version of (?:your |the )?)?(?:proposal|application)\b|"
+    r"\b(?:review (?:it|this|your proposal) again|reopen (?:this|the) application)\b|"
+    r"重提|重新(?:申请|提交|评审)|再次(?:提交|申请|审核)|下一版提案", re.I)
+_INVITE = re.compile(r"please|we (?:would |will )?(?:invite|welcome|encourage|look forward|review)|"
+                     r"you (?:may|can|could|wish|want|are welcome)|should you|"
+                     r"(?:suggest|recommend|invite|encourage)s?|欢迎|请|可以|期待|鼓励|建议", re.I)
+_UNCLEAR = re.compile(r"if you (?:wish|want)|should you wish|please (?:provide|revise|submit)|"
+                      r"reconsider|revisit|复审|补件|继续推进", re.I)
+
+
+def _check_sentences(block, writing):
+    parts = []
+    for sentence in re.split(r"(?<=[.!?])(?=\s)|(?<=[。！？])|\n(?=\[\[basis:)", block):
+        reopen = _REOPEN.search(sentence)
+        if reopen and _INVITE.search(sentence) and not re.search(
+                r"\b(?:not|cannot|never|no)\b|不(?:再|会|建议|邀请)", sentence, re.I):
+            if not re.search(r"contribut|upstream|贡献", sentence, re.I):
+                continue
+        if (reopen or _UNCLEAR.search(sentence)) and writing is not None:
+            warning = "请核对后续建议是否暗示重开本案"
+            if warning not in writing["warnings"]:
+                writing["warnings"].append(warning)
+        parts.append(sentence)
+    return "".join(parts).strip()
 
 
 def _without_rejection_lead(block):
@@ -136,7 +151,7 @@ def generation_sources(plan, analysis=""):
 def annotate_prompt(prompt, sources):
     if not sources:
         return prompt
-    index = "\n".join(f"- {key} {item['label']} · {' '.join(item['text'].split())[:100]}"
+    index = "\n".join(f"- {key} {item['label']}" if key.startswith("C") else f"- {key} {item['label']} · {' '.join(item['text'].split())[:100]}"
                       for key, item in sources.items())
     return (
         prompt + "\n\n## 草稿段落与依据标记\n"
@@ -150,9 +165,29 @@ def annotate_prompt(prompt, sources):
 def finish_draft(plan, content, sources):
     """Strip internal markings and attach only exact, unambiguous paragraph matches."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
+    writing = plan.get("writing")
+    if "[[review]]" in content:
+        if writing:
+            writing["warnings"].append("有冲突或公开范围不明，请核对原始意见")
+        content = content.replace("[[review]]", "")
     rejection = plan.get("proposal_rejection") or {}
     pending = plan.get("proposal_pending", "")
     fixed_decision = pending or rejection.get("decision", "")
+    # Reuse a single unambiguous decline from a prepared letter. Keep the
+    # template if the marked section is missing, mixed or inconsistent.
+    if writing and rejection and "[[decision]]" in content:
+        def decision_part(match):
+            nonlocal fixed_decision
+            sentence = _MARKER.sub("", match[1]).strip()
+            if re.fullmatch(r"(?:After careful consideration, )?(?:we|the committee) "
+                            r"(?:(?:have|has) )?(?:decided not to (?:fund|approve|support)|"
+                            r"(?:are|is) unable to (?:fund|approve|support)|declined to fund) "
+                            r"(?:this|your|the) (?:proposal|project|application)"
+                            r"(?: as a standalone project| in this round| at this time)?\.", sentence, re.I):
+                fixed_decision = sentence
+            return ""
+        content = re.sub(r"(?ms)^\s*\[\[decision\]\]\s*(.*?)(?=\n\s*\n|\Z)", decision_part, content)
+    content = content.replace("[[decision]]", "")
     if fixed_decision:
         lines = tuple(rejection.values())
         if pending:
@@ -172,12 +207,20 @@ def finish_draft(plan, content, sources):
             elif rejection:
                 block = _without_rejection_lead(block.lstrip())
             if plan.get("rejection_reasons_only"):
-                block = _REVISIT_TAIL.sub(".", _REJECTION_INVITATION.sub("", block))
+                block = _check_sentences(block, writing)
             if block == original or _MARKER.sub("", block).strip():
                 blocks.append(block)
         content = "\n\n".join(blocks)
     body_parts = []
+    extras = {}
+    kept = []
     for block in _PARAGRAPH_BREAK.split(content):
+        special = re.match(r"^\s*\[\[(thanks|closing)\]\]\s*", block) if writing else None
+        if special:
+            block = block[special.end():]
+            extras[special[1]] = _MARKER.sub("", block).strip()
+        else:
+            kept.append(block)
         cited = dict.fromkeys(
             key.strip().upper() for marker in _MARKER.findall(block) for key in re.split("[,，、]", marker)
         )
@@ -188,9 +231,29 @@ def finish_draft(plan, content, sources):
         elif ids and body_parts:
             body_parts[-1][1].extend(ids)
 
+    content = "\n\n".join(kept)
     clean_body = _MARKER.sub("", _MARKER_LINE.sub("", content))
-    formatted = format_reply(clean_body, plan["opening"], plan["ending"], plan["signature"],
-                             fixed_decision=fixed_decision)
+    if writing and writing["candidates"] and not clean_body.strip() and not extras:
+        raise ValueError("未生成可用的委员评审正文，请核对意见后再生成")
+    opening, ending = plan["opening"], plan["ending"]
+    if extras.get("thanks"):
+        opening = "\n\n".join(filter(None, (opening.split("\n\n")[0], extras["thanks"])))
+    if extras.get("closing"):
+        ending = extras["closing"]
+    elif writing and re.search(r"(?i)(?:encourage|contribut|建议|贡献).{0,180}$", clean_body.strip()):
+        ending = ""
+    last = writing and writing["position"] == "last"
+    formatted = format_reply(clean_body, opening, ending, plan["signature"],
+                             fixed_decision=fixed_decision, decision_last=last)
+    if writing:
+        context = (plan.get("draft_basis") or {}).get("draft_context", {})
+        context.update(opening=opening, ending=ending)
+        if len(writing["candidates"]) > 1:
+            cited_users = {sources[key]["label"].split(" · ")[-1] for _, keys in body_parts
+                           for key in keys if key.startswith("C")}
+            missing = set(writing["candidates"]) - cited_users
+            if missing:
+                writing["warnings"].append("未标注以下意见的正文依据，请检查是否遗漏：" + "、".join(sorted(missing)))
     counts = Counter(part.strip() for part in _PARAGRAPH_BREAK.split(formatted))
     input_counts = Counter(part.strip() for part, _ in body_parts)
     paragraphs = [

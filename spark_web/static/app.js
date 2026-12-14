@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.15.2";
+const CLIENT_BUILD="2.16.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -1896,6 +1896,62 @@ function reviewEvidenceCard(sources){
   }
   return card;
 }
+function writingDetails(value,context){
+  const w=context.writing;
+  const panel=document.createElement('details'),summary=document.createElement('summary');
+  const labels={auto:'自动判断',edit:'原稿润色',compose:'综合整理',brief:'简短起草'};
+  summary.textContent='起草依据 · '+labels[w.mode]+(w.manual?'（手选）':'（自动）')+
+    (w.base?' · 底稿 '+w.base:'')+(w.warnings.length?' · ⚠ 请核对':'');
+  panel.append(summary);
+  const line=text=>{const p=document.createElement('p');p.textContent=text;panel.append(p)};
+  const votes=Object.entries(w.votes).map(([name,n])=>name+' '+n).join('，');
+  line('口吻 '+w.role+' · 署名 '+(context.signer?.name||'本地模板')+' · '+w.outcome+
+       (votes?'（会前表态 '+votes+'）':'')+' · '+(w.position==='first'?'先表态':'先讲理由'));
+  if(w.outcome==='拒绝')line((w.invitation?'允许邀请重提':'不邀请重提')+'，可保留有依据的建设性建议');
+  const other=w.candidates.filter(id=>id!==w.base);
+  if(other.length)line('参考意见 '+other.join('、'));
+  if(w.reference.length)line('仅供核对 '+w.reference.join('、'));
+  if(w.excluded.length)line('未采用 '+w.excluded.join('、'));
+  for(const warning of w.warnings)line('⚠ '+warning);
+  if(value.published_post_id||reviewQueueMode==='published')return panel;
+  const mode=document.createElement('select'),base=document.createElement('select');
+  mode.setAttribute('aria-label','起草方式');base.setAttribute('aria-label','正文底稿');
+  for(const [key,label] of Object.entries(labels))if(key!=='edit'||w.candidates.length)mode.add(new Option(label,key));
+  base.add(new Option('自动选底稿',''));
+  for(const id of w.candidates)base.add(new Option(id,id));
+  mode.value=w.manual?w.mode:'auto';base.value=w.base;
+  mode.onchange=()=>{base.hidden=mode.value!=='edit'};mode.onchange();
+  const run=document.createElement('button');
+  run.type='button';run.textContent='重新生成当前草稿';
+  run.onclick=async()=>{
+    const d=reviewDocument;
+    if(reviewBusy||!d||d.id!==value.id)return;
+    if(reviewDirty())return toast('请先保存正在编辑的正文',true);
+    if(!confirm('重新生成回复 #'+d.reply_number+' 将替换当前正文，重置审阅状态和批注定位。继续吗？'))return;
+    const b=d.basis,c=b.draft_context;
+    const payload={topic_id:d.topic_id,template:d.template,opinion_week:d.reply_week,
+      opinion_fingerprint:b.committee_opinions?.fingerprint||'',target_id:d.id,target_revision:d.revision,
+      supplement:c.materials?.supplement||'',knowledge_mode:c.knowledge_mode,use_weekly_report:!!c.materials?.forum_weekly,
+      writing_mode:mode.value,writing_base:mode.value==='edit'?base.value:''};
+    if(b.meeting_id)Object.assign(payload,{meeting_id:b.meeting_id,resolution_index:b.resolution_index,
+      resolution_fingerprint:w.resolution_fingerprint});
+    else if(c.committee_opinions?.formal_review&&!b.committee_opinions.confirmed_majority){
+      payload.confirm_formal_review=true;payload.draft_outcome=c.draft_situation.conclusion.id;
+    }
+    reviewBusy=true;run.disabled=true;reviewControls();reviewStatus('正在重新起草…');
+    try{
+      await api('/api/ai/draft',{method:'POST',body:JSON.stringify(payload)});
+      await refreshReviewQueues();reviewBusy=false;
+      reviewQueueMode='pending';applyReviewWeekFilter();
+      await selectReviewQueue('pending',Math.max(0,reviewList.findIndex(item=>item.id===d.id)));
+      toast('已重新生成并退回待审阅');
+    }catch(e){reviewStatus(e.message);toast(e.message,true)}
+    finally{reviewBusy=false;run.disabled=false;reviewControls()}
+  };
+  panel.append(mode,base,run);
+  return panel;
+}
+
 function renderReviewBasis(value){
   const box=$('#reviewBasis'),basisContent=$('#reviewBasisContent');
   box.hidden=!value||reviewEditing;
@@ -1907,6 +1963,7 @@ function renderReviewBasis(value){
   if(!value)return;
 
   const basis=value.basis||{},context=basis.draft_context||{},materials=context.materials||{};
+  if(context.writing)basisContent.append(writingDetails(value,context));
   const mapped=basis.paragraph_evidence;
   const paragraphs=splitReviewParagraphs(text);
   const counts=new Map();
@@ -1944,7 +2001,7 @@ function renderReviewBasis(value){
     body.dataset.start=part.start;body.dataset.end=part.end;
     const key=part.text.trim();
     const ids=counts.get(key)===1?byText.get(key):null;
-    const entries=automatic.has(index)?[automatic.get(index)]:(ids||[]).map(id=>mapped.sources[id]).filter(Boolean);
+    const entries=ids?.length?ids.map(id=>mapped.sources[id]).filter(Boolean):automatic.has(index)?[automatic.get(index)]:[];
     if(entries.length){
       left.append(reviewEvidenceCard(entries));
     }else if(shared.length){

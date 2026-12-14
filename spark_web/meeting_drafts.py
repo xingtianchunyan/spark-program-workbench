@@ -204,6 +204,8 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
         votes = [row for row in opinions["items"] if meeting_agenda.OPINION_GROUP.get(row["decision"]) == confirmed]
         conditions = any(CONDITIONAL_APPROVAL.search(row["note"]) for row in votes)
         wording = next((row["decision"] for row in votes if row["decision"] != confirmed), "")
+        if confirmed == "拒绝" and sum(row["decision"] == "拒绝 · 可重提" for row in votes) < 2:
+            wording = ""
         name = APPLICATION_TEMPLATES["conditional" if agreed == "approved" and conditions else agreed]
         if requested in APPLICATION_TEMPLATES.values() and requested != name:
             raise DraftNeedsConfirmation(f"手选模板与立项评审结论不一致，本轮对应「{name}」。")
