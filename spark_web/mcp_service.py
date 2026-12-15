@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import uvicorn
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, AuthorizationCode, AuthorizeError, RefreshToken, RegistrationError, TokenError
+from mcp.server.auth.routes import create_protected_resource_routes
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -181,6 +182,13 @@ def make_app(store, origin, bindings):
 
     mcp_tools.register_tools(register)
     app = mcp.streamable_http_app()
+    # SDK 1.x advertises only the minimum scopes it enforces. Clients also need
+    # to discover the optional prepare scope, without requiring it for reads.
+    metadata = create_protected_resource_routes(
+        resource_url=mcp.settings.auth.resource_server_url,
+        authorization_servers=[mcp.settings.auth.issuer_url], scopes_supported=SCOPES,
+        resource_name="Spark Committee")[0]
+    app.router.routes[:] = [metadata if route.path == metadata.path else route for route in app.router.routes]
 
     async def gate(scope, receive, send):
         if scope["type"] == "http":
