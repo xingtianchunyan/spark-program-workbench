@@ -1,0 +1,28 @@
+name: Review panel in Chrome
+on:
+  push:
+    branches: [review-extension]
+    paths:
+      - 'tests/utxo_*.py'
+permissions:
+  contents: read
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the workbench wallet connector
+        working-directory: deploy/railway/wallet-auth
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run build
+          npm test
+      - name: Run disposable Chrome and UTXO Global tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/review"
+          source "$RUNNER_TEMP/review/bin/activate"
+          python -m pip install -q playwright==1.58.0 mnemonic==0.21
+          xvfb-run -a python -u tests/utxo_chrome.py
