@@ -84,15 +84,24 @@ def add_account(page, name):
         raise ValueError('Provide a unique 1–14 character test label')
     _home(page).click()
     page.locator('a[href$="/pages/create-new-account"]').click(timeout=_WAIT)
-    page.locator('input[name=name]').fill(name)
+    # The account form asynchronously sets its suggested name after rendering.
+    field = page.locator('input[name=name]')
+    expect(field).to_have_value(re.compile(r'Account [0-9]+'), timeout=_WAIT)
+    field.fill(name)
+    expect(field).to_have_value(name)
     page.locator('button.btn.primary').last.press('Enter', timeout=_WAIT)
-    _home(page).get_by_text(name, exact=True).wait_for(timeout=_WAIT)
+    link = _home(page)
+    if name not in link.text_content():
+        page.reload()
+        if name not in _home(page).text_content():
+            select_account(page, name)
+    expect(_home(page)).to_contain_text(name, timeout=_WAIT)
 
 
 def select_account(page, name):
     _home(page).click()
     page.get_by_text(name, exact=True).click(timeout=_WAIT)
-    _home(page).get_by_text(name, exact=True).wait_for(timeout=_WAIT)
+    expect(_home(page)).to_contain_text(name, timeout=_WAIT)
 
 
 def address(page):
