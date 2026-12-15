@@ -126,6 +126,65 @@ class CommentRewriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "比例"):
             edits.rewrite(*self.draft("20%"))
 
+    def test_legacy_grant_confirmation_changes_only_the_selected_amount(self):
+        doc, comment = self.draft("$500,", "The committee approved **", " paid in CKB**.\n\n"
+                                  "Please report the observed success rate and price trends.", "400")
+        doc["basis"].update(resolution={"budget": "$500"}, draft_context={
+            "materials": {"ckb_price_usd": "0.0012"}, "minutes_summary": "建议 $500"})
+        change = edits.usd_change(doc, comment)
+        self.assertEqual(change, {"before": "$500", "after": "$400", "replacement": "$400,"})
+        self.assertEqual(edits.validate_replacement(doc, comment, "$400,", confirmed_usd=True), "$400,")
+        for replacement, flags in [("$400,", {}), ("$400,", {"confirmed_usd": 1}),
+                                   ("$400,", {"confirmed_usd": True, "ai": True}),
+                                   ("400", {"confirmed_usd": True}), ("$400", {"confirmed_usd": True}),
+                                   ("$401,", {"confirmed_usd": True}), ("400 CKB,", {"confirmed_usd": True})]:
+            with self.subTest(replacement=replacement, flags=flags), self.assertRaisesRegex(ValueError, "金额"):
+                edits.validate_replacement(doc, comment, replacement, **flags)
+        self.assertEqual(doc["basis"]["resolution"]["budget"], "$500")
+        self.assertIn("**$500, paid in CKB**", doc["draft_content"])
+        self.ai.assert_not_called()
+
+    def test_dollar_preview_preserves_original_currency_and_selection_boundaries(self):
+        for selection, left, right, body, before, after, expected in [
+            ("500", "**$", ", paid in CKB**", "400 USD", "$500", "$400", "400"),
+            ("500", "**", "** USD", "$400", "500 USD", "400 USD", "400"),
+            ("500 美元，", "资助 ", "分期发放", "改为 400", "500 美元", "400 美元", "400 美元，"),
+            (" US$1,500.25. ", "Grant", "Thanks.", "1200.50", "US$1,500.25", "US$1,200.50", " US$1,200.50. "),
+            ("**USD 500**", "At ", ".", "400 美元", "USD 500", "USD 400", "**USD 400**"),
+        ]:
+            with self.subTest(selection=selection):
+                doc, comment = self.draft(selection, left, right, body)
+                self.assertEqual(edits.usd_change(doc, comment), dict(before=before, after=after, replacement=expected))
+                self.assertEqual(edits.validate_replacement(doc, comment, expected, confirmed_usd=True), expected)
+
+    def test_confirmation_is_not_a_general_payment_override(self):
+        for selection, left, right in [
+            ("500", "", ""), ("500", "A$", ""), ("500", "USDT ", ""), ("500", "CKB ", ""),
+            ("500", "$1,", ""), ("500", "$", ".50"), ("500", "$", ",000"), ("5", "$", "00"),
+            ("500", ".", " USD"), ("$500", "10 * ", ""), ("$500", "", " x 20%"),
+            ("$500", "", " ÷ 0.001"), ("$500", "Price: ", ""), ("500 USD", "", " per CKB"),
+            ("$500", "", "/CKB"), ("500 USD", "", " ≈ 10 BTC"), ("$500", "", "\n\nTotal 500,000 CKB"),
+            ("$500 and $200", "", ""), ("500 USDC", "", ""), ("500 CKB", "", ""), ("20%", "拨款", ""),
+            ("ckb1" + "a"*60, "", ""), ("0x" + "a"*64, "", ""),
+        ]:
+            with self.subTest(text=left+selection+right):
+                doc, comment = self.draft(selection, left, right, "400")
+                self.assertIsNone(edits.usd_change(doc, comment))
+        for body in (".40", ",400", "0.001", "0", "-400", "400%", "400 USDT", "400 or 500", "500.00"):
+            self.assertIsNone(edits.usd_change(*self.draft("$500", instruction=body)), body)
+        for old, new in [("0x" + "a"*64, "0x" + "b"*64), ("ckb1" + "a"*60, "ckb1" + "b"*60),
+                         ("500 CKB", "400 CKB"), ("1.25 USD per CKB", "1.23 USD per CKB")]:
+            with self.assertRaisesRegex(ValueError, "金额"):
+                edits.validate_replacement(*self.draft(old, instruction=new), new, confirmed_usd=True)
+        doc, comment = self.draft("$500", instruction="400")
+        self.assertIsNone(edits.usd_change(doc, dict(comment, start_offset=None)))
+        for context in ({"approval": {"rate": "0.001", "ckb_total": "500000"}},
+                        {"materials": {"payment": {"amount": "500"}}}):
+            doc["basis"]["draft_context"] = context
+            self.assertIsNone(edits.usd_change(doc, comment))
+            with self.assertRaisesRegex(ValueError, "金额"):
+                edits.validate_replacement(doc, comment, "$400", confirmed_usd=True)
+
     def test_entire_document_only_when_selected(self):
         old = "Dear builder,\n\n" + "a" * 5000 + "\n\nBest,"
         new = "Dear builder,\n\nProgress is clear.\n\nThank you.\n\nBest,"

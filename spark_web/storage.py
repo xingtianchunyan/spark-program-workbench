@@ -367,7 +367,8 @@ class Store:
                     WHERE decision='approved'""")
             comment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_draft_comments)")}
             for column in ("disposition","handled_by","handled_at","updated_by", "updated_at", "deleted_by", "deleted_at",
-                           "applied_text", "applied_quote", "applied_kind", "applied_instruction"):
+                           "applied_text", "applied_quote", "applied_kind", "applied_instruction",
+                           "legacy_handled_by", "legacy_handled_at"):
                 if column not in comment_columns:
                     conn.execute(f"ALTER TABLE review_draft_comments ADD COLUMN {column} TEXT")
             for column, sql_type in (("kind", "TEXT NOT NULL DEFAULT 'note'"),
@@ -746,6 +747,15 @@ class Store:
         conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?",key)
         conn.execute("DELETE FROM review_draft_comments WHERE draft_id=?",key)
 
+    @staticmethod
+    def _keep_legacy_acceptance(conn, draft_id, comment_ids):
+        """Preserve the original endorsement separately from the later edit or resolution."""
+        conn.executemany("""UPDATE review_draft_comments SET legacy_handled_by=handled_by,
+                         legacy_handled_at=handled_at WHERE draft_id=? AND id=?
+                         AND disposition='已采纳' AND applied_text IS NULL
+                         AND legacy_handled_at IS NULL AND legacy_handled_by IS NULL""",
+                         [(draft_id, cid) for cid in comment_ids])
+
     def change_round(self, draft_id, token, actor, *, comment_id=None, disposition=None, decision_ack=None):
         with self.transaction() as conn:
             doc = self._review_document(conn, draft_id, actor)
@@ -755,6 +765,7 @@ class Store:
             if comment_id is not None:
                 if disposition not in ("已采纳","不采纳"):
                     raise ValueError("无效的处理结果")
+                self._keep_legacy_acceptance(conn, draft_id, [comment_id])
                 if not conn.execute("""UPDATE review_draft_comments SET disposition=?,handled_by=?,handled_at=?
                         WHERE id=? AND draft_id=? AND deleted_at IS NULL
                         AND applied_text IS NULL AND superseded_by IS NULL""",
@@ -876,7 +887,8 @@ class Store:
             raise KeyError("批注不存在")
         if comment["deleted_at"]:
             raise ReviewConflict("批注已删除，不能再次修改。")
-        if comment["applied_text"] is not None or comment["superseded_by"] is not None:
+        if (comment["applied_text"] is not None or comment["superseded_by"] is not None
+                or comment["disposition"] == "已采纳" or comment["legacy_handled_at"] is not None):
             raise ReviewConflict("这条批注已处理，请对最新正文重新批注。")
         if comment["author"] != actor:
             raise PermissionError("只能修改或删除自己添加的批注")

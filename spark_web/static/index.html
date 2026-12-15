@@ -194,7 +194,7 @@
     <div class="review-pane" id="reviewPaneProposal" hidden><h4>提案原文（Nervos Talk）</h4><div id="reviewProposal" class="review-body"></div></div>
     <div class="review-pane" id="reviewPaneDraft">
       <h4>回复草稿</h4>
-      <div class="review-edit-actions"><button id="reviewEditMode" type="button" disabled>编辑正文</button><button id="reviewSave" disabled>保存修改</button><button id="reviewNewRound" type="button" hidden>提交新一轮审阅</button><button id="reviewCopyDraft" type="button" hidden>复制草稿</button><button id="reviewCommentAdd" disabled>添加批注</button><button id="reviewCommentsToggle" aria-controls="reviewCommentsPane" aria-expanded="true">批注（0）</button><span id="reviewEditStatus" class="muted" role="status"></span></div>
+      <div class="review-edit-actions"><button id="reviewEditMode" type="button" disabled>编辑正文</button><button id="reviewSave" disabled>保存修改</button><button id="reviewNewRound" type="button" hidden>提交新一轮审阅</button><button id="reviewCopyDraft" type="button" hidden>复制草稿</button><button id="reviewCommentAdd" disabled>添加批注</button><button id="reviewApplyOpen" type="button" class="primary" aria-haspopup="dialog" aria-controls="reviewApplyDialog" hidden>按批注修改</button><button id="reviewCommentsToggle" aria-controls="reviewCommentsPane" aria-expanded="true">批注（0）</button><span id="reviewEditStatus" class="muted" role="status"></span></div>
       <p id="recordWarning" class="pre-wrap" role="status" hidden></p>
       <div class="review-editor-layout">
         <section id="reviewBasis" class="review-basis" aria-label="正文和逐段起草依据" hidden>
@@ -313,9 +313,10 @@
 </dialog>
 <dialog id="reviewApplyDialog" class="comment-dialog" aria-labelledby="reviewApplyTitle">
   <form id="reviewApplyForm">
-    <h3 id="reviewApplyTitle">手动采纳批注</h3>
+    <h3 id="reviewApplyTitle">按批注修改</h3>
     <fieldset id="reviewApplyFields">
       <label>选择批注<select id="reviewApplyComment"></select></label>
+      <p class="comment-hint" id="reviewApplyLegacy" hidden></p>
       <blockquote id="reviewApplyOriginal"></blockquote>
       <div id="reviewApplyTarget" hidden>
         <label>原文已变动，请在当前正文中重新选中要替换的文字
@@ -333,6 +334,13 @@
       </label>
       <label><span id="reviewApplyLabel">批注内容</span><textarea id="reviewApplyBody" required rows="4" aria-describedby="reviewApplyHint"></textarea></label>
       <p class="comment-hint" id="reviewApplyHint"></p>
+      <section id="reviewApplyUsd" hidden aria-labelledby="reviewApplyUsdTitle">
+        <strong id="reviewApplyUsdTitle">核对美元金额</strong>
+        <p id="reviewApplyUsdAmount" aria-live="polite"></p>
+        <p id="reviewApplyUsdPreview"></p>
+        <p>仅修改草稿，不更改原始决议。</p>
+        <label><input type="checkbox" class="check" id="reviewApplyConfirmUsd" autocomplete="off">我已核对资金依据，确认按预览替换</label>
+      </section>
       <p id="reviewApplyError" role="alert"></p>
       <div class="actions"><button type="button" id="reviewApplyCancel">取消</button><button type="submit" id="reviewApplySubmit" class="primary">确认采纳</button></div>
     </fieldset>
