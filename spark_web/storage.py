@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import agenda_rounds
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
 
@@ -271,7 +272,7 @@ class Store:
     def _init(self) -> None:
         conn = self._connect()
         try:
-            conn.executescript(SCHEMA)
+            conn.executescript(SCHEMA+agenda_rounds.SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
             draft_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}
             if "edited_at" not in draft_columns:
@@ -391,26 +392,47 @@ class Store:
             conn.close()
 
     def meeting_opinions(self, topic_id: str, week: str) -> list[dict]:
-        return self.query("""SELECT username, decision, note, updated_at FROM meeting_opinions
-                          WHERE topic_id=? AND week=? ORDER BY username""", (topic_id, week))
+        with self.read_snapshot() as conn:
+            return agenda_rounds.effective(conn,topic_id,week)
+
+    def agenda_context(self,topic,week):
+        with self.read_snapshot() as conn:
+            info = agenda_rounds.read(conn,topic,week)
+            rows = agenda_rounds.effective(conn,topic,week)
+            return {**info,"closed":agenda_rounds.closed(conn,topic,week,info),
+                    "token":checksum([info,rows,agenda_rounds.publications(conn,topic,week)]),"items":rows}
+
+    def restart_agenda(self, topic, week, token, actor):
+        with self.transaction() as conn:
+            info = agenda_rounds.read(conn,topic,week)
+            posts = agenda_rounds.publications(conn,topic,week)
+            if not info or token != checksum([info,agenda_rounds.effective(conn,topic,week),posts]):
+                raise ReviewConflict("评审已更新，请刷新后再操作")
+            agenda_rounds.archive(conn,topic,week,info,utcnow(),"重新评审")
+            info.update(handled_posts=posts,restarted_by=actor)
+            agenda_rounds.write(conn,topic,week,info)
 
     def meeting_opinion_weeks(self) -> list[str]:
-        return [row["week"] for row in self.query("SELECT DISTINCT week FROM meeting_opinions ORDER BY week DESC")]
+        return [row["week"] for row in self.query("""SELECT week FROM meeting_opinions UNION SELECT week FROM agenda_rounds
+            WHERE json_array_length(data,'$.inherited')>0 ORDER BY week DESC""")]
 
     def weekly_meeting_opinions(self, week: str) -> dict:
         from .meeting_agenda import opinion_snapshot
 
-        grouped = {}
-        for row in self.query("""SELECT topic_id, username, decision, note, updated_at FROM meeting_opinions
-                               WHERE week=? ORDER BY topic_id,username""", (week,)):
-            grouped.setdefault(row.pop("topic_id"), []).append(row)
-        return {topic_id: snapshot for topic_id, rows in grouped.items()
-                if (snapshot := opinion_snapshot(week, rows))}
+        with self.read_snapshot() as conn:
+            return {topic: snapshot for topic,rows in agenda_rounds.weekly(conn,week).items()
+                    if (snapshot := opinion_snapshot(week,rows))
+                    and not agenda_rounds.closed(conn,topic,week,agenda_rounds.read(conn,topic,week))}
 
     def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str,
-                             *, agenda_title: str = "") -> None:
+                             *, agenda_title: str = "", round_number=None) -> None:
         from .business_records import record
         with self.transaction() as conn:
+            info = agenda_rounds.read(conn,topic_id,week)
+            if round_number is not None and round_number != info.get("number",1):
+                raise ReviewConflict("评审轮次已变化，请刷新意见")
+            if info and agenda_rounds.closed(conn,topic_id,week,info):
+                raise ReviewConflict("已发布，请先开启新一轮评审")
             conn.execute("""INSERT INTO meeting_opinions VALUES(?,?,?,?,?,?)
                           ON CONFLICT(topic_id, week, username) DO UPDATE
                           SET decision=excluded.decision, note=excluded.note, updated_at=excluded.updated_at""",
@@ -481,8 +503,9 @@ class Store:
             if opinions:
                 from .meeting_agenda import opinion_snapshot
 
-                rows = conn.execute("""SELECT username, decision, note, updated_at FROM meeting_opinions
-                                       WHERE topic_id=? AND week=? ORDER BY username""", (topic_id, week)).fetchall()
+                rows = agenda_rounds.effective(conn,topic_id,week)
+                if agenda_rounds.closed(conn,topic_id,week,agenda_rounds.read(conn,topic_id,week)):
+                    raise ReviewConflict("本轮已发布，请重新核对意见")
                 current_opinions = opinion_snapshot(week, rows)
                 if not current_opinions or current_opinions["fingerprint"] != opinions["fingerprint"]:
                     raise ReviewConflict("会前意见已更新，请重新读取后起草")

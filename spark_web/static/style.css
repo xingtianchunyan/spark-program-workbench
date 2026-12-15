@@ -309,3 +309,5 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #roundHistory details{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 #roundHistory summary{cursor:pointer;color:var(--muted);font-size:12px}
 #roundHistory p{white-space:pre-wrap;font-size:13px;line-height:1.6}
+.mi-update small,.mi-update a,.mi-item>small{display:block;margin-top:4px}
+.mi-update a{font-size:12px}

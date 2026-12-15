@@ -26,6 +26,7 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records
+from . import agenda_rounds
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -328,7 +329,16 @@ def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
     else:
         week = str(payload.get("opinion_week") or _meeting_week(None))
     meeting_agenda.opinion_key(topic_id, week)
-    snapshot = meeting_agenda.opinion_snapshot(week, STORE.meeting_opinions(topic_id, week))
+    context = STORE.agenda_context(topic_id,week)
+    snapshot = None if context["closed"] else meeting_agenda.opinion_snapshot(week,context["items"])
+    if snapshot and context.get("bucket"):
+        previous = STORE.query("""SELECT published_floor FROM review_drafts WHERE topic_id=? AND reply_week<=?
+                                 AND published_floor IS NOT NULL ORDER BY published_floor DESC LIMIT 1""",
+                               (topic_id,week))
+        if previous:
+            snapshot["last_reply_floor"] = previous[0]["published_floor"]
+    if snapshot and context.get("warning"):
+        snapshot["review_warning"] = context["warning"]
     fingerprint = payload.get("opinion_fingerprint")
     if payload.get("opinion_batch") and (meeting_id or not fingerprint or not payload.get("opinion_week")):
         raise ValueError("请先读取会前意见批量清单，再选中项目起草")
@@ -337,11 +347,24 @@ def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
     return snapshot, week
 
 
+def _pre_topics(week):
+    topics = {row["topic_id"] for row in _pre_review_decisions() if row["week"]==week}
+    for row in STORE.query("SELECT topic_id,bucket FROM agenda_rounds WHERE week=?",(week,)):
+        if row["bucket"]=="pre_review":
+            topics.add(row["topic_id"])
+        else:
+            topics.discard(row["topic_id"])
+    return topics
+
+
 def _draft_choice_hint(topic_id: str, week: str) -> dict:
     existing = STORE.query("""SELECT id FROM review_drafts WHERE topic_id=? AND reply_week=?
         AND published_post_id IS NULL LIMIT 1""", (topic_id, week))
-    return {"selected": True, "requires_confirmation": False,
-            "warnings": ["生成前可选择新建回复或重新生成已有草稿"] if existing else []}
+    warning = STORE.agenda_context(topic_id,week).get("warning")
+    warnings = ["生成前可选择新建回复或重新生成已有草稿"] if existing else []
+    if warning:
+        warnings.append(warning)
+    return {"selected": not warning, "requires_confirmation": bool(warning), "warnings":warnings}
 
 
 def _validate_draft_template(template: str, templates: dict) -> None:
@@ -599,9 +622,57 @@ def _agenda_title(topic_id, week):
     return ""
 
 
+def _sync_agenda(refreshed):
+    week = _meeting_week(None)
+    pre = _pre_review_decisions()
+    cards = {}
+    for p in pre:
+        if p["week"] == week:
+            cards[str(p["topic_id"])] = dict(bucket="pre_review",title=p.get("title"))
+    report = _current_forum_weekly()
+    if report and meeting_agenda.report_week(report)==week:
+        for row in _forum_weekly_payload(report)["agenda"]:
+            if row["bucket"] in agenda_rounds.BUCKETS:
+                cards[str(row["topic_id"])] = dict(bucket=row["bucket"],title=row["title"])
+    for topic, signal in refreshed.get("applicant_updates",{}).items():
+        if signal["bucket"] in ("pending","in_progress"):
+            cards[topic] = dict(signal)
+    for bucket in reversed(agenda_rounds.BUCKETS):
+        for row in (refreshed.get("items") or {}).get(bucket,[]):
+            cards[str(row["post_id"])] = dict(row,bucket=bucket)
+    board = (legacy.load_cache() or {}).get("classified") or {}
+    for bucket in ("submitted","pending","in_progress"):
+        for row in board.get(bucket) or []:
+            topic = str(row.get("id"))
+            if topic in cards:
+                cards[topic]["bucket"] = bucket
+    with STORE.transaction() as conn:
+        for old in conn.execute("SELECT * FROM applicant_floors"):
+            if old["topic_id"] in cards:
+                cards[old["topic_id"]]["previous_floor"] = max(json.loads(old["floors"]),default=0)
+        agenda_rounds.sync(conn,week,cards,pre,utcnow())
+
+
 def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
-    return {"items": meeting_agenda.opinion_items(STORE.meeting_opinions(topic_id, week)),
+    info = STORE.agenda_context(topic_id,week)
+    return {"items":meeting_agenda.opinion_items(info["items"]), "number":info.get("number",1),
+            "floor":info.get("floor"),"change":info.get("change",""),"bucket":info.get("bucket"),
+            "token":info["token"],"warning":info.get("warning",""),"closed":info["closed"],
+            "can_restart":bool(info.get("bucket") and week==_meeting_week(None)
+                               and session["role"] in ("operator","administrator","approver")),
             "username": _meeting_opinion_identity(session), "can_vote": _meeting_opinion_can_vote(session)}
+
+
+def _active_pre_review(topic,week):
+    info = STORE.agenda_context(topic,week)
+    if info.get("bucket","pre_review")!="pre_review" or info["closed"]:
+        return None
+    current = _pre_review_decision(topic,week=week)
+    if current and current.get("created_at","")>=info.get("since",""):
+        return current
+    if info.get("pre_week"):
+        return _pre_review_decision(topic,week=info["pre_week"])
+    return None
 
 
 def _asr_progress() -> dict:
@@ -2113,6 +2184,20 @@ class Handler(BaseHTTPRequestHandler):
                     _start_pre_review_import(job, session["username"])
                 self.json(202, {"week": job["week"]})
                 return
+            if path == "/api/meeting-items/continuity":
+                self.body_json()
+                _sync_agenda(legacy.meeting_items_get(refresh_if_empty=False))
+                self.json(200, {"ok": True})
+                return
+            if path == "/api/meeting-items/restart":
+                data = self.body_json()
+                topic_id,week = meeting_agenda.opinion_key(str(data.get("topic_id","")), str(data.get("week","")))
+                if session["role"] not in ("operator","administrator","approver") or week!=_meeting_week(None):
+                    raise PermissionError("仅可对本周项目开启新一轮评审")
+                STORE.restart_agenda(topic_id,week,data.get("token"),session["username"])
+                STORE.audit(session["username"],"agenda_round_started",topic_id,{"week":week})
+                self.json(200,_meeting_opinion_payload(topic_id,week,session))
+                return
             if path == "/api/meeting-items/opinions":
                 data = self.body_json()
                 topic_id, week = meeting_agenda.opinion_key(str(data.get("topic_id") or ""), str(data.get("week") or ""))
@@ -2120,7 +2205,7 @@ class Handler(BaseHTTPRequestHandler):
                 if decision and not _meeting_opinion_can_vote(session):
                     raise PermissionError("当前账号可留言，快速表态仅开放给有投票权的委员")
                 username = _meeting_opinion_identity(session)
-                STORE.save_meeting_opinion(topic_id, week, username, decision, note, agenda_title=_agenda_title(topic_id, week))
+                STORE.save_meeting_opinion(topic_id, week, username, decision, note, agenda_title=_agenda_title(topic_id, week), round_number=data.get("number"))
                 STORE.audit(username, "meeting_opinion_saved", topic_id, {"week": week, "decision": decision})
                 self.json(200, _meeting_opinion_payload(topic_id, week, session))
                 return
@@ -2306,7 +2391,7 @@ class Handler(BaseHTTPRequestHandler):
                     draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week),
                     committee_members=legacy.COMMITTEE_MEMBERS,
                     role_author=signer["account"] if signer and (requested or data.get("use_role_templates") is True) else "",
-                    pre_review_topics={row["topic_id"] for row in _pre_review_decisions() if row["week"] == week},
+                    pre_review_topics=_pre_topics(week),
                     opinions_by_topic=opinions, requested_template=requested)
                 STORE.audit(session["username"], "ai_meeting_draft_planned", meeting_id,
                             {"total": result["total"], "ready": result["ready"],
@@ -2325,7 +2410,7 @@ class Handler(BaseHTTPRequestHandler):
                     week, STORE.weekly_meeting_opinions(week), templates=templates,
                     topic_loader=legacy.fetch_topic, role_author=account, committee_members=legacy.COMMITTEE_MEMBERS,
                     requested_template=requested,
-                    pre_review_topics={row["topic_id"] for row in _pre_review_decisions() if row["week"] == week},
+                    pre_review_topics=_pre_topics(week),
                     draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week))
                 self.json(200, result)
                 return
@@ -2377,7 +2462,7 @@ class Handler(BaseHTTPRequestHandler):
                     plan = legacy.ai_draft_plan(
                         data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
                         forum_username=forum_username, committee_opinions=opinions,
-                        internal_pre_review=_pre_review_decision(topic_id, week=week))
+                        internal_pre_review=_active_pre_review(topic_id,week))
                     if plan["is_pre_review"]:
                         raise ValueError("此模板用于生成内部预审决议，委员会评审请使用立项回帖模板。")
                     env = load_env()
@@ -3064,6 +3149,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/meeting-items/refresh":
                 refreshed = legacy.meeting_items_refresh()
+                _sync_agenda(refreshed)
                 with STORE.transaction() as conn:
                     conn.executemany("INSERT OR REPLACE INTO applicant_floors VALUES(?,?)",
                         [(key, json.dumps(value)) for key, value in refreshed.get("author_floors", {}).items()])

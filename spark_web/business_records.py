@@ -5,18 +5,20 @@ import hashlib
 import json
 import re
 
+from . import agenda_rounds
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
 from .meeting_drafts import _topic_id
 
 
 def snapshot(conn, topic, week):
-    rows = conn.execute("""SELECT username,decision,note,updated_at FROM meeting_opinions
-        WHERE topic_id=? AND week=? ORDER BY username""", (topic, week))
+    rows = agenda_rounds.effective(conn,topic,week)
     return opinion_snapshot(week, rows)
 
 
 def record(conn, topic, week, at, title="", basis=None):
     """Append on actual changes, in the same transaction as the vote or draft."""
+    if agenda_rounds.read(conn,topic,week).get("bucket","pre_review") != "pre_review":
+        return
     previous = conn.execute("""SELECT * FROM async_minutes WHERE topic_id=? AND week=?
                               ORDER BY id DESC LIMIT 1""", (topic, week)).fetchone()
     context = (basis or {}).get("draft_context") or {}
@@ -112,6 +114,16 @@ def project(store, meetings, pre_reviews=(), tracking=None):
         for r in conn.execute("SELECT * FROM meeting_opinions ORDER BY username"):
             item = dict(r)
             opinions[(item.pop("week"), item.pop("topic_id"))].append(item)
+        for cycle in conn.execute("SELECT * FROM agenda_rounds"):
+            key = (cycle["week"],cycle["topic_id"])
+            info = json.loads(cycle["data"])
+            effective = agenda_rounds.merge(info,opinions.get(key,[]))
+            if effective or info.get("since") or info["past"] or info.get("warning") or info.get("pre_week"):
+                row = group(*key,info["title"])
+                row.update(phase=info["bucket"],current_floor=info.get("floor"),past_rounds=info["past"],round_number=info["number"],
+                           pre_week=info.get("pre_week",""),warning=info.get("warning",""),
+                           since=info.get("since",""))
+                opinions[key] = effective
         for r in conn.execute("SELECT * FROM async_minutes ORDER BY id"):
             row = group(r["week"], r["topic_id"], r["title"])
             row["history"].append(dict(at=r["at"], outcome=r["outcome"], summary=r["summary"],
@@ -126,7 +138,9 @@ def project(store, meetings, pre_reviews=(), tracking=None):
             latest[key] = op["fingerprint"]
             row = group(*key, titles.get(key))
             row.update(votes=op["votes"], opinions=op["items"])
-            if key in titles and op["confirmed_majority"] and not row["history"]:
+            if op["confirmed_majority"] and all(i.get("origin_week") for i in items):
+                row["carried_outcome"] = op["decision"]
+            if row.get("phase","pre_review")=="pre_review" and key in titles and any(not i.get("origin_week") for i in items) and op["confirmed_majority"] and not row["history"]:
                 row["outcome"] = op["decision"]
                 row["history"].append(dict(at=max(i["updated_at"] for i in items),
                                            outcome=op["decision"], opinions=op["items"], summary=""))
@@ -141,7 +155,7 @@ def project(store, meetings, pre_reviews=(), tracking=None):
             if r["member"] in VOTING_MEMBERS:
                 completed[r["draft_id"]].add(r["member"])
         for draft in conn.execute("""SELECT id,topic_id,title,reply_week,reply_number,basis_json,
-                published_floor,published_at,decision_ack,edited_at,
+                published_floor,published_at,decision_ack,edited_at,created_at,
                 round_base IS NOT NULL AND round_base<>draft_content AS modified FROM review_drafts ORDER BY id"""):
             topic, week = draft["topic_id"], draft["reply_week"]
             if not topic.isdigit() or not week:
@@ -156,7 +170,7 @@ def project(store, meetings, pre_reviews=(), tracking=None):
             op = basis.get("committee_opinions") or {}
             ctx = basis.get("draft_context") or {}
             formal = (ctx.get("committee_opinions") or {}).get("formal_review")
-            if formal and not row["history"] and op:
+            if formal and not row["history"] and op and row.get("phase","pre_review")=="pre_review":
                 old = ctx["committee_opinions"]["decision"]
                 row["history"].append(dict(at=max((i.get("updated_at","") for i in op["items"]),default=""),
                                            outcome=old, summary=ctx.get("minutes_summary",""), opinions=op["items"]))
@@ -187,7 +201,7 @@ def project(store, meetings, pre_reviews=(), tracking=None):
                 row["alerts"].append("回复 #{} · {}{}".format(draft["reply_number"],"、".join(reasons),
                                      "，已发布请检查是否需更正" if floor else "，发布前请复核"))
             comments = pending[draft["id"]]
-            entry = dict(id=draft["id"], number=draft["reply_number"], floor=floor, reasons=reasons,
+            entry = dict(id=draft["id"], created_at=draft["created_at"], number=draft["reply_number"], floor=floor, reasons=reasons,
                          notices=notices, decision_stamp=stamp, count=len(completed[draft["id"]]),
                          modified=bool(draft["modified"]), unresolved=len(comments),
                          activity=hashlib.sha256(str((comments,draft["edited_at"])).encode()).hexdigest())
@@ -210,7 +224,7 @@ def project(store, meetings, pre_reviews=(), tracking=None):
     for row in groups.values():
         row["title"] = row["title"] or "#" + row["topic_id"]
         if row["history"]:
-            if not row["outcome"]:
+            if not row["outcome"] and not row.get("past_rounds"):
                 row["alerts"].append("原决议已失效，待复核")
             if row["outcome"] == "通过" and any(re.search(r"条件|预算|比例|分期|金额", i["note"])
                                                for i in row.get("opinions", [])):

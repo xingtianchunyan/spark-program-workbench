@@ -111,6 +111,10 @@ def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False, formal_de
         "高于周报、主帖、知识库、模板和人工补充。仅采用明确记录且相容的意见，涉及分歧的理由或安排留待核对。",
         "这些是内部材料。对外正文省略委员姓名、票数及内部表决过程。",
     ]
+    if any(i.get("origin_week") for i in snapshot["items"]):
+        rules.append("沿用意见属于同轮历史判断，不声称本周重新投票。核对申请人后续补充，避免重复要求已提供的材料。")
+    if snapshot.get("review_warning"):
+        rules.append("申请材料有更新。对没有重新确认的事实或条件保留限定，不推断委员已同意新方案。")
     if formal_decision:
         guidance = {
             "拒绝 · 可重提": "本轮拒绝。如赞成拒绝的委员有明确的重提建议，简要写出，避免暗示本案仍待补件。",

@@ -63,6 +63,29 @@ def _talk_link(url):
     return {"topic_id": topic, "floor": int(floor) if floor else None, "url": url}
 
 
+def _blocks(root):
+    """Read paragraphs and table rows in source order, keeping each row's links together."""
+    body = root.find(_WORD+"body")
+    if body is None:
+        return
+    tabular = False
+    for block in body:
+        if block.tag == _WORD+"p":
+            text = _text(block)
+            if _GROUP.match(text):
+                tabular = False
+            if not tabular or block.find(".//"+_WORD+"hyperlink") is not None or _URL.search(text):
+                yield block,text,False
+        elif block.tag == _WORD+"tbl":
+            for row in block.findall(_WORD+"tr"):
+                cells = [_text(cell) for cell in row.findall(_WORD+"tc")]
+                if len(cells)<2 or not (row.find(".//"+_WORD+"hyperlink") is not None
+                                      or any(_URL.search(v) for v in cells)):
+                    continue
+                tabular = True
+                yield row,cells[0]+"："+cells[1],True
+
+
 def parse_docx(raw):
     if not raw or len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError("请选择 5 MB 以内的 Word 周报")
@@ -82,11 +105,10 @@ def parse_docx(raw):
     header, entries, seen = [], [], set()
     headings = set()
     priority = None
-    for paragraph in root.findall(f"{_WORD}body/{_WORD}p"):
-        text = _text(paragraph)
+    for paragraph,text,table_row in _blocks(root):
         if not text:
             continue
-        match = _GROUP.match(text)
+        match = None if table_row else _GROUP.match(text)
         if match:
             key = match.group(1)
             priority = int(key) if key.isascii() else "一二三四".index(key) + 1
@@ -100,12 +122,14 @@ def parse_docx(raw):
 
         anchors = [(_text(link), targets.get(link.get(_RID), "")) for link in
                    paragraph.iter(_WORD + "hyperlink")]
-        candidates = [url for _, url in anchors] + [url.rstrip(").;") for url in _URL.findall(text)]
+        candidates = [url for _, url in anchors] + [url.rstrip(").;") for url in _URL.findall(" ".join(_text(c) for c in paragraph.findall(_WORD+"tc")) if table_row else text)]
         links = {}
         for candidate in candidates:
             link = _talk_link(candidate)
             if link:
                 links[link["url"]] = link
+        if not links and (table_row or text.startswith(("本周日报未发现","本周未发现","同一项目的连续进展"))):
+            continue
         if not links and not anchors and re.match(r"^(?:无[。.]?$|本周.*未(?:报告|发现|记录)|暂无|没有)", text):
             continue
 
@@ -173,7 +197,7 @@ def classify_new_topics(report, classify):
     """Let the model distinguish actual applications from announcements and updates."""
     candidates = {}
     for entry in report["entries"]:
-        if entry["topic_id"] and _new_main(entry):
+        if entry["priority"] == 2 and entry["topic_id"] and _new_main(entry):
             candidates.setdefault(entry["topic_id"], {
                 "topic_id": entry["topic_id"], "title": entry["title"], "summary": entry["summary"][:650]})
     if not candidates:
@@ -217,8 +241,14 @@ def agenda(report, board):
     pre_review = {str(post.get("id")) for post in spark.get("pre_review") or []}
     not_proposals = {str(post.get("id")) for key in ("official", "non_proposal") for post in spark.get(key) or []}
     hints = report.get("topic_kinds") or {}
-    topics = {}
+    topics, external = {}, {}
     for index, entry in enumerate(report["entries"]):
+        if entry["priority"] in (1,3):
+            key = (entry["priority"],entry["topic_id"] or index)
+            item = external.setdefault(key,dict(topic_id=entry["topic_id"],title=entry["title"],
+                entries=[],bucket="other",new_main=False,priority=entry["priority"]))
+            item["entries"].append(entry)
+            continue
         key = entry["topic_id"] or f"unmatched-{index}"
         row = topics.setdefault(key, {"topic_id": entry["topic_id"], "title": entry["title"], "entries": []})
         row["entries"].append(entry)
@@ -237,4 +267,4 @@ def agenda(report, board):
             row["bucket"] = "pre_review"
         else:
             row["bucket"] = "other"
-    return list(topics.values())
+    return [r for r in topics.values() if r["bucket"]!="other"] + list(external.values())
