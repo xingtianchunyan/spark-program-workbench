@@ -610,7 +610,8 @@ def _review_context(draft, session=None, *, connection=None):
     if session and draft["comments"]:
         query = "SELECT username,forum_username FROM users"
         users = connection.execute(query) if connection is not None else STORE.query(query)
-        review_suggestions.decorate(draft, session, {row["username"]: row["forum_username"] for row in users})
+        review_suggestions.decorate(draft, session, {row["username"]: row["forum_username"] for row in users},
+                                    local=not TEAM_MODE)
     return draft
 
 
@@ -3383,6 +3384,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json(502, {"error": f"链上数据访问失败: {exc}"})
         except PermissionError as exc:
             self.json(403, {"error": str(exc)})
+        except review_suggestions.ConfirmAmount as exc:
+            self.json(409, {"error": str(exc), "usd_change": exc.change})
         except (PhraseConflict, ReviewConflict) as exc:
             self.json(409, {"error": str(exc)})
         except (ValueError, WorkflowInputError) as exc:

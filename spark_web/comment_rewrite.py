@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from decimal import Decimal
 
 from . import ai_usage, committee_writing, legacy
 
@@ -20,6 +21,13 @@ _PARAGRAPH = re.compile(r"\n[ \t]*\n")
 _WRAPPER = re.compile(r"```|~~~|(?:修改后(?:的(?:正文|文本))?|改写后|替换文本|以下是修改后的正文|"
                       r"(?:here(?:[’']s| is) (?:the )?)?(?:rewritten|revised|replacement) (?:text|version))\s*[:：]", re.I)
 _CONTEXT = 160
+_MARKUP = str.maketrans("", "", "*`_")
+_USD = re.compile(r"(?:(?:US\$|[$＄]|USD)[ \t]*)?"
+                  r"((?:[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}|[1-9][0-9]{0,8}|0)(?:\.[0-9]{1,2})?)"
+                  r"(?:[ \t]*(?:USD|美元|美金|刀))?", re.I)
+_CONVERSION = re.compile(r"\d\s*CKB\b|\bCKB\s*\d|(?:USD|美元)\s*(?:/|per)\s*CKB", re.I)
+_RATE = re.compile(r"\b(?:price|rate|equivalent|conversion)\b|单价|汇率|折合|折算|等值|每枚", re.I)
+_PRODUCT = re.compile(r"(?:\d|[%％]|USD|美元)\s*[*x]\s*(?:[0-9$＄]|USD|US\$)", re.I)
 
 
 def _selection(document, comment):
@@ -43,14 +51,57 @@ def _private_start(text):
 
 def _payment_facts(text, protect_shares):
     # Match across selection boundaries, even when only a single digit was selected.
-    plain = text.translate(str.maketrans("", "", "*`_"))
+    plain = text.translate(_MARKUP)
     values = _PAYMENT.findall(plain)
     if protect_shares or values or _GRANT.search(plain):
         values += _SHARE.findall(plain)
     return [re.sub(r"\s+", "", value) for value in values]
 
 
-def validate_replacement(document: dict, comment: dict, replacement: str, *, ai=False) -> str:
+def usd_change(document: dict, comment: dict) -> dict | None:
+    """Preview a single standalone USD correction, preserving the draft's formatting."""
+    context = (document.get("basis") or {}).get("draft_context") or {}
+    if context.get("approval") or (context.get("materials") or {}).get("payment"):
+        return None
+    try:
+        left, quote, _ = _selection(document, comment)
+    except ValueError:
+        return None
+    body = comment.get("body")
+    if not isinstance(body, str):
+        return None
+    trim = " \t\r\n*`_"
+    selected = _USD.fullmatch(quote.strip(trim).rstrip(",，。.").rstrip(trim))
+    value = re.sub(r"^(?:改为|改成|应为|更正为)\s*", "", body.strip(trim))
+    proposed = _USD.fullmatch(re.sub(r"[,，。.]$", "", value).rstrip(trim))
+    if not selected or not proposed:
+        return None
+    old, new = (Decimal(m[1].replace(",", "")) for m in (selected, proposed))
+    if old <= 0 or new <= 0 or old == new:
+        return None
+
+    # Check the entire monetary token, including currency or digits outside the selection.
+    plain = document["draft_content"].translate(_MARKUP)
+    offset = quote.index(selected[1])
+    start = len((left + quote[:offset]).translate(_MARKUP))
+    token = next((m for m in _PAYMENT.finditer(plain) if m.start() <= start < m.end()), None)
+    amount = token and _USD.fullmatch(token[0])
+    if not amount or amount[1] != selected[1] or token.start() + amount.start(1) != start:
+        return None
+    before, after = plain[:token.start()], plain[token.end():]
+    nearby = before[-64:].rsplit("\n", 1)[-1] + " " + after[:64].split("\n", 1)[0]
+    if (_CONVERSION.search(plain) or _RATE.search(nearby) or _PRODUCT.search(document["draft_content"])
+            or re.search(r"[A-Za-z0-9$＄.,]$", before)
+            or re.match(r"[A-Za-z0-9]|[.,]\d", after)
+            or re.search(r"[-+−=≈×÷/@%％]\s*$", before)
+            or re.match(r"\s*(?:[-+−=≈×÷/@%％]|per\b|each\b|USD|CKB|每)", after, re.I)):
+        return None
+    number = format(new, ",f") if "," in selected[1] else format(new, "f")
+    return {"before": token[0], "after": token[0].replace(amount[1], number, 1),
+            "replacement": quote[:offset] + number + quote[offset + len(selected[1]):]}
+
+
+def validate_replacement(document: dict, comment: dict, replacement: str, *, ai=False, confirmed_usd=False) -> str:
     """Check both explicit wording and model output against the current visible draft."""
     left, quote, right = _selection(document, comment)
     if not isinstance(replacement, str) or not replacement.strip():
@@ -67,6 +118,9 @@ def validate_replacement(document: dict, comment: dict, replacement: str, *, ai=
     context = (document.get("basis") or {}).get("draft_context") or {}
     protect_shares = ai or context.get("approval") or (context.get("materials") or {}).get("payment")
     if _payment_facts(document["draft_content"], protect_shares) != _payment_facts(after, protect_shares):
+        change = usd_change(document, comment) if confirmed_usd is True and not ai else None
+        if change and replacement == change["replacement"]:
+            return replacement
         raise ValueError("不能通过批注改动金额、单价、比例、地址或交易哈希，请核对原始记录后重新起草。")
     return replacement
 
