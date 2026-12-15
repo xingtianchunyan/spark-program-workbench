@@ -23,6 +23,67 @@ class ReviewDraftStoreTests(unittest.TestCase):
     def draft(self, content="v1"):
         return self.store.save_review_draft("10338", "Wallet", "url", "预审", content)
 
+    def test_legacy_markers_preserve_existing_reviews_anchors_history_and_original_bytes(self):
+        first = "Hello 🌱\n\nSame phrase"
+        last = "Same phrase\n\nBest,\nxingtian"
+        raw = first + "\n\n" + "[[/basis]]\n\n" * 6 + last
+        clean = first + "\n\n" + last
+        draft_id = self.draft(clean)
+        doc = self.approval(draft_id, "member1")
+        self.store.mark_review_draft(draft_id, "member1", revision=doc["revision"])
+        basis = {"paragraph_evidence":{"paragraphs":[{"text":"[[/basis]]","source_ids":["C1"]},
+                                                   {"text":"Hello 🌱[[/basis]]","source_ids":["C2"]}]}}
+        with self.store.transaction() as conn:
+            conn.execute("UPDATE review_drafts SET draft_content=?,round_base=?,basis_json=? WHERE id=?",
+                         (raw,raw,json.dumps(basis),draft_id))
+            for offset in (raw.index("Same"),raw.rindex("Same"),raw.index("[[/basis]]")):
+                conn.execute("""INSERT INTO review_draft_comments
+                   (draft_id,start_offset,end_offset,quote,body,author,created_at) VALUES(?,?,?,?,?,?,?)""",
+                   (draft_id,offset,offset+4,raw[offset:offset+4],"Keep me","member2",server.utcnow()))
+        sql = "SELECT * FROM review_drafts WHERE id=?"
+        stored = self.store.query(sql,(draft_id,))
+        before = self.store.review_document(draft_id,"member1")
+        self.assertEqual(before["viewer_status"],"reviewed")
+        self.assertTrue(before["my_approval"])
+        self.assertFalse(before["modified"])
+        self.assertEqual(before["draft_content"],clean)
+        self.assertEqual(before["round_base"],clean)
+        self.assertEqual([c["start_offset"] for c in before["comments"]],
+                         [clean.index("Same"),clean.rindex("Same"),None])
+        self.assertEqual(before["basis"]["paragraph_evidence"]["paragraphs"],
+                         [{"text":"Hello 🌱","source_ids":["C2"]}])
+        self.assertEqual(self.store.publication_drafts()[0]["draft_content"],clean)
+        self.assertEqual(self.store.query(sql,(draft_id,)),stored)
+        for start,end in ((clean.rindex("Same"),clean.rindex("Same")+4),
+                          (clean.index("Same"),clean.index("Best,")-2)):
+            doc = self.store.comment_on_review_draft(draft_id,before["revision"],start,end,"New","member3")
+            item = doc["comments"][-1]
+            self.assertEqual((item["quote"],item["start_offset"],item["end_offset"]),(clean[start:end],start,end))
+        self.assertEqual(self.store.query(sql,(draft_id,)),stored)
+        renewed = self.store.change_round(draft_id,doc["round_token"],"member3")
+        old = renewed["history"][0]
+        self.assertEqual((old["content"],old["final"],old["diff"]),(clean,clean,""))
+        self.assertEqual(len(old["comments"]),5)
+        self.assertTrue(any(r["approved_at"] for r in old["reviews"]))
+        self.assertIn("[[/basis]]",self.store.query("SELECT snapshot_json FROM review_draft_versions")[0]["snapshot_json"])
+
+    def test_stored_generated_imported_and_edited_drafts_exclude_basis_markup(self):
+        draft_id = self.draft("First.\n[[basis:C1]]\n\nSecond.[[/basis]]")
+        doc = self.store.review_document(draft_id)
+        self.assertEqual(doc["draft_content"],"First.\n\nSecond.")
+        with self.assertRaises(ValueError):
+            self.store.edit_review_draft(draft_id, doc["revision"], "[[/basis]]")
+        edited = self.store.edit_review_draft(draft_id, doc["revision"], "New.[[/basis]]")
+        self.assertEqual(edited["draft_content"],"New.")
+        self.assertEqual(self.store.query("SELECT draft_content FROM review_drafts")[0]["draft_content"],"New.")
+
+    def test_minutes_use_same_marker_cleanup(self):
+        from spark_web import business_records
+        plan = {"writing":{"archive":True},"draft_basis":{"draft_context":{}}}
+        text = business_records.take_minutes(plan,"Public.\n[[minutes]][[basis:C1]]核对范围。[[/basis]][[/minutes]]")
+        self.assertEqual(text,"Public.")
+        self.assertEqual(plan["draft_basis"]["draft_context"]["minutes_summary"],"核对范围。")
+
     def test_save_and_list_pending(self):
         draft_id = self.draft("draft body")
         self.assertGreater(draft_id, 0)

@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.23.1";
+const CLIENT_BUILD="2.23.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -2829,8 +2829,11 @@ $('#reviewCommentForm').onsubmit=async event=>{
   if(withdraw&&!reviewDirty()&&!confirm('你已勾选「同意草稿」。保存这条批注将同时撤回你的同意，不会完成审阅。继续保存？'))return;
   reviewBusy=true;submit.disabled=true;$('#reviewCommentCancel').disabled=true;reviewControls();
   try{
+    const selectedText=reviewEditor().value;
     await persistReviewEdit();
     const d=reviewDocument,commentId=reviewEditingCommentId;
+    if(!commentId&&selectedText!==d.draft_content)
+      throw new Error('保存时已清理正文中的内部标记，请重新选择批注位置。');
     const path=commentId?'/api/drafts/comment/update':'/api/drafts/comment';
     const payload=commentId?{id:d.id,revision:d.revision,comment_id:commentId,body}:{id:d.id,revision:d.revision,...reviewSelection,body};
     payload.withdraw=withdraw;
