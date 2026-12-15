@@ -182,7 +182,7 @@
     <select id="reviewCategory" aria-label="按帖子标签分类筛选"><option value="">全部分类</option></select>
   </div>
   <div class="review-header">
-    <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewReplyCategory" class="tag" hidden></span><span id="reviewLamp" hidden></span><small id="reviewVersion"></small><span id="reviewTitle"></span><button id="reviewFloat" type="button">项目浮窗</button><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a><a id="reviewPublishedLink" target="_blank" rel="noreferrer" hidden></a><span id="reviewPublicationCandidates" class="muted" hidden></span></div>
+    <div class="review-title-box"><strong id="reviewCounter"></strong><span id="reviewReplyCategory" class="tag" hidden></span><span id="reviewLamp" role="status" hidden></span><small id="reviewVersion"></small><span id="reviewTitle"></span><button id="reviewFloat" type="button">项目浮窗</button><a id="reviewOpenOriginal" target="_blank" rel="noreferrer">打开原帖 ↗</a><a id="reviewPublishedLink" target="_blank" rel="noreferrer" hidden></a><span id="reviewPublicationCandidates" class="muted" hidden></span></div>
     <div class="review-actions">
       <span class="review-mode-group" id="reviewModeGroup"><button data-review-mode="all">全部对照</button><button data-review-mode="proposal">提案对照</button><button data-review-mode="meeting">会议对照</button><button data-review-mode="draft" class="active">仅草稿</button></span>
       <button id="reviewAddManual">＋ 手动添加</button><button id="reviewPhrases">✎ 常用句式</button><button id="reviewPrev">← 上一份</button><label id="reviewApprovalControl" class="inline-check" title="只表态，不会完成审阅或跳到下一份"><input type="checkbox" class="check" id="reviewApprove">同意草稿</label><button id="reviewMark" class="primary">✓ 完成审阅并继续</button><button id="reviewNext">下一份 →</button><button id="reviewDelete" class="danger">删除草稿</button><button id="reviewPublicationOpen" type="button" hidden>标记为已发布</button><button id="reviewClose">返回</button>
@@ -195,8 +195,9 @@
     <div class="review-pane" id="reviewPaneDraft">
       <h4>回复草稿</h4>
       <div class="review-edit-actions"><button id="reviewEditMode" type="button" disabled>编辑正文</button><button id="reviewSave" disabled>保存修改</button><button id="reviewNewRound" type="button" hidden>提交新一轮审阅</button><button id="reviewCopyDraft" type="button" hidden>复制草稿</button><button id="reviewCommentAdd" disabled>添加批注</button><button id="reviewCommentsToggle" aria-controls="reviewCommentsPane" aria-expanded="true">批注（0）</button><span id="reviewEditStatus" class="muted" role="status"></span></div>
+      <p id="recordWarning" class="pre-wrap" role="status" hidden></p>
       <div class="review-editor-layout">
-        <p id="recordWarning" class="pre-wrap" role="status" hidden></p><section id="reviewBasis" class="review-basis" aria-label="正文和逐段起草依据" hidden>
+        <section id="reviewBasis" class="review-basis" aria-label="正文和逐段起草依据" hidden>
           <div class="review-basis-header"><span>起草依据</span><span>正文</span></div>
           <div id="reviewBasisContent"></div>
         </section>
@@ -293,7 +294,52 @@
 <dialog id="taskDialog"><form method="dialog"><h2 id="taskDialogTitle">任务</h2><input type="hidden" id="taskId"><label>任务名称<input id="taskTitle" required></label><div class="form-row"><label>类型<input id="taskType"></label><label>项目<input id="taskProject"></label></div><label>截止日期<input id="taskDeadline" type="date"></label><label>链接<input id="taskLink"></label><label>备注<textarea id="taskNote" class="short"></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="saveTask" class="primary">保存</button></div></form></dialog>
 <dialog id="importMeetingDialog"><form method="dialog"><h2>导入会议纪要文本</h2><label>粘贴会议纪要<textarea id="importMeetingRaw" class="medium"></textarea></label><div class="actions"><button type="button" id="parseRegex">⚡ 正则解析</button><button type="button" id="parseAi">🤖 AI 智能解析</button><span id="importStatus" class="muted"></span></div><label>解析预览<textarea id="importPreview" class="medium mono" readonly></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="confirmImportMeeting" class="primary">💾 确认导入</button></div></form></dialog>
 <dialog id="importTrackingDialog"><form method="dialog"><h2>导入旧项目表</h2><p class="muted">支持制表符表格、CSV 或 Markdown 表格。可用表头：名称、提案链接、申请人信息、开始日期、计划结项日期、实际结项日期、约定更新、约定更新日期、仓库链接、Demo链接。</p><label>粘贴包含表头的数据<textarea id="importTrackingRaw" class="medium mono"></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="confirmImportTracking" class="primary">解析并导入</button></div></form></dialog>
-<dialog id="reviewCommentDialog"><form id="reviewCommentForm"><h3>添加批注</h3><blockquote id="reviewCommentQuote"></blockquote><label>批注内容<textarea id="reviewCommentText" required maxlength="4000" rows="4"></textarea></label><div class="actions"><button type="submit" class="primary">保存批注</button><button type="button" id="reviewCommentCancel">取消</button></div><p id="reviewCommentError" role="alert"></p></form></dialog><dialog id="manualDraftDialog">
+<dialog id="reviewCommentDialog" class="comment-dialog" aria-labelledby="reviewCommentTitle">
+  <form id="reviewCommentForm">
+    <h3 id="reviewCommentTitle">添加批注</h3>
+    <blockquote id="reviewCommentQuote"></blockquote>
+    <label>批注用途
+      <select id="reviewCommentKind">
+        <option value="rewrite">按说明改写</option>
+        <option value="replace">直接替换</option>
+        <option value="note">仅讨论</option>
+      </select>
+    </label>
+    <label><span id="reviewCommentLabel">修改说明</span><textarea id="reviewCommentText" required rows="4" aria-describedby="reviewCommentHint"></textarea></label>
+    <p id="reviewCommentHint" class="comment-hint"></p>
+    <p id="reviewCommentError" role="alert"></p>
+    <div class="actions"><button type="button" id="reviewCommentCancel">取消</button><button type="submit" class="primary">保存批注</button></div>
+  </form>
+</dialog>
+<dialog id="reviewApplyDialog" class="comment-dialog" aria-labelledby="reviewApplyTitle">
+  <form id="reviewApplyForm">
+    <h3 id="reviewApplyTitle">手动采纳批注</h3>
+    <fieldset id="reviewApplyFields">
+      <label>选择批注<select id="reviewApplyComment"></select></label>
+      <blockquote id="reviewApplyOriginal"></blockquote>
+      <div id="reviewApplyTarget" hidden>
+        <label>原文已变动，请在当前正文中重新选中要替换的文字
+          <textarea id="reviewApplyDraft" rows="5" readonly></textarea>
+        </label>
+        <blockquote id="reviewApplyQuote"></blockquote>
+      </div>
+      <section id="reviewApplyWarning" hidden aria-live="polite"></section>
+      <label>采纳方式
+        <select id="reviewApplyKind" required>
+          <option value="">请选择处理方式</option>
+          <option value="replace">直接替换</option>
+          <option value="rewrite">按说明改写</option>
+        </select>
+      </label>
+      <label><span id="reviewApplyLabel">批注内容</span><textarea id="reviewApplyBody" required rows="4" aria-describedby="reviewApplyHint"></textarea></label>
+      <p class="comment-hint" id="reviewApplyHint"></p>
+      <p id="reviewApplyError" role="alert"></p>
+      <div class="actions"><button type="button" id="reviewApplyCancel">取消</button><button type="submit" id="reviewApplySubmit" class="primary">确认采纳</button></div>
+    </fieldset>
+    <p id="reviewApplyStatus" role="status"></p>
+  </form>
+</dialog>
+<dialog id="manualDraftDialog">
 <h3>新建审阅项目</h3>
 <p class="muted">保存后进入审阅队列；手工新增始终保留为新草稿，不覆盖同 Topic 的旧稿。</p>
 <div class="subtabs" id="manualDraftModes">

@@ -29,7 +29,7 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records
-from . import agenda_rounds
+from . import agenda_rounds, review_suggestions
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -595,17 +595,22 @@ def _meeting_opinion_can_vote(session: dict) -> bool:
     return _committee_talk_name(session.get("forum_username")) in meeting_agenda.VOTING_MEMBERS
 
 
-def _records():
+def _records(*, connection=None):
     meetings = [dict(m) for m in legacy.load_data().get("meetings", []) if isinstance(m, dict)]
-    records = business_records.project(STORE, meetings, _pre_review_decisions(), project_tracking.load())
+    records = business_records.project(STORE, meetings, _pre_review_decisions(), project_tracking.load(),
+                                       connection=connection)
     return {"records": records, "meetings": meetings}
 
 
-def _review_context(draft):
-    item = next((d for r in _records()["records"] if r["topic_id"] == draft["topic_id"]
+def _review_context(draft, session=None, *, connection=None):
+    item = next((d for r in _records(connection=connection)["records"] if r["topic_id"] == draft["topic_id"]
                  and r["week"] == draft["reply_week"] for d in r["drafts"] if d["id"] == draft["id"]), {})
     draft.update(record_alerts=item.get("reasons", []), record_notices=item.get("notices", []),
                  decision_stamp=item.get("decision_stamp"))
+    if session and draft["comments"]:
+        query = "SELECT username,forum_username FROM users"
+        users = connection.execute(query) if connection is not None else STORE.query(query)
+        review_suggestions.decorate(draft, session, {row["username"]: row["forum_username"] for row in users})
     return draft
 
 
@@ -1994,7 +1999,7 @@ class Handler(BaseHTTPRequestHandler):
             except KeyError:
                 self.json(404, {"error": "草稿不存在"})
                 return
-            _review_context(draft)
+            _review_context(draft, session)
             if query.get("proposal") == ["0"]:
                 self.json(200, draft)
                 return
@@ -2868,6 +2873,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = STORE.set_draft_publication(draft_id, revision, session["username"], post)
                 STORE.audit(session["username"], "review_publication_linked" if post else "review_publication_revoked",
                             str(draft_id), {"post_id": (post or {}).get("id") or draft["published_post_id"]})
+                self.json(200, _review_context(result, session))
+                return
+            if path == "/api/drafts/comment/apply":
+                result = review_suggestions.apply(STORE, session, self.body_json(), context=_review_context,
+                                                  authenticate=self.require_auth)
                 self.json(200, result)
                 return
             if path in {"/api/drafts/round", "/api/drafts/comment/resolve"}:
@@ -2886,11 +2896,13 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     if type(data.get("comment_id")) is not int:
                         raise ValueError("缺少批注编号")
+                    if data.get("disposition") != "不采纳":
+                        raise ReviewConflict("请刷新工作台，通过新版采纳按钮应用批注。")
                     fields = {"comment_id":data["comment_id"],"disposition":data.get("disposition")}
                     action = "review_comment_handled"
                 result = STORE.change_round(draft_id,data.get("round_token"),session["username"],**fields)
                 STORE.audit(session["username"],action,str(draft_id),fields)
-                self.json(200,_review_context(result))
+                self.json(200,_review_context(result, session))
                 return
             if path in {"/api/drafts/edit", "/api/drafts/comment", "/api/drafts/comment/update",
                         "/api/drafts/comment/delete"}:
@@ -2911,7 +2923,8 @@ class Handler(BaseHTTPRequestHandler):
                     if type(start) is not int or type(end) is not int or not isinstance(body, str):
                         raise ValueError("请选中正文并填写批注")
                     result = STORE.comment_on_review_draft(
-                        draft_id, revision, start, end, body, session["username"], withdraw=data.get("withdraw") is True)
+                        draft_id, revision, start, end, body, session["username"], withdraw=data.get("withdraw") is True,
+                        kind=data.get("kind", "note"))
                     action = "review_draft_commented"
                 else:
                     comment_id = data.get("comment_id")
@@ -2923,14 +2936,15 @@ class Handler(BaseHTTPRequestHandler):
                         if not isinstance(body, str):
                             raise ValueError("批注内容必须为文本")
                         result = STORE.update_review_comment(
-                            draft_id, comment_id, revision, body, session["username"], withdraw=data.get("withdraw") is True)
+                            draft_id, comment_id, revision, body, session["username"], withdraw=data.get("withdraw") is True,
+                            kind=data.get("kind"))
                         action = "review_comment_updated"
                     else:
                         result = STORE.delete_review_comment(
                             draft_id, comment_id, revision, session["username"])
                         action = "review_comment_deleted"
                 STORE.audit(session["username"], action, str(draft_id), details)
-                self.json(200, _review_context(result))
+                self.json(200, _review_context(result, session))
                 return
             if path in {"/api/drafts/reviewed", "/api/drafts/approve", "/api/drafts/endorse",
                         "/api/drafts/reopen"}:
@@ -2962,7 +2976,7 @@ class Handler(BaseHTTPRequestHandler):
                               "endorsed": "review_draft_endorsed"}[decision]
                     details = {"decision": decision, "target_username": target}
                 STORE.audit(session["username"], action, str(draft_id), details)
-                self.json(200, _review_context(result))
+                self.json(200, _review_context(result, session))
                 return
             if path == "/api/transcribe/install":
                 global _asr_installing, _diarization_installing
