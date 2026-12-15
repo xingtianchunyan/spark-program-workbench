@@ -87,7 +87,7 @@
   function votes(parent,title,items){
     if(!items?.length)return;
     add(parent,'h3',title);
-    for(const v of items)add(parent,'p',[v.username,v.decision,v.origin_week].filter(Boolean).join(' · ')+'\n'+v.note,'aiText');
+    for(const v of items)add(parent,'p',[v.username,v.decision,v.counted_as?'计入'+v.counted_as:'',v.origin_week].filter(Boolean).join(' · ')+'\n'+v.note,'aiText');
   }
   async function show(){
     const pending=await reload();
@@ -103,7 +103,7 @@
         if(item.warning)add(card,'p',item.warning,'aiError');
         if(item.floor)add(card,'p','申请人更新至第 '+item.floor+' 楼');
         votes(card,'本轮已有意见（确认会替换你原有的表态）',item.opinions);
-        add(card,'strong','拟表决 · '+item.decision);
+        add(card,'strong','拟表决 · '+item.decision+(item.counted_as?'（计入'+item.counted_as+'）':''));
       }else{
         if(item.progress?.reasons?.length)add(card,'p',item.progress.reasons.join(' · '),'aiError');
         if(item.original_resolution?.decision)add(card,'p','起草时决议 · '+[item.original_resolution.decision,item.original_resolution.note].filter(Boolean).join(' · '));

@@ -353,3 +353,10 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #reviewApprove{width:16px;height:16px;margin:0;accent-color:var(--green);cursor:pointer}
 #reviewFloat{padding:5px 9px;font-size:12px}
 .review-agreement{color:var(--green)}
+
+.mi-choice:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin:5px 0 10px;font-size:13px}
+.mi-choice .inline-check[hidden]{display:none}
+.mi-choice .inline-check{margin:0;cursor:pointer}
+.mi-choice strong{color:var(--green);font-size:12px}
+.mi-opinions .mi-tally{font-size:12px;line-height:1.65;margin:10px 0}
+.mi-opinion-buttons button{flex:1}

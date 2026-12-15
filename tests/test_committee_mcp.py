@@ -49,6 +49,23 @@ class CommitteeTest(unittest.TestCase):
         version = self.call("get_project", topic_id=topic)["version"]
         return self.call("prepare_vote", token, topic_id=topic, version=version, decision="拒绝", note="具体原因")["proposal_id"]
 
+    def test_leaning_needs_confirmation_and_counts_once(self):
+        profile = self.call("my_profile")
+        self.assertEqual(profile["counted_as"]["拒绝 · 偏 Pending"], "待定")
+        self.assertNotIn("拒绝 · 可重提", profile["choices"])
+        version = self.call("get_project", topic_id="101")["version"]
+        with self.assertRaises(ValueError):
+            self.call("prepare_vote", topic_id="101", version=version, decision="拒绝 · 可重提", note="旧")
+        key = self.call("prepare_vote", topic_id="101", version=version,
+                        decision="待定 · 偏拒绝", note="具体原因")["proposal_id"]
+        self.assertEqual(self.store.meeting_opinions("101", self.week), [])
+        self.web("confirm", id=key)
+        obj = self.call("get_project", topic_id="101")
+        self.assertEqual(obj["votes"], {"拒绝": 1})
+        self.assertEqual(obj["opinions"][0]["decision"], "待定 · 偏拒绝")
+        self.assertEqual(obj["opinions"][0]["counted_as"], "拒绝")
+        self.assertFalse(obj["majority"])
+
     def test_private_vote_owner_and_replay(self):
         self.assertEqual(self.call("my_pending")["projects"]["total"], 1)
         key = self.vote()
