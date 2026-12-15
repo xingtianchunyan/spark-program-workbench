@@ -11,7 +11,7 @@ from . import committee_writing, draft_templates, grant_quote, meeting_agenda, m
 STANDARD = meeting_drafts.APPLICATION_TEMPLATES["approved"]
 CONDITIONAL = meeting_drafts.APPLICATION_TEMPLATES["conditional"]
 ROLE = "角色 · xingtianchunyan · 立项 · 通过与有条件通过"
-ELIGIBLE = {STANDARD, CONDITIONAL, ROLE, "Approved (通过通知)"}
+ELIGIBLE = {STANDARD, CONDITIONAL, "Approved (通过通知)", "[zz] 通过通知"}
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?"
 USD = re.compile(rf"(?:(?:US\$|\$|USD)\s*)?({NUMBER})(?:\s*(?:USD|美元|美金|刀))?", re.I)
 MONEY = re.compile(rf"(?:[$＄]\s*|\bUSD\s*){NUMBER}|{NUMBER}\s*(?:USD|USDT|CKB|美元|美金|刀|元|[%％])", re.I)
@@ -42,6 +42,11 @@ Please post a brief written update in this thread each week. [Ask for a regular 
 Best,
 xingtian
 On behalf of the Spark Program Committee"""
+
+
+def is_approval_template(name, template):
+    role = template.get("role_template") or {}
+    return name in ELIGIBLE or (role.get("matter") == "application" and "approved" in role.get("outcomes", []))
 
 
 class ConfirmTerms(ValueError):

@@ -108,6 +108,39 @@ class ApprovalRoutingTests(unittest.TestCase):
             if matter != "change":
                 self.assertNotIn(resolve(opinions=votes(note))["template"], drafts.APPROVAL_TEMPLATES)
 
+    def test_future_payout_and_reporting_terms_belong_to_the_initial_grant(self):
+        cases = (("立项通过，按里程碑拨款。", PLAIN),
+                 ("有条件通过，核准 $400，按里程碑拨款。", CONDITIONAL),
+                 ("立项通过，需提交周报。", PLAIN),
+                 ("立项通过。资金分阶段发放，需每周提交周报。", PLAIN),
+                 ("有条件通过，预算调整为 $400，分批发放。", CONDITIONAL))
+        for tags in ([], ["Submitted"], ["Pending"]):
+            for note, expected in cases:
+                with self.subTest(tags=tags, note=note):
+                    row = resolve(tags=tags, resolution={"decision": "通过", "note": note, "budget": "$400"})
+                    self.assertEqual(row["template"], expected)
+                    self.assertEqual(row["draft_situation"]["request"]["ids"], ["application"])
+                    self.assertEqual(row["draft_situation"]["conclusion"]["id"], "approved")
+                    self.assertEqual(resolve(tags=tags, opinions=votes(note))["template"], expected)
+        row = resolve(tags=["Pending"], resolution={"decision": "有条件通过", "note": "按里程碑拨款。"})
+        self.assertEqual(row["template"], CONDITIONAL)
+
+    def test_terms_do_not_hide_execution_requests_or_actual_payments(self):
+        for note, subject in (("立项通过，按里程碑拨款，另有拨款申请。", "funding"),
+                              ("立项通过，按里程碑拨款申请。", "funding"),
+                              ("立项通过，按里程碑拨款。首款已打款。", "payment"),
+                              ("立项通过，需提交周报。催促补交上周周报。", "progress"),
+                              ("立项通过，分批发放。另需复核 M1 验收。", "milestone")):
+            with self.subTest(note=note):
+                row = resolve(tags=["Pending"], resolution={"decision": "通过", "note": note})
+                self.assertEqual(row["draft_situation"]["request"]["ids"], ["application", subject])
+                self.assertEqual(row["draft_situation"]["conclusion"]["id"], "itemized")
+                self.assertNotIn(row["template"], drafts.APPROVAL_TEMPLATES)
+        for tags, note in ((["In-Progress"], "有条件通过，按里程碑拨款。"),
+                           (["Pending"], "按里程碑拨款。"), (["Pending"], "此前立项通过。按里程碑拨款。")):
+            row = resolve(tags=tags, resolution={"decision": "通过", "note": note})
+            self.assertEqual(row["draft_situation"]["request"]["ids"], ["funding"])
+
     def test_meeting_preview_and_single_treat_revised_budget_as_application_term(self):
         for note in ("立项通过，预算调整为 $400。", "有条件，删去附加功能。", "Approval subject to revised scope."):
             row = {"project": "Proposal", "decision": "通过", "note": note, "budget": "$400",

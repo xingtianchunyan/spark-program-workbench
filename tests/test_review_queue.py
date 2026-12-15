@@ -67,6 +67,40 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertTrue(any(r["approved_at"] for r in old["reviews"]))
         self.assertIn("[[/basis]]",self.store.query("SELECT snapshot_json FROM review_draft_versions")[0]["snapshot_json"])
 
+    def test_edit_keeps_legacy_quotes_clean_and_marker_only_comment_detached(self):
+        marker = "[[/basis]]"
+        raw_quote = f"First.\n\n{marker}\n\nLast."
+        clean_quote = "First.\n\nLast."
+        raw = raw_quote + "\n\nBest, xingtian"
+        draft_id = self.draft(raw)
+        self.store.mark_review_draft(draft_id, "member1")
+        with self.store.transaction() as conn:
+            conn.execute("UPDATE review_drafts SET draft_content=? WHERE id=?", (raw, draft_id))
+            for quote in (raw_quote, marker):
+                start = raw.index(quote)
+                conn.execute("""INSERT INTO review_draft_comments
+                    (draft_id,start_offset,end_offset,quote,body,author,created_at) VALUES(?,?,?,?,?,?,?)""",
+                    (draft_id, start, start + len(quote), quote, "Keep me", "member2", server.utcnow()))
+        doc = self.store.review_document(draft_id, "editor")
+        self.assertIsNone(doc["comments"][1]["start_offset"])
+        prefix = "Hi 🌱,\n\n"
+        edited = self.store.edit_review_draft(draft_id, doc["revision"], prefix + doc["draft_content"], "editor")
+        reopened = self.store.review_document(draft_id, "member1")
+        self.assertEqual(reopened["viewer_status"], "reviewed")
+        for view in (edited, reopened):
+            cross, detached = view["comments"]
+            self.assertEqual(cross["quote"], clean_quote)
+            self.assertEqual((cross["start_offset"], cross["end_offset"]),
+                             (len(prefix), len(prefix) + len(clean_quote)))
+            self.assertEqual((detached["quote"], detached["start_offset"], detached["end_offset"]),
+                             ("", None, None))
+            self.assertEqual(detached["body"], "Keep me")
+        archived = self.store.change_round(draft_id, edited["round_token"], "editor")["history"][0]
+        self.assertEqual(archived["comments"], edited["comments"])
+        snapshot = json.loads(self.store.query("SELECT snapshot_json FROM review_draft_versions")[0]["snapshot_json"])
+        self.assertEqual(snapshot["round_base"], raw)
+        self.assertEqual([c["quote"] for c in snapshot["comments"]], [raw_quote, marker])
+
     def test_stored_generated_imported_and_edited_drafts_exclude_basis_markup(self):
         draft_id = self.draft("First.\n[[basis:C1]]\n\nSecond.[[/basis]]")
         doc = self.store.review_document(draft_id)
