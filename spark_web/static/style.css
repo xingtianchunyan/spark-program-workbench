@@ -309,8 +309,69 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .team-login { width: min(440px, calc(100vw - 32px)); }
 .team-login .login-error:empty { display: none; }
 .wallet-picker { inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
-.wallet-picker::backdrop { background: transparent; }
-.wallet-picker-dismiss { position: absolute; top: 16px; right: 16px; z-index: 1; }
+.team-login #walletLogin { width: 100%; margin-top: 16px; min-height: 42px; }
+.team-login .login-error { color: #ff97a6; margin-bottom: 0; }
+.wallet-loading::backdrop, .wallet-picker::backdrop {
+  background: rgb(6 9 16 / 86%);
+  backdrop-filter: blur(6px);
+}
+.wallet-loading {
+  width: min(360px, calc(100vw - 32px));
+  border-color: #57657e;
+  box-shadow: 0 24px 64px #0008;
+}
+.wallet-loading[open], .wallet-loading [role=status] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.wallet-loading [role=status]::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border: 2px solid #536379;
+  border-top-color: var(--green);
+  border-radius: 50%;
+  animation: wallet-spin .8s linear infinite;
+}
+@keyframes wallet-spin { to { transform: rotate(360deg) } }
+/* CCC reads these properties inside each wallet scene's shadow root. */
+.wallet-picker ccc-connector {
+  color: #f3f6fc;
+  outline: none;
+  --background: #191f2a;
+  --divider: #3d4a5f;
+  --btn-primary: #2b3547;
+  --btn-primary-hover: #40526a;
+  --btn-secondary: #344057;
+  --btn-secondary-hover: #465970;
+  --btn-color: #f4f7ff;
+  --btn-color-hover: #fff;
+  --tip-color: #bdc9da;
+  --tip-color-hover: #e5f8ca;
+  --icon-primary: var(--green);
+  --icon-secondary: #9daec5;
+}
+.wallet-picker ccc-connector::part(panel) {
+  outline: 1px solid #57657e;
+  box-shadow: 0 24px 64px #0009;
+  /* Wallets discovered after initial render can outgrow CCC's inline height. */
+  height: auto !important;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+.wallet-picker ccc-connector:focus-visible::part(panel) { outline-color: #7489a7; }
+/* CCC supplies its own close icon. Keep an accessible return key for tab users. */
+.wallet-picker-dismiss { position: fixed; top: 12px; right: 12px; z-index: 1; }
+.wallet-picker-dismiss:not(:focus-visible) { clip-path: inset(50%); }
+/* The connector uses a fixed minimum width of 22.6rem including padding. */
+@media (max-width: 24rem) { .wallet-picker ccc-connector::part(panel) { zoom: .9; } }
+@media (max-width: 22rem) { .wallet-picker ccc-connector::part(panel) { zoom: .81; } }
+@media (prefers-reduced-motion: reduce) {
+  .wallet-loading [role=status]::before { animation: none; }
+  .wallet-picker ccc-connector::part(panel) { transition: none; }
+}
 #reviewOpenOriginal,#reviewPublishedLink{white-space:nowrap}
 
 #recordProgress,.record-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
@@ -325,6 +386,60 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #reviewLamp[data-color=red]{--lamp:#ff6875}
 #reviewLamp[data-color=blue]{--lamp:#68aaff}
 #reviewLamp[data-color=orange]{--lamp:#ffa64a}
+/* Draft comments, targeted edits and revision history */
+#reviewCommentsPane{flex-basis:clamp(205px,26%,308px);padding:0 0 0 10px}
+.review-comment{padding:10px 0 14px}
+.review-comment:first-child{padding-top:0}
+.review-comment:last-child{border:0}
+.review-comment .review-comment-quote,.comment-dialog blockquote{
+  display:block;padding:8px 11px;margin:6px 0 10px;font-size:13px;line-height:1.55;
+  color:#d5deed;background:#0f141d;border:0;border-left:3px solid #6987b5;border-radius:2px 7px 7px 2px;
+  font-weight:400;white-space:pre-wrap;overflow-wrap:anywhere;max-height:17vh;overflow:auto
+}
+.review-comment .review-comment-quote:disabled{border-left-color:#545f70;opacity:.85;cursor:auto}
+.review-comment .review-comment-quote:enabled:hover{background:#202c40;border-color:var(--blue)}
+.review-comment strong,.review-applied summary{color:var(--blue);font-size:12px;font-weight:650}
+.review-comment p,.review-applied p{font-size:13px;line-height:1.6;margin:4px 0 8px;max-height:24vh;overflow:auto;unicode-bidi:plaintext}
+.review-comment small,.review-applied small{font-size:12px;line-height:1.55;color:#aab5c8}
+.review-comment .comment-alert{color:var(--amber)}
+.review-comment-actions{flex-wrap:wrap;align-items:center}
+.review-comment .review-comment-actions button{font-size:12px;padding:5px 9px;text-align:center}
+.review-comment-actions .comment-manual{color:#cfddff;background:#1d304b;border-color:#466493}
+.review-comment-actions details{width:100%}
+.review-comment-actions details button{margin:6px 5px 6px 0}
+.review-comment-actions summary,.review-applied summary{cursor:pointer}
+.review-comment-actions summary{color:var(--blue);font-size:13px}
+.review-applied{margin-top:8px;padding:7px 9px;border-radius:7px;background:#1a261e}
+.review-applied summary,#roundHistory .review-applied summary{color:#b3e790}
+.review-applied small{display:block;margin-top:6px}
+#reviewLamp[data-color=orange]{color:#ffd29d}
+#reviewEditStatus{font-size:13px;overflow-wrap:anywhere}
+#recordWarning{margin:0 0 10px;background:#29241c;overflow-wrap:anywhere}
+.comment-dialog{width:min(590px,calc(100vw - 26px));max-height:90dvh;padding:20px 22px;overflow:auto;border-color:#45526a}
+.comment-dialog form,.comment-dialog fieldset{min-width:0;margin:0;padding:0;border:0}
+.comment-dialog h3{margin:0 0 16px;font-size:18px}
+.comment-dialog label{display:block;color:#c8d2e0;margin:12px 0 8px;font-size:13px}
+.comment-dialog textarea,.comment-dialog select{display:block;width:100%;min-width:0;max-width:100%;margin-top:5px;font-size:14px}
+.comment-dialog textarea{min-height:94px;max-height:34vh}
+.comment-dialog [readonly]{background:#101a25}
+.comment-dialog .actions{display:flex;gap:9px;justify-content:flex-end;margin-top:16px}
+.comment-dialog .comment-hint,.comment-dialog [role=alert],.comment-dialog [role=status]{
+  margin:8px 0;font-size:13px;line-height:1.6;color:#abb8ca;overflow-wrap:anywhere
+}
+.comment-dialog [role=alert]{color:var(--red)}
+.comment-dialog [role=status]{color:var(--amber)}
+.comment-dialog :is([role=alert],[role=status]):empty{display:none}
+#reviewApplyWarning{color:#f4dfb6;background:#31271b;border:1px solid #664e2c;border-radius:8px;padding:9px 11px;font-size:13px}
+#reviewApplyWarning strong{color:var(--amber);font-size:12px}
+#reviewApplyWarning p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:13vh;overflow:auto;margin:6px 0 0}
+@container(max-width:625px){
+  #reviewCommentsPane{flex-basis:auto;padding:12px 0 0}
+}
+@media(max-width:520px){
+  .comment-dialog{padding:16px 14px;max-height:94dvh}
+  .comment-dialog h3{margin-bottom:12px}
+  #reviewLamp{white-space:normal}
+}
 #roundHistory details{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 #roundHistory summary{cursor:pointer;color:var(--muted);font-size:12px}
 #roundHistory p{white-space:pre-wrap;font-size:13px;line-height:1.6}
