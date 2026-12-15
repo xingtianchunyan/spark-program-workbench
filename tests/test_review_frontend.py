@@ -78,10 +78,23 @@ for(const tab of ['reviewed','published']){
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.24.1"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.24.1"', self.config)
+        self.assertIn('CLIENT_BUILD="2.24.2"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.24.2"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
+
+    def test_approval_toolbar_reuses_existing_review_draft(self):
+        for control in ("reviewApprovalRewrite", "approvalBudgetOnly", "approvalReviewNotes", "approvalUsePrevious",
+                        "approvalFirstPercent", "approvalRemainingPercent"):
+            self.assertIn(f'id="{control}"', self.html)
+        self.assertIn("核对立项并重写", self.html)
+        start = self.javascript.index("async function regenerateReviewDraft(")
+        action = self.javascript[start:self.javascript.index("function renderReviewBasis(", start)]
+        for guard in ("reviewDirty()", "d.published_post_id", "reviewQueueMode==='published'", "confirm("):
+            self.assertIn(guard, action)
+        self.assertIn("target_id:d.id,target_revision:d.revision", action)
+        self.assertIn("await requestReplyDraft(payload)", action)
+
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):
         self.assertIn('<button id="reviewDelete" class="danger">删除草稿</button>', self.html)
         self.assertIn("async function deleteReviewDraft()", self.javascript)

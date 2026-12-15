@@ -290,6 +290,24 @@ class MeetingDraftApiTests(unittest.TestCase):
         terms = dict(result["approval_confirmation"], **updates)
         return self.call("/api/ai/draft", dict(payload, approval_terms=terms))
 
+    def assert_grant_notice(self, text, usd, rate, total):
+        """Verify the opening and the three sections independently of Markdown emphasis."""
+        plain = text.replace("**", "")
+        for title in ("1. Funding & Wallet Address", "2. Weekly Sync", "3. Proposal Content Lock"):
+            self.assertEqual(plain.count(title), 1, plain)
+        opening, funding = plain.split("1. Funding & Wallet Address")
+        funding, weekly = funding.split("2. Weekly Sync")
+        weekly, lock = weekly.split("3. Proposal Content Lock")
+        self.assertIn(f"{usd} USD (100% paid in CKB at {rate} USD/CKB, approximately {total} CKB)", opening)
+        self.assertIn(f"{usd} USD", funding)
+        self.assertIn(f"{total} CKB", funding)
+        self.assertRegex(funding.lower(), r"fixed|remains? unchanged|will not change")
+        self.assertIn("exchange rate", funding.lower())
+        self.assertIn("week", weekly.lower())
+        self.assertTrue(lock.strip())
+        self.assertNotRegex(plain, r"(?m)^4\. ")
+        return opening, funding
+
     def test_initial_review_uses_same_formal_template_for_single_and_batch(self):
         topic = self.pre_review_fixture()
         week = "2026-12-09"
@@ -309,16 +327,16 @@ class MeetingDraftApiTests(unittest.TestCase):
             row = preview["items"][0]
             self.assertEqual((status, row["template"], row["selected"]), (200, "立项 · 有条件通过", True))
             self.assertIn("条件是补充演示", row["match_evidence"][0]["text"])
-            status, single = self.confirmed_notice({**payload, "template": role_reply_templates.AUTO_TEMPLATE}, amount="450")
+            status, single = self.confirmed_notice({**payload, "template": role_reply_templates.AUTO_TEMPLATE},
+                                                   amount="450", scope="补充演示。")
             self.assertEqual(status, 200, single)
             status, batch = self.confirmed_notice({
                 **payload, "template": row["template"], "opinion_batch": True,
-                "opinion_fingerprint": row["committee_opinions"]["fingerprint"]}, amount="450")
+                "opinion_fingerprint": row["committee_opinions"]["fingerprint"]}, amount="450", scope="补充演示。")
             self.assertEqual(status, 200, batch)
             self.assertEqual(single["prompt"], batch["prompt"])
             for notice in (single,batch):
-                self.assertIn("0.001171 USD per CKB",notice["content"])
-                self.assertIn("384,287 CKB",notice["content"])
+                self.assert_grant_notice(notice["content"], "450", "0.001171", "384,287")
                 self.assertNotIn("0.001171",notice["prompt"])
             self.assertIn("初次正式立项评审", single["prompt"])
             self.assertIn("有条件通过", single["prompt"])
@@ -857,7 +875,7 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(history["applicant_reply"], 3)
         self.assertIn("Thank you for your reply.", saved["draft_content"])
 
-    def test_sample_ci_accepted_correction_and_four_part_notice(self):
+    def test_sample_ci_accepted_correction_and_explicit_scope_before_funding(self):
         topic = dict(id=70101, tags=[], title="Spark Program | sample-ci: a sample CI check",
                      post_stream={"posts":[{"username":"test_builder", "post_number":1, "cooked":"Budget: $1200"}]})
         week = "2026-12-09"
@@ -880,6 +898,8 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertFalse(self.ai_calls)
             terms = result["approval_confirmation"]
             self.assertTrue(terms["conditional"])
+            self.assertFalse(terms["budget_only"])
+            self.assertEqual(terms["scope"], "")
             self.assertEqual(terms["amount"],"620")
             self.assertNotIn("ANOTHER_VIEW",str(terms))
             self.assertFalse(terms["amount_locked"])
@@ -896,26 +916,175 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertEqual(result["draft_id"],draft_id)
             text = result["content"]
             self.assertTrue(text.startswith("Hi @test_builder,"))
-            self.assertIn("conditionally approved your sample-ci proposal",text)
-            self.assertEqual(text.count("620 USD"),1)
-            self.assertIn("529,462 CKB",text)
-            self.assertIn("0.001171 USD per CKB",text)
-            self.assertIn("1. Conditions of Approval",text)
-            self.assertIn("2. Funding & Wallet Address",text)
-            self.assertIn("3. Weekly Updates",text)
-            self.assertIn("written update in this thread each week",text)
-            self.assertIn("4. Proposal Content Lock",text)
-            self.assertNotRegex(text,r"750|1200|20%|80%|video call|meeting|\[\[|感谢|proposal for a grant")
+            opening, funding = self.assert_grant_notice(text, "620", "0.001171", "529,462")
+            self.assertIn("sample-ci", opening)
+            self.assertIn("conditionally approved", opening)
+            self.assertIn(response, opening)
+            self.assertIn("20%", funding)
+            self.assertIn("80%", funding)
+            self.assertNotRegex(text,r"750|1200|video call|\[\[|感谢")
             self.assertEqual(text.count("catalog"),1)
             self.assertTrue(text.endswith("Best,\nxingtian\nOn behalf of the Spark Program Committee"))
-            self.assertLess(len(text.split()), 170)
             saved=self.store.review_document(draft_id)
             self.assertEqual(saved["template"],"立项 · 有条件通过")
             self.assertEqual(len(saved["history"]),1)
             self.assertFalse(saved["comments"])
-            self.assertEqual(len(saved["basis"]["paragraph_evidence"]["paragraphs"]),5)
+            self.assertIn(response, str(saved["basis"]["paragraph_evidence"]["paragraphs"]))
             self.assertIn("620 USD",saved["basis"]["draft_context"]["minutes_summary"])
             self.assertTrue(saved["basis"]["draft_context"]["liaison_style"]["sources"])
+
+    def test_budget_only_regeneration_uses_confirmed_comment_not_suggested_scope(self):
+        week = "2026-12-09"
+        for user, vote, note in (("zz_tovarishch", "通过", "建议 $500，原申请 $900。只做 ONE_PR，删去 DASHBOARD。"),
+                                 ("hanssen", "通过", "同意。"),
+                                 ("yixiu.ckbfans.bit", "待定", "OTHER_VIEW")):
+            self.store.save_meeting_opinion("101", week, user, vote, note)
+        original = "Grant: **$500, paid in CKB**.\n\nLegacy text."
+        draft_id = self.store.save_review_draft("101", "Alpha", "", "立项 · 通过", original, reply_week=week)
+        draft = self.store.review_document(draft_id)
+        pos = original.index("$500,")
+        note = self.store.comment_on_review_draft(draft_id, draft["revision"], pos, pos+5, "400", "operator")
+        comment_id = note["comments"][0]["id"]
+        self.store.change_round(draft_id, note["round_token"], "zz_tovarishch",
+                                comment_id=comment_id, disposition="已采纳")
+        self.store.comment_on_review_draft(draft_id, draft["revision"], 0, 5, "REVIEW_ONLY", "hanssen", kind="rewrite")
+        rejected = self.store.comment_on_review_draft(draft_id, draft["revision"], original.index("Legacy"),
+                                                       len(original), "REJECTED_TEXT", "hanssen")
+        self.store.change_round(draft_id, rejected["round_token"], "operator",
+                                comment_id=rejected["comments"][-1]["id"], disposition="不采纳")
+        item = self.call(f"/api/drafts/item?id={draft_id}&proposal=0")[1]
+        apply = {k: item[k] for k in ("id", "revision", "round_token", "decision_stamp")}
+        status, updated = self.call("/api/drafts/comment/apply", dict(
+            apply, comment_id=comment_id, manual=True, kind="replace", body="400",
+            usd_confirmation=item["comments"][0]["usd_change"]))
+        self.assertEqual(status, 200, updated)
+        self.assertIn("$400,", updated["draft_content"])
+        self.assertIsNone(updated["comments"][0]["start_offset"])
+
+        payload = dict(topic_id="101", template="立项 · 通过", opinion_week=week, target_id=draft_id,
+                       target_revision=updated["revision"], approval_preview=True)
+        with patch.object(server.legacy, "fetch_topic", return_value=self.pre_review_fixture()):
+            status, preview = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 409, preview)
+            terms = preview["approval_confirmation"]
+            self.assertTrue(terms["conditional"])
+            self.assertFalse(terms["budget_only"])
+            self.assertEqual((terms["amount"], terms["scope"], terms["schedule"]), ("400", "", "milestone"))
+            self.assertEqual(len(terms["review_notes"]), 1)
+            self.assertIn("REVIEW_ONLY", str(terms["review_notes"]))
+            self.assertEqual(self.call("/api/ai/draft", dict(payload, approval_terms=terms))[0], 400)
+            self.assertEqual(self.store.review_document(draft_id)["draft_content"], updated["draft_content"])
+            terms.update(budget_only=True, scope="残留范围 STALE_SCOPE", rate="0.00130398", quote=None)
+            status, result = self.call("/api/ai/draft", dict(payload, approval_terms=terms))
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["draft_id"], draft_id)
+        self.assertFalse(self.ai_calls)
+        opening, funding = self.assert_grant_notice(result["content"], "400", "0.00130398", "306,753")
+        self.assertIn("conditionally approved", opening)
+        self.assertIn("accept the revised grant amount", opening)
+        self.assertNotIn("scope", opening.lower())
+        self.assertIn("20%", funding)
+        self.assertIn("80%", funding)
+        self.assertIn("milestone", funding.lower())
+        self.assertNotRegex(result["prompt"] + result["content"],
+                            r"500 USD|900 USD|\$500|\$900|ONE_PR|DASHBOARD|OTHER_VIEW|REVIEW_ONLY|STALE_SCOPE")
+        saved = self.store.review_document(draft_id)
+        approval = saved["basis"]["draft_context"]["approval"]
+        self.assertTrue(approval["budget_only"])
+        self.assertEqual((approval["amount"], approval["scope"], approval["ckb_total"]), ("400", "", "306753"))
+        evidence = saved["basis"]["paragraph_evidence"]
+        self.assertNotRegex(str(evidence), "ONE_PR|DASHBOARD|OTHER_VIEW|REVIEW_ONLY|STALE_SCOPE")
+        self.assertIn("306,753 CKB", evidence["sources"]["FX"]["text"])
+        self.assertIn("ONE_PR", str(saved["basis"]["committee_opinions"]))
+        self.assertEqual(saved["history"][0]["final"], updated["draft_content"])
+        self.assertEqual(saved["history"][0]["comments"][0]["applied_text"], "$400,")
+        self.assertFalse(saved["comments"])
+
+    def test_recheck_older_conditional_grant_with_split_vote_and_reference_comments(self):
+        week = "2026-12-09"
+        topic = self.pre_review_fixture()
+        topic["title"] = "Spark Program | sample-ci: CI for an external project"
+        for user, vote, note in (("hanssen", "待定", "保留差分火焰图。"),
+                                 ("yixiu.ckbfans.bit", "拒绝", "超时。"),
+                                 ("zz_tovarishch", "通过", "建议 $500，原申请 $900。删去 Marketplace 和差分火焰图。")):
+            self.store.save_meeting_opinion("101", week, user, vote, note)
+        payload = dict(topic_id="101", template=role_reply_templates.AUTO_TEMPLATE,
+                       opinion_week=week, approval_preview=True)
+        with patch.object(server.legacy, "fetch_topic", return_value=topic):
+            status, result = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 400, result)
+            payload.update(confirm_formal_review=True, draft_outcome="approved",
+                           opinion_fingerprint=result["review_confirmation"]["fingerprint"])
+            status, result = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 409, result)
+            form = result["approval_confirmation"]
+            form.update(amount="400", rate="0.00130398", quote=None, conditional=True,
+                        scope="Exclude Marketplace and differential flame graphs.", schedule="standard")
+            status, original = self.call("/api/ai/draft", dict(payload, approval_terms=form))
+            self.assertEqual(status, 200, original)
+            doc = self.store.review_document(original["draft_id"])
+            self.assertIn("Marketplace", doc["draft_content"])
+            legacy = doc["basis"]["draft_context"]["approval"]
+            legacy.pop("budget_only")
+            legacy.pop("first_percent")
+            with self.store.transaction() as db:
+                db.execute("UPDATE review_drafts SET basis_json=? WHERE id=?", (json.dumps(doc["basis"]), doc["id"]))
+            doc = self.store.review_document(doc["id"])
+            for keyword, instruction in [("Exclude", "删除第1部分，委员意见不一致。"),
+                                         ("400 USD", "参考其他项目：580 USD at 0.000899 USD/CKB, 645,160 CKB.")]:
+                pos = doc["draft_content"].index(keyword)
+                doc = self.store.comment_on_review_draft(doc["id"], doc["revision"], pos, pos+len(keyword),
+                                                         instruction, "operator", kind="rewrite")
+            payload.update(target_id=doc["id"], target_revision=doc["revision"], template=doc["template"])
+            status, preview = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 409, preview)
+            terms = preview["approval_confirmation"]
+            self.assertEqual((terms["amount"], terms["scope"], terms["schedule"]), ("400", "", "standard"))
+            self.assertEqual((terms["previous_rate"], terms["previous_total"]), ("0.00130398", "306753"))
+            self.assertTrue(terms["conditional"])
+            self.assertEqual(len(terms["review_notes"]), 2)
+            self.assertEqual(self.store.review_document(doc["id"])["draft_content"], doc["draft_content"])
+            terms.update(rate=terms["previous_rate"], quote=None, budget_only=True, schedule="milestone")
+            status, result = self.call("/api/ai/draft", dict(payload, approval_terms=terms))
+            self.assertEqual(status, 200, result)
+        intro, funding = self.assert_grant_notice(result["content"], "400", "0.00130398", "306,753")
+        self.assertIn("conditionally approved", intro)
+        self.assertIn("milestone", funding)
+        self.assertNotRegex(result["content"], r"Marketplace|flame|580 USD|645,160|0\.000899|500 USD|900 USD")
+        self.assertFalse(self.ai_calls)
+        saved = self.store.review_document(doc["id"])
+        self.assertEqual(len(saved["history"][-1]["comments"]), 2)
+        self.assertEqual(saved["history"][-1]["final"], doc["draft_content"])
+
+    def test_budget_only_preserves_formal_amount_and_allows_schedule_choice(self):
+        self.meeting["resolutions"][0].update(budget="$400", note="有条件通过，原申请 $900，核准 $400。")
+        payload = self.draft_payload(self.plan()["items"][0])
+        status, result = self.call("/api/ai/draft", payload)
+        self.assertEqual(status, 409, result)
+        terms = result["approval_confirmation"]
+        self.assertTrue(terms["amount_locked"] and terms["conditional_locked"])
+        self.assertEqual(terms["amount"], "400")
+        terms.update(budget_only=True, scope="")
+        self.assertEqual(terms["first_percent"], 20)
+        for bad in (dict(amount="500"), dict(budget_only="true"), dict(conditional=False),
+                    *(dict(first_percent=x) for x in (True, 0, 100, 1.5, "1", None))):
+            status, result = self.call("/api/ai/draft", dict(payload, approval_terms={**terms, **bad}))
+            self.assertEqual(status, 400, result)
+        self.assertFalse(self.store.review_drafts())
+        for schedule in ("standard", "milestone", "unspecified"):
+            with self.subTest(schedule=schedule):
+                terms.update(schedule=schedule, first_percent=35)
+                status, result = self.call("/api/ai/draft", dict(payload, approval_terms=terms))
+                self.assertEqual(status, 200, result)
+                _, funding = self.assert_grant_notice(result["content"], "400", "0.001171", "341,588")
+                self.assertEqual("35%" in funding, schedule != "unspecified")
+                self.assertEqual("65%" in funding, schedule != "unspecified")
+                self.assertNotRegex(funding, r"20%|80%")
+                self.assertEqual("milestone" in funding.lower(), schedule == "milestone")
+                self.assertEqual(result["draft_context"]["approval"]["first_percent"],
+                                 None if schedule == "unspecified" else 35)
+                self.assertEqual(result["draft_context"]["approval"]["schedule"], schedule)
+        self.assertFalse(self.ai_calls)
 
     def test_same_week_approval_preview_protects_record_and_stale_terms(self):
         week = "2026-11-25"
@@ -942,9 +1111,11 @@ class MeetingDraftApiTests(unittest.TestCase):
         status,result=self.call("/api/ai/draft",dict(payload,approval_terms=terms))
         self.assertEqual(status,200,result)
         self.assertFalse(self.ai_calls)
-        self.assertIn("400,000 CKB",result["content"])
-        self.assertIn("remaining 80% follows",result["content"])
-        self.assertNotIn("share your CKB",result["content"])
+        opening, funding = self.assert_grant_notice(result["content"], "400", "0.001", "400,000")
+        self.assertIn(terms["scope"], opening)
+        self.assertIn("80%", funding)
+        self.assertIn("milestone", funding.lower())
+        self.assertNotIn("wallet address", funding.lower())
         self.assertNotIn("which day",result["content"])
         self.assertEqual(result["draft_basis"]["meeting_id"],"m1")
 
@@ -953,17 +1124,19 @@ class MeetingDraftApiTests(unittest.TestCase):
         payload={**self.draft_payload(row),"approval_preview":True}
         terms=self.call("/api/ai/draft",payload)[1]["approval_confirmation"]
         self.assertFalse(terms["conditional"])
+        self.assertEqual(terms["schedule"], "milestone")
         self.assertEqual(terms["amount"],"500")
         status,result=self.call("/api/ai/draft",dict(payload,approval_terms=terms))
         self.assertEqual(status,200,result)
         self.assertFalse(self.ai_calls)
-        self.assertIn("1. Approved Scope",result["content"])
-        self.assertIn("3. Weekly Updates",result["content"])
-        self.assertNotRegex(result["content"],r"conditionally|20%|call|meeting|500,000|please confirm")
+        _, funding = self.assert_grant_notice(result["content"], "500", "0.001171", "426,985")
+        self.assertIn("wallet address", funding.lower())
+        self.assertIn("20%", funding)
+        self.assertIn("80%", funding)
+        self.assertIn("milestone", funding.lower())
+        self.assertNotRegex(result["content"],r"conditionally|500,000")
         server.legacy.get_ckb_usd_rate.assert_not_called()
         server.grant_quote.fetch_quote.assert_called_once()
-        self.assertIn("0.001171 USD per CKB",result["content"])
-        self.assertIn("426,985 CKB",result["content"])
         saved = self.store.review_document(result["draft_id"])["basis"]
         self.assertIn("CoinGecko",saved["paragraph_evidence"]["sources"]["FX"]["text"])
         self.assertEqual(saved["draft_context"]["approval"]["ckb_total"], "426985")
@@ -974,6 +1147,8 @@ class MeetingDraftApiTests(unittest.TestCase):
             code, fresh=self.call("/api/ai/draft",target)
             self.assertEqual(code,409)
             self.assertEqual(fresh["approval_confirmation"]["rate"], "")
+            self.assertEqual(fresh["approval_confirmation"]["previous_rate"], "0.001171")
+            self.assertEqual(str(fresh["approval_confirmation"]["previous_total"]).replace(",", ""), "426985")
             self.assertEqual(self.store.review_document(result["draft_id"])["draft_content"], doc["draft_content"])
 
     def test_confirmed_grant_uses_verified_amount_across_styles_and_reply_templates(self):
@@ -999,9 +1174,7 @@ class MeetingDraftApiTests(unittest.TestCase):
                 self.assertEqual(status, 200, result)
                 content = result["content"]
                 self.assertEqual("conditionally approved" in content, template == "立项 · 有条件通过")
-                self.assertIn("500 USD", content)
-                self.assertIn("0.001171 USD per CKB", content)
-                self.assertIn("426,985 CKB", content)
+                self.assert_grant_notice(content, "500", "0.001171", "426,985")
                 self.assertNotIn("750", content)
                 self.assertTrue(content.endswith("Best,\nxingtian\nOn behalf of the Spark Program Committee"))
         self.assertFalse(self.ai_calls)
@@ -1021,10 +1194,10 @@ class MeetingDraftApiTests(unittest.TestCase):
         terms.update(scope="Use one external repository.", rate="0.0012", quote=None)
         status, result = self.call("/api/ai/draft", dict(payload, approval_terms=terms))
         self.assertEqual(status, 200, result)
-        self.assertIn("400 USD", result["content"])
-        self.assertIn("333,333 CKB", result["content"])
+        _, funding = self.assert_grant_notice(result["content"], "400", "0.0012", "333,333")
         self.assertNotIn("500 USD", result["content"])
-        self.assertNotIn("20%", result["content"])
+        self.assertIn("20%", funding)
+        self.assertIn("80%", funding)
         self.assertEqual(result["draft_basis"]["meeting_id"], "m1")
 
     def test_missing_or_inconsistent_quote_never_creates_an_incomplete_notice(self):
