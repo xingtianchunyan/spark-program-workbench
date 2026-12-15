@@ -21,6 +21,8 @@ async function publishActiveTalk() {
   if (!subscribers.length) return;
   const [active] = await chrome.tabs.query({active: true, lastFocusedWindow: true, windowType: 'normal'});
   if (!active || update !== nextUpdate) return;
+  // Never replace a project with the floating window's own about:blank page.
+  if (!active.url && !subscribers.includes(FOLLOW_KEY + active.id)) return;
   const location = parseTalkLocation(active.url);
   const topic = location && {topicId: location.topicId, floor: location.floor};
   await Promise.all(subscribers.map(async key => {
@@ -62,6 +64,7 @@ chrome.windows.onFocusChanged.addListener(windowId => {
 async function handleWorkbenchMessage(message, tab) {
   const key = FOLLOW_KEY + tab.id;
   if (message.type === 'subscribe') {
+    await chrome.action.setBadgeText({tabId: tab.id, text: message.enabled ? 'ON' : ''});
     if (message.enabled === true) {
       await chrome.storage.session.set({[key]: true});
       await publishActiveTalk();

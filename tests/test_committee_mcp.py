@@ -119,7 +119,12 @@ class CommitteeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.web("confirm", id=stale)
         self.web("confirm", id=proposal(decision="approved"))
-        self.assertEqual(self.call("get_draft", draft_id=draft_id)["my_review"]["decision"], "approved")
+        approved = self.call("get_draft", draft_id=draft_id)
+        self.assertTrue(approved["my_approval"])
+        self.assertIsNone(approved["my_review"])
+        self.assertEqual(approved["viewer_status"], "pending")
+        self.web("confirm", id=proposal(decision="reviewed"))
+        self.assertEqual(self.call("get_draft",draft_id=draft_id)["my_review"]["decision"],"reviewed")
         with self.assertRaises(ValueError):
             proposal(decision="reviewed")
 

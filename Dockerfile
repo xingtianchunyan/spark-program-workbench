@@ -20,6 +20,7 @@ WORKDIR /app
 COPY --from=mcp /opt/mcp /opt/mcp
 COPY --from=proxy /usr/bin/caddy /usr/bin/caddy
 COPY spark_web ./spark_web
+COPY browser-extension/spark-talk-follow ./browser-extension/spark-talk-follow
 COPY --from=wallet /usr/local/bin/node /usr/local/bin/node
 COPY --from=wallet /app/spark_web/static/wallet-auth.js ./spark_web/static/
 COPY --from=wallet /app/spark_web/wallet-auth-verify.cjs ./spark_web/
