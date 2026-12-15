@@ -21,7 +21,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import approval_notice, liaison_corpus, mcp_access
+from . import approval_notice, grant_quote, liaison_corpus, mcp_access
 from .config import AUTO_NOTION, BUILD_VERSION, DATA_DIR, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
 from . import access_codes, ai_usage, chain, data_export, draft_situations, draft_templates, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
@@ -2543,6 +2543,12 @@ class Handler(BaseHTTPRequestHandler):
                 except weekly_report.PreReviewSkip as exc:
                     self.json(200, {"weekly_skipped": str(exc)})
                 return
+            if path == "/api/ai/approval-quote":
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能起草立项通知")
+                self.body_json()
+                self.json(200, grant_quote.preview())
+                return
             if path == "/api/ai/draft":
                 data = self.body_json()
                 forum_username = session.get("forum_username")
@@ -2614,6 +2620,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "draft_context": plan["draft_context"]})
                     return
                 except approval_notice.ConfirmTerms as exc:
+                    exc.details.update(grant_quote.preview())
                     self.json(409, {"error": str(exc), "approval_confirmation": exc.details})
                     return
                 except meeting_drafts.CommitteeReviewConfirmation as exc:

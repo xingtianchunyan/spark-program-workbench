@@ -366,7 +366,7 @@ def merged_templates() -> dict:
             structure["sections"].update(
                 decision=instruction + "采用 xingtian 的四段立项通知，决定只写一次。",
                 reasons="只写已确认的范围、可核验的交付和明确排除项；有条件时请申请人确认，不重述主帖。",
-                next_steps="1. 范围或条件。2. 批准金额与钱包。3. 每周只在本帖文字更新。4. 锁定双方确认的提案版本作为验收基准。",
+                next_steps="1. 范围或条件。2. 批准的美元金额、起草时 CKB 单价、整笔资助的 CKB 总数和钱包。3. 每周只在本帖文字更新。4. 锁定双方确认的提案版本作为验收基准。",
                 format=reference)
         if key == "deferred":
             structure["sections"] = {"decision": draft_templates.PROPOSAL_PENDING_RULE,
@@ -815,7 +815,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         materials["forum_weekly"] = weekly_material
     if basis["request"].get("floor"):
         materials["applicant_reply"] = applicant_reply
-    if not approval and kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
+    if approval:
+        materials["ckb_price_usd"] = approval["rate"]
+    elif kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
         price, _ = get_ckb_usd_rate()
         if price:
             materials["ckb_price_usd"] = f"{price:.8g}"

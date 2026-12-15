@@ -1,5 +1,6 @@
 """Keep draft paragraph references separate from the publishable reply."""
 
+import datetime as dt
 import re
 from collections import Counter
 
@@ -131,7 +132,12 @@ def generation_sources(plan, analysis=""):
                 decision.get("talk_url") or "")
             add_parts("N", "本轮决议备注", decision.get("note"))
         if price := materials.get("ckb_price_usd"):
-            add("FX", "起草时换算参考", f"1 CKB = {price} USD")
+            if grant := context.get("approval"):
+                stamp = dt.datetime.fromtimestamp(grant["rate_as_of"], dt.timezone.utc)
+                add("FX", "立项折算依据", f"{grant['rate_source']} · {stamp:%Y-%m-%d %H:%M:%S} UTC\n"
+                    f"{grant['amount']} USD ÷ {price} USD/CKB ≈ {int(grant['ckb_total']):,} CKB（四舍五入）")
+            else:
+                add("FX", "起草时换算参考", f"1 CKB = {price} USD")
         post = plan.get("post") or {}
         add("P", "提案主帖", materials.get("proposal_excerpt") or post.get("title"), post.get("full_url") or "")
         if applicant_reply := materials.get("applicant_reply"):
