@@ -175,6 +175,7 @@ class CommitteeTest(unittest.TestCase):
                 self.assertIn("version", project.text)
                 resource = (await client.get("/.well-known/oauth-protected-resource/mcp")).json()
                 self.assertEqual(resource["resource"], origin+"/mcp")
+                self.assertEqual(set(resource["scopes_supported"]), {auth.READ, auth.PREPARE})
                 issuer = (await client.get("/.well-known/oauth-authorization-server")).json()["issuer"]
                 redirect = "https://chatgpt.com/connector/oauth/test-client"
                 opts = dict(redirect_uris=[redirect], token_endpoint_auth_method="none",
@@ -204,11 +205,18 @@ class CommitteeTest(unittest.TestCase):
                 self.assertEqual((await client.post("/token",data=data)).status_code,400)
                 headers["Authorization"] = "Bearer "+token["access_token"]
                 self.assertEqual((await rpc("tools/list")).status_code,200)
-                refresh = dict(client_id=cid,grant_type="refresh_token",refresh_token=token["refresh_token"])
+                refresh = dict(client_id=cid, grant_type="refresh_token", refresh_token=token["refresh_token"],
+                               scope=auth.READ)
                 new = (await client.post("/token",data=refresh)).json()
                 self.assertIn("access_token", new)
                 self.assertEqual((await rpc("tools/list")).status_code,401)
                 self.assertEqual((await client.post("/token",data=refresh)).status_code,400)
+                headers["Authorization"] = "Bearer "+new["access_token"]
+                self.assertEqual((await rpc("tools/list")).status_code, 200)
+                args = dict(topic_id="101", version="invalid", decision="待定", note="核对授权")
+                blocked = await rpc("tools/call", name="prepare_vote", arguments=args)
+                self.assertIn("此连接仅限读取", blocked.text)
+                self.assertEqual(self.web("list")["pending"], [])
         finally:
             await rx.put({"type":"lifespan.shutdown"})
             await task
