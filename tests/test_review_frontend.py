@@ -35,12 +35,18 @@ function check(color){
 }
 check('red');
 d.comments=[{body:'comment'}];check('orange');
+assert.match(lamp.textContent,/待处理批注/);
 d.reviewers=['a'];check('orange');
+d.comments[0].overlap_ids=[42];check('orange');
+assert.match(lamp.textContent,/待裁定/);
+d.comments[0].disposition='已被替代';check('blue');
 d.comments[0].disposition='已采纳';check('blue');
 d.modified=true;check('orange');
+assert.match(lamp.textContent,/已修改 · 待复核/);
 d.modified=false;d.record_alerts=['change'];check('orange');
 for(const tab of ['reviewed','published']){
   reviewQueueMode=tab;d.viewer_status=tab;renderRound(d);assert.equal(lamp.hidden,true);
+  d.modified=true;renderRound(d);assert.equal(lamp.hidden,tab==='published');d.modified=false;
 }
 """
         subprocess.run([node,"-e",source+script],check=True,timeout=10)
@@ -55,16 +61,19 @@ for(const tab of ['reviewed','published']){
 
     def test_decision_reopen_and_comment_mutation_routes_are_wired(self):
         for route in ("/api/drafts/approve", "/api/drafts/endorse", "/api/drafts/reopen",
-                      "/api/drafts/comment/update", "/api/drafts/comment/delete"):
+                      "/api/drafts/comment/update", "/api/drafts/comment/delete", "/api/drafts/comment/apply"):
             self.assertIn(route, self.javascript)
         self.assertIn("reviewEditingCommentId", self.javascript)
         self.assertIn("deleted_by", self.javascript)
         self.assertIn("updated_by", self.javascript)
+        for control in ("reviewCommentKind", "reviewApplyComment", "reviewApplyKind", "reviewApplyBody",
+                        "reviewApplyDraft", "reviewApplyWarning", "reviewApplySubmit"):
+            self.assertIn(f'id="{control}"', self.html)
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.23.3"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.23.3"', self.config)
+        self.assertIn('CLIENT_BUILD="2.24.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.24.0"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):

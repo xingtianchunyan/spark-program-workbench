@@ -1,0 +1,190 @@
+"""Exercise the actual review controls in Chromium with offline API responses."""
+import os
+from pathlib import Path
+import re
+import unittest
+from urllib.parse import urlsplit
+
+
+STATIC = Path(__file__).resolve().parents[1] / "spark_web" / "static"
+QUOTE = "Please send a demo."
+TEXT = f"Hi 🌱,\n\n{QUOTE}\n\nThanks."
+START = TEXT.index(QUOTE)
+END = START + len(QUOTE)
+FIRST = dict(id=11, author="hanssen", kind="replace", quote=QUOTE, body="  Please share a demo.  ",
+             start_offset=START, end_offset=END, can_adopt=True, can_manual=False, overlap_ids=[])
+DRAFT = dict(id=12, topic_id="123", title="Example", revision="r1", round_token="t1", decision_stamp="d1",
+             reply_week="2026-12-09", viewer_status="pending", draft_content=TEXT, round_number=1,
+             history=[], reviewers=[], other_reviews=[], approvals=[], comments=[FIRST])
+
+
+class CommentApplyFrontend(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise unittest.SkipTest("Playwright required")
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        chromium = os.environ.get("SPARK_TEST_CHROMIUM", pw.chromium.executable_path)
+        if not Path(chromium).is_file():
+            raise unittest.SkipTest("Chromium required")
+        cls.browser = pw.chromium.launch(executable_path=chromium, headless=True)
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        self.calls = []
+        self.current = DRAFT
+        self.status, self.response = 200, DRAFT
+        self.page = self.browser.new_page(offline=True)
+        self.addCleanup(self.page.close)
+        self.page.set_default_timeout(3500)
+        self.page.route("**/*", self.serve)
+        self.page.goto("https://workbench.invalid/")
+        js = (STATIC / "app.js").read_text("utf-8")
+        self.page.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
+
+    def serve(self, route):
+        path = urlsplit(route.request.url).path
+        if path == "/":
+            html = (STATIC / "index.html").read_text("utf-8")
+            return route.fulfill(body=re.sub(r"<script.*?</script>", "", html), content_type="text/html")
+        if path == "/static/style.css":
+            return route.fulfill(path=STATIC / "style.css")
+        if path.startswith("/api/drafts/") and route.request.method == "POST":
+            self.calls.append((path, route.request.post_data_json))
+            if self.status == 200:
+                self.current = self.response
+            return route.fulfill(status=self.status, json=self.response)
+        if path == "/api/drafts/item":
+            return route.fulfill(json=self.current)
+        return route.fulfill(json={"records": [], "drafts": [self.current]})
+
+    def show(self, draft, user):
+        self.current = draft
+        self.page.evaluate("""([d, username])=>{
+          state={session:{username,forum_username:username,role:username==='xingtianchunyan'?'operator':'viewer'}};
+          $('#view-overview').classList.remove('active');
+          $('#view-review').classList.add('active');
+          reviewQueueMode=d.viewer_status;
+          reviewList=[d];
+          applyReviewDocument(d);
+        }""", [draft, user])
+
+    def wait_for_save(self):
+        self.page.wait_for_function("!reviewBusy && reviewDocument.revision==='r2'")
+        self.assertEqual(self.page.locator("#reviewDraft").input_value(), self.response["draft_content"])
+        self.assertTrue(self.page.locator("#reviewLamp").is_visible())
+        self.assertEqual(self.page.locator("#reviewLamp").get_attribute("data-color"), "orange")
+        self.assertIn("待复核", self.page.locator("#reviewLamp").inner_text())
+        self.assertEqual(self.page.locator("[data-adopt-kind], [data-manual-apply]").count(), 0)
+
+    def test_wording_selection_and_peer_apply(self):
+        page = self.page
+        self.show(dict(DRAFT, comments=[]), "hanssen")
+        page.locator("#reviewEditMode").click()
+        page.locator("#reviewDraft").evaluate("""(el,quote)=>{
+          const i=el.value.indexOf(quote);
+          el.setSelectionRange(i,i+quote.length);
+        }""", QUOTE)
+        page.locator("#reviewCommentAdd").click()
+        page.locator("#reviewCommentKind").select_option("replace")
+        page.locator("#reviewCommentText").fill(FIRST["body"])
+        self.response = dict(DRAFT, comments=[dict(FIRST, can_adopt=False)])
+        page.locator("#reviewCommentForm [type=submit]").click()
+        page.locator("#reviewCommentDialog").wait_for(state="hidden")
+        path, entry = self.calls.pop()
+        self.assertEqual(path, "/api/drafts/comment")
+        self.assertEqual((entry["start"], entry["end"], entry["kind"]), (START, END, "replace"))
+        self.assertEqual(entry["body"], FIRST["body"])
+        self.assertFalse(page.locator("[data-adopt-kind]").count())
+
+        page.locator("#reviewEditMode").click()
+        self.show(DRAFT, "zz_tovarishch")
+        apply = page.locator('[data-comment-id="11"] [data-adopt-kind="replace"]')
+        self.status, self.response = 409, {"error": "批注已变化，请刷新"}
+        apply.click()
+        page.wait_for_function("!reviewBusy && document.body.innerText.includes('批注已变化')")
+        self.assertEqual(page.locator("#reviewDraft").input_value(), TEXT)
+        self.show(DRAFT, "zz_tovarishch")
+        done = dict(FIRST, disposition="已采纳", applied_text=FIRST["body"], applied_kind="replace",
+                    handled_by="zz_tovarishch", can_adopt=False)
+        self.status, self.response = 200, dict(DRAFT, revision="r2", modified=True, comments=[done],
+                                               draft_content=TEXT.replace(QUOTE, FIRST["body"]))
+        apply.click()
+        self.wait_for_save()
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[-1], ("/api/drafts/comment/apply", dict(
+            id=12, revision="r1", round_token="t1", decision_stamp="d1", comment_id=11, kind="replace", manual=False)))
+
+    def test_reviewed_liaison_selects_conflicting_rewrite(self):
+        page = self.page
+        page.set_viewport_size({"width": 375, "height": 640})
+        first = dict(FIRST, can_adopt=False, can_manual=True, overlap_ids=[15])
+        other = dict(first, id=15, author="zz_tovarishch", kind="rewrite", body="表达得更委婉", overlap_ids=[11])
+        draft = dict(DRAFT, viewer_status="reviewed", comments=[first, other])
+        self.show(draft, "xingtianchunyan")
+        self.assertIn("待裁定", page.locator("#reviewLamp").inner_text())
+        self.assertFalse(page.locator("[data-adopt-kind]").count())
+        page.locator('[data-comment-id="11"] [data-manual-apply]').click()
+        page.locator("#reviewApplyComment").select_option("15")
+        self.assertEqual(page.locator("#reviewApplyKind").input_value(), "rewrite")
+        self.assertEqual(page.locator("#reviewApplyBody").input_value(), other["body"])
+        self.assertTrue(page.locator("#reviewApplyWarning").is_visible())
+        self.assertTrue(page.locator("#reviewApplyDialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        page.locator("#reviewApplyBody").fill("请用英文礼貌询问")
+        done = dict(other, disposition="已采纳", applied_kind="rewrite", handled_by="xingtianchunyan",
+                    applied_text="Could you share a demo?", can_manual=False, overlap_ids=[])
+        replaced = dict(first, disposition="已被替代", superseded_by=15, can_manual=False, overlap_ids=[])
+        self.response = dict(draft, revision="r2", modified=True, comments=[replaced, done],
+                             draft_content=TEXT.replace(QUOTE, done["applied_text"]))
+        page.locator("#reviewApplySubmit").click()
+        self.wait_for_save()
+        self.assertEqual(len(self.calls), 1)
+        payload = self.calls[0][1]
+        self.assertEqual((payload["comment_id"], payload["kind"], payload["manual"], payload["body"]),
+                         (15, "rewrite", True, "请用英文礼貌询问"))
+        self.assertIn("已被替代", page.locator("#reviewComments").inner_text())
+
+    def test_note_requires_a_choice_and_unsaved_draft_blocks_rewrite(self):
+        page = self.page
+        item = dict(FIRST, kind="note", body="表达得更委婉")
+        draft = dict(DRAFT, comments=[item])
+        self.show(draft, "zz_tovarishch")
+        apply = page.locator('[data-adopt-kind="rewrite"]')
+        self.assertFalse(apply.is_visible())
+        page.locator("#reviewComments summary").click()
+        self.assertTrue(apply.is_visible())
+        page.locator("#reviewEditMode").click()
+        page.locator("#reviewDraft").fill(TEXT + " unsaved")
+        apply.click()
+        self.assertIn("请先保存", page.locator("#reviewEditStatus").inner_text())
+        self.assertFalse(self.calls)
+        page.locator("#reviewDraft").fill(TEXT)
+        self.status, self.response = 409, {"error": "改写失败，未修改正文"}
+        apply.click()
+        page.wait_for_function("!reviewBusy && document.body.innerText.includes('改写失败')")
+        self.assertEqual(page.locator("#reviewDraft").input_value(), TEXT)
+        self.assertIn("待处理批注", page.locator("#reviewLamp").inner_text())
+        self.assertEqual(self.calls, [("/api/drafts/comment/apply", dict(
+            id=12, revision="r1", round_token="t1", decision_stamp="d1", comment_id=11, kind="rewrite", manual=False))])
+
+    def test_detached_quote_requires_fresh_codepoint_selection(self):
+        page = self.page
+        item = dict(FIRST, quote="old", start_offset=None, end_offset=None, can_adopt=False, can_manual=True)
+        self.show(dict(DRAFT, comments=[item]), "xingtianchunyan")
+        page.locator("[data-manual-apply]").click()
+        self.assertTrue(page.locator("#reviewApplySubmit").is_disabled())
+        page.locator("#reviewApplyDraft").evaluate("""(el,quote)=>{
+          el.focus();
+          const i=el.value.indexOf(quote);
+          el.setSelectionRange(i,i+quote.length);
+        }""", QUOTE)
+        self.status, self.response = 409, {"error": "草稿已变更"}
+        page.locator("#reviewApplySubmit").click()
+        page.locator("#reviewApplyError").wait_for()
+        self.assertIn("草稿已变更", page.locator("#reviewApplyError").inner_text())
+        payload = self.calls[0][1]
+        self.assertEqual((payload["start"], payload["end"], payload["quote"]), (START, END, QUOTE))
+        self.assertEqual(page.locator("#reviewDraft").input_value(), TEXT)

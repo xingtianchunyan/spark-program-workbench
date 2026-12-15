@@ -149,7 +149,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                                            outcome=op["decision"], opinions=op["items"], summary=""))
         pending = defaultdict(list)
         for c in conn.execute("""SELECT draft_id,id,updated_at,handled_at FROM review_draft_comments
-                WHERE deleted_at IS NULL AND COALESCE(disposition,'') NOT IN ('已采纳','不采纳')"""):
+                WHERE deleted_at IS NULL AND COALESCE(disposition,'') NOT IN ('已采纳','不采纳','已被替代')"""):
             pending[c["draft_id"]].append(tuple(c))
         completed = defaultdict(set)
         for r in conn.execute("""SELECT r.draft_id,lower(CASE WHEN u.username IS NULL THEN r.username
