@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.19.1";
+const CLIENT_BUILD="2.20.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -95,6 +95,7 @@ function askTeamLogin(message='', walletNetworks=[], allowAccessCode=true){
 }
 function takeAccessCodeFromUrl(){const params=new URLSearchParams(window.location.hash.replace(/^#/,''));const code=(params.get('access_code')||'').trim();if(window.location.hash){history.replaceState(null,'',window.location.pathname+window.location.search)}return code}
 async function load(){
+  const aiRequest=new URLSearchParams(location.hash.slice(1)).get("ai_authorize");
   let autoCode=takeAccessCodeFromUrl();
   try{state=await api('/api/workbench')}
   catch(error){
@@ -106,6 +107,7 @@ async function load(){
   }
   csrf=state.session.csrf_token;
   render();
+  window.committeeAI?.(state,aiRequest);
   if(!isGuest()){loadForumSettings();loadReviewBadge();loadAsrStatus()}
 }
 async function teamLogin({autoCode,walletNetworks=[],walletOnly=false}){
