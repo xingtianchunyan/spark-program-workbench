@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import time
 import unittest
 from urllib.parse import urlsplit
 
@@ -24,6 +25,8 @@ class ApprovalFrontend(unittest.TestCase):
             requests = []
             preview = dict(fingerprint="approval1", title="<b>Test</b>", amount="400", conditional=True,
                            notes=["<img src=x>"], warnings=["Confirm the amount."], wallet_needed=True)
+            quote = dict(rate="0.001171", source="CoinGecko", as_of=int(time.time()),
+                         expires_at=int(time.time())+600, signature="stub")
             corpus = dict(indexed=21, analyzed=10, more=True)
             style = dict(guide="<i>guide</i>", sources=[dict(topic_id="1/2", floor=4)] +
                          [dict(topic_id=32, floor=n) for n in (3, 3, 4, 5, 6)])
@@ -41,6 +44,8 @@ class ApprovalFrontend(unittest.TestCase):
                     return route.fulfill(json={"items": [], "votes": {}})
                 if path == "/api/ai/opinion-drafts/weeks":
                     return route.fulfill(json={"weeks": ["2026-12-09"], "current_week": "2026-12-09"})
+                if path == "/api/ai/approval-quote":
+                    return route.fulfill(json=dict(rate=quote["rate"], quote=quote))
                 if path == "/api/ai/draft":
                     data = route.request.post_data_json
                     requests.append(data)
@@ -85,6 +90,16 @@ class ApprovalFrontend(unittest.TestCase):
             self.assertIn("xingtian (@xingtianchunyan)", page.locator("#draftSigner").text_content())
             self.assertEqual(dialog.locator("b, img").count(), 0)
             self.assertTrue(dialog.evaluate("el=>el.scrollWidth<=el.clientWidth && el.clientHeight<=innerHeight"))
+            self.assertIn("未取得",page.locator("#approvalQuoteSource").text_content())
+            page.locator("#approvalScope").fill("Provide a demo.")
+            dialog.locator("button[type=submit]").click()
+            self.assertIn("单价",page.locator("#approvalError").text_content())
+            page.locator("#approvalRefresh").click()
+            page.wait_for_function("document.querySelector('#approvalRate').value==='0.001171'")
+            self.assertIn("341,588 CKB",page.locator("#approvalTotal").text_content())
+            page.locator("#approvalAmount").fill("680")
+            self.assertIn("580,700 CKB",page.locator("#approvalTotal").text_content())
+            self.assertIn("CoinGecko",page.locator("#approvalQuoteSource").text_content())
             page.keyboard.press("Escape")
             page.wait_for_function("!document.querySelector('#generateDraft').disabled")
             self.assertEqual(len(requests), 1)
@@ -99,6 +114,8 @@ class ApprovalFrontend(unittest.TestCase):
                     submit.click()
                     self.assertTrue(page.locator("#approvalError").is_visible())
                     self.assertEqual(len(requests), 2)
+            self.assertIn("444,444 CKB",page.locator("#approvalTotal").text_content())
+            self.assertIn("手动",page.locator("#approvalQuoteSource").text_content())
             page.locator("#approvalSchedule").select_option("milestone")
             page.locator("#approvalTime").check()
             submit.click()
@@ -110,7 +127,7 @@ class ApprovalFrontend(unittest.TestCase):
             self.assertEqual(page.locator("#draftContext .liaison-style a").count(), 3)
             self.assertEqual(page.locator("#draftContext i").count(), 0)
 
-            preview.update(amount_locked=True, conditional_locked=True, scope="Run the existing action.")
+            preview.update(amount_locked=True,conditional=False,conditional_locked=True,rate=quote["rate"],quote=quote,scope="Run the existing action.")
             page.set_viewport_size({"width": 1220, "height": 830})
             page.evaluate("""() => {
               meetingDraftPlan={items:[{action:'generate',selected:true,template:'approval',project:'Test'}]};
@@ -119,6 +136,8 @@ class ApprovalFrontend(unittest.TestCase):
             dialog.wait_for()
             self.assertFalse(page.locator("#approvalAmount").is_editable())
             self.assertTrue(page.locator("#approvalDecision").is_disabled())
+            self.assertEqual(page.locator("#approvalDecision").input_value(), "approved")
+            self.assertEqual(page.locator("#approvalRate").input_value(), "0.001171")
             page.locator("#approvalCancel").click()
             page.evaluate("window.done")
             self.assertEqual(page.evaluate("meetingDraftPlan.items[0].status"), "pending")
@@ -137,6 +156,7 @@ class ApprovalFrontend(unittest.TestCase):
             page.evaluate("() => {window.done=$('#reviewBasis details button').onclick()}")
             submit.click()
             page.evaluate("window.done")
+            self.assertEqual(requests[-1]["approval_terms"]["quote"],quote)
             self.assertEqual(requests[-1]["target_id"], 17)
             self.assertEqual(requests[-1]["target_revision"], 5)
             self.assertIn("请刷新", page.locator("#toast").text_content())
