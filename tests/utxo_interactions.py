@@ -163,7 +163,16 @@ def exercise(server, httpd, browser, wallet, panel_url):
             server.WALLET_BINDINGS = server.wallet_auth.bindings(server.legacy.COMMITTEE_MEMBERS)
             assert server.WALLET_BINDINGS[addr] == member
             print("PASS distinct CKB address", len(mappings))
-            site.get_by_text("签名并登录", exact=True).click()
+            # In the current site a restored CCC selection may leave the picker open.
+            picker = site.locator("dialog.wallet-picker[open]")
+            if picker.is_visible():
+                print("CHECK restored picker still open")
+                site.keyboard.press("Escape")
+                if picker.is_visible():
+                    picker.locator("button.wallet-picker-dismiss").click()
+                picker.wait_for(state="hidden")
+                print("PASS closed picker via site UI")
+            ready.click()
             wallet_popup(browser, wallet_origin, site.locator("#logout"), challenge=pending[0])
             site.locator("#userBadge").filter(has_text=member).wait_for()
             assert "operator" in site.locator("#userBadge").inner_text()
