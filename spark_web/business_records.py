@@ -9,6 +9,7 @@ import re
 from . import agenda_rounds
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
 from .meeting_drafts import _topic_id
+from .review_basis import clean_basis_markers
 
 
 def snapshot(conn, topic, week):
@@ -32,7 +33,7 @@ def record(conn, topic, week, at, title="", basis=None):
     outcome = current["decision"] if current["confirmed_majority"] else ""
     if formal:
         outcome = context["committee_opinions"]["decision"]
-    summary = context.get("minutes_summary", "")
+    summary = clean_basis_markers(context.get("minutes_summary") or "")
     if previous and previous["fingerprint"] == current["fingerprint"]:
         if not formal or not summary and previous["outcome"] == outcome:
             return
@@ -58,7 +59,7 @@ def take_minutes(plan, content):
     body = (content[:match.start()] + content[match.end():]).strip()
     if not body or re.search(r"\[+\s*/?\s*minutes\b", body, re.I):
         raise ValueError("纪要与公开回复未正确分隔")
-    note = re.sub(r"\[\[basis:[^\]]*\]\]", "", match[1], flags=re.I).strip()
+    note = clean_basis_markers(match[1]).strip()
     if note:
         plan["draft_basis"]["draft_context"]["minutes_summary"] = note[:1200]
     return body
@@ -127,7 +128,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                 opinions[key] = effective
         for r in conn.execute("SELECT * FROM async_minutes ORDER BY id"):
             row = group(r["week"], r["topic_id"], r["title"])
-            row["history"].append(dict(at=r["at"], outcome=r["outcome"], summary=r["summary"],
+            row["history"].append(dict(at=r["at"], outcome=r["outcome"], summary=clean_basis_markers(r["summary"] or ""),
                                        opinions=json.loads(r["opinions"])["items"]))
             row["outcome"] = r["outcome"]
         latest, outcomes = {}, {}
@@ -175,7 +176,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
             if formal and not row["history"] and op and row.get("phase","pre_review")=="pre_review":
                 old = ctx["committee_opinions"]["decision"]
                 row["history"].append(dict(at=max((i.get("updated_at","") for i in op["items"]),default=""),
-                                           outcome=old, summary=ctx.get("minutes_summary",""), opinions=op["items"]))
+                                           outcome=old, summary=clean_basis_markers(ctx.get("minutes_summary") or ""), opinions=op["items"]))
                 row["outcome"] = old if op.get("fingerprint") == latest.get((week,topic)) else ""
             reasons, notices = [], []
             outcome = outcomes.get((week, topic), "")
