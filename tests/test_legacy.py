@@ -173,7 +173,11 @@ class MeetingResolutionPromptTests(unittest.TestCase):
                  "content": "existing facts", "budget_amount": 500}), \
              patch.object(legacy, "tracker_module", return_value=self.tracker), \
              patch.object(legacy, "get_ckb_usd_rate", return_value=(None, None)):
-            return legacy.ai_draft_plan(payload)
+            with self.assertRaises(legacy.approval_notice.ConfirmTerms) as preview:
+                legacy.ai_draft_plan(payload)
+            terms = preview.exception.details
+            terms.update(rate="0.001",scope="以本轮决议为准 " + self.meeting["resolutions"][0]["note"])
+            return legacy.ai_draft_plan(dict(payload,approval_terms=terms))
 
     def test_batch_prompt_contains_only_selected_resolution_and_basis(self):
         plan = self.draft_plan()

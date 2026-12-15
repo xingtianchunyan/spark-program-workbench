@@ -4,14 +4,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 
-from . import committee_writing, draft_templates, meeting_agenda, meeting_drafts
+from . import committee_writing, draft_templates, grant_quote, meeting_agenda, meeting_drafts
 
 STANDARD = meeting_drafts.APPLICATION_TEMPLATES["approved"]
 CONDITIONAL = meeting_drafts.APPLICATION_TEMPLATES["conditional"]
 ROLE = "角色 · xingtianchunyan · 立项 · 通过与有条件通过"
-ELIGIBLE = {STANDARD, CONDITIONAL, ROLE, "Approved (通过通知)"}
+ELIGIBLE = {STANDARD, CONDITIONAL, "Approved (通过通知)", "[zz] 通过通知"}
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?"
 USD = re.compile(rf"(?:(?:US\$|\$|USD)\s*)?({NUMBER})(?:\s*(?:USD|美元|美金|刀))?", re.I)
 MONEY = re.compile(rf"(?:[$＄]\s*|\bUSD\s*){NUMBER}|{NUMBER}\s*(?:USD|USDT|CKB|美元|美金|刀|元|[%％])", re.I)
@@ -29,7 +29,7 @@ I’m glad to share that the Spark Program Committee has [conditionally] approve
 [Agreed deliverables and exclusions. Ask for acceptance if conditional.]
 
 2. Funding & Wallet Address
-[Confirmed grant in USD, payable in CKB. Only confirmed conversion and installments. Request an address if needed.]
+At the time of drafting, the reference price is [USD/CKB] USD per CKB. The approved grant of [USD] USD comes to [total] CKB. [Confirmed installments and address request if needed.]
 
 3. Weekly Updates
 Please post a brief written update in this thread each week. [Ask for a regular day and time if not agreed.]
@@ -42,6 +42,11 @@ Please post a brief written update in this thread each week. [Ask for a regular 
 Best,
 xingtian
 On behalf of the Spark Program Committee"""
+
+
+def is_approval_template(name, template):
+    role = template.get("role_template") or {}
+    return name in ELIGIBLE or (role.get("matter") == "application" and "approved" in role.get("outcomes", []))
 
 
 class ConfirmTerms(ValueError):
@@ -145,46 +150,43 @@ def terms(payload, topic_id, post, choice, resolution, opinions, target, supplem
     form = dict(title=post.get("title"), project=project, fingerprint=fp, notes=hints, warnings=warnings,
                 amount=budget or (next(iter(corrected)) if len(corrected) == 1 else old.get("amount", "")),
                 amount_locked=bool(budget), conditional=conditional, conditional_locked=locked,
-                scope=scope, schedule=old.get("schedule", "unspecified"), rate=old.get("rate", ""),
+                scope=scope, schedule=old.get("schedule", "unspecified"),
                 wallet_needed=old.get("wallet_needed", not bool(re.search(
                     r"\bckb1[a-z0-9]{40,}\b|已(?:有|提供|收到).{0,6}地址", post.get("content_full", "") + note, re.I))),
                 time_known=old.get("time_known", bool(re.search(r"每周[一二三四五六日天]|every (?:mon|tues|wednes|thurs|fri|satur|sun)day", note, re.I))))
     selected = payload.get("approval_terms")
-    if selected is None and payload.get("approval_preview") is True:
+    if selected is None:
+        # Older clients must also confirm the price. Never resurrect a previous draft's quote.
         raise ConfirmTerms(form)
-    if selected is not None:
-        if not isinstance(selected, dict) or selected.get("fingerprint") != fp:
-            raise ValueError("立项材料或批注已变化，请重新核对后起草")
-        if any(type(selected.get(k)) is not bool for k in ("conditional", "wallet_needed", "time_known")):
-            raise ValueError("请核对条件、收款地址与更新时间")
-        amount = _usd(selected.get("amount"))
-        if not amount or (budget and budget != amount):
-            raise ValueError("请核对批准金额，与纪要一致并以 USD 填写")
-        if selected.get("schedule") not in ("unspecified", "standard", "milestone"):
-            raise ValueError("请核对拨款方式")
-        rate = str(selected.get("rate") or "").strip()
-        if rate and (not re.fullmatch(r"\d{1,9}(?:\.\d{1,12})?", rate) or Decimal(rate) <= 0):
-            raise ValueError("请核对换算价，单位为 USD/CKB")
-        if not isinstance(selected.get("scope"), str) or len(selected["scope"]) > 1000:
-            raise ValueError("立项范围或条件请控制在 1000 字以内")
-        scope = selected["scope"].strip()
-        if (locked and selected["conditional"] != conditional) or (
-                selected["conditional"] and not any(c.isalpha() for c in scope)):
-            raise ValueError("请写明本次有条件通过的具体条件")
-        if (MONEY.search(scope) or MEETING.search(scope) or committee_writing.public_text(scope) != scope
-                or re.search(r"\[\[|\]\]|https?://|@|\bck[bt]1[a-z0-9]{20,}", scope, re.I)):
-            raise ValueError("范围栏只写对外条件或交付内容，请移除金额、会议安排、内部标记及个人信息")
-        if selected["conditional"] and re.fullmatch(r"(?:同意|通过|赞同|有条件通过|无异议|agree|yes|approved)[!。.！]?", scope, re.I):
-            raise ValueError("请写明具体交付条件，不能只填写表决结果")
-        conditional = selected["conditional"]
-        schedule, wallet, known = (selected[k] for k in ("schedule", "wallet_needed", "time_known"))
-        warnings = [w for w in warnings if "不符" in w]
-    else:
-        # Legacy callers have not confirmed any suggestions. Keep missing terms explicit.
-        amount, rate, schedule, wallet, known = budget, "", "unspecified", form["wallet_needed"], form["time_known"]
-        scope = _scope_hint(seed)
+    if not isinstance(selected, dict) or selected.get("fingerprint") != fp:
+        raise ValueError("立项材料或批注已变化，请重新核对后起草")
+    if any(type(selected.get(k)) is not bool for k in ("conditional", "wallet_needed", "time_known")):
+        raise ValueError("请核对条件、收款地址与更新时间")
+    amount = _usd(selected.get("amount"))
+    if not amount or (budget and budget != amount):
+        raise ValueError("请核对批准金额，与纪要一致并以 USD 填写")
+    if selected.get("schedule") not in ("unspecified", "standard", "milestone"):
+        raise ValueError("请核对拨款方式")
+    rate = str(selected.get("rate") or "").strip()
+    total = grant_quote.total_ckb(amount, rate)
+    source, as_of = grant_quote.confirmed(rate, selected.get("quote"))
+    if not isinstance(selected.get("scope"), str) or len(selected["scope"]) > 1000:
+        raise ValueError("立项范围或条件请控制在 1000 字以内")
+    scope = selected["scope"].strip()
+    if (locked and selected["conditional"] != conditional) or (
+            selected["conditional"] and not any(c.isalpha() for c in scope)):
+        raise ValueError("请写明本次有条件通过的具体条件")
+    if (MONEY.search(scope) or MEETING.search(scope) or committee_writing.public_text(scope) != scope
+            or re.search(r"\[\[|\]\]|https?://|@|\bck[bt]1[a-z0-9]{20,}", scope, re.I)):
+        raise ValueError("范围栏只写对外条件或交付内容，请移除金额、会议安排、内部标记及个人信息")
+    if selected["conditional"] and re.fullmatch(r"(?:同意|通过|赞同|有条件通过|无异议|agree|yes|approved)[!。.！]?", scope, re.I):
+        raise ValueError("请写明具体交付条件，不能只填写表决结果")
+    conditional = selected["conditional"]
+    schedule, wallet, known = (selected[k] for k in ("schedule", "wallet_needed", "time_known"))
+    warnings = [w for w in warnings if "不符" in w]
     return dict(conditional=conditional, project=project, amount=amount, rate=rate, schedule=schedule,
-                wallet_needed=wallet, time_known=known, scope=scope, confirmed=selected is not None,
+                wallet_needed=wallet, time_known=known, scope=scope, confirmed=True,
+                ckb_total=str(total), rate_source=source, rate_as_of=as_of,
                 warnings=warnings, language=language, basis_key=_fingerprint(decision, supporters, supplement))
 
 
@@ -192,8 +194,6 @@ def needs_model(approval):
     scope = approval["scope"]
     if not scope:
         return False
-    if not approval["confirmed"]:
-        return True
     if approval["language"] == "zh":
         return not re.search("[一-鿿]", scope)
     return bool(re.search("[一-鿿]", scope))
@@ -227,9 +227,7 @@ def _scope(approval, body):
                   or len(value) > 1000 or (approval["language"] == "en" and len(value.split()) > 95)):
         raise ValueError("范围段包含额外决定、金额或无关内容，请精简为交付条件后重试")
     if not value and approval["conditional"]:
-        if approval["confirmed"]:
-            raise ValueError("未生成可核对的立项条件，请补充后再试")
-        return "【请补充并确认本轮立项条件】"
+        raise ValueError("未生成可核对的立项条件，请补充后再试")
     return value
 
 
@@ -240,7 +238,7 @@ def render(plan, body, sources):
     zh = a["language"] == "zh"
     conditional, project = a["conditional"], a["project"]
     scope = _scope(a, body)
-    amount = a["amount"] or "【请确认批准金额】"
+    amount = a["amount"]
     if project:
         project = f"《{project}》" if zh else f"your {project} proposal"
     else:
@@ -255,11 +253,7 @@ def render(plan, body, sources):
                           "\nPlease confirm in this thread whether you accept this scope and the grant amount below."))
     if not scope:
         scope = "资助范围以获批提案所列交付内容为准。" if zh else "The grant covers the deliverables in your approved proposal."
-    grant = f"本次资助 {amount} 美元，以 CKB 支付。" if zh else f"The grant is {amount} USD, payable in CKB."
-    if a["rate"] and a["amount"]:
-        ckb = (Decimal(a["amount"]) / Decimal(a["rate"])).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-        grant += (f" 按每 CKB {a['rate']} 美元折算，约为 {ckb:,} CKB。" if zh else
-                  f" At {a['rate']} USD per CKB, this is approximately {ckb:,} CKB.")
+    grant = grant_quote.funding_text(a["amount"], a["rate"], zh)
     if a["schedule"] == "standard":
         grant += (" 启动时发放 20%，其余 80% 可按进展申请或在结项时领取。" if zh else
                   " The first 20% is payable at launch. You may request the remaining 80% as work progresses or at completion.")
@@ -288,7 +282,7 @@ def render(plan, body, sources):
                         "text": f"{result} · {amount} USD\n{a['scope']}\n{grant}", "url": ""}
     add(decision, decision_keys + ["TERMS"])
     for i, (label, value, keys) in enumerate(zip(labels, [scope, grant, update, lock], [
-            ["TERMS"] + (["N1"] if "D" in sources else vote_keys), ["TERMS", "D"], ["RULE"], ["RULE", "TERMS"]]), 1):
+            ["TERMS"] + (["N1"] if "D" in sources else vote_keys), ["TERMS", "D", "FX"], ["RULE"], ["RULE", "TERMS"]]), 1):
         add(f"{i}. {label}\n   {value.replace(chr(10), chr(10)+'   ')}", keys)
     used = {k for p in paragraphs for k in p["source_ids"]}
     plan["draft_basis"]["paragraph_evidence"] = {

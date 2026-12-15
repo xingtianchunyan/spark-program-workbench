@@ -1,5 +1,6 @@
 """Keep draft paragraph references separate from the publishable reply."""
 
+import datetime as dt
 import re
 from collections import Counter
 
@@ -12,8 +13,8 @@ from .meeting_agenda import OPINION_GROUP
 
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
 _SOURCE_BREAK = re.compile(r"\n[ \t]*\n|\n(?=[ \t]*(?:[-*]\s|\d+[.)、]\s*|#{1,6}\s))")
-_MARKER = re.compile(r"\[\[basis:([^\]\n]*)\]\]", re.IGNORECASE)
-_MARKER_LINE = re.compile(r"^[ \t]*" + _MARKER.pattern + r"[ \t]*(?:\n|$)", re.I | re.M)
+_MARKER = re.compile(r"\[\[[ \t]*(?:/[ \t]*basis|basis(?:[ \t]*[:：]([^\[\]\r\n]*))?)[ \t]*\]\]", re.I)
+_MARKER_RUN = re.compile(_MARKER.pattern + r"(?:[ \t]*" + _MARKER.pattern + r")*", re.I)
 _PENDING_HEADINGS = re.compile(
     r"^[ \t]*(?:#{1,6} +)?(?:\*\*)?(?:Committee Decision|Reason\s*/\s*Review|"
     r"Main Revision Recommendations|Next Steps?)[ \t]*:?(?:\*\*)?:?[ \t]*(?:\n|$)", re.I | re.M,
@@ -58,6 +59,81 @@ _INVITE = re.compile(r"please|we (?:would |will )?(?:invite|welcome|encourage|lo
                      r"(?:suggest|recommend|invite|encourage)s?|欢迎|请|可以|期待|鼓励|建议", re.I)
 _UNCLEAR = re.compile(r"if you (?:wish|want)|should you wish|please (?:provide|revise|submit)|"
                       r"reconsider|revisit|复审|补件|继续推进", re.I)
+
+
+def clean_basis_markers(text: str, *, removed=None) -> str:
+    """Remove private tokens. Optionally record deleted [start, end) code-point spans in the original."""
+    if not _MARKER.search(text):
+        return text
+    spans = []
+
+    def cut(start, end):
+        if start < end:
+            if spans and spans[-1][1] == start:
+                start = spans.pop()[0]
+            spans.append((start, end))
+
+    # Only collapse blank lines around marker-only rows. Leave unrelated spacing,
+    # Markdown indentation, line endings and hard breaks exactly as authored.
+    offset = last_end = after_line = 0
+    blank = None
+    marker_rows = False
+    for raw in text.splitlines(keepends=True):
+        start = offset
+        offset += len(raw)
+        line = raw.rstrip("\r\n")
+        if not line.strip():
+            if blank is None:
+                blank = (start, offset)
+            continue
+        if not _MARKER.sub("", line).strip():
+            marker_rows = True
+            continue
+        if marker_rows:
+            if after_line and blank:
+                cut(after_line, blank[0])
+                cut(blank[1], start)
+            else:
+                cut(after_line, start)
+        last_end, after_line = start + len(line), offset
+        blank, marker_rows = None, False
+        for token in _MARKER_RUN.finditer(line):
+            left, right = token.span()
+            if right < len(line) and line[right] == " " and (not left or line[left-1].isspace()):
+                right += 1
+            elif left and line[left-1] == " " and (right == len(line) or line[right] in ".,;:!?，。；：！？"):
+                left -= 1
+            cut(start + left, start + right)
+    if marker_rows:
+        cut(last_end, len(text))
+
+    if removed is not None:
+        removed.extend(spans)
+    parts = []
+    cursor = 0
+    for left, right in spans:
+        parts.append(text[cursor:left])
+        cursor = right
+    return "".join(parts) + text[cursor:]
+
+
+def _postfix_paired_sources(content):
+    """Interpret [[basis:C1]]…[[/basis]] only when the opener starts a paragraph.
+
+    The normal format is a trailing citation. An orphan closer later on must
+    never move that citation to a different paragraph.
+    """
+    blocks = _PARAGRAPH_BREAK.split(content)
+    opener = None
+    for index, block in enumerate(blocks):
+        for marker in _MARKER.finditer(block):
+            if opener and "/" in marker[0] and not marker[1] and not block[marker.end():].strip():
+                first, citation = opener
+                texts = [clean_basis_markers(part) for part in blocks[first:index+1]]
+                if any(text.strip() for text in texts):
+                    blocks[first:index+1] = [text + "\n" + citation if text.strip() else "" for text in texts]
+            opener = (index, marker[0]) if marker[1] and not block[:marker.start()].strip() else None
+    return "\n\n".join(blocks)
 
 
 def _check_sentences(block, writing):
@@ -131,7 +207,12 @@ def generation_sources(plan, analysis=""):
                 decision.get("talk_url") or "")
             add_parts("N", "本轮决议备注", decision.get("note"))
         if price := materials.get("ckb_price_usd"):
-            add("FX", "起草时换算参考", f"1 CKB = {price} USD")
+            if grant := context.get("approval"):
+                stamp = dt.datetime.fromtimestamp(grant["rate_as_of"], dt.timezone.utc)
+                add("FX", "立项折算依据", f"{grant['rate_source']} · {stamp:%Y-%m-%d %H:%M:%S} UTC\n"
+                    f"{grant['amount']} USD ÷ {price} USD/CKB ≈ {int(grant['ckb_total']):,} CKB（四舍五入）")
+            else:
+                add("FX", "起草时换算参考", f"1 CKB = {price} USD")
         post = plan.get("post") or {}
         add("P", "提案主帖", materials.get("proposal_excerpt") or post.get("title"), post.get("full_url") or "")
         if applicant_reply := materials.get("applicant_reply"):
@@ -156,7 +237,7 @@ def annotate_prompt(prompt, sources):
     return (
         prompt + "\n\n## 草稿段落与依据标记\n"
         "保持规定的正文格式，用空行分隔段落。每个实质段落末另起一行写 "
-        "[[basis:编号1,编号2]]，用实际支撑该段的编号。只标注直接相关的依据；"
+        "[[basis:编号1,编号2]]，用实际支撑该段的编号。标记只写一次，不要另写结束标签。只标注直接相关的依据。"
         "仅作过渡、没有对应依据的段落省略标记。工作台会移除标记，对外正文不得解释编号。\n"
         + index
     )
@@ -166,8 +247,8 @@ def finish_draft(plan, content, sources):
     """Strip internal markings and attach only exact, unambiguous paragraph matches."""
     if (plan.get("draft_context") or {}).get("approval"):
         from .approval_notice import render
-        return render(plan, content, sources)
-    content = content.replace("\r\n", "\n").replace("\r", "\n")
+        return clean_basis_markers(render(plan, clean_basis_markers(content), sources))
+    content = _postfix_paired_sources(content.replace("\r\n", "\n").replace("\r", "\n"))
     writing = plan.get("writing")
     if "[[review]]" in content:
         if writing:
@@ -181,7 +262,7 @@ def finish_draft(plan, content, sources):
     if writing and rejection and "[[decision]]" in content:
         def decision_part(match):
             nonlocal fixed_decision
-            sentence = _MARKER.sub("", match[1]).strip()
+            sentence = clean_basis_markers(match[1]).strip()
             if re.fullmatch(r"(?:After careful consideration, )?(?:we|the committee) "
                             r"(?:(?:have|has) )?(?:decided not to (?:fund|approve|support)|"
                             r"(?:are|is) unable to (?:fund|approve|support)|declined to fund) "
@@ -221,21 +302,21 @@ def finish_draft(plan, content, sources):
         special = re.match(r"^\s*\[\[(thanks|closing)\]\]\s*", block) if writing else None
         if special:
             block = block[special.end():]
-            extras[special[1]] = _MARKER.sub("", block).strip()
-        else:
-            kept.append(block)
         cited = dict.fromkeys(
             key.strip().upper() for marker in _MARKER.findall(block) for key in re.split("[,，、]", marker)
         )
         ids = [key for key in cited if key in sources]
-        text = _MARKER.sub("", block).strip("\n")
+        text = clean_basis_markers(block).strip("\n")
         if text.strip():
+            if special:
+                extras[special[1]] = text.strip()
+            else:
+                kept.append(text)
             body_parts.append((text, ids))
         elif ids and body_parts:
             body_parts[-1][1].extend(ids)
 
-    content = "\n\n".join(kept)
-    clean_body = _MARKER.sub("", _MARKER_LINE.sub("", content))
+    clean_body = "\n\n".join(kept)
     if writing and writing["candidates"] and not clean_body.strip() and not extras:
         raise ValueError("未生成可用的委员评审正文，请核对意见后再生成")
     opening, ending = plan["opening"], plan["ending"]
@@ -246,8 +327,8 @@ def finish_draft(plan, content, sources):
     elif writing and re.search(r"(?i)(?:encourage|contribut|建议|贡献).{0,180}$", clean_body.strip()):
         ending = ""
     last = writing and writing["position"] == "last"
-    formatted = format_reply(clean_body, opening, ending, plan["signature"],
-                             fixed_decision=fixed_decision, decision_last=last)
+    formatted = clean_basis_markers(format_reply(clean_body, opening, ending, plan["signature"],
+                                                fixed_decision=fixed_decision, decision_last=last))
     if writing:
         context = (plan.get("draft_basis") or {}).get("draft_context", {})
         context.update(opening=opening, ending=ending)

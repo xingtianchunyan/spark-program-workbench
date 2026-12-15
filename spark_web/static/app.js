@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.23.0";
+const CLIENT_BUILD="2.23.3";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -662,6 +662,13 @@ async function chooseDraftGeneration(payload, title=''){
     document.body.append(box);box.showModal();
   });
 }
+// Whole CKB, half up. Use the same integer math as the server, never a float or reciprocal.
+function grantPreviewTotal(usd,price){
+  if(!/^\d{1,9}(?:\.\d{1,2})?$/.test(usd)||!/^\d{1,9}(?:\.\d{1,12})?$/.test(price))return null;
+  const units=value=>{const [part,fraction='']=value.split('.');return BigInt(part+fraction.padEnd(12,'0'))};
+  const n=units(usd),d=units(price);
+  return n&&d?(n*2n+d)/(d*2n):null;
+}
 function confirmApprovalTerms(data){
   return new Promise(resolve=>{
     const box=$('#approvalDialog'),form=$('#approvalForm'),error=$('#approvalError');
@@ -675,11 +682,41 @@ function confirmApprovalTerms(data){
     warnings.textContent=(data.warnings||[]).join('\n');warnings.hidden=!warnings.textContent;
     $('#approvalNotes').textContent=(data.notes||[]).join('\n\n');
     evidence.hidden=!data.notes?.length;evidence.open=false;
-    decision.value=data.conditional_locked||data.conditional?'conditional':'approved';
+    decision.value=data.conditional?'conditional':'approved';
     decision.disabled=!!data.conditional_locked;
     amount.value=data.amount||'';amount.readOnly=!!data.amount_locked;
     $('#approvalLocked').hidden=!amount.readOnly;
+    const total=$('#approvalTotal'),source=$('#approvalQuoteSource'),refresh=$('#approvalRefresh');
+    const submit=form.querySelector('button[type="submit"]');
+    let quote=data.quote,closed=false;
+    const auto=()=>quote&&rate.value.trim()===quote.rate;
+    const expired=()=>auto()&&Date.now()>=quote.expires_at*1000;
+    function updateTotal(){
+      const ckb=grantPreviewTotal(amount.value.trim(),rate.value.trim());
+      total.textContent=ckb?'资助总额 · '+ckb.toLocaleString('en-US')+' CKB':'请核对美元金额和 CKB 单价';
+      source.textContent=auto()?quote.source+' · '+fmtDate(quote.as_of*1000)+(expired()?' · 报价已过期，请刷新':' · 四舍五入到整枚'):
+        rate.value.trim()?'手动核对 · 四舍五入到整枚':'未取得当前报价，请刷新或手动输入单价';
+    }
+    function busy(flag){refresh.disabled=rate.disabled=submit.disabled=flag;refresh.textContent=flag?'获取中…':'刷新报价'}
+    busy(false);
     rate.value=data.rate||'';
+    amount.oninput=rate.oninput=()=>{error.hidden=true;updateTotal()};
+    updateTotal();
+    const timer=setInterval(()=>{if(expired())updateTotal()},10000);
+    refresh.onclick=async()=>{
+      busy(true);error.hidden=true;
+      try{
+        const result=await api('/api/ai/approval-quote',{method:'POST',body:'{}'});
+        if(closed||!box.open)return;
+        if(!result.quote)throw new Error('未取得有效的 CKB 单价，请稍后重试或手动输入。');
+        quote=result.quote;rate.value=quote.rate;
+      }catch(err){
+        if(!closed&&box.open){
+          if(auto())rate.value='';
+          quote=null;error.textContent=err.message;error.hidden=false;
+        }
+      }finally{if(!closed&&box.open){busy(false);updateTotal()}}
+    };
     scope.value=data.scope||'';
     schedule.value=['standard','milestone'].includes(data.schedule)?data.schedule:'unspecified';
     wallet.checked=!!data.wallet_needed;time.checked=!!data.time_known;
@@ -698,14 +735,18 @@ function confirmApprovalTerms(data){
         return invalid(amount,'请填写大于零的批准金额，最多两位小数，不带币种或千分位。');
       if((scope.required&&!/\p{L}/u.test(text))||text.length>1000)
         return invalid(scope,'请用 1000 字以内的中英文说明本次范围和条件。');
-      if(price&&(!/^\d{1,9}(?:\.\d{1,12})?$/.test(price)||!/[1-9]/.test(price)))
-        return invalid(rate,'汇率须大于零，最多十二位小数。尚未确认请留空。');
+      if(!/^\d{1,9}(?:\.\d{1,12})?$/.test(price)||!/[1-9]/.test(price))
+        return invalid(rate,'请获取或填写当前 CKB 单价，须大于零且最多十二位小数。');
+      if(submit.disabled)return;
+      if(expired())return invalid(rate,'报价已过期，请刷新报价再确认。');
+      if(!grantPreviewTotal(usd,price))return invalid(rate,'折算结果不足 1 CKB，请核对金额与单价。');
       terms={fingerprint:data.fingerprint,conditional:decision.value==='conditional',amount:usd,
-        scope:text,rate:price,schedule:schedule.value,wallet_needed:wallet.checked,time_known:time.checked};
+        scope:text,rate:price,...(auto()?{quote}:{}),schedule:schedule.value,wallet_needed:wallet.checked,time_known:time.checked};
       box.close();
     };
     $('#approvalCancel').onclick=()=>box.close();
     box.onclose=()=>{
+      closed=true;clearInterval(timer);refresh.onclick=amount.oninput=rate.oninput=null;
       box.onclose=null;form.onsubmit=null;form.reset();
       $('#approvalNotes').textContent='';warnings.textContent='';
       resolve(terms);
@@ -771,7 +812,8 @@ function resetDraftSituation(){
 function approvalSummary(approval){
   const conclusion=approval.conditional?'有条件通过':'通过';
   const amount=approval.amount?approval.amount+' USD':'金额待核对';
-  return [conclusion,amount,approval.confirmed?'已核对':'待核对'].join(' · ');
+  const grant=approval.ckb_total?amount+' → '+BigInt(approval.ckb_total).toLocaleString('en-US')+' CKB':amount;
+  return [conclusion,grant,approval.confirmed?'已核对':'待核对'].join(' · ');
 }
 function draftContextLines(context){
   if(!context)return [];
@@ -2499,7 +2541,8 @@ function writingDetails(value,context){
   if(approval){
     summary.textContent='起草依据 · '+approvalSummary(approval);
     if(approval.scope)line(approval.scope);
-    if(approval.rate)line('确认汇率 · 1 CKB = '+approval.rate+' USD');
+    if(approval.rate)line(['起草时单价 · 1 CKB = '+approval.rate+' USD',approval.rate_source,
+      approval.rate_as_of&&fmtDate(approval.rate_as_of*1000)].filter(Boolean).join(' · '));
     for(const warning of approval.warnings||[])line('⚠ '+warning);
   }else{
     summary.textContent='起草依据 · '+labels[w.mode]+(w.manual?'（手选）':'（自动）')+
@@ -2786,8 +2829,11 @@ $('#reviewCommentForm').onsubmit=async event=>{
   if(withdraw&&!reviewDirty()&&!confirm('你已勾选「同意草稿」。保存这条批注将同时撤回你的同意，不会完成审阅。继续保存？'))return;
   reviewBusy=true;submit.disabled=true;$('#reviewCommentCancel').disabled=true;reviewControls();
   try{
+    const selectedText=reviewEditor().value;
     await persistReviewEdit();
     const d=reviewDocument,commentId=reviewEditingCommentId;
+    if(!commentId&&selectedText!==d.draft_content)
+      throw new Error('保存时已清理正文中的内部标记，请重新选择批注位置。');
     const path=commentId?'/api/drafts/comment/update':'/api/drafts/comment';
     const payload=commentId?{id:d.id,revision:d.revision,comment_id:commentId,body}:{id:d.id,revision:d.revision,...reviewSelection,body};
     payload.withdraw=withdraw;

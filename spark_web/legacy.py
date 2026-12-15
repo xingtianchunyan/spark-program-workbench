@@ -366,7 +366,7 @@ def merged_templates() -> dict:
             structure["sections"].update(
                 decision=instruction + "采用 xingtian 的四段立项通知，决定只写一次。",
                 reasons="只写已确认的范围、可核验的交付和明确排除项；有条件时请申请人确认，不重述主帖。",
-                next_steps="1. 范围或条件。2. 批准金额与钱包。3. 每周只在本帖文字更新。4. 锁定双方确认的提案版本作为验收基准。",
+                next_steps="1. 范围或条件。2. 批准的美元金额、起草时 CKB 单价、整笔资助的 CKB 总数和钱包。3. 每周只在本帖文字更新。4. 锁定双方确认的提案版本作为验收基准。",
                 format=reference)
         if key == "deferred":
             structure["sections"] = {"decision": draft_templates.PROPOSAL_PENDING_RULE,
@@ -593,7 +593,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             and (committee_opinions.get("decision") == "通过"
             or payload.get("draft_outcome") == "approved") and (initial or
             draft_situations.stage_tags(meeting_drafts.topic_tags(topic_full)) & {"pending", "submitted"})
-            and (automatic or template_name in approval_notice.ELIGIBLE)):
+            and (automatic or template_name == meeting_drafts.SIMPLE_TEMPLATE
+                 or payload.get("draft_matter") == "application"
+                 or approval_notice.is_approval_template(template_name, templates[template_name]))):
         matches = []
         for m in data.get("meetings", []):
             if not m.get("date") or not m.get("id"):
@@ -688,8 +690,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     liaison = (kind == "reply" and not payment and
                (profile["id"] == "xingtianchunyan" or template_name == approval_notice.ROLE))
     approval = None
-    if (liaison and template_name in approval_notice.ELIGIBLE
-            and basis["conclusion"]["id"] == "approved"
+    # A confirmed application carries the same financial terms regardless of the
+    # writing style. Only use the template as a hint when the subject is unknown.
+    if (kind == "reply" and not payment and basis["conclusion"]["id"] == "approved"
+            and (basis["request"]["ids"] == ["application"]
+                 or approval_notice.is_approval_template(template_name, template))
             and draft_situations.is_proposal_status_subject(basis)
             and (resolution or choice.get("formal_review") or (committee_opinions or {}).get("confirmed_majority")
                  or not committee_opinions and (supplement_content or payload.get("draft_outcome") == "approved"))):
@@ -785,7 +790,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     reference, _ = draft_templates.body_reference(structure, template_text)
     signature = ""
     if kind != "report":
-        signature = structure["sections"].get("closing", "")
+        signature = draft_templates.LIAISON_SIGNATURE if approval else structure["sections"].get("closing", "")
         if not signature and (ending or signer):
             _, signature = draft_templates.split_legacy_signature(reference)
         if committee_opinions and not (resolution or choice.get("formal_review") or approval):
@@ -815,7 +820,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         materials["forum_weekly"] = weekly_material
     if basis["request"].get("floor"):
         materials["applicant_reply"] = applicant_reply
-    if not approval and kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
+    if approval:
+        materials["ckb_price_usd"] = approval["rate"]
+    elif kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
         price, _ = get_ckb_usd_rate()
         if price:
             materials["ckb_price_usd"] = f"{price:.8g}"

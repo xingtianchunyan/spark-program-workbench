@@ -101,9 +101,9 @@
     "sections": {
       "decision": "简明宣布立项通过或有条件通过，范围、资金、文字更新和验收基准分四项说明。",
       "reasons": "聚焦同意的交付和排除项。有条件通过时请申请人确认范围和金额。",
-      "next_steps": "列出获批资金、收款地址需求、每周在本帖文字更新和验收基准。只引用已确认的预算与分期。"
+      "next_steps": "列出获批 USD 金额、起草时的 USD/CKB 单价、按此单价折算的 CKB 总额、收款地址需求、每周在本帖文字更新和验收基准。只引用已确认的预算与分期。"
     },
-    "example": "We are pleased to inform you that the Spark Program Committee has [conditionally] approved your [project] proposal.\n\n1. Scope or Conditions of Approval\n   [Agreed deliverables and exclusions. Confirm any conditions.]\n\n2. Funding & Wallet Address\n   [Confirmed grant and payment terms.]\n\n3. Weekly Updates\n   Please post a brief written update in this thread each week.\n\n4. Proposal Content Lock\n   [Agreed version used to verify delivery.]",
+    "example": "We are pleased to inform you that the Spark Program Committee has [conditionally] approved your [project] proposal.\n\n1. Scope or Conditions of Approval\n   [Agreed deliverables and exclusions. Confirm any conditions.]\n\n2. Funding & Wallet Address\n   At the time of drafting, the reference price is [price] USD per CKB. The approved grant of [amount] USD comes to [total] CKB.\n\n3. Weekly Updates\n   Please post a brief written update in this thread each week.\n\n4. Proposal Content Lock\n   [Agreed version used to verify delivery.]",
     "language": "en",
     "committee": true,
     "kind": "reply"

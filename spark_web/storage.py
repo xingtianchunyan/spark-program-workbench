@@ -16,6 +16,7 @@ from typing import Any, Iterator
 from . import agenda_rounds, mcp_access
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
+from .review_basis import clean_basis_markers
 
 
 PRE_REVIEW_META_PREFIX = "pre_review_decision:"
@@ -168,8 +169,48 @@ def review_text(content: str) -> str:
     return content.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _visible_draft(content, comments=()):
+    """Display old drafts without rewriting signed-off text or mutating any review row."""
+    raw = review_text(content)
+    removed = []
+    text = clean_basis_markers(raw, removed=removed)
+    if not comments:
+        return text
+
+    def offset(pos):
+        return pos - sum(min(pos, end) - start for start, end in removed if start < pos)
+
+    for note in comments:
+        start, end = note.get("start_offset"), note.get("end_offset")
+        quote = note.get("quote") or ""
+        # The original quote survives a body edit for auditing, even after its markup is gone.
+        note["quote"] = clean_basis_markers(quote)
+        if not removed or not isinstance(start, int) or not isinstance(end, int):
+            continue
+        left, right = offset(start), offset(end)
+        excerpt = text[left:right]
+        # Stored quotes may predate cleanup, or have been created against the clean view.
+        if excerpt.strip() and quote in (raw[start:end], excerpt):
+            note.update(start_offset=left, end_offset=right, quote=excerpt)
+        else:
+            note.update(start_offset=None, end_offset=None)
+    return text
+
+
+def _stored_selection(raw, start, end):
+    """Map new selections back to the unchanged legacy text. Boundaries exclude markup."""
+    removed = []
+    clean_basis_markers(review_text(raw), removed=removed)
+    for left, right in removed:
+        if left <= start:
+            start += right - left
+        if left < end:
+            end += right - left
+    return start, end
+
+
 def _review_revision(row) -> str:
-    return checksum([review_text(row["draft_content"]), row["created_at"], row["edited_at"]])
+    return checksum([_visible_draft(row["draft_content"]), row["created_at"], row["edited_at"]])
 
 
 def _review_anchor(before: str, after: str, start: int, end: int, prefix: int, suffix: int):
@@ -504,7 +545,9 @@ class Store:
                           replace_untouched: bool = True, *, reply_week: str = "",
                           target_id: int | None = None, target_revision: str = "", target_round_token: str = "") -> int:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
-        content = review_text(content)
+        content = _visible_draft(content)
+        if not content.strip():
+            raise ValueError("没有可保存的草稿正文，请核对后再试")
         basis = basis or {}
         basis_json = json.dumps(basis, ensure_ascii=False, sort_keys=True)
         signer_account = ((basis.get("draft_context") or {}).get("signer") or {}).get("account", "")
@@ -566,10 +609,14 @@ class Store:
             return int(cursor.lastrowid)
 
     def publication_drafts(self) -> list[dict]:
-        return self.query("""SELECT d.*, EXISTS (SELECT 1 FROM review_draft_reviews r
+        rows = self.query("""SELECT d.*, EXISTS (SELECT 1 FROM review_draft_reviews r
             WHERE r.draft_id=d.id AND r.decision IS NOT NULL AND
             (d.round_base IS NULL OR d.round_base=d.draft_content OR r.reviewed_at>=d.edited_at)) AS explicitly_reviewed
             FROM review_drafts d WHERE d.published_post_id IS NULL ORDER BY d.topic_id,d.id""")
+
+        for row in rows:
+            row["draft_content"] = _visible_draft(row["draft_content"])
+        return rows
 
     def set_draft_publication(self, draft_id: int, revision: str, actor: str,
                               post: dict | None, *, automatic: bool = False) -> dict:
@@ -624,7 +671,10 @@ class Store:
 
     def review_draft(self, draft_id: int) -> dict | None:
         rows = self.query("SELECT * FROM review_drafts WHERE id=?", (draft_id,))
-        return rows[0] if rows else None
+        if rows:
+            rows[0]["draft_content"] = _visible_draft(rows[0]["draft_content"])
+            return rows[0]
+        return None
 
     @staticmethod
     def _review_document(conn, draft_id: int, username: str = "local-admin") -> dict:
@@ -635,24 +685,39 @@ class Store:
                                (draft_id,)).fetchall()
         comments = [dict(c) for c in conn.execute(
             "SELECT * FROM review_draft_comments WHERE draft_id=? ORDER BY id", (draft_id,))]
+        text = _visible_draft(row["draft_content"], comments)
+        base = _visible_draft(row["round_base"]) if row["round_base"] is not None else None
         history = []
         for version in conn.execute("SELECT * FROM review_draft_versions WHERE draft_id=? ORDER BY saved_at", (draft_id,)):
             old = json.loads(version["snapshot_json"])
-            history.append(dict(content=old.get("round_base") or old["draft_content"],
-                                final=old["draft_content"], comments=old.get("comments", []),
+            final = _visible_draft(old["draft_content"], old.get("comments", []))
+            history.append(dict(content=_visible_draft(old["round_base"]) if old.get("round_base") else final,
+                                final=final, comments=old.get("comments", []),
                                 reviews=old.get("reviews", []), saved_at=version["saved_at"]))
         for i, version in enumerate(history):
-            after = history[i+1]["content"] if i+1<len(history) else row["round_base"] or row["draft_content"]
+            after = history[i+1]["content"] if i+1<len(history) else base or text
             version["diff"] = "\n".join(difflib.unified_diff(version["content"].splitlines(), after.splitlines(),
                                                         fromfile=f"V{i+1}", tofile=f"V{i+2}", lineterm=""))
         members = {u["username"]:u["forum_username"] for u in conn.execute("SELECT username,forum_username FROM users")}
         participants = sorted({name for r in reviews if r["decision"]
             if (name := (members.get(r["username"],r["username"]) or "").lower()) in VOTING_MEMBERS})
         doc = _review_view(row, reviews, username)
-        doc.update(draft_content=review_text(row["draft_content"]), revision=_review_revision(row),
+        context = doc["basis"].get("draft_context")
+        if isinstance(context, dict) and isinstance(context.get("minutes_summary"), str):
+            context["minutes_summary"] = clean_basis_markers(context["minutes_summary"])
+        mapped = doc["basis"].get("paragraph_evidence")
+        if isinstance(mapped, dict) and isinstance(mapped.get("paragraphs"), list):
+            paragraphs = []
+            for item in mapped["paragraphs"]:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    item["text"] = _visible_draft(item["text"]).strip()
+                    if item["text"]:
+                        paragraphs.append(item)
+            mapped["paragraphs"] = paragraphs
+        doc.update(draft_content=text, round_base=base, revision=_review_revision(row),
                    comments=comments, history=history, round_number=len(history)+1,
-                   reviewers=participants, round_token=checksum([dict(row),comments,[dict(r) for r in reviews]]),
-                   modified=row["round_base"] is not None and row["draft_content"]!=row["round_base"])
+                   reviewers=participants, round_token=checksum([dict(row, draft_content=text),comments,[dict(r) for r in reviews]]),
+                   modified=base is not None and text != base)
         return doc
 
     @staticmethod
@@ -704,7 +769,7 @@ class Store:
 
     def edit_review_draft(self, draft_id: int, revision: str, content: str,
                           actor: str = "local-admin") -> dict:
-        content = review_text(content)
+        content = _visible_draft(content)
         if not content.strip() or len(content) > 100_000:
             raise ValueError("草稿正文须为 1–100,000 字符")
         with self.transaction() as conn:
@@ -723,11 +788,14 @@ class Store:
                          (content, utcnow(), draft_id))
             conn.execute("UPDATE review_draft_reviews SET approved_at=NULL WHERE draft_id=?", (draft_id,))
             for comment in document["comments"]:
+                if comment.get("deleted_at"):
+                    continue
                 start, end = comment["start_offset"], comment["end_offset"]
-                if start is not None and not comment.get("deleted_at"):
+                if start is not None:
                     start, end = _review_anchor(before, content, start, end, prefix, suffix)
-                    conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
-                                 (start, end, comment["id"]))
+                # Persist detached positions too, or old marker offsets will point into the edited text.
+                conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
+                             (start, end, comment["id"]))
             return self._review_document(conn, draft_id, actor)
 
     def set_review_approval(self, draft_id: int, actor: str, revision: str, approved: bool,
@@ -771,9 +839,11 @@ class Store:
             text = document["draft_content"]
             if not 0 <= start < end <= len(text) or end - start > 4000 or not text[start:end].strip():
                 raise ValueError("请选中 1–4,000 个正文字符后添加批注")
+            raw = conn.execute("SELECT draft_content FROM review_drafts WHERE id=?", (draft_id,)).fetchone()[0]
+            left, right = _stored_selection(raw, start, end) if raw != text else (start, end)
             conn.execute("""INSERT INTO review_draft_comments
                 (draft_id,start_offset,end_offset,quote,body,author,created_at) VALUES(?,?,?,?,?,?,?)""",
-                         (draft_id, start, end, text[start:end], body.strip(), author, utcnow()))
+                         (draft_id, left, right, text[start:end], body.strip(), author, utcnow()))
             return self._review_document(conn, draft_id, author)
 
     def _editable_comment(self, conn, draft_id: int, comment_id: int,
