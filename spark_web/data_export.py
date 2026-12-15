@@ -49,7 +49,8 @@ def _snapshot_database(source: Path, target: Path) -> None:
         snapshot.execute("PRAGMA journal_mode=DELETE")
         snapshot.execute("PRAGMA secure_delete=ON")
         tables = {row[0] for row in snapshot.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for table in ("sessions", "wallet_guest_sessions", "access_codes", "users"):
+        for table in ("sessions", "wallet_guest_sessions", "access_codes", "users",
+                      "ai_clients", "ai_tokens", "ai_requests", "ai_grants", "ai_proposals"):
             if table in tables:
                 snapshot.execute(f"DELETE FROM {table}")
         snapshot.commit()

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import agenda_rounds
+from . import agenda_rounds, mcp_access
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
 
@@ -272,7 +272,7 @@ class Store:
     def _init(self) -> None:
         conn = self._connect()
         try:
-            conn.executescript(SCHEMA+agenda_rounds.SCHEMA)
+            conn.executescript(SCHEMA+agenda_rounds.SCHEMA+mcp_access.SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
             draft_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}
             if "edited_at" not in draft_columns:
@@ -425,9 +425,11 @@ class Store:
                     and not agenda_rounds.closed(conn,topic,week,agenda_rounds.read(conn,topic,week))}
 
     def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str,
-                             *, agenda_title: str = "", round_number=None) -> None:
+                             *, agenda_title: str = "", round_number=None, guard=None) -> None:
         from .business_records import record
         with self.transaction() as conn:
+            if guard:
+                guard(conn)
             info = agenda_rounds.read(conn,topic_id,week)
             if round_number is not None and round_number != info.get("number",1):
                 raise ReviewConflict("评审轮次已变化，请刷新意见")
@@ -715,10 +717,12 @@ class Store:
             return self._review_document(conn, draft_id, actor)
 
     def comment_on_review_draft(self, draft_id: int, revision: str, start: int, end: int,
-                                body: str, author: str) -> dict:
+                                body: str, author: str, *, guard=None) -> dict:
         if not body.strip() or len(body) > 4000:
             raise ValueError("批注须为 1–4,000 字符")
         with self.transaction() as conn:
+            if guard:
+                guard(conn)
             document = self._review_document(conn, draft_id, author)
             self._check_review_version(document, revision)
             text = document["draft_content"]
@@ -763,7 +767,7 @@ class Store:
 
     def mark_review_draft(self, draft_id: int, reviewer: str, note: str = "",
                           revision: str | None = None, decision: str = "reviewed",
-                          target_username: str | None = None) -> dict:
+                          target_username: str | None = None, *, guard=None) -> dict:
         reviewer = reviewer.strip() or note.strip()
         if not reviewer:
             raise ValueError("缺少审阅人")
@@ -772,6 +776,8 @@ class Store:
         if decision != "endorsed" and target_username is not None:
             raise ValueError("只有附议可以指定其他审阅人")
         with self.transaction() as conn:
+            if guard:
+                guard(conn)
             document = self._review_document(conn, draft_id, reviewer)
             self._check_review_version(document, revision)
             if decision == "endorsed":

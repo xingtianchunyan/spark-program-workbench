@@ -1525,8 +1525,16 @@ def _parse_talk_time(value: str) -> dt.datetime | None:
     return None
 
 
+_APPLICANT_SNAPSHOT = {}
+
+
+def applicant_snapshot():
+    return _APPLICANT_SNAPSHOT
+
+
 def meeting_items_refresh() -> dict:
     """刷新上会项目列表：获取帖子详情、判断是否需要上会。结果带时间戳缓存。"""
+    global _APPLICANT_SNAPSHOT
     cache = load_cache()
     classified = (cache or {}).get("classified") or {}
     all_posts = [(key, post) for key in _MEETING_STATUS_BUCKETS for post in classified.get(key, [])]
@@ -1541,6 +1549,7 @@ def meeting_items_refresh() -> dict:
     )
 
     applicant_updates = {}
+    snapshots = {}
     author_floors = {}
     meeting_items: dict[str, list] = {key: [] for key in _MEETING_BUCKETS}
 
@@ -1580,6 +1589,12 @@ def meeting_items_refresh() -> dict:
         signal = dict(bucket=cat_key,title=post.get("title",""),latest_op_floor=last_op_post_number,
                       body_hash=digest(main),latest_hash=digest(last_op_post))
         applicant_updates[str(post_id)] = signal
+        snapshots[str(post_id)] = [
+            dict(floor=p["post_number"], at=p.get("created_at"),
+                 text=clean_html(p.get("cooked") or p.get("raw") or "")[:24000])
+            for p in sorted(op_posts, key=lambda x: x["post_number"])
+            if p is main or p["post_number"] in author_floors[str(post_id)][-5:]
+        ]
         committee_after_op = False
         committee_last_reply_time = ""
         for p in posts_list:
@@ -1645,6 +1660,7 @@ def meeting_items_refresh() -> dict:
     for key in meeting_items:
         meeting_items[key].sort(key=lambda x: x.get("last_op_time", ""), reverse=False)
 
+    _APPLICANT_SNAPSHOT = snapshots
     _MEETING_ITEMS["applicant_updates"] = applicant_updates
     _MEETING_ITEMS["author_floors"] = author_floors
     _MEETING_ITEMS["items"] = meeting_items

@@ -1,5 +1,6 @@
 """Weekly records. Keep async decisions separate from manually edited resolutions."""
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import date, timedelta
 import hashlib
 import json
@@ -79,7 +80,7 @@ def decision_fields(res):
     return tuple(" ".join(str(res.get(k) or "").split()) for k in ("decision","round","budget","note"))
 
 
-def project(store, meetings, pre_reviews=(), tracking=None):
+def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
     """One read snapshot, no writes on page load. Historical records need no data rewrite."""
     groups = {}
     def group(week, topic, title=""):
@@ -108,7 +109,7 @@ def project(store, meetings, pre_reviews=(), tracking=None):
             row["formal"].append(dict(date=meeting["date"], outcome=res.get("decision"), note=res.get("note"),
                                       budget=res.get("budget"), meeting_id=meeting["id"]))
             resolutions[(str(meeting["id"]), index)] = decision_fields(res)
-    with store.read_snapshot() as conn:
+    with (nullcontext(connection) if connection is not None else store.read_snapshot()) as conn:
         done = {r["key"] for r in conn.execute("SELECT key FROM meta WHERE key GLOB 'record_done:*'")}
         opinions = defaultdict(list)
         for r in conn.execute("SELECT * FROM meeting_opinions ORDER BY username"):
