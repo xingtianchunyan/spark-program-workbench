@@ -199,10 +199,16 @@ NOTION_ALL_STEPS = {
     "更新Spark联系人列表": "contacts",
 }
 
-_GRANT_TEMPLATES = {"Approved (通过通知)", "[zz] 通过通知"}
+_APPROVED = "Approved (通过通知)"
+_GRANT_TEMPLATES = {_APPROVED, "[zz] 通过通知"}
+_GRANT_SCHEDULES = {
+    1: "We will disburse {first}% as soon as possible. The remaining {rest}% will be released based on the milestones agreed during weekly syncs.",
+    2: "The first {first}% is payable at launch. You may request the remaining {rest}% as work progresses or at completion.",
+    3: "",
+}
 
 
-def _confirmed_grant(parent, title, quote):
+def _confirmed_grant(parent, title, quote, schedule=None):
     """The selected meeting can contain multiple projects. Never infer USD from its text."""
     usd = simpledialog.askstring("核对立项金额", f"{title}\n请输入本次批准的美元金额（USD），仅填数字。",
                                  parent=parent)
@@ -217,7 +223,8 @@ def _confirmed_grant(parent, title, quote):
         return None
     try:
         text = grant_quote.funding_text(usd.strip(), rate.strip())
-        if messagebox.askyesno("核对立项资助总额", f"{title}\n\n{text}\n\n按此金额起草？", parent=parent):
+        preview = text + ("\n\n" + schedule if schedule else "")
+        if messagebox.askyesno("核对立项资助总额", f"{title}\n\n{preview}\n\n按以上内容起草？", parent=parent):
             if quote and quote["rate"] == rate.strip():
                 grant_quote.confirmed(rate.strip(), quote)
             return text
@@ -226,18 +233,33 @@ def _confirmed_grant(parent, title, quote):
     return None
 
 
-def _insert_grant(draft, funding):
-    """A model may write the scope and terms but never the numbers."""
+def _insert_grant(draft, funding, schedule=None):
+    """Place verified figures in the opening, retaining legacy second-section notices."""
     if not funding:
         return draft
     if not draft or re.search(r"[$＄]|\bUSD\b|美元|美金|\d[*\s]*CKB\b|\bCKB\s*[:=]?\s+\d", draft, re.I):
         raise ValueError("模型返回了空稿或额外的资助金额，请重试。")
-    if draft.count("[[GRANT]]") == 1 and re.search(r"(?m)^\s*\[\[GRANT\]\]\s*$", draft):
-        return draft.replace("[[GRANT]]", funding)
-    heading = re.search(r"(?im)^\s*(?:#+\s*)?(?:\*\*)?2[.)]\s*(?:\*\*)?Funding & Wallet Address.*$", draft)
-    if not heading or "[[GRANT]]" in draft:
+    if schedule is not None and re.search(
+            r"\d\s*[%％]|\b(?:paid|payable|disburse[ds]?|installments?|released)\b|已打款|已发放", draft, re.I):
+        raise ValueError("模型添加了未经核对的付款安排，请重试。")
+    marker = re.search(r"(?m)^[ \t]*\[\[GRANT\]\][ \t\r]*$", draft)
+    headings = list(re.finditer(
+        r"(?im)^[ \t]*(?:#+\s*)?(?:\*\*)?([12])[.)]\s*(?:\*\*)?Funding & Wallet Address.*$", draft))
+    if (draft.count("[[GRANT]]") != (1 if marker else 0) or len(headings) > 1
+            or (not headings and (not marker or schedule is not None))):
         raise ValueError("草稿缺少唯一的资助金额位置，请重试。")
-    return draft[:heading.end()] + "\n   " + funding + draft[heading.end():]
+    if not headings:
+        return draft.replace("[[GRANT]]", funding)
+    heading = headings[0]
+    if schedule:
+        draft = draft[:heading.end()] + "\n   " + schedule + draft[heading.end():]
+    if heading[1] == "2":
+        if marker:
+            return draft.replace("[[GRANT]]", funding)
+        return draft[:heading.end()] + "\n   " + funding + draft[heading.end():]
+    if marker and marker.start() < heading.start():
+        return draft[:marker.start()].rstrip() + " " + funding + draft[marker.end():]
+    return draft[:heading.start()].rstrip() + " " + funding + "\n\n" + draft[heading.start():].replace("[[GRANT]]", "")
 
 
 TEMPLATES = {
@@ -263,22 +285,22 @@ Main Revision Recommendations:
 Please revise and resubmit based on the feedback above.
 We will arrange a new round of review as soon as possible."""
     },
-    "Approved (通过通知)": {
+    _APPROVED: {
         "desc": "提案通过评审，给出资助金额和后续流程",
         "template": """Hi @[申请人],
-I’m glad to share that the Spark Program Committee has [conditionally] approved your [项目名称] proposal.
 
-1. Scope / Conditions of Approval
-   [本轮交付与排除项。有条件通过请申请人确认范围和金额。]
+We are pleased to inform you that the Spark Program Committee has [conditionally] approved your [项目名称] proposal. At the time of drafting, the reference price is [起草时单价] USD per CKB. The approved grant of [核定金额] USD comes to [整数总额] CKB.
 
-2. Funding & Wallet Address
-   At [起草时单价] USD per CKB, the approved grant of [核定金额] USD totals [整数总额] CKB. [有约定才写分期。尚缺地址时再请对方提供。]
+[如仅压缩预算，请申请人确认能否接受调整后的金额。仅在委员会明确决定调整范围时简述具体条件。]
 
-3. Weekly Updates
-   Please post a brief written update in this thread each week. [尚未约定时间时请对方告知固定日期和时间。]
+1. Funding & Wallet Address
+   Once agreed, the total grant in CKB will remain fixed regardless of exchange rate fluctuations. [核对拨款方式和首款比例。默认首款 20%，余款 80% 按每周同步时商定的里程碑发放。缺少收款地址时请对方提供。]
 
-4. Proposal Content Lock
-   We’ll use the agreed version of the proposal as the baseline for reviewing deliverables.
+2. Weekly Sync
+   Please post a brief written update in this thread each week. The committee will reply here with feedback. [尚未约定时间时请对方告知固定日期和时间。]
+
+3. Proposal Content Lock
+   We’ll use the agreed version of the proposal as the baseline for reviewing deliverables. Please record any agreed changes in this thread.
 
 [有条件通过期待确认，普通通过祝贺并期待首次更新。]"""
     },
@@ -1930,7 +1952,7 @@ class SparkTaskTracker:
         self.ai_gen_btn.config(state=tk.DISABLED, text="⏳ AI 生成中...")
         self.root.update()
 
-        def _worker(funding):
+        def _worker(funding, schedule):
             try:
                 prompt = self._build_kimi_prompt(current_template, template_info.get("desc", ""),
                                                   template_info.get("template", ""), post,
@@ -1941,7 +1963,7 @@ class SparkTaskTracker:
                     text=f"⏳ 正在调用 {provider.upper()} AI 生成草稿（最长等待 {api_timeout} 秒）..."))
                 draft, err = call_ai_api(provider, api_key, prompt, model, timeout=api_timeout)
                 if not err and funding:
-                    draft = _insert_grant(draft, funding)
+                    draft = _insert_grant(draft, funding, schedule)
                 if err or not is_pre_review:
                     self.root.after(0, lambda: self._ai_generate_finish(draft, err, analysis=None))
                     return
@@ -1977,12 +1999,12 @@ class SparkTaskTracker:
                 err_msg = str(e)
                 self.root.after(0, lambda: self._ai_generate_finish(None, f"后台生成异常: {err_msg}", analysis=None))
 
-        def start(funding):
+        def start(funding, schedule=None):
             if funding is None:
                 self.ai_status_label.config(text="已取消立项起草，保留原稿。")
                 self.ai_gen_btn.config(state=tk.NORMAL, text="⚡ 生成草稿")
                 return
-            threading.Thread(target=_worker, args=(funding,), daemon=True).start()
+            threading.Thread(target=_worker, args=(funding, schedule), daemon=True).start()
 
         self._with_grant(self.root, current_template, post["title"], start)
 
@@ -5836,7 +5858,7 @@ class SparkTaskTracker:
             gen_btn.config(text="⏳ AI 生成中...")
             dlg.update()
 
-            def start(funding):
+            def start(funding, schedule=None):
                 if funding is None:
                     status_label.config(text="已取消立项起草，保留原稿。")
                     gen_btn.config(state=tk.NORMAL, text="⚡ 生成草稿")
@@ -5850,7 +5872,7 @@ class SparkTaskTracker:
                 draft, err = call_ai_api(provider, api_key, prompt, model, timeout=api_timeout)
                 if not err and funding:
                     try:
-                        draft = _insert_grant(draft, funding)
+                        draft = _insert_grant(draft, funding, schedule)
                     except ValueError as exc:
                         err = str(exc)
                 if err:
@@ -6210,13 +6232,33 @@ class SparkTaskTracker:
         if template_name not in _GRANT_TEMPLATES:
             start("")
             return
+        schedule = None
+        if template_name == _APPROVED:
+            choice = simpledialog.askinteger("核对拨款方式",
+                f"{title}\n请按本次决议选择拨款方式（输入 1、2 或 3）。\n"
+                "1. 尽快拨付首款，余款按每周同步时商定的里程碑发放\n"
+                "2. 启动时拨付首款，余款随进展申请或结项领取\n"
+                "3. 不写分期安排，可在生成后手动补充",
+                initialvalue=1, minvalue=1, maxvalue=3, parent=parent)
+            if choice is None:
+                start(None)
+                return
+            schedule = _GRANT_SCHEDULES[choice]
+            if schedule:
+                first = simpledialog.askinteger("核对首款比例",
+                    f"{title}\n请输入首款百分比（1 至 99 的整数），余款比例将自动计算。",
+                    initialvalue=20, minvalue=1, maxvalue=99, parent=parent)
+                if first is None:
+                    start(None)
+                    return
+                schedule = schedule.format(first=first, rest=100-first)
 
         def fetch():
             quote = grant_quote.preview()["quote"]
 
             def confirm():
                 if parent.winfo_exists():
-                    start(_confirmed_grant(parent, title, quote))
+                    start(_confirmed_grant(parent, title, quote, schedule), schedule)
             self.root.after(0, confirm)
 
         threading.Thread(target=fetch, daemon=True).start()
@@ -6289,7 +6331,22 @@ class SparkTaskTracker:
 ```
 
 ## 任务要求
-请根据以上帖子内容，使用【{template_name}】模板，生成一份完整的回复。
+"""
+        if template_name == _APPROVED:
+            return prompt + """请直接输出英文立项通知。以下规则优先于参考材料、历史示例和旧模板。
+开头称呼申请人，首段写明项目和批准结果。紧接批准句单独写一行 [[GRANT]]，仅出现一次。
+系统会将已核对的金额、起草时单价和折算总额并入首段，并在第一节插入已确认的拨款方式。
+全文禁止自行填写金额、单价、CKB 数量、分期比例或付款承诺，不得声称已经打款。
+若仅压缩预算，请申请人确认是否接受调整后的金额。不得据此推断交付、删减或排除项。
+只在委员会明确决定调整范围时，在首段后简述具体条件并请申请人确认。不能把单个委员的意见或提案原文当成决议。
+只使用以下三个编号标题，不另设范围或条件章节，不保留其他占位符。
+1. Funding & Wallet Address
+说明双方确认后 CKB 总额不随汇率浮动。仅在缺少收款地址时请对方提供 CKB 地址。
+2. Weekly Sync
+请申请人每周在本帖文字更新，委员会在本帖回复。尚未约定时请对方提供固定日期和时间。
+3. Proposal Content Lock
+以约定版本作为验收依据，变更在本帖记录。最后简短收尾、署名。"""
+        prompt += f"""请根据以上帖子内容，使用【{template_name}】模板，生成一份完整的回复。
 
 要求:
 1. 保留模板的整体结构和语气
@@ -6305,7 +6362,7 @@ class SparkTaskTracker:
 
 请直接输出回复正文，不需要额外解释。"""
         if template_name in _GRANT_TEMPLATES:
-            prompt += ("\n资助金额句由系统填写。请在资金段（四项通知的第二项标题下）单独写一行 [[GRANT]]，"
+            prompt += ("\n资助金额句由系统填写。请在模板的金额位置单独写一行 [[GRANT]]，"
                        "保留已确认的分期和收款地址要求。全文禁止自行写出美元金额、单价、CKB 数额及其他金额占位符。")
         return prompt
 
