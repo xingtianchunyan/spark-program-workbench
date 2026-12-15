@@ -62,10 +62,10 @@ async function task(fn) {
   }
 }
 
-// Only this extension page makes API requests. The website bridge handles navigation only.
+// Business requests originate here. Logout is sent from a dedicated same-origin workbench tab.
 const readable = new Set(['review-panel','drafts','drafts/item','meeting-items/opinions']);
 const writable = new Set(['meeting-items/opinions','drafts/approve','drafts/reviewed',
-                          'drafts/comment','logout']);
+                          'drafts/comment']);
 async function api(path, body) {
   if (!(body ? writable : readable).has(path.split('?')[0])) throw Error('未支持的操作');
   const options = {credentials:'include', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(20000)};
@@ -203,7 +203,9 @@ async function openProject(p) {
     if (p.update) add(fold(box,'申请人更新'+(p.floor?' · #'+p.floor:'')),'p',p.update);
   }
   const drafts=state.drafts.filter(d=>String(d.topic_id)===topic);
-  for (const draft of drafts) button(main,'审阅 '+draft.reply_week+' · '+reply(draft)+' →',()=>openDraft(draft.id),'flat link');
+  for (const draft of drafts) button(main,'审阅 '+draft.reply_week+' · '+reply(draft)+' →',async()=>{
+    if(await canLeave()) await openDraft(draft.id);
+  },'flat link');
   if (data.items.length) {
     const counts=Object.entries(data.votes).map(([k,v])=>k+' '+v+' 票').join(' · ');
     opinions(fold(main,'本轮意见 · '+(counts||data.items.length+' 条')+(data.majority?' ｜ 多数 '+data.majority:'')),data.items);
@@ -438,7 +440,28 @@ $('follow').onclick=()=>task(async()=>{
 });
 $('logout').onclick=()=>task(async()=>{
   if(!await ask('退出钱包登录？','此浏览器里的工作台也将退出，未提交内容会丢失。')) return;
-  await api('logout',{});
+  // The server requires the workbench HTTPS Origin for logout, including when the last
+  // web tab is closed. Use one new, inactive tab. Never close a user's existing tab.
+  const tab=await chrome.tabs.create({url:BASE+'/', active:false});
+  try {
+    const deadline=Date.now()+15000;
+    let ready=false;
+    while(Date.now()<deadline && !ready) {
+      await new Promise(resolve=>setTimeout(resolve,150));
+      const info=await chrome.tabs.get(tab.id);
+      if(info.url && info.url!==BASE+'/') break;
+      if(info.status!=='complete') continue;
+      const ack=await chrome.tabs.sendMessage(tab.id,{type:'check-logout'}, {frameId:0}).catch(()=>null);
+      ready=ack?.ok===true;
+    }
+    if(!ready) throw Error('工作台无法连接，请在工作台页面退出。');
+    const result=await chrome.tabs.sendMessage(tab.id,
+      {type:'wallet-logout',csrf:state.user.csrf_token},{frameId:0});
+    if(!result?.ok) throw Error('退出未完成，请刷新核对登录账号。');
+  } finally {
+    const info=await chrome.tabs.get(tab.id).catch(()=>null);
+    if(info && !info.active && info.url===BASE+'/') await chrome.tabs.remove(tab.id).catch(()=>{});
+  }
   login();
 });
 chrome.tabs.onActivated.addListener(readTalk);
