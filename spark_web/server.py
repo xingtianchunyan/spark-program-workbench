@@ -4,6 +4,8 @@ import argparse
 import datetime as dt
 import errno
 import hashlib
+import io
+import zipfile
 import json
 import mimetypes
 import os
@@ -1710,6 +1712,18 @@ class Handler(BaseHTTPRequestHandler):
                             "team_mode": TEAM_MODE, "notion_configured": bool(NOTION_TOKEN),
                             "auto_notion": AUTO_NOTION})
             return
+        if path == "/api/talk-follow.zip":
+            if not self._session():
+                self.json(401, {"error": "请先登录工作台"})
+                return
+            root = ROOT / "browser-extension" / "spark-talk-follow"
+            bundle = io.BytesIO()
+            with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
+                for name in ("manifest.json", "background.js", "bridge.js"):
+                    archive.write(root / name, name)
+            self._send(200, bundle.getvalue(), "application/zip",
+                       {"Content-Disposition": 'attachment; filename="spark-talk-follow.zip"'})
+            return
         if path == "/api/state":
             session = self._session()
             if not session:
@@ -2799,7 +2813,8 @@ class Handler(BaseHTTPRequestHandler):
                     start, end, body = data.get("start"), data.get("end"), data.get("body")
                     if type(start) is not int or type(end) is not int or not isinstance(body, str):
                         raise ValueError("请选中正文并填写批注")
-                    result = STORE.comment_on_review_draft(draft_id, revision, start, end, body, session["username"])
+                    result = STORE.comment_on_review_draft(
+                        draft_id, revision, start, end, body, session["username"], withdraw=data.get("withdraw") is True)
                     action = "review_draft_commented"
                 else:
                     comment_id = data.get("comment_id")
@@ -2811,14 +2826,14 @@ class Handler(BaseHTTPRequestHandler):
                         if not isinstance(body, str):
                             raise ValueError("批注内容必须为文本")
                         result = STORE.update_review_comment(
-                            draft_id, comment_id, revision, body, session["username"])
+                            draft_id, comment_id, revision, body, session["username"], withdraw=data.get("withdraw") is True)
                         action = "review_comment_updated"
                     else:
                         result = STORE.delete_review_comment(
                             draft_id, comment_id, revision, session["username"])
                         action = "review_comment_deleted"
                 STORE.audit(session["username"], action, str(draft_id), details)
-                self.json(200, result)
+                self.json(200, _review_context(result))
                 return
             if path in {"/api/drafts/reviewed", "/api/drafts/approve", "/api/drafts/endorse",
                         "/api/drafts/reopen"}:
@@ -2827,24 +2842,30 @@ class Handler(BaseHTTPRequestHandler):
                 draft_id = data.get("id")
                 if type(draft_id) is not int:
                     raise ValueError("缺少有效的草稿编号")
-                if path == "/api/drafts/reopen":
+                if path == "/api/drafts/approve":
+                    result = STORE.set_review_approval(
+                        draft_id, session["username"], data.get("revision"), data.get("approved"),
+                        round_token=data.get("round_token"))
+                    action = "review_draft_approved" if data["approved"] else "review_draft_approval_withdrawn"
+                    details = {"approved": data["approved"]}
+                elif path == "/api/drafts/reopen":
                     result = STORE.reopen_review_draft(draft_id, session["username"])
                     action, details = "review_draft_reopened", {}
                 else:
                     revision = data.get("revision")
                     if not isinstance(revision, str):
                         raise ValueError("缺少有效的草稿版本")
-                    decision = {"reviewed": "reviewed", "approve": "approved", "endorse": "endorsed"}[
+                    decision = {"reviewed": "reviewed", "endorse": "endorsed"}[
                         path.rsplit("/", 1)[1]]
                     target = str(data.get("target_username") or "").strip() or None
                     result = STORE.mark_review_draft(
                         draft_id, session["username"], revision=revision,
                         decision=decision, target_username=target)
-                    action = {"reviewed": "review_draft_reviewed", "approved": "review_draft_approved",
+                    action = {"reviewed": "review_draft_reviewed",
                               "endorsed": "review_draft_endorsed"}[decision]
                     details = {"decision": decision, "target_username": target}
                 STORE.audit(session["username"], action, str(draft_id), details)
-                self.json(200, result)
+                self.json(200, _review_context(result))
                 return
             if path == "/api/transcribe/install":
                 global _asr_installing, _diarization_installing

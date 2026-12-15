@@ -4,7 +4,7 @@
   const call = (action, data={}) => api('/api/ai/manage', {method:'POST', body:JSON.stringify({action,...data})});
   const until = t => new Date(t*1000).toLocaleString('zh-CN',{hour12:false});
   const names = {vote:'提交表决和意见',comment:'添加批注',reviewed:'完成审阅（不表示同意）',
-    approved:'同意草稿措辞',endorsed:'附议'};
+    approved:'同意措辞（不完成审阅）',endorsed:'附议'};
   let owner = '', busy = false;
   function add(parent, tag, text='', cls=''){
     const el=document.createElement(tag);
@@ -114,6 +114,8 @@
         for(const d of item.decisions||[])add(card,'p',[d.decision||d.outcome,d.note||d.summary].filter(Boolean).join(' · '));
         add(card,'p',item.draft_content,'aiText');
         for(const c of item.comments)add(card,'p',c.author+' · '+c.quote+'\n'+c.body);
+        if(item.kind==='comment'&&item.my_approval)add(card,'p','确认此批注将同时撤回你对当前草稿的同意。','aiError');
+        if(item.kind==='approved'&&item.comments.length)add(card,'p','本轮有批注，请核实后再同意措辞。','aiError');
         if(item.quote)add(card,'p','选中原文 · '+item.quote);
         if(item.target)add(card,'p','附议对象 · '+item.target);
       }

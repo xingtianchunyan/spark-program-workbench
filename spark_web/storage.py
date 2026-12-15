@@ -195,7 +195,7 @@ def checksum(value: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-REVIEW_DECISIONS = {"reviewed", "approved", "endorsed"}
+REVIEW_DECISIONS = {"reviewed", "endorsed"}
 REVIEW_WINDOW = dt.timedelta(days=7)
 
 
@@ -241,7 +241,10 @@ def _review_view(row, reviews, username: str, now: str | None = None, *, include
     document.pop("basis_json", None)
     if document.get("published_post_id"):
         viewer_status = "published"
-    return {**document, "status": viewer_status, "viewer_status": viewer_status,
+    approvals = [{"username": r["username"], "approved_at": r["approved_at"]}
+                 for r in reviews if r["approved_at"]]
+    return {**document, "approvals": approvals, "my_approval": (own or {}).get("approved_at"),
+            "status": viewer_status, "viewer_status": viewer_status,
             "my_review": my_review, "other_reviews": other_reviews,
             "reviewed_at": my_review["reviewed_at"] if my_review else None,
             "reviewed_by": username if my_review else None,
@@ -303,6 +306,14 @@ class Store:
                 number = self._next_reply_number(conn, row["topic_id"], week)
                 conn.execute("UPDATE review_drafts SET reply_week=?,reply_number=? WHERE id=?",
                              (week, number, row["id"]))
+            if not any(r["name"] == "approved_at" for r in conn.execute("PRAGMA table_info(review_draft_reviews)")):
+                conn.execute("ALTER TABLE review_draft_reviews ADD COLUMN approved_at TEXT")
+                # Old approvals completed the review. Preserve both facts independently,
+                # but don't carry an old approval onto text edited afterwards.
+                conn.execute("""UPDATE review_draft_reviews SET decision='reviewed',
+                    approved_at=CASE WHEN reviewed_at >= COALESCE(
+                        (SELECT edited_at FROM review_drafts WHERE id=draft_id),'') THEN reviewed_at END
+                    WHERE decision='approved'""")
             comment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_draft_comments)")}
             for column in ("disposition","handled_by","handled_at","updated_by", "updated_at", "deleted_by", "deleted_at"):
                 if column not in comment_columns:
@@ -454,7 +465,7 @@ class Store:
             AND d.status='pending' AND d.published_post_id IS NULL AND d.edited_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
             AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
-                            WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
+                            WHERE r.draft_id=d.id AND (r.decision IS NOT NULL OR r.approved_at IS NOT NULL))
             ORDER BY d.id DESC LIMIT 1""", key)
         if replaceable:
             return {"selected": True, "requires_confirmation": False,
@@ -538,7 +549,7 @@ class Store:
                     AND d.status='pending' AND d.published_post_id IS NULL AND d.edited_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
                     AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
-                                    WHERE r.draft_id=d.id AND r.decision IS NOT NULL)
+                                    WHERE r.draft_id=d.id AND (r.decision IS NOT NULL OR r.approved_at IS NOT NULL))
                     ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account, week)).fetchone()
             if existing:
                 conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
@@ -660,7 +671,7 @@ class Store:
                 raise ReviewConflict("草稿、审阅或批注已变化，请刷新后重试")
             now = utcnow()
             if comment_id is not None:
-                if disposition not in ("已采纳","不采纳","待讨论"):
+                if disposition not in ("已采纳","不采纳"):
                     raise ValueError("无效的处理结果")
                 if not conn.execute("""UPDATE review_draft_comments SET disposition=?,handled_by=?,handled_at=?
                         WHERE id=? AND draft_id=? AND deleted_at IS NULL""",
@@ -708,6 +719,7 @@ class Store:
                 suffix += 1
             conn.execute("UPDATE review_drafts SET round_base=COALESCE(round_base,draft_content), draft_content=?, edited_at=? WHERE id=?",
                          (content, utcnow(), draft_id))
+            conn.execute("UPDATE review_draft_reviews SET approved_at=NULL WHERE draft_id=?", (draft_id,))
             for comment in document["comments"]:
                 start, end = comment["start_offset"], comment["end_offset"]
                 if start is not None and not comment.get("deleted_at"):
@@ -716,8 +728,36 @@ class Store:
                                  (start, end, comment["id"]))
             return self._review_document(conn, draft_id, actor)
 
+    def set_review_approval(self, draft_id: int, actor: str, revision: str, approved: bool,
+                            *, round_token: str = "", guard=None) -> dict:
+        """Express agreement with this wording without changing anyone's queue."""
+        if type(approved) is not bool or not actor:
+            raise ValueError("请明确选择是否同意当前草稿")
+        with self.transaction() as conn:
+            if guard:
+                guard(conn)
+            doc = self._review_document(conn, draft_id, actor)
+            if doc["published_post_id"] or revision != doc["revision"] or (
+                    guard is None and doc["round_token"] != round_token):
+                raise ReviewConflict("草稿、审阅或批注已变化，请重新打开后再确认")
+            if approved != bool(doc["my_approval"]):
+                now = utcnow()
+                conn.execute("""INSERT INTO review_draft_reviews (draft_id,username,approved_at,updated_at)
+                    VALUES(?,?,?,?) ON CONFLICT(draft_id,username) DO UPDATE
+                    SET approved_at=excluded.approved_at,updated_at=excluded.updated_at""",
+                             (draft_id, actor, now if approved else None, now))
+            return self._review_document(conn, draft_id, actor)
+
+    @staticmethod
+    def _withdraw_for_comment(conn, document, author, withdraw):
+        if document["my_approval"]:
+            if not withdraw:
+                raise ReviewConflict("你已同意此稿，保存批注需同时撤回同意。请刷新后确认。")
+            conn.execute("UPDATE review_draft_reviews SET approved_at=NULL,updated_at=? WHERE draft_id=? AND username=?",
+                         (utcnow(), document["id"], author))
+
     def comment_on_review_draft(self, draft_id: int, revision: str, start: int, end: int,
-                                body: str, author: str, *, guard=None) -> dict:
+                                body: str, author: str, *, guard=None, withdraw=False) -> dict:
         if not body.strip() or len(body) > 4000:
             raise ValueError("批注须为 1–4,000 字符")
         with self.transaction() as conn:
@@ -725,6 +765,7 @@ class Store:
                 guard(conn)
             document = self._review_document(conn, draft_id, author)
             self._check_review_version(document, revision)
+            self._withdraw_for_comment(conn, document, author, withdraw)
             text = document["draft_content"]
             if not 0 <= start < end <= len(text) or end - start > 4000 or not text[start:end].strip():
                 raise ValueError("请选中 1–4,000 个正文字符后添加批注")
@@ -747,11 +788,12 @@ class Store:
         return document, comment
 
     def update_review_comment(self, draft_id: int, comment_id: int, revision: str,
-                              body: str, actor: str) -> dict:
+                              body: str, actor: str, *, withdraw=False) -> dict:
         if not body.strip() or len(body) > 4000:
             raise ValueError("批注须为 1–4,000 字符")
         with self.transaction() as conn:
-            self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            document, _ = self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            self._withdraw_for_comment(conn, document, actor, withdraw)
             conn.execute("""UPDATE review_draft_comments
                 SET body=?,updated_by=?,updated_at=?,disposition=NULL,handled_at=NULL,handled_by=NULL WHERE id=?""",
                 (body.strip(), actor, utcnow(), comment_id))

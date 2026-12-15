@@ -130,7 +130,7 @@ def minutes(conn, topic, week):
     return results
 
 
-DRAFT_FIELDS = "id topic_id title template reply_week reply_number viewer_status published_floor my_review review_due_at"
+DRAFT_FIELDS = "id topic_id title template reply_week reply_number viewer_status published_floor my_review my_approval approvals review_due_at"
 
 
 def progress(conn):
@@ -186,7 +186,7 @@ def proposal(conn, grant, kind, version, topic="", decision="", note="", draft_i
             raise ValueError("无效审阅操作")
         if kind in ("approved", "endorsed") and (obj["opinions_changed"] or obj["progress"].get("reasons")):
             raise ValueError("起草后决议或评审意见已变化，请在工作台重新核对")
-        display = dict(**pick(obj, "topic_id title reply_week reply_number round_number draft_content comments "
+        display = dict(**pick(obj, "topic_id title reply_week reply_number round_number draft_content comments my_approval "
                                    "at_generation committee decisions newer_week opinions_changed progress original_resolution"),
                        quote=quote, note=note, target=target, draft_id=draft_id)
     if obj["version"] != version:
@@ -240,10 +240,12 @@ def confirm(store, owner, key, bindings):
     if kind == "vote":
         store.save_meeting_opinion(topic, data["week"], grant["member"], data["decision"], data["note"],
                                    agenda_title=data["title"], round_number=data["number"], guard=guard)
+    elif kind == "approved":
+        store.set_review_approval(data["draft_id"], owner, item["revision"], True, guard=guard)
     elif kind == "comment":
         start = data["draft_content"].index(data["quote"])
         store.comment_on_review_draft(data["draft_id"], item["revision"], start, start+len(data["quote"]),
-                                      data["note"], owner, guard=guard)
+                                      data["note"], owner, guard=guard, withdraw=bool(data.get("my_approval")))
     else:
         store.mark_review_draft(data["draft_id"], owner, revision=item["revision"], decision=kind,
                                 target_username=data["target"] or None, guard=guard)
@@ -387,7 +389,7 @@ def register_tools(register):
 
     @register
     def prepare_review(conn, grant, draft_id: int, version: str, decision: str, target: str = ""):
-        """准备本人审阅。reviewed 仅完成审阅；approved 同意措辞；endorsed 附议指定 target。须本人确认。"""
+        """准备本人审阅。reviewed 仅完成审阅；approved 仅表态同意措辞，不完成审阅；endorsed 附议指定 target。须本人确认。"""
         if decision not in ("reviewed", "approved", "endorsed") or (target and decision != "endorsed"):
             raise ValueError("审阅选择或附议对象错误")
         return prepare(conn, grant, kind=decision, version=version, draft_id=draft_id, target=target)
