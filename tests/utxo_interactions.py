@@ -1,5 +1,8 @@
 """Isolated sign-in tests: Chrome sends real wallet signatures only to the local Python server."""
-from http.client import HTTPConnection
+import base64
+import hashlib
+import ssl
+import subprocess
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -27,34 +30,34 @@ def setup(tmp):
         def log_message(self, *args):
             pass
 
+        def do_POST(self):
+            self.headers["X-Forwarded-Proto"] = "https"
+            return super().do_POST()
+
+        def send_response(self, code, message=None):
+            if self.path in ("/api/login/wallet", "/api/login/wallet/challenge", "/api/logout", "/api/review-panel"):
+                print("CHECK HTTP", self.path, code)
+            super().send_response(code, message)
+
     assert server.wallet_auth.available() and not server.WALLET_BINDINGS
     week = server._meeting_week(None)
     with server.STORE.transaction() as db:
         server.agenda_rounds.sync(db, week, {"101": dict(title="Test card", bucket="pre_review")}, [], server.utcnow())
     server.STORE.save_review_draft("101", "Test reply", "", "reply", "Thank you for the update.", reply_week=week)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), TestServer)
+    name = urlsplit(ORIGIN).hostname
+    cert, key = tmp / "cert.pem", tmp / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
+                    "-keyout", key, "-out", cert, "-subj", "/CN=" + name,
+                    "-addext", "subjectAltName=DNS:" + name], check=True, stderr=subprocess.DEVNULL)
+    public = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
+    spki = base64.b64encode(hashlib.sha256(public).digest()).decode("ascii")
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    httpd.socket = tls.wrap_socket(httpd.socket, server_side=True)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    return server, httpd
-
-
-def proxy(route, port):
-    request = route.request
-    if not request.url.startswith(ORIGIN + "/"):
-        return route.abort()
-    path = request.url[len(ORIGIN):]
-    headers = {k: v for k, v in request.all_headers().items()
-               if k in ("cookie", "content-type", "origin", "x-csrf-token")}
-    headers.update({"Host": urlsplit(ORIGIN).netloc, "X-Forwarded-Proto": "https"})
-    conn = HTTPConnection("127.0.0.1", port, timeout=20)
-    try:
-        conn.request(request.method, path, request.post_data_buffer, headers)
-        reply = conn.getresponse()
-        result = reply.read()
-        if path in ("/api/login/wallet", "/api/login/wallet/challenge", "/api/logout", "/api/review-panel"):
-            print("CHECK HTTP", path, reply.status)
-        route.fulfill(status=reply.status, body=result, headers=dict(reply.getheaders()))
-    finally:
-        conn.close()
+    return server, httpd, ["--host-resolver-rules=MAP " + name + " 127.0.0.1:" + str(httpd.server_port)
+                           + ", MAP * ~NOTFOUND", "--ignore-certificate-errors-spki-list=" + spki]
 
 
 def wallet_popup(browser, wallet_origin, wait_on, signing=False):
@@ -93,16 +96,19 @@ def wallet_popup(browser, wallet_origin, wait_on, signing=False):
             if button.is_visible() and button.is_enabled():
                 button.click(timeout=2500)
                 print("PASS approved isolated", action)
-                tab.wait_for_event("close", timeout=4000) if not tab.is_closed() else None
+                try:
+                    if not tab.is_closed():
+                        tab.wait_for_event("close", timeout=4000)
+                except Exception:
+                    assert tab.is_closed()
         browser.pages[0].wait_for_timeout(200)
     print("CHECK visible wallet windows", sum(tab.url.startswith(wallet_origin) for tab in browser.pages))
     raise RuntimeError("No authorized prompt")
 
 
-def exercise(tmp, browser, wallet, panel_url):
-    server, httpd = setup(tmp)
+def exercise(server, httpd, browser, wallet, panel_url):
     wallet_origin = wallet.url.split("/index.html")[0]
-    browser.route("https://**/*", lambda r: proxy(r, httpd.server_port))
+
     mappings = {}
     try:
         panel = browser.new_page()
@@ -117,6 +123,7 @@ def exercise(tmp, browser, wallet, panel_url):
             with browser.expect_page() as popup:
                 panel.get_by_text("打开钱包登录", exact=True).click()
             site = popup.value
+            print("CHECK login popup", site.url.startswith(ORIGIN), site.url.startswith("chrome-error:"))
             site.wait_for_url(ORIGIN + "/")
             site.locator("#walletNetwork").select_option("mainnet")
             site.wait_for_function("!!window.utxoGlobal?.ckbSigner")

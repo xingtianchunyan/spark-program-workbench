@@ -49,13 +49,15 @@ def prepare(tmp):
 
 def test(tmp):
     prepare(tmp)
+    from utxo_interactions import exercise, setup
+    server, httpd, test_network = setup(tmp)
     paths = ",".join(str(tmp / n) for n in ("panel", "wallet"))
     with sync_playwright() as pw:
         browser = pw.chromium.launch_persistent_context(
             str(tmp / "profile"), executable_path=str(tmp / "chrome-linux64" / "chrome"),
             headless=False, locale="en-US", ignore_default_args=["--disable-extensions"],
             args=["--disable-extensions-except=" + paths, "--load-extension=" + paths,
-                  "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"])
+                  "--disable-background-networking", *test_network])
         try:
             browser.set_default_timeout(12000)
             print("Chrome for Testing", browser.browser.version)
@@ -90,9 +92,7 @@ def test(tmp):
                         print("CHECK", tag, wallet.locator(tag).count())
                 raise
             print("PASS fresh UTXO Global wallet")
-            if (ROOT / "tests/utxo_interactions.py").is_file():
-                from utxo_interactions import exercise
-                exercise(tmp, browser, wallet, extensions["Spark Committee · 评审侧栏"])
+            exercise(server, httpd, browser, wallet, extensions["Spark Committee · 评审侧栏"])
         finally:
             browser.close()
 
