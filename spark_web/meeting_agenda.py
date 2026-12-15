@@ -10,8 +10,39 @@ from datetime import date, datetime, timedelta, timezone
 BEIJING = timezone(timedelta(hours=8))
 VOTING_MEMBERS = frozenset({"hanssen", "yixiu.ckbfans.bit", "zz_tovarishch"})
 PRIMARY_OPINIONS = ("通过", "待定", "拒绝")
-OPINION_GROUP = {**{value: value for value in PRIMARY_OPINIONS},
-                 "待定 · 需补证": "待定", "拒绝 · 可重提": "拒绝"}
+# Store the member's exact choice. Only the server maps it to a single counted vote.
+LEANINGS = {"待定": ("偏拒绝", "拒绝"), "拒绝": ("偏 Pending", "待定")}
+BALLOTS = {value: value for value in PRIMARY_OPINIONS}
+BALLOTS.update({f"{base} · {label}": vote for base, (label, vote) in LEANINGS.items()})
+LEGACY_BALLOTS = {"待定 · 需补证": "待定", "拒绝 · 可重提": "拒绝"}
+OPINION_GROUP = {**BALLOTS, **LEGACY_BALLOTS}
+
+
+def ballot_rules():
+    return {"primary": PRIMARY_OPINIONS, "counted_as": OPINION_GROUP,
+            "options": {base: {"label": label, "choice": f"{base} · {label}"}
+                        for base, (label, _) in LEANINGS.items()}}
+
+
+def tally(items):
+    votes = Counter()
+    leaning = Counter()
+    for item in items:
+        choice = item["decision"]
+        if item["username"] in VOTING_MEMBERS and choice in OPINION_GROUP:
+            vote = OPINION_GROUP[choice]
+            votes[vote] += 1
+            if choice in BALLOTS and choice != vote:
+                leaning[vote] += 1
+    return votes, leaning
+
+
+def ballot_summary(items):
+    votes, leaning = tally(items)
+    majority = next((name for name, count in votes.items() if count >= 2), "")
+    return dict(votes=dict(votes), leaning_votes=dict(leaning), majority=majority)
+
+
 _NOTE_LEANING = re.compile(
     r"^\s*(?:[-*]\s*)?(?:我\s*)?(?:个人\s*)?(?:倾向(?:于)?|偏向|建议)\s*[「“\"']?"
     r"(待定|pending\b|拒绝|reject(?:ion|ed)?\b|(?:有条件)?通过|approv(?:e|ed|al)\b)", re.I)
@@ -85,6 +116,9 @@ def opinion_items(rows) -> list[dict]:
     for row in items:
         if row["username"] not in VOTING_MEMBERS:
             row["decision"] = ""
+        row.pop("counted_as", None)
+        if row["decision"] in BALLOTS and BALLOTS[row["decision"]] != row["decision"]:
+            row["counted_as"] = BALLOTS[row["decision"]]
     return [row for row in items if row["decision"] or row["note"]]
 
 
@@ -92,25 +126,28 @@ def opinion_snapshot(week: str, rows) -> dict | None:
     items = opinion_items(rows)
     if not items:
         return None
-    votes = Counter(OPINION_GROUP[row["decision"]] for row in items if row["decision"] in OPINION_GROUP)
+    votes, leaning = tally(items)
     signals = votes + Counter(hint for row in items if row["username"] in VOTING_MEMBERS and not row["decision"]
                               if (hint := _note_leaning(row["note"])))
     decision = _majority(votes)
     raw = json.dumps([week, items], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return {"week": week, "items": items, "decision": decision, "votes": dict(votes),
-            "confirmed_majority": bool(decision and votes[decision] >= 2),
+            "leaning_votes": dict(leaning), "confirmed_majority": bool(decision and votes[decision] >= 2),
             "suggested_decision": _majority(signals), "conflict": len(votes) > 1 and not decision,
             "fingerprint": hashlib.sha256(raw.encode()).hexdigest()}
 
 
 def opinion_prompt(snapshot: dict, *, recorded_decision: bool = False, formal_decision="", wording="") -> str:
-    rows = [f"- C{index} {item['username']} · {item['decision'] or '仅文字意见'}\n  {item['note'] or '无具体意见'}"
+    # Keep the raw choice for internal evidence, give the writer only its effective direction.
+    rows = [f"- C{index} {item['username']} · {BALLOTS.get(item['decision'], item['decision']) or '仅文字意见'}\n  {item['note'] or '无具体意见'}"
             for index, item in enumerate(snapshot["items"], 1)]
     rules = [
         "委员在上会项目保存的表态与具体意见是首要参考。优先采用与本议项有关的理由、问题和下一步，"
         "高于周报、主帖、知识库、模板和人工补充。仅采用明确记录且相容的意见，涉及分歧的理由或安排留待核对。",
         "这些是内部材料。对外正文省略委员姓名、票数及内部表决过程。",
     ]
+    if any(i.get("counted_as") for i in snapshot["items"]):
+        rules.append("票向已折算。仅依具体意见和正式决议写下一步，不能由表态推断补件、复审或重提许可。")
     if any(i.get("origin_week") for i in snapshot["items"]):
         rules.append("沿用意见属于同轮历史判断，不声称本周重新投票。核对申请人后续补充，避免重复要求已提供的材料。")
     if snapshot.get("review_warning"):

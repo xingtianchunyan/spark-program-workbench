@@ -138,7 +138,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
             outcomes[key] = op["decision"] if op["confirmed_majority"] else ""
             latest[key] = op["fingerprint"]
             row = group(*key, titles.get(key))
-            row.update(votes=op["votes"], opinions=op["items"])
+            row.update(votes=op["votes"], leaning_votes=op["leaning_votes"], opinions=op["items"],
+                       majority=outcomes[key])
             if op["confirmed_majority"] and all(i.get("origin_week") for i in items):
                 row["carried_outcome"] = op["decision"]
             if row.get("phase","pre_review")=="pre_review" and key in titles and any(not i.get("origin_week") for i in items) and op["confirmed_majority"] and not row["history"]:

@@ -1163,7 +1163,16 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(previous["items"][0]["decision"], "")
         self.assertEqual(self.call(path, {**payload, "decision": "通过", "note": "认可验证方式"})[0], 403)
         self.assertEqual(self.call(path, {**payload, "note": "认可验证方式"})[0], 200)
-        status, second = self.call(path, {**payload, "decision": "待定 · 需补证"}, token=token)
+        old = {**payload, "decision": "待定 · 需补证"}
+        self.assertEqual(self.call(path, old, token=token)[0], 400)
+        self.store.save_meeting_opinion("101", payload["week"], "hanssen", old["decision"], "旧记录")
+        status, kept = self.call(path, {**old, "note": "保留原选择"}, token=token)
+        self.assertEqual((status, kept["votes"]), (200, {"待定": 1}))
+        status, second = self.call(path, {**payload, "decision": "待定 · 偏拒绝", "counted_as": "通过"}, token=token)
+        self.assertEqual(second["votes"], {"拒绝": 1})
+        self.assertEqual(second["leaning_votes"], {"拒绝": 1})
+        self.assertEqual(second["majority"], "")
+        self.assertEqual(second["ballot_rules"]["options"]["拒绝"]["choice"], "拒绝 · 偏 Pending")
         self.assertEqual(status, 200, second)
         self.assertTrue(second["can_vote"])
         self.assertEqual(self.call(path, {**payload, "decision": "待定", "note": "请核对预算",
@@ -1178,6 +1187,24 @@ class MeetingDraftApiTests(unittest.TestCase):
                          {"xingtianchunyan": ("", "认可验证方式"), "hanssen": ("拒绝", "验收不清楚")})
         self.assertEqual(self.call(path + "?topic_id=101&week=2026-12-09")[1]["items"], [])
         self.assertEqual(self.store.review_drafts(), [])
+
+    def test_side_panel_requires_bound_wallet_and_filters_agenda(self):
+        path = "/api/review-panel"
+        self.assertEqual(self.call(path, authenticated=False)[0], 401)
+        self.assertEqual(self.call(path)[0], 401)
+        week = server._meeting_week(None)
+        with self.store.transaction() as db:
+            server.agenda_rounds.sync(db, week, {"101": dict(title="Title", bucket="pre_review"),
+                                                "102": dict(title="Other", bucket="submitted")}, [], server.utcnow())
+        session = dict(username="operator", forum_username="xingtianchunyan", auth_method="wallet",
+                       csrf_token=self.csrf, role="operator")
+        with patch.object(server.Handler, "_session", return_value=session):
+            status, panel = self.call(path)
+        self.assertEqual(status, 200)
+        self.assertEqual([c["topic_id"] for c in panel["projects"]], ["101"])
+        self.assertFalse(panel["can_vote"])
+        self.assertEqual(panel["member"], "xingtianchunyan")
+        self.assertNotIn("config", panel)
 
     def test_opinion_batch_uses_saved_current_topic_and_week_and_classifies_drafts(self):
         week = "2026-11-25"

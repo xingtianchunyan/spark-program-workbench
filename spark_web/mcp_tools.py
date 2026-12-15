@@ -80,6 +80,7 @@ def context(conn, topic, week, cache=None):
                 version=checksum([info, rows, posts, (cache or {}).get("summaries", {}).get(topic), eligible]),
                 **pick(info, "title bucket number floor warning change"),
                 opinions=agenda.opinion_items(rows), votes=snapshot.get("votes", {}),
+                leaning_votes=snapshot.get("leaning_votes", {}),
                 majority=snapshot.get("decision", "") if snapshot.get("confirmed_majority") else "")
 
 
@@ -103,6 +104,7 @@ def projects(conn, grant, agenda_only, mine, bucket, offset):
             continue
         own = next((o for o in item.pop("opinions") if o["username"] == grant["member"]), {})
         item["my_vote"] = own.get("decision")
+        item["my_counted_vote"] = agenda.OPINION_GROUP.get(item["my_vote"])
         item["inherited_from"] = own.get("origin_week")
         item["needs_vote"] = (grant["member"] in agenda.VOTING_MEMBERS and item["votable"]
                               and (not item["my_vote"] or bool(item.get("warning") and item["inherited_from"])))
@@ -166,10 +168,12 @@ def proposal(conn, grant, kind, version, topic="", decision="", note="", draft_i
         obj = context(conn, topic, current(), board(conn))
         if not obj["votable"]:
             raise ValueError("项目不在本轮可评审范围")
-        if decision not in agenda.OPINION_GROUP or not note.strip():
+        if decision not in agenda.BALLOTS or not note.strip():
             raise ValueError("必须选择明确表态并填写具体意见")
         decision, note = agenda.validate_opinion(decision, note)
         display = dict(**pick(obj, "topic_id title week bucket number floor warning opinions"), decision=decision, note=note)
+        if decision != agenda.BALLOTS[decision]:
+            display["counted_as"] = agenda.BALLOTS[decision]
     else:
         obj = draft(conn, grant["owner"], draft_id)
         if obj["viewer_status"] != "pending":
@@ -235,7 +239,8 @@ def confirm(store, owner, key, bindings):
             raise ValueError("材料已变化，请重新准备")
         conn.execute("DELETE FROM ai_proposals WHERE id=?", (key,))
         auth.event(conn, owner, "confirmed_"+kind, topic,
-                   dict(grant=grant["id"], draft=data.get("draft_id"), week=data.get("week"), choice=data.get("decision")))
+                   dict(grant=grant["id"], draft=data.get("draft_id"), week=data.get("week"), choice=data.get("decision"),
+                        counted_as=agenda.BALLOTS.get(data.get("decision")) if kind == "vote" else None))
 
     if kind == "vote":
         store.save_meeting_opinion(topic, data["week"], grant["member"], data["decision"], data["note"],
@@ -279,7 +284,8 @@ def register_tools(register):
     def my_profile(conn, grant):
         """本人身份、能力和本周周三日期。所有建议只存入本人待确认，不能自动生效。"""
         return dict(member=grant["member"], voting_member=grant["member"] in agenda.VOTING_MEMBERS,
-                    prepare=bool(grant["prepare"]), week=current(), choices=list(agenda.OPINION_GROUP))
+                    prepare=bool(grant["prepare"]), week=current(), choices=list(agenda.BALLOTS),
+                    counted_as=agenda.BALLOTS)
 
     @register
     def list_projects(conn, grant, agenda_only: bool = False, bucket: str = "", offset: int = 0):
@@ -379,7 +385,7 @@ def register_tools(register):
 
     @register
     def prepare_vote(conn, grant, topic_id: str, version: str, decision: str, note: str):
-        """仅准备本人表决和具体意见。用 get_project.version。通过、待定、待定 · 需补证、拒绝、拒绝 · 可重提。"""
+        """仅准备本人表决和具体意见。用 get_project.version。通过、待定、拒绝各计一票。待定 · 偏拒绝计拒绝，拒绝 · 偏 Pending 计待定。"""
         return prepare(conn, grant, kind="vote", version=version, topic=topic_id, decision=decision, note=note)
 
     @register

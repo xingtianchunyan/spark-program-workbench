@@ -661,12 +661,47 @@ def _sync_agenda(refreshed):
 
 def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
     info = STORE.agenda_context(topic_id,week)
-    return {"items":meeting_agenda.opinion_items(info["items"]), "number":info.get("number",1),
+    items = meeting_agenda.opinion_items(info["items"])
+    return {"items": items, "number": info.get("number", 1),
+            "ballot_rules": meeting_agenda.ballot_rules(), **meeting_agenda.ballot_summary(items),
             "floor":info.get("floor"),"change":info.get("change",""),"bucket":info.get("bucket"),
             "token":info["token"],"warning":info.get("warning",""),"closed":info["closed"],
             "can_restart":bool(info.get("bucket") and week==_meeting_week(None)
                                and session["role"] in ("operator","administrator","approver")),
             "username": _meeting_opinion_identity(session), "can_vote": _meeting_opinion_can_vote(session)}
+
+
+def _review_panel(session):
+    """Current, visible committee work only. No dashboard, settings, or credentials for other services."""
+    member = _meeting_opinion_identity(session)
+    week = _meeting_week(None)
+    cards = []
+    cached = legacy.meeting_items_get(refresh_if_empty=False) or {}
+    reports = _current_forum_weekly()
+    notes = {}
+    if reports and meeting_agenda.report_week(reports) == week:
+        for row in _forum_weekly_payload(reports)["agenda"]:
+            if row["bucket"] in agenda_rounds.BUCKETS:
+                notes[str(row["topic_id"])] = "\n".join(e["summary"] for e in row["entries"] if e.get("summary"))
+    visible = {str(row["post_id"]): row for rows in (cached.get("items") or {}).values() for row in rows}
+    with STORE.read_snapshot() as conn:
+        opinions = agenda_rounds.weekly(conn, week)
+        for row in conn.execute("SELECT topic_id,data FROM agenda_rounds WHERE week=? ORDER BY topic_id", (week,)):
+            topic, info = row["topic_id"], json.loads(row["data"])
+            if info["bucket"] not in ("in_progress", "pending", "pre_review"):
+                continue
+            if topic not in visible and topic not in notes and info["bucket"] != "pre_review":
+                continue
+            own = next((v for v in opinions.get(topic, []) if v["username"] == member), {})
+            card = visible.get(topic, {})
+            cards.append(dict(topic_id=topic, title=info.get("title") or topic, bucket=info["bucket"],
+                              summary=notes.get(topic) or card.get("ai_summary") or "",
+                              update=str(card.get("latest_op_content") or "")[:1600],
+                              closed=agenda_rounds.closed(conn, topic, week, info),
+                              number=info["number"], floor=info.get("floor"), warning=info.get("warning"),
+                              inherited=bool(own.get("origin_week")), voted=bool(own.get("decision"))))
+    return dict(member=member, can_vote=_meeting_opinion_can_vote(session), week=week,
+                csrf_token=session["csrf_token"], projects=cards)
 
 
 def _active_pre_review(topic,week):
@@ -1736,6 +1771,13 @@ class Handler(BaseHTTPRequestHandler):
                                "auto_notion": AUTO_NOTION}
             self.json(200, state)
             return
+        if path == "/api/review-panel":
+            session = self._session()
+            if not session or session.get("auth_method") != "wallet":
+                self.json(401, {"error": "请使用已绑定的委员会钱包登录工作台"})
+                return
+            self.json(200, _review_panel(session))
+            return
         if path == "/api/workbench":
             guest = self._guest_session()
             if guest:
@@ -1762,6 +1804,7 @@ class Handler(BaseHTTPRequestHandler):
                 "outcomes": {key: label for key, label in draft_situations.OUTCOMES.items()
                              if key not in {"unknown", "itemized"}},
             }
+            value["ballot_rules"] = meeting_agenda.ballot_rules()
             value["mcp_enabled"] = mcp_access.enabled() and session.get("auth_method") == "wallet"
             value["session"] = {"username": session["username"], "role": session["role"],
                                 "csrf_token": session["csrf_token"],
@@ -2233,8 +2276,16 @@ class Handler(BaseHTTPRequestHandler):
                 if decision and not _meeting_opinion_can_vote(session):
                     raise PermissionError("当前账号可留言，快速表态仅开放给有投票权的委员")
                 username = _meeting_opinion_identity(session)
-                STORE.save_meeting_opinion(topic_id, week, username, decision, note, agenda_title=_agenda_title(topic_id, week), round_number=data.get("number"))
-                STORE.audit(username, "meeting_opinion_saved", topic_id, {"week": week, "decision": decision})
+                def preserve_legacy(conn):
+                    if not any(v["username"] == username and v["decision"] == decision
+                               for v in agenda_rounds.effective(conn, topic_id, week)):
+                        raise ValueError("该旧表态仅供历史记录使用，请刷新后重新选择")
+                STORE.save_meeting_opinion(topic_id, week, username, decision, note,
+                                           agenda_title=_agenda_title(topic_id, week), round_number=data.get("number"),
+                                           guard=preserve_legacy if decision in meeting_agenda.LEGACY_BALLOTS else None)
+                STORE.audit(username, "meeting_opinion_saved", topic_id, {
+                    "week": week, "number": data.get("number"), "decision": decision,
+                    "counted_as": meeting_agenda.OPINION_GROUP.get(decision, "")})
                 self.json(200, _meeting_opinion_payload(topic_id, week, session))
                 return
             if path == "/api/refresh":

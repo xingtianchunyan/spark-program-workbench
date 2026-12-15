@@ -203,9 +203,12 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
         agreed = outcomes[confirmed]
         votes = [row for row in opinions["items"] if meeting_agenda.OPINION_GROUP.get(row["decision"]) == confirmed]
         conditions = any(CONDITIONAL_APPROVAL.search(row["note"]) for row in votes)
-        wording = next((row["decision"] for row in votes if row["decision"] != confirmed), "")
-        if confirmed == "拒绝" and sum(row["decision"] == "拒绝 · 可重提" for row in votes) < 2:
-            wording = ""
+        # The new leaning options affect the tally only. Old instructions belong to old votes.
+        wording = ""
+        if confirmed == "拒绝" and sum(row["decision"] == "拒绝 · 可重提" for row in votes) >= 2:
+            wording = "拒绝 · 可重提"
+        elif confirmed == "待定" and any(row["decision"] == "待定 · 需补证" for row in votes):
+            wording = "待定 · 需补证"
         name = APPLICATION_TEMPLATES["conditional" if agreed == "approved" and conditions else agreed]
         if requested in APPLICATION_TEMPLATES.values() and requested != name:
             raise DraftNeedsConfirmation(f"手选模板与立项评审结论不一致，本轮对应「{name}」。")
