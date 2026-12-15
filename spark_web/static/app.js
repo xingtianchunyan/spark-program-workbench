@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.24.1";
+const CLIENT_BUILD="2.24.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -698,7 +698,9 @@ function confirmApprovalTerms(data){
   return new Promise(resolve=>{
     const box=$('#approvalDialog'),form=$('#approvalForm'),error=$('#approvalError');
     const decision=$('#approvalDecision'),amount=$('#approvalAmount'),scope=$('#approvalScope');
+    const budgetOnly=$('#approvalBudgetOnly'),reviewNotes=$('#approvalReviewNotes');
     const schedule=$('#approvalSchedule'),rate=$('#approvalRate');
+    const first=$('#approvalFirstPercent'),remaining=$('#approvalRemainingPercent');
     const wallet=$('#approvalWallet'),time=$('#approvalTime');
     if(box.open)throw new Error('请先完成当前立项通知的核对。');
     form.reset();
@@ -707,25 +709,39 @@ function confirmApprovalTerms(data){
     warnings.textContent=(data.warnings||[]).join('\n');warnings.hidden=!warnings.textContent;
     $('#approvalNotes').textContent=(data.notes||[]).join('\n\n');
     evidence.hidden=!data.notes?.length;evidence.open=false;
+    reviewNotes.textContent=(data.review_notes||[]).join('\n\n');
+    $('#approvalReview').hidden=!reviewNotes.textContent;
+    reviewNotes.scrollTop=0;
     decision.value=data.conditional?'conditional':'approved';
     decision.disabled=!!data.conditional_locked;
+    budgetOnly.checked=!!(data.conditional&&data.budget_only);
     amount.value=data.amount||'';amount.readOnly=!!data.amount_locked;
     $('#approvalLocked').hidden=!amount.readOnly;
     const total=$('#approvalTotal'),source=$('#approvalQuoteSource'),refresh=$('#approvalRefresh');
     const submit=form.querySelector('button[type="submit"]');
-    let quote=data.quote,closed=false;
-    const auto=()=>quote&&rate.value.trim()===quote.rate;
+    const previous=String(data.previous_rate||''),usePrevious=$('#approvalUsePrevious');
+    const oldTotal=/^\d+$/.test(data.previous_total)?BigInt(data.previous_total).toLocaleString('en-US'):'';
+    $('#approvalPrevious').hidden=!previous;
+    $('#approvalPreviousSummary').textContent=previous?'原起草价 '+previous+' USD/CKB'+(oldTotal?' · 原折算 '+oldTotal+' CKB':''):'';
+    let quote=data.quote,closed=false,reused=false;
+    const auto=()=>!reused&&quote&&rate.value.trim()===quote.rate;
     const expired=()=>auto()&&Date.now()>=quote.expires_at*1000;
     function updateTotal(){
-      const ckb=grantPreviewTotal(amount.value.trim(),rate.value.trim());
-      total.textContent=ckb?'资助总额 · '+ckb.toLocaleString('en-US')+' CKB':'请核对美元金额和 CKB 单价';
+      const usd=amount.value.trim(),price=rate.value.trim(),ckb=grantPreviewTotal(usd,price);
+      $('#approvalConversion').textContent=ckb?'批准 '+usd+' USD · 参考价 '+price+' USD/CKB':'';
+      total.textContent=ckb?'折算总额 · '+ckb.toLocaleString('en-US')+' CKB':'请核对美元金额和 CKB 单价';
       source.textContent=auto()?quote.source+' · '+fmtDate(quote.as_of*1000)+(expired()?' · 报价已过期，请刷新':' · 四舍五入到整枚'):
-        rate.value.trim()?'手动核对 · 四舍五入到整枚':'未取得当前报价，请刷新或手动输入单价';
+        price?(reused?'沿用原起草价 · ':'')+'手动核对 · 四舍五入到整枚':'未取得当前报价，请刷新或手动输入单价';
     }
-    function busy(flag){refresh.disabled=rate.disabled=submit.disabled=flag;refresh.textContent=flag?'获取中…':'刷新报价'}
+    function busy(flag){refresh.disabled=rate.disabled=submit.disabled=usePrevious.disabled=flag;refresh.textContent=flag?'获取中…':'刷新报价'}
     busy(false);
     rate.value=data.rate||'';
-    amount.oninput=rate.oninput=()=>{error.hidden=true;updateTotal()};
+    amount.oninput=()=>{error.hidden=true;updateTotal()};
+    rate.oninput=()=>{reused=false;error.hidden=true;updateTotal()};
+    usePrevious.onclick=()=>{
+      if(!previous||closed)return;
+      reused=true;rate.value=previous;error.hidden=true;updateTotal();
+    };
     updateTotal();
     const timer=setInterval(()=>{if(expired())updateTotal()},10000);
     refresh.onclick=async()=>{
@@ -734,7 +750,7 @@ function confirmApprovalTerms(data){
         const result=await api('/api/ai/approval-quote',{method:'POST',body:'{}'});
         if(closed||!box.open)return;
         if(!result.quote)throw new Error('未取得有效的 CKB 单价，请稍后重试或手动输入。');
-        quote=result.quote;rate.value=quote.rate;
+        quote=result.quote;rate.value=quote.rate;reused=false;
       }catch(err){
         if(!closed&&box.open){
           if(auto())rate.value='';
@@ -743,37 +759,58 @@ function confirmApprovalTerms(data){
       }finally{if(!closed&&box.open){busy(false);updateTotal()}}
     };
     scope.value=data.scope||'';
-    schedule.value=['standard','milestone'].includes(data.schedule)?data.schedule:'unspecified';
+    schedule.value=['standard','milestone','unspecified'].includes(data.schedule)?data.schedule:'milestone';
+    first.value=data.first_percent??20;
+    const hasSplit=()=>schedule.value==='milestone'||schedule.value==='standard';
+    const firstPercent=()=>/^[1-9]\d?$/.test(first.value)?Number(first.value):null;
+    schedule.onchange=first.oninput=()=>{
+      $('#approvalSplit').hidden=first.disabled=!hasSplit();
+      first.required=hasSplit();
+      const percent=firstPercent();
+      first.setAttribute('aria-invalid',String(hasSplit()&&percent===null));
+      remaining.textContent=!hasSplit()?'':percent===null?'余款 —':'余款 '+(100-percent)+'%';
+      error.hidden=true;
+    };
+    schedule.onchange();
     wallet.checked=!!data.wallet_needed;time.checked=!!data.time_known;
     error.hidden=true;
-    decision.onchange=()=>{
-      scope.required=decision.value==='conditional';
-      $('#approvalScopeLabel').textContent=scope.required?'本次范围与条件（必填）':'本次范围（可选）';
+    decision.onchange=budgetOnly.onchange=()=>{
+      const conditional=decision.value==='conditional';
+      $('#approvalBudgetOnlyField').hidden=budgetOnly.disabled=!conditional;
+      if(!conditional)budgetOnly.checked=false;
+      $('#approvalScopeField').hidden=scope.disabled=budgetOnly.checked;
+      scope.required=conditional&&!budgetOnly.checked;
+      $('#approvalScopeLabel').textContent=scope.required?'已确认的范围与条件（必填）':'本次范围（可选）';
+      error.hidden=true;
     };
     decision.onchange();
     let terms=null;
     const invalid=(field,message)=>{error.textContent=message;error.hidden=false;field.focus()};
     form.onsubmit=event=>{
       event.preventDefault();
-      const usd=amount.value.trim(),price=rate.value.trim(),text=scope.value.trim();
+      const usd=amount.value.trim(),price=rate.value.trim(),conditional=decision.value==='conditional';
+      const budget_only=conditional&&budgetOnly.checked,text=budget_only?'':scope.value.trim();
       if(!/^\d{1,9}(?:\.\d{1,2})?$/.test(usd)||!/[1-9]/.test(usd))
         return invalid(amount,'请填写大于零的批准金额，最多两位小数，不带币种或千分位。');
       if((scope.required&&!/\p{L}/u.test(text))||text.length>1000)
         return invalid(scope,'请用 1000 字以内的中英文说明本次范围和条件。');
+      if(hasSplit()&&firstPercent()===null)return invalid(first,'首款比例请填写 1 到 99 的整数。');
       if(!/^\d{1,9}(?:\.\d{1,12})?$/.test(price)||!/[1-9]/.test(price))
         return invalid(rate,'请获取或填写当前 CKB 单价，须大于零且最多十二位小数。');
       if(submit.disabled)return;
       if(expired())return invalid(rate,'报价已过期，请刷新报价再确认。');
       if(!grantPreviewTotal(usd,price))return invalid(rate,'折算结果不足 1 CKB，请核对金额与单价。');
-      terms={fingerprint:data.fingerprint,conditional:decision.value==='conditional',amount:usd,
+      terms={fingerprint:data.fingerprint,conditional,budget_only,amount:usd,
         scope:text,rate:price,...(auto()?{quote}:{}),schedule:schedule.value,wallet_needed:wallet.checked,time_known:time.checked};
+      if(hasSplit())terms.first_percent=firstPercent();
       box.close();
     };
     $('#approvalCancel').onclick=()=>box.close();
     box.onclose=()=>{
-      closed=true;clearInterval(timer);refresh.onclick=amount.oninput=rate.oninput=null;
+      closed=true;clearInterval(timer);refresh.onclick=usePrevious.onclick=amount.oninput=rate.oninput=null;
+      decision.onchange=budgetOnly.onchange=schedule.onchange=first.oninput=null;
       box.onclose=null;form.onsubmit=null;form.reset();
-      $('#approvalNotes').textContent='';warnings.textContent='';
+      $('#approvalNotes').textContent=reviewNotes.textContent=warnings.textContent='';
       resolve(terms);
     };
     box.showModal();
@@ -835,7 +872,7 @@ function resetDraftSituation(){
   draftOpinionSourceWeek='';
 }
 function approvalSummary(approval){
-  const conclusion=approval.conditional?'有条件通过':'通过';
+  const conclusion=approval.conditional?(approval.budget_only?'有条件通过（仅调整金额）':'有条件通过'):'通过';
   const amount=approval.amount?approval.amount+' USD':'金额待核对';
   const grant=approval.ckb_total?amount+' → '+BigInt(approval.ckb_total).toLocaleString('en-US')+' CKB':amount;
   return [conclusion,grant,approval.confirmed?'已核对':'待核对'].join(' · ');
@@ -2151,6 +2188,10 @@ function reviewControls(){
   const editable=active&&reviewQueueMode==='pending'&&reviewDocument.viewer_status==='pending';
   reviewEditor().disabled=!reviewDocument;
   reviewEditor().readOnly=!editable;
+  const rewrite=$('#reviewApprovalRewrite');
+  rewrite.hidden=!reviewDocument?.basis?.draft_context?.approval||reviewQueueMode==='published'||
+    !!reviewDocument.published_post_id||!canManageRound();
+  rewrite.disabled=!active;
   const submit=$('#reviewNewRound');
   submit.hidden=!reviewDocument||!canManageRound();
   submit.disabled=!active||reviewDirty();
@@ -2829,6 +2870,10 @@ function writingDetails(value,context){
     if(approval.scope)line(approval.scope);
     if(approval.rate)line(['起草时单价 · 1 CKB = '+approval.rate+' USD',approval.rate_source,
       approval.rate_as_of&&fmtDate(approval.rate_as_of*1000)].filter(Boolean).join(' · '));
+    if(['milestone','standard'].includes(approval.schedule)){
+      const first=approval.first_percent??20;
+      line('首款 '+first+'% · 余款 '+(100-first)+'% '+(approval.schedule==='milestone'?'按里程碑拨付':'按需申请'));
+    }
     for(const warning of approval.warnings||[])line('⚠ '+warning);
   }else{
     summary.textContent='起草依据 · '+labels[w.mode]+(w.manual?'（手选）':'（自动）')+
@@ -2843,7 +2888,7 @@ function writingDetails(value,context){
     if(w.excluded.length)line('未采用 '+w.excluded.join('、'));
     for(const warning of w.warnings)line('⚠ '+warning);
   }
-  if(value.published_post_id||reviewQueueMode==='published')return panel;
+  if(value.published_post_id||value.viewer_status==='published'||reviewQueueMode==='published')return panel;
   const mode=document.createElement('select'),base=document.createElement('select');
   if(!approval){
     mode.setAttribute('aria-label','起草方式');base.setAttribute('aria-label','正文底稿');
@@ -2856,39 +2901,44 @@ function writingDetails(value,context){
   }
   const run=document.createElement('button');
   run.type='button';run.textContent=approval?'核对立项信息并重新起草':'重新生成当前草稿';
-  run.onclick=async()=>{
-    const d=reviewDocument;
-    if(reviewBusy||!d||d.id!==value.id)return;
-    if(reviewDirty())return toast('请先保存正在编辑的正文',true);
-    if(!confirm('重新生成回复 #'+d.reply_number+' 将替换当前正文，归档本轮批注和审阅记录，开始新一轮审阅。继续吗？'))return;
-    const b=d.basis,c=b.draft_context;
-    const payload={topic_id:d.topic_id,template:d.template,opinion_week:d.reply_week,
-      opinion_fingerprint:b.committee_opinions?.fingerprint||'',target_id:d.id,target_revision:d.revision,
-      supplement:c.materials?.supplement||'',knowledge_mode:c.knowledge_mode,use_weekly_report:!!c.materials?.forum_weekly};
-    if(!approval)Object.assign(payload,{writing_mode:mode.value,writing_base:mode.value==='edit'?base.value:''});
-    else if(!b.meeting_id&&!b.committee_opinions&&c.draft_situation){
-      const {request,conclusion}=c.draft_situation;
-      if(request.source==='委员指定')payload.draft_matter=request.ids[0];
-      if(conclusion.source==='委员指定')payload.draft_outcome=conclusion.id;
-    }
-    if(b.meeting_id)Object.assign(payload,{meeting_id:b.meeting_id,resolution_index:b.resolution_index,
-      resolution_fingerprint:w?.resolution_fingerprint});
-    else if(c.committee_opinions?.formal_review&&!b.committee_opinions?.confirmed_majority){
-      payload.confirm_formal_review=true;payload.draft_outcome=c.draft_situation.conclusion.id;
-    }
-    reviewBusy=true;run.disabled=true;reviewControls();reviewStatus('正在重新起草…');
-    try{
-      const result=await requestReplyDraft(payload);
-      if(!result){reviewStatus('已取消起草，保留原稿');return}
-      await refreshReviewQueues();reviewBusy=false;
-      reviewQueueMode='pending';applyReviewWeekFilter();
-      await selectReviewQueue('pending',Math.max(0,reviewList.findIndex(item=>item.id===d.id)));
-      toast('已重新生成并退回待审阅');
-    }catch(e){reviewStatus(e.message);toast(e.message,true)}
-    finally{reviewBusy=false;run.disabled=false;reviewControls()}
-  };
+  run.onclick=()=>regenerateReviewDraft(value,run,mode,base);
   panel.append(run);
   return panel;
+}
+$('#reviewApprovalRewrite').onclick=()=>{
+  if(!canManageRound()||!reviewDocument?.basis?.draft_context?.approval)return;
+  return regenerateReviewDraft(reviewDocument,$('#reviewApprovalRewrite'));
+};
+async function regenerateReviewDraft(value,run,mode,base){
+  const d=reviewDocument;
+  if(reviewBusy||!d||d.id!==value.id||d.published_post_id||d.viewer_status==='published'||reviewQueueMode==='published')return;
+  if(reviewDirty())return toast('请先保存正在编辑的正文',true);
+  if(!confirm('重新生成回复 #'+d.reply_number+' 将替换当前正文，归档本轮批注和审阅记录，开始新一轮审阅。继续吗？'))return;
+  const b=d.basis,c=b.draft_context;
+  const payload={topic_id:d.topic_id,template:d.template,opinion_week:d.reply_week,
+    opinion_fingerprint:b.committee_opinions?.fingerprint||'',target_id:d.id,target_revision:d.revision,
+    supplement:c.materials?.supplement||'',knowledge_mode:c.knowledge_mode,use_weekly_report:!!c.materials?.forum_weekly};
+  if(!c.approval)Object.assign(payload,{writing_mode:mode.value,writing_base:mode.value==='edit'?base.value:''});
+  else if(!b.meeting_id&&!b.committee_opinions&&c.draft_situation){
+    const {request,conclusion}=c.draft_situation;
+    if(request.source==='委员指定')payload.draft_matter=request.ids[0];
+    if(conclusion.source==='委员指定')payload.draft_outcome=conclusion.id;
+  }
+  if(b.meeting_id)Object.assign(payload,{meeting_id:b.meeting_id,resolution_index:b.resolution_index,
+    resolution_fingerprint:c.writing?.resolution_fingerprint});
+  else if(c.committee_opinions?.formal_review&&!b.committee_opinions?.confirmed_majority){
+    payload.confirm_formal_review=true;payload.draft_outcome=c.draft_situation.conclusion.id;
+  }
+  reviewBusy=true;run.disabled=true;reviewControls();reviewStatus('正在重新起草…');
+  try{
+    const result=await requestReplyDraft(payload);
+    if(!result){reviewStatus('已取消起草，保留原稿');return}
+    await refreshReviewQueues();reviewBusy=false;
+    reviewQueueMode='pending';applyReviewWeekFilter();
+    await selectReviewQueue('pending',Math.max(0,reviewList.findIndex(item=>item.id===d.id)));
+    toast('已重新生成并退回待审阅');
+  }catch(e){reviewStatus(e.message);toast(e.message,true)}
+  finally{reviewBusy=false;run.disabled=false;reviewControls()}
 }
 
 function renderReviewBasis(value){
