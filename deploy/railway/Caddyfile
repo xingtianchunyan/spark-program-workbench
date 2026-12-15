@@ -19,8 +19,19 @@
 	}
 	handle @public {
 		header Strict-Transport-Security "max-age=31536000"
-		reverse_proxy 127.0.0.1:8765 {
-			header_up X-Forwarded-Proto https
+		@committee path /mcp /mcp/* /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource* /authorize /token /register /revoke
+		handle @committee {
+			request_body {
+				max_size 64KB
+			}
+			reverse_proxy 127.0.0.1:8766 {
+				header_up -Cookie
+			}
+		}
+		handle {
+			reverse_proxy 127.0.0.1:8765 {
+				header_up X-Forwarded-Proto https
+			}
 		}
 	}
 

@@ -23,7 +23,7 @@ def deployment_settings() -> tuple[Path, str]:
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,62})\.up\.railway\.app", domain):
         raise SystemExit("Generate a Railway public HTTPS domain before starting the workbench.")
     port = os.environ.get("PORT", "")
-    if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535 or int(port) == APP_PORT:
+    if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535 or int(port) in (APP_PORT, 8766):
         raise SystemExit("Set PORT to the Railway proxy port (for example 8080).")
     return volume / "state", domain
 
@@ -55,7 +55,7 @@ def main() -> int:
     prepare_state(state, user)
     environment = {**os.environ, "SPARK_DATA_DIR": str(state),
                    "SPARK_TEAM_MODE": "1", "SPARK_TEAM_HTTPS_ORIGIN": f"https://{domain}",
-                   "SPARK_WALLET_ONLY_LOGIN": "1",
+                   "SPARK_WALLET_ONLY_LOGIN": "1", "SPARK_MCP_ENABLED": os.getenv("SPARK_MCP_ENABLED", "1"),
                    "SPARK_NOTION_AUTO_EXECUTE": "0", "RAILWAY_PUBLIC_DOMAIN": domain}
     permissions = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
     stopped = Event()
@@ -68,6 +68,10 @@ def main() -> int:
             ["caddy", "run", "--config", "deploy/railway/Caddyfile", "--adapter", "caddyfile"],
         ):
             processes.append(subprocess.Popen(command, env=environment, **permissions))
+        if environment["SPARK_MCP_ENABLED"] == "1":
+            mcp_env = dict(environment, PYTHONPATH="/opt/mcp")
+            processes.append(subprocess.Popen([sys.executable, "-m", "spark_web.mcp_service"],
+                                              env=mcp_env, **permissions))
         while not stopped.wait(0.5):
             if any(process.poll() is not None for process in processes):
                 return 1

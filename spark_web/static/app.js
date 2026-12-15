@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.19.1";
+const CLIENT_BUILD="2.20.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -95,6 +95,7 @@ function askTeamLogin(message='', walletNetworks=[], allowAccessCode=true){
 }
 function takeAccessCodeFromUrl(){const params=new URLSearchParams(window.location.hash.replace(/^#/,''));const code=(params.get('access_code')||'').trim();if(window.location.hash){history.replaceState(null,'',window.location.pathname+window.location.search)}return code}
 async function load(){
+  const aiRequest=new URLSearchParams(location.hash.slice(1)).get("ai_authorize");
   let autoCode=takeAccessCodeFromUrl();
   try{state=await api('/api/workbench')}
   catch(error){
@@ -106,6 +107,7 @@ async function load(){
   }
   csrf=state.session.csrf_token;
   render();
+  window.committeeAI?.(state,aiRequest);
   if(!isGuest()){loadForumSettings();loadReviewBadge();loadAsrStatus()}
 }
 async function teamLogin({autoCode,walletNetworks=[],walletOnly=false}){
@@ -928,6 +930,23 @@ async function confirmImportMeeting(){if(!importParsed||(!importParsed.date&&!im
 /* ============================== 上会项目 ============================== */
 let forumWeeklyAgenda=[],forumWeeklyRequest=0,meetingItemsRequest=0;
 const miDetailSlot=$('#miDetailSlot'),miDetailPanel=$('#miDetail'),miDetailBody=$('#miDetailBody');
+const miLayout=$('#miLayout'),miFocusButtons=$$('[data-mi-focus]');
+const miLists=miLayout.querySelector('.mi-lists');
+function setMiFocus(focus){
+  miLayout.dataset.focus=focus;
+  miLists.hidden=focus==='detail';
+  miDetailSlot.hidden=focus!=='all'&&focus!=='detail';
+  for(const button of miFocusButtons){
+    const key=button.dataset.miFocus;
+    button.setAttribute('aria-pressed',String(focus===key));
+    if(key!=='all'&&key!=='detail')
+      document.getElementById(button.getAttribute('aria-controls')).hidden=focus!=='all'&&focus!==key;
+  }
+}
+for(const button of miFocusButtons){
+  button.onclick=()=>setMiFocus(miLayout.dataset.focus===button.dataset.miFocus?'all':button.dataset.miFocus);
+}
+
 const miDetailHeader=$('#miDetailHeader'),miDetailTitle=$('#miDetailTitle'),miDetailTopic=$('#miDetailTopic');
 const miDetailFloat=$('#miDetailFloat'),miDetailDetached=$('#miDetailDetached'),miDetailWindowStatus=$('#miDetailWindowStatus');
 let miDetailWindow=null,miPreferPictureInPicture=typeof window.documentPictureInPicture?.requestWindow==='function';
@@ -1383,8 +1402,13 @@ function renderMeetingItems(){
       }
       row.onclick=()=>{
         showMiDetail(detail.item,label,weekly,decision);
-        if(!miDetailWindow&&window.matchMedia('(max-width:1200px)').matches)
-          miDetailSlot.scrollIntoView({block:'start'});
+        if(!miDetailWindow){
+          if(miLayout.dataset.focus!=='all'){
+            setMiFocus('detail');
+            miFocusButtons.find(button=>button.dataset.miFocus==='detail').focus({preventScroll:true});
+          }else if(window.matchMedia('(max-width:1200px)').matches)
+            miDetailSlot.scrollIntoView({block:'start'});
+        }
       };
       row.ondblclick=()=>{if(url)window.open(url,'_blank','noopener')};
       return row;
@@ -1794,6 +1818,13 @@ let reviewQueueMode="pending",reviewQueues={pending:[],reviewed:[],published:[]}
 let reviewFullText='',lastReviewDraft=null,reviewMode='draft',proposalRequested=false;
 let reviewEditing=false,reviewAlignedText=null;
 const reviewEditor=()=>$('#reviewDraft');
+const reviewBackToTop=$('#reviewBackToTop');
+window.addEventListener('scroll',()=>{reviewBackToTop.hidden=window.scrollY===0},{passive:true});
+reviewBackToTop.onclick=()=>{
+  $('#reviewPendingTab').focus({preventScroll:true});
+  window.scrollTo({top:0,behavior:'instant'});
+};
+
 const reviewDirty=()=>!!reviewDocument&&reviewEditor().value!==reviewDocument.draft_content;
 const reviewStatus=text=>{$('#reviewEditStatus').textContent=text};
 window.reviewPhraseHost={api,esc,fmtDate,toast,reviewEditor:()=>{
@@ -2004,6 +2035,10 @@ function selectReviewQuote(editor,start,end){
   const top=marker.offsetTop;
   mirror.remove();
   if(top<editor.scrollTop||top>editor.scrollTop+editor.clientHeight-30)editor.scrollTop=Math.max(0,top-40);
+  const quoteY=editor.getBoundingClientRect().top+top-editor.scrollTop;
+  if(quoteY<0||quoteY>window.innerHeight-30)
+    window.scrollBy({top:quoteY-80,behavior:'instant'});
+
 }
 function locateReviewQuote(start,end){
   if(reviewEditing){selectReviewQuote(reviewEditor(),start,end);return}
@@ -2290,7 +2325,6 @@ function renderReviewBasis(value){
   if(value&&text===reviewAlignedText)return;
   reviewAlignedText=text;basisContent.replaceChildren();
   $('#reviewSharedBasis').replaceChildren();
-  box.scrollTop=0;
   if(!value)return;
 
   const basis=value.basis||{},context=basis.draft_context||{},materials=context.materials||{};

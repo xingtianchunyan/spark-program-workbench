@@ -1,0 +1,393 @@
+"""Field-limited committee views and private, version-bound proposals."""
+import json
+import re
+
+from . import agenda_rounds, business_records, legacy, mcp_access as auth, meeting_agenda as agenda, weekly_report
+from .storage import Store, checksum, utcnow
+
+VOTABLE = ("pre_review", "pending", "in_progress")
+PRIVATE = re.compile(
+    r"(?i)\b(?:ck[bt]1[a-z0-9]{16,}|0x[a-f0-9]{40,}|sk-[a-z0-9_-]{8,}|(?:secret|ntn)_[a-z0-9_-]{10,})"
+    r"|(?:bearer\s+|(?:api[_ -]?key|access_token|password|secret)\s*[:=]\s*)[^\s,;]+"
+    r"|https?://(?:www\.|app\.)?notion\.(?:so|com)/\S+|[\w.+-]+@[\w.-]+\.\w+")
+
+
+def clean(value):
+    if isinstance(value, str):
+        return PRIVATE.sub("[已隐藏]", value)
+    if isinstance(value, dict):
+        return {k: clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean(x) for x in value]
+    return value
+
+
+def pick(row, keys):
+    return {key: row[key] for key in keys.split() if key in row}
+
+
+def current():
+    return agenda.week_start(utcnow())
+
+
+def page(items, offset, size=30):
+    if offset < 0:
+        raise ValueError("offset 必须非负")
+    return dict(items=items[offset:offset+size], total=len(items),
+                next_offset=offset+size if offset+size < len(items) else None)
+
+
+def save_agenda(conn, refreshed, snapshots):
+    """Called inside the web app's agenda sync. Keep cache across Railway restarts."""
+    if refreshed.get("updated_at"):
+        visible = {str(r["post_id"]) for rows in (refreshed.get("items") or {}).values() for r in rows}
+        data = {"at": refreshed["updated_at"], "visible": sorted(visible), "posts": snapshots}
+        conn.execute("INSERT OR REPLACE INTO meta VALUES('mcp_board',?)", (json.dumps(data, ensure_ascii=False),))
+
+
+def board(conn):
+    row = conn.execute("SELECT value FROM meta WHERE key='mcp_board'").fetchone()
+    cache = json.loads(row[0]) if row else {}
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (weekly_report.META_KEY,)).fetchone()
+    report = json.loads(row[0]) if row else None
+    summaries = {}
+    source = legacy.load_cache() or {}
+    classified = source.get("classified") or {}
+    cache["stages"] = {str(post.get("id")): key.replace("-", "_")
+                       for key in weekly_report.STATUS_BUCKETS
+                       for post in classified.get(key.replace("-", "_")) or []}
+    if report and agenda.report_week(report) == current():
+        for item in weekly_report.agenda(report, source):
+            if item["bucket"] in agenda_rounds.BUCKETS:
+                summaries[str(item["topic_id"])] = [r["summary"] for r in item["entries"]]
+    cache["summaries"] = summaries
+    return cache
+
+
+def context(conn, topic, week, cache=None):
+    agenda.opinion_key(topic, week)
+    info = agenda_rounds.read(conn, topic, week)
+    rows = agenda_rounds.effective(conn, topic, week)
+    posts = agenda_rounds.publications(conn, topic, week)
+    closed = bool(set(posts)-set(info.get("handled_posts", [])))
+    visible = bool(cache is not None and week == current() and (
+        topic in cache.get("visible", []) or topic in cache["summaries"] or info.get("bucket") == "pre_review"))
+    stage = (cache or {}).get("stages", {}).get(topic)
+    visible = visible and (not stage or stage == info.get("bucket"))
+    eligible = visible and info.get("bucket") in VOTABLE and not closed
+    snapshot = agenda.opinion_snapshot(week, rows) or {}
+    return dict(topic_id=topic, week=week, closed=closed, on_agenda=visible, votable=eligible,
+                version=checksum([info, rows, posts, (cache or {}).get("summaries", {}).get(topic), eligible]),
+                **pick(info, "title bucket number floor warning change"),
+                opinions=agenda.opinion_items(rows), votes=snapshot.get("votes", {}),
+                majority=snapshot.get("decision", "") if snapshot.get("confirmed_majority") else "")
+
+
+def projects(conn, grant, agenda_only, mine, bucket, offset):
+    cache = board(conn)
+    result = {}
+    if not agenda_only and not mine:
+        classified = legacy.load_cache().get("classified") or {}
+        for group in ("pre_review", "submitted", "pending", "in_progress", "completion", "closure", "rejection"):
+            source = classified.get("spark_program", {}) if group == "pre_review" else classified
+            for row in source.get(group) or []:
+                topic = str(row.get("id"))
+                if topic.isdigit():
+                    result[topic] = dict(topic_id=topic, title=row.get("title"), bucket=group)
+        for row in conn.execute("SELECT topic_id,title,lifecycle AS bucket FROM projects"):
+            result.setdefault(row[0], dict(row))
+    for row in conn.execute("SELECT topic_id FROM agenda_rounds WHERE week=? ORDER BY topic_id DESC", (current(),)):
+        topic = row[0]
+        item = context(conn, topic, current(), cache)
+        if topic in result and cache["stages"].get(topic, item.get("bucket")) != item.get("bucket"):
+            continue
+        own = next((o for o in item.pop("opinions") if o["username"] == grant["member"]), {})
+        item["my_vote"] = own.get("decision")
+        item["inherited_from"] = own.get("origin_week")
+        item["needs_vote"] = (grant["member"] in agenda.VOTING_MEMBERS and item["votable"]
+                              and (not item["my_vote"] or bool(item.get("warning") and item["inherited_from"])))
+        if (mine and not item["needs_vote"]) or (agenda_only and not item["on_agenda"]):
+            continue
+        result[topic] = item
+    return dict(week=current(), forum_snapshot_at=cache.get("at"),
+                **page([r for r in result.values() if not bucket or r["bucket"] == bucket], offset))
+
+
+def minutes(conn, topic, week):
+    results = []
+    for meeting in legacy.load_data().get("meetings") or []:
+        if business_records.date_week(meeting.get("date")) != week:
+            continue
+        for res in meeting.get("resolutions") or []:
+            tid = business_records.meeting_topic(res)
+            if not topic or topic == tid:
+                results.append(dict(source="meeting", topic_id=tid, **pick(res, "project decision round note")))
+    for row in conn.execute("""SELECT topic_id,title,outcome,summary,at FROM async_minutes WHERE week=?
+        AND id IN (SELECT max(id) FROM async_minutes WHERE week=? GROUP BY topic_id)
+        AND outcome<>'' ORDER BY id""", (week, week)):
+        if not topic or topic == row[0]:
+            results.append(dict(source="async", **dict(row)))
+    return results
+
+
+DRAFT_FIELDS = "id topic_id title template reply_week reply_number viewer_status published_floor my_review review_due_at"
+
+
+def progress(conn):
+    records = business_records.project(None, legacy.load_data().get("meetings") or [], connection=conn)
+    return {d["id"]: pick(d, "reasons notices count modified unresolved") for row in records for d in row["drafts"]}
+
+
+def draft(conn, owner, draft_id):
+    doc = Store._review_document(conn, draft_id, owner)
+    basis = doc["basis"].get("committee_opinions") or {}
+    week = basis.get("week") or doc["reply_week"]
+    topic = doc["topic_id"]
+    ctx = context(conn, topic, week) if topic.isdigit() and week else {}
+    resolutions = minutes(conn, topic, week) if topic.isdigit() and week else []
+    latest = context(conn, topic, current()) if topic.isdigit() and week != current() else ctx
+    review = progress(conn).get(draft_id, {})
+    original = pick(doc["basis"].get("resolution") or {}, "decision round note")
+    changed = bool(basis and basis.get("items") != ctx.get("opinions"))
+    comments = [pick(c, "author quote body created_at") for c in doc["comments"] if not c.get("deleted_at")]
+    return dict(**pick(doc, DRAFT_FIELDS+" draft_content round_number other_reviews revision"),
+                comments=comments, progress=review, original_resolution=original, at_generation=pick(basis, "week decision votes items confirmed_majority"),
+                committee=ctx, newer_week=latest if latest != ctx and latest.get("bucket") else None,
+                decisions=resolutions, opinions_changed=changed,
+                version=checksum([doc["round_token"], doc["viewer_status"], ctx, resolutions, latest, review]))
+
+
+def proposal(conn, grant, kind, version, topic="", decision="", note="", draft_id=0, quote="", target=""):
+    if not grant["prepare"]:
+        raise PermissionError("此授权只读")
+    if kind == "vote":
+        if grant["member"] not in agenda.VOTING_MEMBERS:
+            raise PermissionError("联络员无表决权")
+        obj = context(conn, topic, current(), board(conn))
+        if not obj["votable"]:
+            raise ValueError("项目不在本轮可评审范围")
+        if decision not in agenda.OPINION_GROUP or not note.strip():
+            raise ValueError("必须选择明确表态并填写具体意见")
+        decision, note = agenda.validate_opinion(decision, note)
+        display = dict(**pick(obj, "topic_id title week bucket number floor warning opinions"), decision=decision, note=note)
+    else:
+        obj = draft(conn, grant["owner"], draft_id)
+        if obj["viewer_status"] != "pending":
+            raise ValueError("仅可处理本人待审阅的草稿")
+        if kind == "comment":
+            if not (0 < len(quote.strip()) <= len(quote) <= 4000 and 0 < len(note.strip()) <= len(note) <= 4000):
+                raise ValueError("请提供原文和批注，各不超过 4000 字")
+            if obj["draft_content"].count(quote) != 1:
+                raise ValueError("请选取正文中唯一且完整的连续原文")
+        elif kind == "endorsed":
+            if target not in [r["username"] for r in obj["other_reviews"]]:
+                raise ValueError("只能附议其他已审阅成员")
+        elif kind not in ("approved", "reviewed"):
+            raise ValueError("无效审阅操作")
+        if kind in ("approved", "endorsed") and (obj["opinions_changed"] or obj["progress"].get("reasons")):
+            raise ValueError("起草后决议或评审意见已变化，请在工作台重新核对")
+        display = dict(**pick(obj, "topic_id title reply_week reply_number round_number draft_content comments "
+                                   "at_generation committee decisions newer_week opinions_changed progress original_resolution"),
+                       quote=quote, note=note, target=target, draft_id=draft_id)
+    if obj["version"] != version:
+        raise ValueError("版本已变化，请重新读取材料")
+    display["kind"] = kind
+    return dict(display=display, version=version, revision=obj.get("revision"))
+
+
+def prepare(conn, grant, **fields):
+    item = proposal(conn, grant, **fields)
+    auth.cleanup(conn)
+    gid = grant["id"]
+    rows = conn.execute("SELECT id,proposal FROM ai_proposals WHERE grant_id=?", (gid,)).fetchall()
+    for row in rows:
+        if json.loads(row["proposal"]) == item:
+            return {"proposal_id": row[0], "status": "等待本人确认，尚未提交"}
+    if len(rows) >= 30:
+        raise ValueError("请先处理已有待确认建议")
+    key = auth.secret()
+    conn.execute("INSERT INTO ai_proposals VALUES(?,?,?,?,?)",
+                 (key, gid, json.dumps(item, ensure_ascii=False), auth.now(), auth.now()+3600))
+    return {"proposal_id": key, "status": "等待本人在工作台「AI 待确认」确认，尚未提交"}
+
+
+def confirm(store, owner, key, bindings):
+    def fetch(conn):
+        row = conn.execute("SELECT * FROM ai_proposals WHERE id=? AND expires>?", (key, auth.now())).fetchone()
+        if not row:
+            raise ValueError("建议已失效或已处理")
+        grant = auth.active(conn, row["grant_id"], bindings)
+        if grant["owner"] != owner:
+            raise PermissionError("仅本人可确认")
+        return grant, json.loads(row["proposal"])
+
+    with store.read_snapshot() as conn:
+        grant, item = fetch(conn)
+    data = item["display"]
+    kind, topic = data["kind"], data["topic_id"]
+
+    def guard(conn):
+        # Repeat all checks under the SAME write lock as the existing business operation.
+        latest, saved = fetch(conn)
+        rebuilt = proposal(conn, latest, kind, saved["version"], topic, data.get("decision", ""),
+                           data.get("note", ""), data.get("draft_id", 0), data.get("quote", ""), data.get("target", ""))
+        if rebuilt != item:
+            raise ValueError("材料已变化，请重新准备")
+        conn.execute("DELETE FROM ai_proposals WHERE id=?", (key,))
+        auth.event(conn, owner, "confirmed_"+kind, topic,
+                   dict(grant=grant["id"], draft=data.get("draft_id"), week=data.get("week"), choice=data.get("decision")))
+
+    if kind == "vote":
+        store.save_meeting_opinion(topic, data["week"], grant["member"], data["decision"], data["note"],
+                                   agenda_title=data["title"], round_number=data["number"], guard=guard)
+    elif kind == "comment":
+        start = data["draft_content"].index(data["quote"])
+        store.comment_on_review_draft(data["draft_id"], item["revision"], start, start+len(data["quote"]),
+                                      data["note"], owner, guard=guard)
+    else:
+        store.mark_review_draft(data["draft_id"], owner, revision=item["revision"], decision=kind,
+                                target_username=data["target"] or None, guard=guard)
+    return {"confirmed": True}
+
+
+def knowledge(query, precedents):
+    from build_knowledge_index import load_chunks_with_content
+    from .draft_templates import safe_scope, knowledge_scope
+    if not 1 <= len(query.strip()) <= 100:
+        raise ValueError("请输入 1–100 字关键词")
+    root, scopes = legacy.knowledge_root(), legacy.knowledge_scopes()
+    results = []
+    for chunk in load_chunks_with_content(str(root)):
+        path = chunk["file"]
+        if (path == "spark/precedents.md") != precedents or not path.startswith(("ckb/", "spark/")):
+            continue
+        scope = safe_scope(path, scopes.get(path, knowledge_scope(path)))
+        if scope == "manual" or (root / path).is_symlink():
+            continue
+        text = chunk["heading"] + "\n" + chunk["content"]
+        pos = text.casefold().find(query.strip().casefold())
+        if pos >= 0:
+            results.append(dict(file=path, heading=chunk["heading"], scope=scope,
+                                excerpt=text[max(0, pos-180):pos+500]))
+    return {"references_only": True, "items": results[:5]}
+
+
+def register_tools(register):
+    @register
+    def my_profile(conn, grant):
+        """本人身份、能力和本周周三日期。所有建议只存入本人待确认，不能自动生效。"""
+        return dict(member=grant["member"], voting_member=grant["member"] in agenda.VOTING_MEMBERS,
+                    prepare=bool(grant["prepare"]), week=current(), choices=list(agenda.OPINION_GROUP))
+
+    @register
+    def list_projects(conn, grant, agenda_only: bool = False, bucket: str = "", offset: int = 0):
+        """列出项目。agenda_only 只看本周上会。bucket 可选 pre_review/pending/in_progress 等。"""
+        return projects(conn, grant, agenda_only, False, bucket, offset)
+
+    @register
+    def my_pending(conn, grant, offset: int = 0):
+        """本周本人尚需表决的项目和待审阅草稿，分别分页。无快照时请在网页刷新上会项目。"""
+        return dict(projects=projects(conn, grant, True, True, "", offset),
+                    drafts=list_drafts(conn, grant, offset=offset))
+
+    @register
+    def get_project(conn, grant, topic_id: str):
+        """一次核对项目、本周各人具体评审、申请人最新进展、周报、决议和草稿。用 version 准备表决。"""
+        cache = board(conn)
+        obj = context(conn, topic_id, current(), cache)
+        post = next((p for p in legacy._all_cached_posts() if str(p.get("id")) == topic_id), {})
+        fallback = conn.execute("SELECT title,lifecycle FROM projects WHERE topic_id=?", (topic_id,)).fetchone()
+        obj.setdefault("title", post.get("title") or (fallback[0] if fallback else ""))
+        if not obj["title"]:
+            raise ValueError("未找到该项目")
+        updates = cache.get("posts", {}).get(topic_id, [])
+        obj.setdefault("bucket", post.get("category") or (fallback[1] if fallback else ""))
+        overview = updates[0]["text"] if updates else (post.get("content") or post.get("excerpt") or "")
+        return dict(**obj, current_stage=cache["stages"].get(topic_id, obj["bucket"]), proposal=overview[:5000], link="https://talk.nervos.org/t/"+topic_id, forum_snapshot_at=cache.get("at"),
+                    latest=updates[-1] if updates and updates[-1]["floor"] > 1 else None, weekly=cache["summaries"].get(topic_id, []),
+                    resolutions=minutes(conn, topic_id, current()), drafts=list_drafts(conn, grant, "all", topic_id))
+
+    @register
+    def applicant_updates(conn, grant, topic_id: str):
+        """本地缓存的主帖和申请人最近五次发言，单条最多 24000 字。缺失表示未缓存，勿推断无更新。"""
+        agenda.opinion_key(topic_id, current())
+        cache = board(conn)
+        return dict(as_of=cache.get("at"), posts=cache.get("posts", {}).get(topic_id, []))
+
+    @register
+    def review_history(conn, grant, topic_id: str, offset: int = 0):
+        """按周读取历史表决、留言及各归档轮次。origin_week 表示继承，历史意见不算新票。"""
+        agenda.opinion_key(topic_id, current())
+        weeks = [r[0] for r in conn.execute("""SELECT week FROM agenda_rounds WHERE topic_id=?
+            UNION SELECT week FROM meeting_opinions WHERE topic_id=? ORDER BY week DESC""", (topic_id, topic_id))]
+        result = page(weeks, offset, 5)
+        result["items"] = [dict(**context(conn, topic_id, w),
+                                past=agenda_rounds.read(conn, topic_id, w).get("past", [])) for w in result["items"]]
+        return result
+
+    @register
+    def meeting_decisions(conn, grant, week: str = "", topic_id: str = "", offset: int = 0):
+        """按周三日期查询会议纪要决议和异步预审结论，保留来源，非当前轮投票。"""
+        return page(minutes(conn, topic_id, agenda.validate_week(week or current())), offset, 10)
+
+    @register
+    def list_tasks(conn, grant, topic_id: str = "", offset: int = 0):
+        """未完成任务的摘要，不含私人备注和链接。"""
+        rows = conn.execute("""SELECT id,topic_id,title,deadline FROM tasks WHERE done=0
+            AND (?='' OR topic_id=?) ORDER BY id DESC""", (topic_id, topic_id))
+        return page([dict(r) for r in rows], offset)
+
+    @register
+    def search_knowledge(conn, grant, query: str):
+        """检索授权技术或规则参考。只核对事实，不推导委员会拒绝理由。"""
+        return knowledge(query, False)
+
+    @register
+    def search_precedents(conn, grant, query: str):
+        """检索历史判例供预审比较，不能代替本轮决议。"""
+        return knowledge(query, True)
+
+    @register
+    def list_drafts(conn, grant, status: str = "pending", topic_id: str = "", offset: int = 0):
+        """本人审阅队列，status 为 pending/reviewed/published/all。同周多份按 id 和 reply_number 区分。"""
+        from .storage import _review_view
+        if status not in ("pending", "reviewed", "published", "all"):
+            raise ValueError("无效列表")
+        own = {r["draft_id"]: dict(r) for r in conn.execute(
+            "SELECT * FROM review_draft_reviews WHERE username=?", (grant["owner"],))}
+        rows = conn.execute("""SELECT id,topic_id,title,template,created_at,review_started_at,reply_week,
+            reply_number,published_floor,published_post_id FROM review_drafts
+            WHERE (?='' OR topic_id=?) ORDER BY created_at DESC,id DESC""", (topic_id, topic_id))
+        items = []
+        for row in rows:
+            obj = _review_view(row, [own[row[0]]] if row[0] in own else [], grant["owner"])
+            if status in ("all", obj["viewer_status"]):
+                items.append(pick(obj, DRAFT_FIELDS))
+        result = page(items, offset)
+        if result["items"]:
+            states = progress(conn)
+            for item in result["items"]:
+                item["progress"] = states.get(item["id"], {})
+        return result
+
+    @register
+    def get_draft(conn, grant, draft_id: int):
+        """逐段核对当前正文、批注、起草时评审、对应周最新意见和会议决议。缺少依据须明示。"""
+        return draft(conn, grant["owner"], draft_id)
+
+    @register
+    def prepare_vote(conn, grant, topic_id: str, version: str, decision: str, note: str):
+        """仅准备本人表决和具体意见。用 get_project.version。通过、待定、待定 · 需补证、拒绝、拒绝 · 可重提。"""
+        return prepare(conn, grant, kind="vote", version=version, topic=topic_id, decision=decision, note=note)
+
+    @register
+    def prepare_comment(conn, grant, draft_id: int, version: str, quote: str, note: str):
+        """按 get_draft.version 和唯一原文准备批注及具体措辞建议，等待本人确认。"""
+        return prepare(conn, grant, kind="comment", version=version, draft_id=draft_id, quote=quote, note=note)
+
+    @register
+    def prepare_review(conn, grant, draft_id: int, version: str, decision: str, target: str = ""):
+        """准备本人审阅。reviewed 仅完成审阅；approved 同意措辞；endorsed 附议指定 target。须本人确认。"""
+        if decision not in ("reviewed", "approved", "endorsed") or (target and decision != "endorsed"):
+            raise ValueError("审阅选择或附议对象错误")
+        return prepare(conn, grant, kind=decision, version=version, draft_id=draft_id, target=target)
