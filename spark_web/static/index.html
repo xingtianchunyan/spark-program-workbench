@@ -250,9 +250,16 @@
             <option value="milestone">首款 20% · 余款 80% 按里程碑</option>
           </select>
         </label>
-        <label>已确认汇率（USD/CKB，可选）
-          <input id="approvalRate" inputmode="decimal" placeholder="留空不折算" autocomplete="off">
+        <label>起草时 CKB 单价（USD/CKB）
+          <input id="approvalRate" inputmode="decimal" required aria-describedby="approvalQuoteSource" placeholder="请输入当前单价" autocomplete="off">
         </label>
+      </div>
+      <div class="approval-quote">
+        <div>
+          <strong id="approvalTotal" aria-live="polite"></strong>
+          <small id="approvalQuoteSource"></small>
+        </div>
+        <button type="button" id="approvalRefresh">刷新报价</button>
       </div>
       <div class="approval-checks">
         <label class="inline-check"><input id="approvalWallet" type="checkbox" class="check">请申请人提供 CKB 收款地址</label>

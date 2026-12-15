@@ -389,6 +389,10 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #approvalForm :is(input,textarea,select){padding:8px;font-size:13px}
 #approvalForm :is(input:read-only:not([type=checkbox]),select:disabled){color:var(--muted);cursor:default}
 #approvalScope{min-height:84px}
+.approval-quote{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+.approval-quote strong{font-variant-numeric:tabular-nums;color:var(--green);overflow-wrap:anywhere}
+.approval-quote small{display:block;margin-top:3px;color:var(--muted)}
+.approval-quote button{flex:none}
 .approval-checks{display:flex;gap:8px 20px;flex-wrap:wrap}
 .approval-checks .inline-check{color:var(--text)}
 .approval-checks .check{margin:0}
