@@ -29,6 +29,7 @@
 			}
 		}
 		handle {
+			encode /static/wallet-auth.js gzip
 			reverse_proxy 127.0.0.1:8765 {
 				header_up X-Forwarded-Proto https
 			}
