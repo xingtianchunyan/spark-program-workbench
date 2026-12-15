@@ -169,6 +169,16 @@ def review_text(content: str) -> str:
     return content.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def comment_body(body, kind):
+    if kind not in ("replace", "rewrite", "note"):
+        raise ValueError("请选择直接替换、按说明改写或仅讨论")
+    limit = 100_000 if kind == "replace" else 4_000
+    if not isinstance(body, str) or not body.strip() or len(body) > limit:
+        raise ValueError(f"批注内容须为 1–{limit:,} 个字符")
+    # Preserve deliberate indentation and Markdown line breaks in verbatim suggestions.
+    return review_text(body) if kind == "replace" else body.strip()
+
+
 def _visible_draft(content, comments=()):
     """Display old drafts without rewriting signed-off text or mutating any review row."""
     raw = review_text(content)
@@ -356,9 +366,14 @@ class Store:
                         (SELECT edited_at FROM review_drafts WHERE id=draft_id),'') THEN reviewed_at END
                     WHERE decision='approved'""")
             comment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_draft_comments)")}
-            for column in ("disposition","handled_by","handled_at","updated_by", "updated_at", "deleted_by", "deleted_at"):
+            for column in ("disposition","handled_by","handled_at","updated_by", "updated_at", "deleted_by", "deleted_at",
+                           "applied_text", "applied_quote", "applied_kind", "applied_instruction"):
                 if column not in comment_columns:
                     conn.execute(f"ALTER TABLE review_draft_comments ADD COLUMN {column} TEXT")
+            for column, sql_type in (("kind", "TEXT NOT NULL DEFAULT 'note'"),
+                                     ("applied_manually", "INTEGER"), ("superseded_by", "INTEGER")):
+                if column not in comment_columns:
+                    conn.execute(f"ALTER TABLE review_draft_comments ADD COLUMN {column} {sql_type}")
             conn.execute("""INSERT OR IGNORE INTO review_draft_reviews
                 (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
                 SELECT id,COALESCE(NULLIF(TRIM(reviewed_by),''),'legacy'),'reviewed',NULL,NULL,
@@ -741,7 +756,8 @@ class Store:
                 if disposition not in ("已采纳","不采纳"):
                     raise ValueError("无效的处理结果")
                 if not conn.execute("""UPDATE review_draft_comments SET disposition=?,handled_by=?,handled_at=?
-                        WHERE id=? AND draft_id=? AND deleted_at IS NULL""",
+                        WHERE id=? AND draft_id=? AND deleted_at IS NULL
+                        AND applied_text IS NULL AND superseded_by IS NULL""",
                         (disposition,actor,now,comment_id,draft_id)).rowcount:
                     raise ReviewConflict("批注已变化")
             else:
@@ -784,9 +800,7 @@ class Store:
                 prefix += 1
             while suffix < limit - prefix and before[-suffix-1] == content[-suffix-1]:
                 suffix += 1
-            conn.execute("UPDATE review_drafts SET round_base=COALESCE(round_base,draft_content), draft_content=?, edited_at=? WHERE id=?",
-                         (content, utcnow(), draft_id))
-            conn.execute("UPDATE review_draft_reviews SET approved_at=NULL WHERE draft_id=?", (draft_id,))
+            self._save_review_text(conn, draft_id, content, utcnow())
             for comment in document["comments"]:
                 if comment.get("deleted_at"):
                     continue
@@ -797,6 +811,14 @@ class Store:
                 conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
                              (start, end, comment["id"]))
             return self._review_document(conn, draft_id, actor)
+
+    @staticmethod
+    def _save_review_text(conn, draft_id, content, now):
+        # Wording approvals apply to a particular text. Completed reviews belong to the round.
+        conn.execute("""UPDATE review_drafts SET round_base=COALESCE(round_base,draft_content),
+                     draft_content=?, edited_at=?, publication_candidates=NULL WHERE id=?""",
+                     (content, now, draft_id))
+        conn.execute("UPDATE review_draft_reviews SET approved_at=NULL WHERE draft_id=?", (draft_id,))
 
     def set_review_approval(self, draft_id: int, actor: str, revision: str, approved: bool,
                             *, round_token: str = "", guard=None) -> dict:
@@ -827,9 +849,8 @@ class Store:
                          (utcnow(), document["id"], author))
 
     def comment_on_review_draft(self, draft_id: int, revision: str, start: int, end: int,
-                                body: str, author: str, *, guard=None, withdraw=False) -> dict:
-        if not body.strip() or len(body) > 4000:
-            raise ValueError("批注须为 1–4,000 字符")
+                                body: str, author: str, *, guard=None, withdraw=False, kind="note") -> dict:
+        body = comment_body(body, kind)
         with self.transaction() as conn:
             if guard:
                 guard(conn)
@@ -837,13 +858,13 @@ class Store:
             self._check_review_version(document, revision)
             self._withdraw_for_comment(conn, document, author, withdraw)
             text = document["draft_content"]
-            if not 0 <= start < end <= len(text) or end - start > 4000 or not text[start:end].strip():
-                raise ValueError("请选中 1–4,000 个正文字符后添加批注")
+            if not 0 <= start < end <= len(text) or end - start > 100_000 or not text[start:end].strip():
+                raise ValueError("请选择有效的草稿正文")
             raw = conn.execute("SELECT draft_content FROM review_drafts WHERE id=?", (draft_id,)).fetchone()[0]
             left, right = _stored_selection(raw, start, end) if raw != text else (start, end)
             conn.execute("""INSERT INTO review_draft_comments
-                (draft_id,start_offset,end_offset,quote,body,author,created_at) VALUES(?,?,?,?,?,?,?)""",
-                         (draft_id, left, right, text[start:end], body.strip(), author, utcnow()))
+                (draft_id,start_offset,end_offset,quote,body,author,created_at,kind) VALUES(?,?,?,?,?,?,?,?)""",
+                         (draft_id, left, right, text[start:end], body, author, utcnow(), kind))
             return self._review_document(conn, draft_id, author)
 
     def _editable_comment(self, conn, draft_id: int, comment_id: int,
@@ -855,20 +876,23 @@ class Store:
             raise KeyError("批注不存在")
         if comment["deleted_at"]:
             raise ReviewConflict("批注已删除，不能再次修改。")
+        if comment["applied_text"] is not None or comment["superseded_by"] is not None:
+            raise ReviewConflict("这条批注已处理，请对最新正文重新批注。")
         if comment["author"] != actor:
             raise PermissionError("只能修改或删除自己添加的批注")
         return document, comment
 
     def update_review_comment(self, draft_id: int, comment_id: int, revision: str,
-                              body: str, actor: str, *, withdraw=False) -> dict:
-        if not body.strip() or len(body) > 4000:
-            raise ValueError("批注须为 1–4,000 字符")
+                              body: str, actor: str, *, withdraw=False, kind=None) -> dict:
         with self.transaction() as conn:
-            document, _ = self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            document, comment = self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            if kind is None:
+                kind = comment["kind"]
+            body = comment_body(body, kind)
             self._withdraw_for_comment(conn, document, actor, withdraw)
             conn.execute("""UPDATE review_draft_comments
-                SET body=?,updated_by=?,updated_at=?,disposition=NULL,handled_at=NULL,handled_by=NULL WHERE id=?""",
-                (body.strip(), actor, utcnow(), comment_id))
+                SET body=?,kind=?,updated_by=?,updated_at=?,disposition=NULL,handled_at=NULL,handled_by=NULL WHERE id=?""",
+                (body, kind, actor, utcnow(), comment_id))
             return self._review_document(conn, draft_id, actor)
 
     def delete_review_comment(self, draft_id: int, comment_id: int,
