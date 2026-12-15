@@ -26,6 +26,12 @@ def setup(tmp):
     (tmp / "data").mkdir()
     from spark_web import server
 
+    class Loopback(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            import sys
+            if not isinstance(sys.exc_info()[1], (ssl.SSLEOFError, BrokenPipeError, ConnectionResetError)):
+                super().handle_error(request, client_address)
+
     class TestServer(server.Handler):
         def log_message(self, *args):
             pass
@@ -44,7 +50,7 @@ def setup(tmp):
     with server.STORE.transaction() as db:
         server.agenda_rounds.sync(db, week, {"101": dict(title="Test card", bucket="pre_review")}, [], server.utcnow())
     server.STORE.save_review_draft("101", "Test reply", "", "reply", "Thank you for the update.", reply_week=week)
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), TestServer)
+    httpd = Loopback(("127.0.0.1", 0), TestServer)
     name = urlsplit(ORIGIN).hostname
     cert, key = tmp / "cert.pem", tmp / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
@@ -134,9 +140,20 @@ def exercise(server, httpd, browser, wallet, panel_url):
             site.wait_for_function("!!window.utxoGlobal?.ckbSigner")
             print("PASS wallet injection")
             site.locator("#walletLogin").click()
-            site.locator("ccc-button").filter(has_text="UTXO Global Wallet").first.click()
-            site.locator("ccc-button").filter(has_text=re.compile(r"^\s*CKB\s*$")).first.click()
-            wallet_popup(browser, wallet_origin, site.get_by_text("签名并登录", exact=True))
+            # CCC remembers the wallet and can skip its picker on later logins.
+            ready = site.get_by_text("签名并登录", exact=True)
+            if index:
+                from playwright.sync_api import TimeoutError as BrowserTimeout
+                try:
+                    ready.wait_for(timeout=4500)
+                except BrowserTimeout:
+                    pass
+            if not ready.is_visible():
+                site.locator("ccc-button").filter(has_text="UTXO Global Wallet").first.click()
+                site.locator("ccc-button").filter(has_text=re.compile(r"^\s*CKB\s*$")).first.click()
+                wallet_popup(browser, wallet_origin, ready)
+            else:
+                print("PASS automatic wallet reconnect")
             pending = list(server.wallet_auth._PENDING.values())
             assert len(pending) == 1
             addr = pending[0].address
