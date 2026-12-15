@@ -56,7 +56,12 @@ def onboard(page, network='testnet'):
     fresh = Mnemonic('english').generate(128)
     _type_private(page, entries.first, fresh)
     del fresh
-    _button(page, 'Continue').click(timeout=_WAIT)
+    page.keyboard.press('Escape')
+    page.get_by_text('Enter your Mnemonic to restore your wallet', exact=True).click()
+    print('CHECK wallet form', page.locator('button.btn.primary').count(),
+          page.get_by_text('Continue', exact=True).count())
+    page.locator('button.btn.primary').last.press('Enter', timeout=_WAIT)
+    print('CHECK wallet confirmed')
     _home(page)
     select_network(page, network)
 

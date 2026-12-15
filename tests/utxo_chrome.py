@@ -77,7 +77,18 @@ def test(tmp):
             from utxo_wallet import onboard
             wallet = browser.new_page()
             wallet.goto(extensions["UTXO Global Wallet"] + "/index.html")
-            onboard(wallet, "mainnet")
+            try:
+                onboard(wallet, "mainnet")
+            except Exception:
+                if not wallet.is_closed():
+                    body = wallet.locator("body").inner_text()
+                    allowed = ("Continue", "Receive", "Meepo", "Nervos", "Create Password",
+                               "Words are invalid", "Please insert all the words", "Welcome",
+                               "Select Network", "Bitcoin", "Switch Network", "Restore mnemonic")
+                    print("CHECK step labels", [word for word in allowed if word in body])
+                    for tag in ["button", "input", "a", "input[role=combobox]", "img[alt=icon]"]:
+                        print("CHECK", tag, wallet.locator(tag).count())
+                raise
             print("PASS fresh UTXO Global wallet")
             if (ROOT / "tests/utxo_interactions.py").is_file():
                 from utxo_interactions import exercise
