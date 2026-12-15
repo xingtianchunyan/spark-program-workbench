@@ -21,7 +21,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import mcp_access
+from . import approval_notice, liaison_corpus, mcp_access
 from .config import AUTO_NOTION, BUILD_VERSION, DATA_DIR, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
 from . import access_codes, ai_usage, chain, data_export, draft_situations, draft_templates, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
@@ -254,7 +254,8 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: s
     return STORE.save_review_draft(topic_id, title, url, str(plan.get("template_name") or ""),
                                    content, analysis, basis=plan.get("draft_basis"), replace_untouched=False,
                                    reply_week=week, target_id=target["id"] if target else None,
-                                   target_revision=target["revision"] if target else "")
+                                   target_revision=target["revision"] if target else "",
+                                   target_round_token=target["round_token"] if target else "")
 
 
 def _cached_review_topic_tags(drafts: list[dict]) -> dict[str, list[str]]:
@@ -927,6 +928,12 @@ def scheduled_refresh_loop() -> None:
             traceback.print_exc()
 
 
+def _sync_liaison_corpus():
+    known = [r["topic_id"] for r in STORE.query(
+        "SELECT DISTINCT topic_id FROM review_drafts WHERE published_post_id IS NOT NULL")]
+    return liaison_corpus.sync(known)
+
+
 def publication_scan_loop() -> None:
     while True:
         try:
@@ -942,6 +949,8 @@ def publication_scan_loop() -> None:
                         "SELECT forum_username FROM users WHERE enabled=1 AND forum_username IS NOT NULL"))
                     result = review_publication.scan_publications(STORE, fetch_topic, authors)
                     STORE.audit("scheduler", "review_publication_scan", now.date().isoformat(), result)
+                    # Piggyback on the once-per-day claim, never on the interactive drafting path.
+                    _sync_liaison_corpus()
         except Exception:
             traceback.print_exc()
         time.sleep(SCHEDULER_INTERVAL)
@@ -2072,6 +2081,12 @@ class Handler(BaseHTTPRequestHandler):
             tag = (query.get("tag") or [""])[0] or None
             self.json(200, {"chunks": legacy.knowledge_chunks(tag)})
             return
+        if path == "/api/liaison-corpus":
+            if not self._session():
+                self.json(401, {"error":"请先登录"})
+                return
+            self.json(200, liaison_corpus.status())
+            return
         if path == "/api/templates":
             if not self._session():
                 self.json(401, {"error": "请先登录"})
@@ -2336,6 +2351,14 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.body_json()
                 self.json(200, legacy.replace_section(str(data.get("section") or ""), data.get("value")))
                 return
+            if path == "/api/liaison-corpus/sync":
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能同步回复措辞")
+                self.body_json()
+                result = _sync_liaison_corpus()
+                STORE.audit(session["username"], "liaison_corpus_sync", "", {"analyzed": result["analyzed"]})
+                self.json(200, result)
+                return
             if path == "/api/templates/save":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能编辑模板")
@@ -2540,7 +2563,7 @@ class Handler(BaseHTTPRequestHandler):
                             topic_id, week, data["target_id"], data["target_revision"])
                     plan = legacy.ai_draft_plan(
                         data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
-                        forum_username=forum_username, committee_opinions=opinions,
+                        forum_username=forum_username, committee_opinions=opinions, target=target,
                         internal_pre_review=_active_pre_review(topic_id,week))
                     if plan["is_pre_review"]:
                         raise ValueError("此模板用于生成内部预审决议，委员会评审请使用立项回帖模板。")
@@ -2556,17 +2579,30 @@ class Handler(BaseHTTPRequestHandler):
                                 "resolution_index": plan.get("resolution_index"), **extra}
 
                     sources = review_basis.generation_sources(plan)
-                    if plan.get("fixed_body"):
+                    approval = plan["draft_context"].get("approval")
+                    if approval and not plan["stages"]:
+                        prompt = "按已核对的范围和金额分段生成立项通知，未调用模型。"
+                        content = ""
+                    elif plan.get("fixed_body"):
                         prompt = f"按「{plan['template_name']}」固定模板填入本次付款记录。"
                         content = plan["fixed_body"]
                     else:
-                        prompt = review_basis.annotate_prompt(plan["stages"][0]["prompt"], sources)
+                        prompt = plan["stages"][0]["prompt"]
+                        if not approval:
+                            prompt = review_basis.annotate_prompt(prompt, sources)
                         content, error = _call_ai("reply_draft", provider, api_key, prompt, plan["model"], timeout=timeout)
                         if error:
                             raise RuntimeError(error)
                         if (not content or not content.strip()) and not plan.get("proposal_rejection"):
                             raise RuntimeError("AI 返回空草稿")
-                    content = business_records.take_minutes(plan, content or "")
+                    if not approval:
+                        content = business_records.take_minutes(plan, content or "")
+                    if approval and plan["draft_basis"].get("meeting_id"):
+                        source = plan["draft_basis"]
+                        current = next((m for m in legacy.load_data().get("meetings", [])
+                                        if str(m.get("id")) == source["meeting_id"]), {})
+                        meeting_drafts.validated_resolution(current, source["meeting_id"], plan["resolution_index"],
+                                                            plan["writing"]["resolution_fingerprint"], topic_id)
                     content = review_basis.finish_draft(plan, content, sources)
                     draft_id = _cache_review_draft(plan, content, week=week, target=target)
                     if not draft_id:
@@ -2576,6 +2612,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(200, {"content": content, "prompt": prompt,
                                     "draft_id": draft_id, "topic_id": topic_id, "draft_basis": plan.get("draft_basis"),
                                     "draft_context": plan["draft_context"]})
+                    return
+                except approval_notice.ConfirmTerms as exc:
+                    self.json(409, {"error": str(exc), "approval_confirmation": exc.details})
                     return
                 except meeting_drafts.CommitteeReviewConfirmation as exc:
                     self.json(400, {"error": str(exc), "review_confirmation": exc.details})
@@ -3259,6 +3298,8 @@ class Handler(BaseHTTPRequestHandler):
                         "{\"date\":\"日期\",\"title\":\"会议标题\",\"resolutions\":["
                         "{\"project\":\"项目名称\",\"decision\":\"通过/拒绝/待定/关闭/完成\",\"budget\":\"预算金额\",\"note\":\"备注\"}"
                         "]}\n\n"
+                        "有条件通过按通过记录，备注须保留有条件通过及其条件。预算只写本轮核准总额，未核准留空。"
+                        "申请额、委员建议、分期金额仅在备注中按原含义记录。\n"
                         f"会议记录：\n{text[:8000]}\n\n"
                         "请只返回JSON，不要解释。"
                     )
@@ -3271,7 +3312,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise RuntimeError("AI 返回中未找到 JSON")
                     parsed = json.loads(match.group())
                     for res in parsed.get("resolutions", []):
-                        res["decision"] = legacy.standardize_decision(str(res.get("decision") or ""))
+                        raw = str(res.get("decision") or "").strip()
+                        if raw in ("有条件通过", "附条件通过", "无条件通过"):
+                            note = str(res.get("note") or "")
+                            if not note.startswith(raw):
+                                res["note"] = raw + "，" + note
+                            raw = "通过"
+                        res["decision"] = legacy.standardize_decision(raw)
                     self.json(200, {"parsed": parsed})
                     return
                 self.json(200, {"parsed": legacy.parse_meeting_text(text)})

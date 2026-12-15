@@ -48,6 +48,8 @@ def resolve_reply(url, expected_topic):
         raise ValueError("论坛返回的主题与预期不一致")
     for post in window.get("post_stream", {}).get("posts", []):
         if post.get("post_number") == floor and post.get("id") and not post.get("deleted_at"):
+            from . import liaison_corpus
+            liaison_corpus.ingest(topic_id, [post], known=True)
             return _post_metadata(post, topic_id)
     raise ValueError("论坛中找不到这个回帖楼层")
 

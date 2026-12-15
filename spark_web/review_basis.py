@@ -164,6 +164,9 @@ def annotate_prompt(prompt, sources):
 
 def finish_draft(plan, content, sources):
     """Strip internal markings and attach only exact, unambiguous paragraph matches."""
+    if (plan.get("draft_context") or {}).get("approval"):
+        from .approval_notice import render
+        return render(plan, content, sources)
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     writing = plan.get("writing")
     if "[[review]]" in content:

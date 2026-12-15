@@ -225,24 +225,21 @@ We will arrange a new round of review as soon as possible."""
     "Approved (通过通知)": {
         "desc": "提案通过评审，给出资助金额和后续流程",
         "template": """Hi @[申请人],
-I'm glad to share that the Spark Program Committee has approved your [项目名称] proposal for a grant of [金额] USD.
+I’m glad to share that the Spark Program Committee has [conditionally] approved your [项目名称] proposal.
 
-The committee recognizes [项目价值简述].
+1. Scope / Conditions of Approval
+   [本轮交付与排除项。有条件通过请申请人确认范围和金额。]
 
-Here are the next steps:
-1. **Funding & Wallet Address**
-   - Total grant: [金额]
-   - First installment (20%, [金额]): will be disbursed shortly
-   - Please provide a CKB wallet address
-   - Remaining 80% follows a flexible model
-2. **Weekly Sync**
-   - Text-based updates on this thread at a fixed time each week, with committee feedback.
-   - Or a brief live video call.
-   - Please let us know your preference and a time that works for you.
-3. **Proposal Content Lock**
-   - We'll lock the current version of your proposal post as the reference baseline for deliverable verification.
+2. Funding & Wallet Address
+   The grant is [已确认金额] USD, payable in CKB. [有约定才写分期。尚缺地址时再请对方提供。]
 
-Congratulations and looking forward to the collaboration!"""
+3. Weekly Updates
+   Please post a brief written update in this thread each week. [尚未约定时间时请对方告知固定日期和时间。]
+
+4. Proposal Content Lock
+   We’ll use the agreed version of the proposal as the baseline for reviewing deliverables.
+
+[有条件通过期待确认，普通通过祝贺并期待首次更新。]"""
     },
     "Rejection (拒绝通知)": {
         "desc": "经过多轮评审后决定拒绝，需说明原因",

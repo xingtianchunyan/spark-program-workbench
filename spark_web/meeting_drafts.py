@@ -5,9 +5,10 @@ import hashlib
 import hmac
 import json
 import re
+from decimal import Decimal
 from typing import Callable
 
-from . import draft_situations, first_payment, meeting_agenda, role_reply_templates
+from . import committee_writing, draft_situations, first_payment, meeting_agenda, role_reply_templates
 from .draft_templates import latest_applicant_reply, reply_history
 
 
@@ -22,7 +23,19 @@ APPLICATION_TEMPLATES = {"approved": "立项 · 通过", "conditional": "立项 
                          "deferred": "立项 · 待补材料", "rejected": "立项 · 拒绝"}
 SCENE_TEMPLATES = {"milestone": "里程碑评审", "funding": "拨款审批",
                    "change": "预算、范围或工期变更", "progress": "周报互动-鼓励"}
-CONDITIONAL_APPROVAL = re.compile(r"有条件通过|条件是|以.{1,40}为条件|subject\s+to|conditional(?:ly)?\s+approv", re.I)
+APPROVAL_TEMPLATES = {APPLICATION_TEMPLATES[key] for key in ("approved", "conditional")}
+UNCONDITIONAL_APPROVAL = re.compile(
+    r"(?<!非)(?<!不是)(?<!无法)无条件|不附(?:加|带)?(?:任何)?条件|没有(?:附加)?条件|无需附加条件|"
+    r"(?<!not )\bunconditional(?:ly)?\b|\b(?:no|without) (?:additional )?conditions\b", re.I)
+CONDITIONAL_APPROVAL = re.compile(
+    r"有条件(?:地?通过|批准|立项|同意|[，,。；;：:\s]|$)|附(?:加|带)?条件|条件(?:是|为|[:：])|"
+    r"前提(?:是|为|[:：])|以.{1,40}为(?:条件|前提)|需先(?:提供|确认|补充|提交|完成)|"
+    r"仅(?:限|保留|资助)|只(?:资助|保留)|删去|去掉|移除|不(?:在|纳入|含).{0,12}(?:范围|本轮)|"
+    r"本(?:轮|次)(?:仅|只|不含|不包括|不资助)|"
+    r"\b(?:subject to|contingent on|provided that|conditional(?:ly)? approv|limited to|exclude[ds]?\b)", re.I)
+_OFFER_AMOUNT = re.compile(
+    r"(原申请|原预算|申请金额|requested|核准|获批|批准|批|最终|建议|approved|suggested)"
+    r"\s*(?:金额|预算|资助)?\s*[:：为]?\s*(?:\$|USD\s*)\s*(\d+(?:,\d{3})*(?:\.\d+)?)", re.I)
 NO_REPLY = re.compile(r"(?:^|[。；;\n])\s*(?:[-*]\s*)?(?:(?:本次|本轮|目前)?(?:暂不|无需|无须|不需要)回复|no\s+reply\s+needed)", re.I)
 FOLLOW_UP = re.compile(r"简单催促|催更|提醒更新|催促|进度提醒|weekly\s+reminder|remind", re.I)
 FINAL_REMINDER = re.compile(r"(?:发出|发送|发布|发)[^。；\n]{0,15}(?:最后通牒|最终通知)|(?:send|issue) (?:a |the )?(?:final notice|ultimatum)", re.I)
@@ -39,6 +52,52 @@ class CommitteeReviewConfirmation(DraftNeedsConfirmation):
     def __init__(self, snapshot):
         super().__init__("委员会表态尚未形成明确多数，请确认本轮立项评审结论。")
         self.details = {key: snapshot[key] for key in ("fingerprint", "votes", "suggested_decision")}
+
+
+def _voting_notes(opinions, decision):
+    return [{**row, "note": committee_writing.public_text(row["note"])}
+            for row in (opinions or {}).get("items", [])
+            if row["username"] in meeting_agenda.VOTING_MEMBERS
+            and meeting_agenda.OPINION_GROUP.get(row["decision"]) == decision]
+
+
+def _revised_offer(note, budget):
+    # A different offer is a cue to review terms, not permission to use a suggested amount.
+    requested, offered = set(), set()
+    if re.fullmatch(r"\$?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*USD)?", budget, re.I):
+        offered.add(Decimal(re.sub(r"[^\d.]", "", budget)))
+    for label, amount in _OFFER_AMOUNT.findall(note):
+        group = requested if label.lower() in {"原申请", "原预算", "申请金额", "requested"} else offered
+        group.add(Decimal(amount.replace(",", "")))
+    return bool(requested and offered and requested != offered)
+
+
+def _has_condition(note, budget):
+    clauses = re.split(r"[。；;\n]", note)
+    for clause in clauses:
+        if not re.match(r"\s*(?:此前|上次|之前|原计划|previously\b)", clause, re.I):
+            for pattern in (CONDITIONAL_APPROVAL, draft_situations.OFFER_CHANGE):
+                if any(not re.search(r"(?:无[需须]|不必|不|不用|不需要|没有|不同意|不建议)\s*$", clause[:match.start()])
+                       for match in pattern.finditer(clause)):
+                    return True
+    return _revised_offer(note, budget)
+
+
+def approval_template(*, resolution=None, opinions=None, supplement="", requested="") -> str:
+    """Choose the shape of an approved application, never its amount or decision."""
+    # A recorded decision supersedes earlier proposals, including proposed conditions.
+    if resolution:
+        if resolution.get("decision") == "有条件通过":
+            return APPLICATION_TEMPLATES["conditional"]
+        texts = [committee_writing.public_text(str(resolution.get("note") or ""))]
+    else:
+        texts = [row["note"] for row in _voting_notes(opinions, "通过")]
+    for group in (texts, [committee_writing.public_text(supplement)]):
+        if any(UNCONDITIONAL_APPROVAL.search(note) for note in group):
+            return APPLICATION_TEMPLATES["approved"]
+        if any(_has_condition(note, str((resolution or {}).get("budget") or "")) for note in group):
+            return APPLICATION_TEMPLATES["conditional"]
+    return requested if requested in APPROVAL_TEMPLATES else APPLICATION_TEMPLATES["approved"]
 
 
 def _topic_id(value: str) -> str:
@@ -104,6 +163,8 @@ def initial_review_topic(topic: dict, internal_pre_review=False) -> bool:
 
 def _template_choice(resolution: dict) -> tuple[str, str, str]:
     decision = str(resolution.get("decision") or "").strip()
+    if decision == "有条件通过":
+        decision = "通过"
     note = str(resolution.get("note") or "").strip()
     if NO_REPLY.search(note):
         return "skip", "", "备注明确说明本次无需回复"
@@ -148,8 +209,14 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     kind = preferred.get("structure", {}).get("kind", default_kind) if preferred and not batch else default_kind
     applicant = (latest_applicant_reply(topic, history)
                  if kind == "reply" and not resolution and not supplement else None)
+    scoped_opinions, scoped_resolution = opinions, resolution
+    if (resolution or opinions or {}).get("decision") in ("通过", "有条件通过"):
+        if opinions:
+            scoped_opinions = {**opinions, "items": _voting_notes(opinions, "通过")}
+        if resolution:
+            scoped_resolution = {**resolution, "note": committee_writing.public_text(str(resolution.get("note") or ""))}
     basis = draft_situations.build(
-        topic_tags(topic), resolution=resolution, opinions=opinions, kind=kind, supplement=supplement,
+        topic_tags(topic), resolution=scoped_resolution, opinions=scoped_opinions, kind=kind, supplement=supplement,
         matter=matter, outcome=outcome, applicant_reply=applicant, initial_review=initial_review)
     reason = ""
     warnings = []
@@ -187,7 +254,11 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             warnings.append("本项没有确认实际打款，已重新匹配模板")
             preferred = None
             automatic = True
-    if kind == "reply" and initial_review and not resolution:
+    subjects = basis["request"]["ids"]
+    execution_review = ((opinions or {}).get("confirmed_majority") and opinions["decision"] == "通过" and
+                        any(key in subjects for key in ("milestone", "payment", "funding", "completion", "closure"))
+                        and not basis["request"].get("floor"))
+    if kind == "reply" and initial_review and not resolution and not execution_review:
         if not opinions:
             raise DraftNeedsConfirmation("尚无明确的初次立项评审结论，请先在上会项目登记委员表态。")
         outcomes = {value: draft_situations.MEETING_OUTCOMES[value] for value in meeting_agenda.PRIMARY_OPINIONS}
@@ -201,16 +272,17 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             confirmed = selected
 
         agreed = outcomes[confirmed]
-        votes = [row for row in opinions["items"] if meeting_agenda.OPINION_GROUP.get(row["decision"]) == confirmed]
-        conditions = any(CONDITIONAL_APPROVAL.search(row["note"]) for row in votes)
+        votes = _voting_notes(opinions, confirmed)
         # The new leaning options affect the tally only. Old instructions belong to old votes.
         wording = ""
         if confirmed == "拒绝" and sum(row["decision"] == "拒绝 · 可重提" for row in votes) >= 2:
             wording = "拒绝 · 可重提"
         elif confirmed == "待定" and any(row["decision"] == "待定 · 需补证" for row in votes):
             wording = "待定 · 需补证"
-        name = APPLICATION_TEMPLATES["conditional" if agreed == "approved" and conditions else agreed]
-        if requested in APPLICATION_TEMPLATES.values() and requested != name:
+        name = (approval_template(opinions=opinions, supplement=supplement, requested=requested)
+                if agreed == "approved" else APPLICATION_TEMPLATES[agreed])
+        if (requested in APPLICATION_TEMPLATES.values() and requested != name
+                and not (agreed == "approved" and requested in APPROVAL_TEMPLATES)):
             raise DraftNeedsConfirmation(f"手选模板与立项评审结论不一致，本轮对应「{name}」。")
         source = "上会项目的委员会初次正式评审"
         basis["request"] = {"ids": ["application"], "label": "立项申请", "source": source}
@@ -219,8 +291,18 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
         basis["matched_clauses"] = [{"ids": ["application"], "outcome": agreed, "source": source, "text": row["note"][:240]}
                                     for row in votes if row["note"]]
         return {"template": name, "draft_situation": basis, "applicant_reply": None,
-                "reason": source + " · " + name, "warnings": [], "formal_review": True,
+                "reason": source + " · " + name, "warnings": warnings, "formal_review": True,
                 "formal_decision": confirmed, "formal_wording": wording}
+    application = subjects == ["application"] or (subjects == ["unknown"] and (
+        initial_review or requested in APPROVAL_TEMPLATES and draft_situations.is_proposal_status_subject(basis)))
+    approved = (application and basis["conclusion"]["id"] == "approved"
+                and (bool(resolution) or not opinions or opinions["confirmed_majority"]))
+    if requested in APPROVAL_TEMPLATES and not approved:
+        if not batch:
+            raise DraftNeedsConfirmation("本次事项或决议不属于立项通过，请核对模板。")
+        warnings.append("立项通过模板与本项材料不符，按本项重新匹配")
+        preferred = None
+        automatic = True
     if preferred is not None and batch:
         role = preferred.get("role_template") or {}
         subjects = basis["request"]["ids"]
@@ -253,11 +335,9 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
                 name = SIMPLE_TEMPLATE
             warnings.append(f"没有匹配的角色模板，采用「{name}」")
         subjects = basis["request"]["ids"]
-        if (resolution and (subjects == ["application"] or initial_review and subjects == ["unknown"])
+        if (resolution and application
                 and basis["conclusion"]["id"] in {"approved", "deferred", "rejected"}):
             key = basis["conclusion"]["id"]
-            if key == "approved" and CONDITIONAL_APPROVAL.search(str(resolution.get("note") or "")):
-                key = "conditional"
             if APPLICATION_TEMPLATES[key] in templates:
                 name, reason, warnings = APPLICATION_TEMPLATES[key], "按纪要确认的立项评审结论匹配", []
         if basis["conclusion"]["id"] == "itemized":
@@ -266,6 +346,12 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             candidate = SCENE_TEMPLATES.get(subjects[0])
             if candidate in templates and (name != DECISION_TEMPLATES["关闭"]):
                 name, reason, warnings = candidate, "按本轮事项匹配专用模板", []
+    if approved and (name in APPROVAL_TEMPLATES or
+                     (preferred is None and (opinions or {}).get("confirmed_majority"))):
+        selected = approval_template(resolution=resolution, opinions=opinions, supplement=supplement, requested=requested)
+        if selected in templates:
+            name = selected
+            reason = "按立项决议和已记录的资助范围匹配「" + name + "」"
     if name not in templates:
         raise ValueError("所需模板及简洁决议通知模板均不可用")
     needs_review = ((opinions or {}).get("conflict") and not resolution
@@ -453,6 +539,6 @@ def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
                     match_evidence=choice["draft_situation"]["matched_clauses"],
                     requires_confirmation=guard["requires_confirmation"],
                     warnings=[*choice["warnings"], *guard["warnings"]], reply_history=history)
-        if opinions["conflict"]:
+        if opinions["conflict"] and not choice.get("formal_review"):
             item["warnings"].append("委员表态有分歧，采用中性表述，留待委员会确认")
     return {"kind": "committee_opinions", "week": week, **_plan_summary(items)}
