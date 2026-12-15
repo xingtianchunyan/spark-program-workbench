@@ -1,0 +1,214 @@
+import asyncio
+import base64
+import hashlib
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from spark_web import agenda_rounds, mcp_access as auth, mcp_tools as tools
+from spark_web.storage import Store, utcnow
+
+
+class CommitteeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(Path(tmp.name)/"work.db")
+        self.bindings = {"wallet1": "hanssen", "wallet2": "xingtianchunyan", "wallet3": "zz_tovarishch"}
+        self.week = tools.current()
+        with self.store.transaction() as conn:
+            for member in self.bindings.values():
+                conn.execute("INSERT INTO users VALUES(?,'','operator',?,1,?)", ("user-"+member, member, utcnow()))
+            agenda_rounds.sync(conn, self.week, {"101": dict(title="测试", bucket="pre_review")}, [], utcnow())
+        self.tools = {}
+        def register(fn):
+            self.tools[fn.__name__] = fn
+            return fn
+        tools.register_tools(register)
+        for method, value in (("load_data", {}), ("load_cache", {})):
+            p = patch.object(tools.legacy, method, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.access = self.web("create", prepare=True)["token"]
+
+    def web(self, action, wallet="wallet1", **args):
+        member = self.bindings[wallet]
+        session = dict(auth_method="wallet", username="user-"+member, forum_username=member)
+        return auth.manage(self.store, session, wallet, self.bindings, dict(action=action, **args))
+
+    def call(self, name, token=None, **args):
+        with self.store.transaction() as conn:
+            grant = auth.lookup(conn, token or self.access, "access", self.bindings)[0]
+            return tools.clean(self.tools[name](conn, grant, **args))
+
+    def vote(self, token=None, topic="101"):
+        version = self.call("get_project", topic_id=topic)["version"]
+        return self.call("prepare_vote", token, topic_id=topic, version=version, decision="拒绝", note="具体原因")["proposal_id"]
+
+    def test_private_vote_owner_and_replay(self):
+        self.assertEqual(self.call("my_pending")["projects"]["total"], 1)
+        key = self.vote()
+        self.assertEqual(key, self.vote())
+        self.assertEqual(self.web("list", "wallet3")["pending"], [])
+        with self.assertRaises(PermissionError):
+            self.web("confirm", "wallet3", id=key)
+        self.assertEqual(self.store.meeting_opinions("101", self.week), [])
+        self.web("confirm", id=key)
+        self.assertEqual(self.store.meeting_opinions("101", self.week)[0]["username"], "hanssen")
+        self.assertEqual(self.call("my_pending")["projects"]["total"], 0)
+        with self.assertRaises(ValueError):
+            self.web("confirm", id=key)
+        key = self.vote(self.web("create", "wallet3", prepare=True)["token"])
+        self.web("confirm", "wallet3", id=key)
+        self.assertEqual(self.call("meeting_decisions")["items"][0]["outcome"], "拒绝")
+
+    def test_access(self):
+        for token in (self.web("create")["token"], self.web("create", "wallet2", prepare=True)["token"]):
+            with self.assertRaises(PermissionError):
+                self.vote(token)
+        with self.assertRaises(PermissionError):
+            auth.manage(self.store, {"username": "guest"}, "", self.bindings, {"action": "create"})
+        key = self.vote()
+        gid = self.web("list")["grants"][0]["id"]
+        self.web("revoke", id=gid)
+        with self.assertRaises(ValueError):
+            self.web("confirm", id=key)
+        with self.assertRaises(PermissionError):
+            self.call("my_profile")
+        new = self.web("create")["token"]
+        self.bindings.clear()
+        with self.assertRaises(PermissionError):
+            self.call("my_profile", new)
+
+    def test_phase_and_stale(self):
+        for i, bucket in enumerate(("pending", "in_progress", "submitted"), 1):
+            topic = str(i)
+            with self.store.transaction() as conn:
+                agenda_rounds.sync(conn, self.week, {topic: dict(bucket=bucket, title=bucket, latest_op_floor=2)}, [], utcnow())
+                tools.save_agenda(conn, dict(updated_at="now", items={bucket:[dict(post_id=i)]}), {})
+            if bucket == "submitted":
+                with self.assertRaises(ValueError):
+                    self.vote(topic=topic)
+                continue
+            key = self.vote(topic=topic)
+            with self.store.transaction() as conn:
+                agenda_rounds.sync(conn, self.week, {topic: dict(bucket=bucket, title=bucket, latest_op_floor=3)}, [], utcnow())
+            with self.assertRaises(ValueError):
+                self.web("confirm", id=key)
+
+    def test_draft_approval(self):
+        draft_id = self.store.save_review_draft("101", "A", "", "reply", "A 🌱 text", reply_week=self.week)
+        self.assertEqual(self.call("list_drafts")["items"][0]["id"], draft_id)
+        def proposal(name="prepare_review", **args):
+            version = self.call("get_draft", draft_id=draft_id)["version"]
+            return self.call(name, draft_id=draft_id, version=version, **args)["proposal_id"]
+        stale = proposal(decision="approved")
+        key = proposal("prepare_comment", quote="🌱 text", note="请修改")
+        self.assertFalse(self.store.review_document(draft_id)["comments"])
+        self.web("confirm", id=key)
+        doc = self.call("get_draft", draft_id=draft_id)
+        self.assertEqual(doc["comments"][0]["quote"], "🌱 text")
+        with self.assertRaises(ValueError):
+            self.web("confirm", id=stale)
+        stale = proposal(decision="approved")
+        self.store.save_meeting_opinion("101", self.week, "zz_tovarishch", "待定", "更新")
+        with self.assertRaises(ValueError):
+            self.web("confirm", id=stale)
+        self.web("confirm", id=proposal(decision="approved"))
+        self.assertEqual(self.call("get_draft", draft_id=draft_id)["my_review"]["decision"], "approved")
+        with self.assertRaises(ValueError):
+            proposal(decision="reviewed")
+
+    def test_reclassified_or_edited_content_cannot_be_confirmed(self):
+        key = self.vote()
+        with patch.object(tools.legacy, "load_cache", return_value={"classified":{"completion":[{"id":101}]}}):
+            with self.assertRaises(ValueError):
+                self.web("confirm", id=key)
+        d = self.store.save_review_draft("101", "A", "", "reply", "Old", reply_week=self.week)
+        doc = self.call("get_draft", draft_id=d)
+        p = self.call("prepare_review", draft_id=d, version=doc["version"], decision="approved")
+        self.store.edit_review_draft(d, doc["revision"], "New", actor="editor")
+        with self.assertRaises(ValueError):
+            self.web("confirm", id=p["proposal_id"])
+        self.assertFalse(self.store.review_document(d)["other_reviews"])
+
+    def test_sensitive_data(self):
+        self.assertEqual(tools.clean("ckb1"+"z"*40+" sk-"+"x"*24+" 0x"+"c"*64), "[已隐藏] [已隐藏] [已隐藏]")
+        self.assertNotIn(self.access, str(self.store.query("SELECT * FROM ai_tokens")))
+        self.assertNotIn(self.access, str(self.store.audit_events()))
+
+    @unittest.skipUnless(importlib.util.find_spec("mcp"), "Railway SDK only")
+    def test_transport(self):
+        asyncio.run(self.transport())
+
+    async def transport(self):
+        import httpx
+        from spark_web.mcp_service import make_app
+        origin = "https://test.example"
+        app = make_app(self.store, origin, self.bindings)
+        rx, tx = asyncio.Queue(), asyncio.Queue()
+        task = asyncio.create_task(app({"type":"lifespan","asgi":{"version":"3.0"}}, rx.get, tx.put))
+        await rx.put({"type":"lifespan.startup"})
+        self.assertEqual((await tx.get())["type"], "lifespan.startup.complete")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+                headers = {"Accept":"application/json, text/event-stream"}
+                async def rpc(method, **params):
+                    return await client.post("/mcp", headers=headers,
+                        json={"jsonrpc":"2.0", "id":1, "method":method, "params":params})
+                self.assertEqual((await rpc("tools/list")).status_code, 401)
+                headers["Authorization"] = "Bearer "+self.access
+                headers["Origin"] = "https://wrong.example"
+                self.assertEqual((await rpc("tools/list")).status_code, 403)
+                headers.pop("Origin")
+                value = (await rpc("tools/list")).json()["result"]["tools"]
+                self.assertEqual({r["name"] for r in value}, set(self.tools))
+                for t in value:
+                    self.assertNotIn("grant", t["inputSchema"]["properties"])
+                r = await rpc("tools/call", name="my_profile", arguments={})
+                self.assertIn("hanssen", r.text)
+                project = await rpc("tools/call", name="get_project", arguments={"topic_id":"101"})
+                self.assertIn("version", project.text)
+                resource = (await client.get("/.well-known/oauth-protected-resource/mcp")).json()
+                self.assertEqual(resource["resource"], origin+"/mcp")
+                issuer = (await client.get("/.well-known/oauth-authorization-server")).json()["issuer"]
+                redirect = "https://chatgpt.com/connector/oauth/test-client"
+                opts = dict(redirect_uris=[redirect], token_endpoint_auth_method="none",
+                            grant_types=["authorization_code","refresh_token"])
+                bad = await client.post("/register", json=dict(opts, redirect_uris=["https://wrong.example/"]))
+                self.assertEqual(bad.status_code, 400)
+                reg = await client.post("/register", json=opts)
+                cid = reg.json()["client_id"]
+                verifier = "v"*48
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+                args = dict(client_id=cid, redirect_uri=redirect, state="123", resource=origin+"/mcp",
+                            code_challenge=challenge, code_challenge_method="S256", response_type="code")
+                result = await client.get("/authorize", params=args)
+                key = parse_qs(urlsplit(result.headers["Location"]).fragment)["ai_authorize"][0]
+                with patch.dict(os.environ, SPARK_TEAM_HTTPS_ORIGIN=origin):
+                    self.assertTrue(self.web("inspect", id=key)["prepare"])
+                    callback = self.web("consent", id=key)["redirect"]
+                params = parse_qs(urlsplit(callback).query)
+                self.assertEqual(params["iss"], [issuer])
+                data = dict(grant_type="authorization_code", code=params["code"][0], client_id=cid,
+                            code_verifier=verifier, redirect_uri=redirect, resource=origin+"/mcp")
+                self.assertEqual((await client.post("/token",data=dict(data,code_verifier="a"*48))).status_code,400)
+                wrong = await client.post("/token", data=dict(data, resource="https://wrong.example"))
+                self.assertEqual(wrong.status_code, 400)
+                token = (await client.post("/token",data=data)).json()
+                self.assertIn("access_token",token)
+                self.assertEqual((await client.post("/token",data=data)).status_code,400)
+                headers["Authorization"] = "Bearer "+token["access_token"]
+                self.assertEqual((await rpc("tools/list")).status_code,200)
+                refresh = dict(client_id=cid,grant_type="refresh_token",refresh_token=token["refresh_token"])
+                new = (await client.post("/token",data=refresh)).json()
+                self.assertIn("access_token", new)
+                self.assertEqual((await rpc("tools/list")).status_code,401)
+                self.assertEqual((await client.post("/token",data=refresh)).status_code,400)
+        finally:
+            await rx.put({"type":"lifespan.shutdown"})
+            await task

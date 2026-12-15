@@ -19,6 +19,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import mcp_access
 from .config import AUTO_NOTION, BUILD_VERSION, DATA_DIR, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
 from . import access_codes, ai_usage, chain, data_export, draft_situations, draft_templates, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
@@ -651,6 +652,9 @@ def _sync_agenda(refreshed):
             if old["topic_id"] in cards:
                 cards[old["topic_id"]]["previous_floor"] = max(json.loads(old["floors"]),default=0)
         agenda_rounds.sync(conn,week,cards,pre,utcnow())
+        if mcp_access.enabled():
+            from .mcp_tools import save_agenda
+            save_agenda(conn, refreshed, legacy.applicant_snapshot())
 
 
 def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
@@ -1744,6 +1748,7 @@ class Handler(BaseHTTPRequestHandler):
                 "outcomes": {key: label for key, label in draft_situations.OUTCOMES.items()
                              if key not in {"unknown", "itemized"}},
             }
+            value["mcp_enabled"] = mcp_access.enabled() and session.get("auth_method") == "wallet"
             value["session"] = {"username": session["username"], "role": session["role"],
                                 "csrf_token": session["csrf_token"],
                                 "auth_method": session.get("auth_method"),
@@ -2100,6 +2105,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             session = self.require_auth()
             self.require_csrf(session)
+            if path == "/api/ai/manage":
+                if not mcp_access.enabled() or session.get("auth_method") != "wallet" or not self._password_transport():
+                    raise PermissionError("请在 HTTPS 工作台用委员会钱包登录")
+                address = self._cookies()["spark_session"].value.split(".", 2)[1]
+                data = self.body_json()
+                if data.get("action") in ("confirm", "create", "consent"):
+                    _sync_agenda(legacy.meeting_items_get(refresh_if_empty=False))
+                self.json(200, mcp_access.manage(STORE, session, address, WALLET_BINDINGS, data))
+                return
             if path == "/api/data/export":
                 if session["role"] not in {"operator", "approver", "administrator"}:
                     raise PermissionError("当前账号不能导出全部数据")

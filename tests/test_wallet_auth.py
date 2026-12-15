@@ -137,6 +137,28 @@ class WalletLoginEndpointTests(unittest.TestCase):
         self.bindings.clear()
         self.assertEqual(self.api("/api/workbench", cookie=session)[0], 401)
 
+    def test_committee_grant_needs_bound_session_origin_csrf_and_enabled_server(self):
+        _, _, pending = self.api(CHALLENGE, {"address": ADDRESS})
+        with patch.object(wallet_auth, "verify", return_value=True):
+            _, login, session = self.api(LOGIN, {"signature": {}}, cookie=pending)
+        request = {"action": "create", "prepare": True}
+        path = "/api/ai/manage"
+        csrf = login["csrf_token"]
+        with patch.dict("os.environ", {"SPARK_MCP_ENABLED":"0"}):
+            self.assertEqual(self.api(path, request, cookie=session, csrf=csrf)[0], 403)
+        with patch.dict("os.environ", {"SPARK_TEAM_MODE":"1", "SPARK_MCP_ENABLED":"1"}):
+            self.assertTrue(self.api("/api/workbench", cookie=session)[1]["mcp_enabled"])
+            self.assertEqual(self.api(path, request, cookie=session)[0], 403)
+            self.assertEqual(self.api(path, request, cookie=session, csrf=csrf, origin="https://other.example")[0], 403)
+            status, secret, _ = self.api(path, request, cookie=session, csrf=csrf)
+            self.assertEqual(status, 200)
+            self.assertIn("token", secret)
+            _, result, _ = self.api(path, {"action":"list"}, cookie=session, csrf=csrf)
+            self.assertNotIn(secret["token"], str(result))
+            self.assertEqual(len(result["grants"]), 1)
+            self.bindings.clear()
+            self.assertNotEqual(self.api(path, request, cookie=session, csrf=csrf)[0], 200)
+
     def test_both_bound_addresses_open_the_same_workbench_account(self):
         with patch.object(server, "WALLET_ONLY_LOGIN", True), patch.object(wallet_auth, "verify", return_value=True) as verify:
             for address, network in ((ADDRESS, "testnet"), (MAINNET, "mainnet")):

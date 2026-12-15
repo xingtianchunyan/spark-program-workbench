@@ -330,3 +330,18 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #roundHistory p{white-space:pre-wrap;font-size:13px;line-height:1.6}
 .mi-update small,.mi-update a,.mi-item>small{display:block;margin-top:4px}
 .mi-update a{font-size:12px}
+
+/* Wallet-only committee delegation and private suggestions. */
+#aiAccess[hidden],#aiInbox[hidden],#aiDialog:not([open]){display:none}
+#aiAccess code,#aiDialog{overflow-wrap:anywhere}
+#aiDialog{width:min(680px,94vw);max-height:86vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:22px}
+#aiDialog::backdrop{background:rgba(0,0,0,.68)}
+#aiDialog h2{font-size:18px;margin:0 0 14px}
+#aiDialog p,#aiAccess p{font-size:14px;line-height:1.65;white-space:pre-wrap}
+#aiDialog input:not([type=checkbox]),#aiDialog select{width:100%}
+#aiDialog .aiText{background:var(--bg);padding:12px;border-radius:8px;white-space:pre-wrap;unicode-bidi:plaintext}
+#aiDialog .aiError{color:var(--red)}
+.aiRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.aiCard{border-top:1px solid var(--line);padding:12px 0}
+.aiCard strong{color:var(--green)}
+#aiInbox.hasPending{border-color:var(--green);color:var(--green)}

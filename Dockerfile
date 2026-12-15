@@ -7,12 +7,17 @@ RUN npm ci --ignore-scripts
 COPY deploy/railway/wallet-auth/browser.js deploy/railway/wallet-auth/verify.js ./
 RUN npm run build
 
+FROM python:3.13-slim-trixie AS mcp
+COPY deploy/railway/requirements-mcp.txt /tmp/
+RUN python -m pip install --no-cache-dir --only-binary=:all: --target=/opt/mcp -r /tmp/requirements-mcp.txt
+
 FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates python3 python3-tk \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+COPY --from=mcp /opt/mcp /opt/mcp
 COPY --from=proxy /usr/bin/caddy /usr/bin/caddy
 COPY spark_web ./spark_web
 COPY --from=wallet /usr/local/bin/node /usr/local/bin/node
