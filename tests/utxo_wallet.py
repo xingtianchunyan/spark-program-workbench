@@ -85,7 +85,7 @@ def add_account(page, name):
     _home(page).click()
     page.locator('a[href$="/pages/create-new-account"]').click(timeout=_WAIT)
     page.locator('input[name=name]').fill(name)
-    _button(page, 'Create an account').click(timeout=_WAIT)
+    page.locator('button.btn.primary').last.press('Enter', timeout=_WAIT)
     _home(page).get_by_text(name, exact=True).wait_for(timeout=_WAIT)
 
 

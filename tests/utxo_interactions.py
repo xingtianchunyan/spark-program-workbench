@@ -60,7 +60,7 @@ def setup(tmp):
                            + ", MAP * ~NOTFOUND", "--ignore-certificate-errors-spki-list=" + spki]
 
 
-def wallet_popup(browser, wallet_origin, wait_on, signing=False):
+def wallet_popup(browser, wallet_origin, wait_on, challenge=None):
     # Only approve a connection or this isolated workbench's text sign-in request.
     deadline = time.monotonic() + 25
     seen = set()
@@ -71,7 +71,7 @@ def wallet_popup(browser, wallet_origin, wait_on, signing=False):
             if not tab.url.startswith(wallet_origin + "/notification.html") or tab.is_closed():
                 continue
             try:
-                text = tab.locator("body").inner_text(timeout=800)
+                text = tab.locator("body").text_content(timeout=800) or ""
             except Exception:
                 continue
             for label in ("Sign request","Connect","Sign","Confirm","Allow","Reject","Switch network",
@@ -82,8 +82,8 @@ def wallet_popup(browser, wallet_origin, wait_on, signing=False):
             if urlsplit(ORIGIN).hostname in text and "origin" not in seen:
                 print("CHECK prompt origin verified")
                 seen.add("origin")
-            if signing:
-                if "Sign request" not in text or "Spark Program Workbench" not in text:
+            if challenge:
+                if "sign request" not in text.lower() or challenge.message not in text:
                     continue
                 if "No transaction" not in text or urlsplit(ORIGIN).hostname not in text:
                     continue
@@ -117,7 +117,12 @@ def exercise(server, httpd, browser, wallet, panel_url):
             print("STEP member", index+1)
             if index:
                 wallet.bring_to_front()
-                add_account(wallet, "Member" + str(index+1))
+                try:
+                    add_account(wallet, "Member" + str(index+1))
+                except Exception:
+                    print("CHECK account forms",wallet.locator("input[name=name]").count(),
+                          wallet.locator("button.btn.primary").count())
+                    raise
                 print("PASS new account")
             panel.bring_to_front()
             with browser.expect_page() as popup:
@@ -142,7 +147,7 @@ def exercise(server, httpd, browser, wallet, panel_url):
             assert server.WALLET_BINDINGS[addr] == member
             print("PASS distinct CKB address", len(mappings))
             site.get_by_text("签名并登录", exact=True).click()
-            wallet_popup(browser, wallet_origin, site.locator("#logout"), signing=True)
+            wallet_popup(browser, wallet_origin, site.locator("#logout"), challenge=pending[0])
             site.locator("#userBadge").filter(has_text=member).wait_for()
             assert "operator" in site.locator("#userBadge").inner_text()
             print("PASS real CCC signature and operator session", index+1)

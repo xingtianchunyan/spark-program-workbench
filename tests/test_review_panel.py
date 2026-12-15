@@ -98,6 +98,19 @@ let activeURL = 'https://talk.nervos.org/t/name/101/9', handler;
 window.chrome = window.chrome || {};
 window.chrome.tabs = {query:async()=>[{url:activeURL}],onUpdated:{addListener(){}},
   onActivated:{addListener:f=>{handler=f}}};
+let logoutURL;
+Object.assign(window.chrome.tabs,{
+  create:async info=>{logoutURL=info.url;return {id:100}},
+  get:async id=>({url:logoutURL,status:'complete',active:false}),
+  remove:async id=>{logoutURL=null},
+  sendMessage:async(id,msg)=>{
+    if(msg.type==='check-logout') return {ok:true};
+    if(msg.type!=='wallet-logout') throw Error('Unexpected action');
+    const response=await fetch(logoutURL+'api/logout',{method:'POST',credentials:'include',
+      headers:{'Content-Type':'application/json','X-CSRF-Token':msg.csrf},body:'{}'});
+    return response.json();
+  }
+});
 window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+topic+'/2';await handler()};
 """)
             page = context.new_page()
