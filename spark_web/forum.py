@@ -123,6 +123,10 @@ def fetch_topic(topic_id: str) -> dict:
             topic["_fetch_incomplete"] = True
         topic.setdefault("post_stream", {})["posts"] = sorted(
             by_id.values(), key=lambda p: p.get("post_number", 0))
+    if str(topic.get("id")) == str(topic_id):
+        from . import liaison_corpus
+        liaison_corpus.ingest(topic_id, topic.get("post_stream", {}).get("posts", []),
+                              category_id=topic.get("category_id"))
     return topic
 
 
