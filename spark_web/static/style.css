@@ -360,3 +360,44 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .mi-choice strong{color:var(--green);font-size:12px}
 .mi-opinions .mi-tally{font-size:12px;line-height:1.65;margin:10px 0}
 .mi-opinion-buttons button{flex:1}
+
+.liaison-corpus{display:flex;align-items:center;flex-wrap:wrap;gap:10px 24px;padding:13px 18px;font-size:13px}
+.liaison-corpus>div{min-width:0;overflow-wrap:anywhere}
+.liaison-corpus [role=status]{flex:1 1 240px}
+.liaison-corpus .muted{display:block;margin-top:2px;font-size:12px}
+.liaison-corpus button:disabled{opacity:.65;cursor:wait}
+.liaison-style{margin:6px 0;font-size:12px;overflow-wrap:anywhere}
+.liaison-style summary,#approvalEvidence summary{cursor:pointer;color:var(--blue)}
+.liaison-style p{white-space:pre-wrap;margin:5px 0;color:var(--muted)}
+.liaison-style a{display:inline-block;margin:4px 18px 4px 0}
+.review-basis .liaison-style{padding:0 12px}
+
+#approvalDialog{width:min(620px,calc(100vw - 24px));padding:0;overflow:hidden}
+#approvalForm{display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-height:calc(100dvh - 42px);font-size:13px}
+#approvalForm header,#approvalForm footer{padding:14px 18px}
+#approvalForm header{border-bottom:1px solid var(--line)}
+#approvalTitle{font-size:17px;margin:0}
+#approvalProject{margin:3px 0 0;overflow-wrap:anywhere;color:var(--muted);max-height:10dvh;overflow:auto}
+.approval-body{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:14px 18px;overflow:auto}
+.approval-body p,.approval-body label{margin:0}
+#approvalWarnings,#approvalNotes{white-space:pre-wrap;overflow-wrap:anywhere}
+#approvalWarnings{padding:9px 12px;background:#352c22;color:var(--amber);border-radius:8px}
+#approvalNotes{margin-top:7px;line-height:1.65}
+.approval-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.approval-fields label{grid-template-columns:minmax(0,1fr)}
+#approvalLocked{color:var(--amber)}
+#approvalForm :is(input,textarea,select){padding:8px;font-size:13px}
+#approvalForm :is(input:read-only:not([type=checkbox]),select:disabled){color:var(--muted);cursor:default}
+#approvalScope{min-height:84px}
+.approval-checks{display:flex;gap:8px 20px;flex-wrap:wrap}
+.approval-checks .inline-check{color:var(--text)}
+.approval-checks .check{margin:0}
+#approvalForm footer{border-top:1px solid var(--line)}
+#approvalForm .actions{flex-wrap:wrap;justify-content:flex-end}
+#approvalForm .actions span{margin-right:auto;font-size:12px}
+#approvalError{margin:0 0 9px;color:var(--red)}
+@media(max-width:540px){
+  .approval-fields{grid-template-columns:minmax(0,1fr)}
+  #approvalForm header,#approvalForm footer,.approval-body{padding:11px 13px}
+  #approvalForm .actions span{width:100%}
+}
