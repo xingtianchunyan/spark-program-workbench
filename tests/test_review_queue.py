@@ -51,12 +51,74 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertEqual(self.store.review_document(second)["draft_content"], "new manual draft")
         self.assertEqual(len(self.store.review_drafts("pending")), 2)
 
+    def approval(self, draft_id, member, value=True):
+        doc = self.store.review_document(draft_id, member)
+        return self.store.set_review_approval(draft_id, member, doc["revision"], value, round_token=doc["round_token"])
+
+    def test_approval_is_revision_bound_and_separate_from_review(self):
+        draft_id = self.draft()
+        approved = self.approval(draft_id, "hanssen")
+        self.assertTrue(approved["my_approval"])
+        self.assertIsNone(approved["my_review"])
+        self.assertEqual(approved["viewer_status"], "pending")
+        self.assertEqual(approved["reviewers"], [])
+        self.assertTrue(self.store.review_regeneration_guard("10338", "预审")["requires_confirmation"])
+        with self.assertRaises(ReviewConflict):
+            self.store.comment_on_review_draft(draft_id, approved["revision"], 0, 1, "建议", "hanssen")
+        self.assertTrue(self.store.review_document(draft_id, "hanssen")["my_approval"])
+        commented = self.store.comment_on_review_draft(draft_id, approved["revision"], 0, 1, "建议", "hanssen",
+                                                       withdraw=True)
+        self.assertFalse(commented["my_approval"])
+        self.assertEqual(commented["viewer_status"], "pending")
+        with self.assertRaises(ReviewConflict):
+            self.store.set_review_approval(draft_id,"hanssen",approved["revision"],True,
+                                           round_token=approved["round_token"])
+        self.approval(draft_id, "hanssen")
+        self.approval(draft_id, "zz_tovarishch")
+        self.store.mark_review_draft(draft_id, "hanssen")
+        withdrawn = self.approval(draft_id, "hanssen", False)
+        self.assertEqual(withdrawn["viewer_status"], "reviewed")
+        self.assertEqual([a["username"] for a in withdrawn["approvals"]], ["zz_tovarishch"])
+        self.store.edit_review_draft(draft_id, approved["revision"], "new", actor="editor")
+        self.assertFalse(self.store.review_document(draft_id, "zz_tovarishch")["my_approval"])
+        self.assertEqual(self.store.review_document(draft_id,"hanssen")["viewer_status"], "reviewed")
+
+    def test_two_independent_comments_on_same_quote(self):
+        draft_id = self.draft("same text")
+        doc = self.store.review_document(draft_id)
+        for member in ("hanssen", "zz_tovarishch"):
+            doc = self.store.comment_on_review_draft(draft_id, doc["revision"], 0, 4, member, member)
+        self.assertEqual([c["quote"] for c in doc["comments"]], ["same","same"])
+        first, second = doc["comments"]
+        with self.assertRaises(ValueError):
+            self.store.change_round(draft_id, doc["round_token"], "editor", comment_id=first["id"], disposition="待讨论")
+        doc = self.store.change_round(draft_id, doc["round_token"], "editor", comment_id=first["id"], disposition="已采纳")
+        self.assertFalse(doc["comments"][1]["disposition"])
+        doc = self.store.change_round(draft_id, doc["round_token"], "editor", comment_id=second["id"], disposition="不采纳")
+        self.assertEqual([c["disposition"] for c in doc["comments"]], ["已采纳","不采纳"])
+        self.assertEqual(doc["viewer_status"], "pending")
+        self.assertFalse(doc["approvals"])
+
+    def test_existing_approval_migrates_without_reopening(self):
+        draft_id = self.draft()
+        self.store.mark_review_draft(draft_id, "hanssen")
+        with self.store.transaction() as conn:
+            conn.execute("ALTER TABLE review_draft_reviews DROP COLUMN approved_at")
+            conn.execute("UPDATE review_draft_reviews SET decision='approved'")
+        self.store = Store(self.store.path)
+        doc = self.store.review_document(draft_id, "hanssen")
+        self.assertEqual(doc["my_approval"], doc["my_review"]["reviewed_at"])
+        self.assertEqual(doc["viewer_status"], "reviewed")
+        self.assertEqual(doc["my_review"]["decision"], "reviewed")
+
     def test_review_state_is_independent_per_member(self):
         draft_id = self.draft()
-        self.store.mark_review_draft(draft_id, "hanssen", decision="approved")
+        self.approval(draft_id, "hanssen")
+        self.store.mark_review_draft(draft_id, "hanssen")
         self.assertEqual(self.store.review_drafts("pending", "hanssen"), [])
         reviewed = self.store.review_drafts("reviewed", "hanssen")
-        self.assertEqual(reviewed[0]["my_review"]["decision"], "approved")
+        self.assertEqual(reviewed[0]["my_review"]["decision"], "reviewed")
+        self.assertTrue(reviewed[0]["my_approval"])
         other = self.store.review_drafts("pending", "zz_tovarishch")
         self.assertEqual(len(other), 1)
         self.assertEqual(other[0]["other_reviews"][0]["username"], "hanssen")
@@ -82,7 +144,8 @@ class ReviewDraftStoreTests(unittest.TestCase):
 
     def test_direct_approval_and_endorsement(self):
         draft_id = self.draft()
-        self.store.mark_review_draft(draft_id, "hanssen", decision="approved")
+        self.approval(draft_id, "hanssen")
+        self.store.mark_review_draft(draft_id, "hanssen")
         result = self.store.mark_review_draft(
             draft_id, "zz_tovarishch", decision="endorsed", target_username="hanssen")
         self.assertEqual(result["my_review"]["decision"], "endorsed")
@@ -141,7 +204,7 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertNotEqual(fresh, draft_id)
         self.assertEqual(self.store.review_document(draft_id)["draft_content"], "原稿")
         reviewed_id = self.store.save_review_draft("456", "另一个", "url", "模板", "待审")
-        self.store.mark_review_draft(reviewed_id, "hanssen", decision="approved")
+        self.approval(reviewed_id, "hanssen")
         regenerated = self.store.save_review_draft("456", "另一个", "url", "模板", "重新生成")
         self.assertNotEqual(regenerated, reviewed_id)
         self.assertEqual(self.store.review_document(reviewed_id)["draft_content"], "待审")
@@ -188,7 +251,7 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertTrue(self.store.review_regeneration_guard("456", "模板")["requires_confirmation"])
 
         reviewed_id = self.store.save_review_draft("789", "已审稿", "url", "模板", "原稿")
-        self.store.mark_review_draft(reviewed_id, "hanssen", decision="approved")
+        self.approval(reviewed_id, "hanssen")
         self.assertTrue(self.store.review_regeneration_guard("789", "模板")["requires_confirmation"])
 
     def test_comment_audit_columns_exist(self):
