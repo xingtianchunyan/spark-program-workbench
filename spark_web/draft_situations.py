@@ -64,6 +64,14 @@ _OUTCOME_PATTERNS = {
 _CLAUSE_BREAK = re.compile(r"[。；;！？\n]+|(?<=[.!?])\s+|[，,]\s*(?=但|不过|本(?:轮|次)|同时|另(?:一|外)|but\b|while\b)", re.I)
 _HISTORY = re.compile(r"^(?:[-*\s]*)(?:此前|上次|此前的|历史|原计划|之前|previously\b|last time\b)", re.I)
 _CONDITIONAL = re.compile(r"^(?:[-*\s]*)(?:如果|若|如需|拟议|建议|if\b|proposed\b|suggest\b)", re.I)
+_GRANT_APPROVAL = re.compile(
+    r"立项(?:有条件|无条件)?(?:通过|批准)|(?:同意|批准|通过)立项|(?:^|[，,：:])\s*有条件(?:通过|批准)(?=[，,：:\s]|$)")
+# Only entire terms qualify. A request such as “按里程碑拨款申请” remains a separate matter.
+_GRANT_TERM = re.compile(
+    r"(?:^|[，,：:、])\s*(?:"
+    r"(?:资金|资助款?|款项|预算|余款)?(?:将)?(?:按(?:约定)?里程碑|按阶段|分阶段|分期|分批)(?:拨款|发放|支付)"
+    r"|(?:需(?:要)?|须|应)(?:每周|定期)?(?:提交|发布|提供)(?:文字)?周报"
+    r")(?=\s*(?:$|[，,、]))")
 _SCOPED_ACTIONS = {
     "deferred": re.compile(r"暂缓|暂不通过|暂不发放|待补|待复核|待验收|hold(?: off)?|defer", re.I),
     "rejected": re.compile(r"拒绝|不通过|不同意|declin|reject", re.I),
@@ -82,13 +90,18 @@ def stage_tags(tags) -> set[str]:
     return {tag.strip().casefold().replace("-", "_") for tag in tags} & (STAGES.keys() - {"unknown", "pre_review"})
 
 
-def clause_matches(text: str, source: str, *, request_only=False) -> list[dict]:
+def clause_matches(text: str, source: str, *, request_only=False, grant_decision="") -> list[dict]:
     matches = []
-    for clause in _CLAUSE_BREAK.split(text):
-        clause = clause.strip(" \t-*")
-        if not clause or _HISTORY.match(clause):
-            continue
-        subjects = [key for key, pattern in _MATTER_PATTERNS.items() if pattern.search(clause)]
+    clauses = [s.strip(" \t-*") for s in _CLAUSE_BREAK.split(text)]
+    clauses = [s for s in clauses if s and not _HISTORY.match(s)]
+    grant = not request_only and grant_decision and (grant_decision == "有条件通过" or any(
+        _GRANT_APPROVAL.search(s) and not _CONDITIONAL.match(s) for s in clauses))
+    for clause in clauses:
+        # Keep the original wording as evidence. Classify other requests in the same clause independently.
+        remaining = _GRANT_TERM.sub(" ", clause) if grant else clause
+        subjects = [key for key, pattern in _MATTER_PATTERNS.items() if pattern.search(remaining)]
+        if remaining != clause and "application" not in subjects:
+            subjects.insert(0, "application")
         if "payment" in subjects and "funding" in subjects and not re.search(
                 r"(?:资金|拨款|付款)申请|funding request|payment request", clause, re.I):
             subjects.remove("funding")
@@ -130,9 +143,12 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         source = f"申请人公开跟帖 #{applicant_reply['floor']}"
     meeting_result = str((resolution or {}).get("decision") or "")
     opinion_result = (opinions or {}).get("decision", "")
-    evidence = clause_matches(text, source, request_only=using_applicant_reply)
+    grant_decision = (meeting_result or opinion_result) if stage["id"] in {"pre_review", "submitted", "pending"} else ""
+    if grant_decision not in ("通过", "有条件通过"):
+        grant_decision = ""
+    evidence = clause_matches(text, source, request_only=using_applicant_reply, grant_decision=grant_decision)
     opinion_evidence = [match for row in (opinions or {}).get("items", [])
-                        for match in clause_matches(row["note"], "委员具体意见")]
+                        for match in clause_matches(row["note"], "委员具体意见", grant_decision=grant_decision)]
     opinion_subjects = list(dict.fromkeys(key for match in opinion_evidence for key in match["ids"]))
     if kind == "pre_review":
         subjects = ["pre_review"]
@@ -151,8 +167,7 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
             subjects.append("closure")
         if meeting_result == "完成" and not subjects:
             subjects.append("completion")
-        if (stage["id"] in {"pre_review", "submitted", "pending"} and
-                (meeting_result or opinion_result) in ("通过", "有条件通过") and "change" in subjects and
+        if (grant_decision and "change" in subjects and
                 set(subjects) <= {"application", "change"} and
                 all(OFFER_CHANGE.search(item["text"]) for item in evidence if "change" in item["ids"])):
             subjects = ["application"]

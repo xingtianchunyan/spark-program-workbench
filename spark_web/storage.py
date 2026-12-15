@@ -174,7 +174,7 @@ def _visible_draft(content, comments=()):
     raw = review_text(content)
     removed = []
     text = clean_basis_markers(raw, removed=removed)
-    if not removed:
+    if not comments:
         return text
 
     def offset(pos):
@@ -183,8 +183,9 @@ def _visible_draft(content, comments=()):
     for note in comments:
         start, end = note.get("start_offset"), note.get("end_offset")
         quote = note.get("quote") or ""
+        # The original quote survives a body edit for auditing, even after its markup is gone.
         note["quote"] = clean_basis_markers(quote)
-        if not isinstance(start, int) or not isinstance(end, int):
+        if not removed or not isinstance(start, int) or not isinstance(end, int):
             continue
         left, right = offset(start), offset(end)
         excerpt = text[left:right]
@@ -787,11 +788,14 @@ class Store:
                          (content, utcnow(), draft_id))
             conn.execute("UPDATE review_draft_reviews SET approved_at=NULL WHERE draft_id=?", (draft_id,))
             for comment in document["comments"]:
+                if comment.get("deleted_at"):
+                    continue
                 start, end = comment["start_offset"], comment["end_offset"]
-                if start is not None and not comment.get("deleted_at"):
+                if start is not None:
                     start, end = _review_anchor(before, content, start, end, prefix, suffix)
-                    conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
-                                 (start, end, comment["id"]))
+                # Persist detached positions too, or old marker offsets will point into the edited text.
+                conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
+                             (start, end, comment["id"]))
             return self._review_document(conn, draft_id, actor)
 
     def set_review_approval(self, draft_id: int, actor: str, revision: str, approved: bool,
