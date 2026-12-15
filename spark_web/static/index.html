@@ -23,6 +23,17 @@
 </div><div id="boardGrid" class="cards"></div></section>
 <section class="view" id="view-timeline"><div class="subtabs" data-committee-only><button class="active" data-timeline-tab="posts">帖子时间线</button><button data-timeline-tab="tracking">项目跟踪</button></div><div id="timelinePostsPane"><div class="toolbar timeline-toolbar"><input id="timelineSearch" placeholder="搜索项目或标签"><select id="timelineLimit"><option>50</option><option>100</option><option>200</option></select><button id="toggleRejectedTimeline">展开被拒绝帖子</button><button id="refreshTimelinePosts" data-committee-only class="primary">刷新帖子时间线</button><span id="timelineFoldStatus" class="muted"></span></div><section class="panel table-wrap"><table><thead><tr><th>首次发帖</th><th>项目</th><th>作者</th><th>标签</th><th>回复</th></tr></thead><tbody id="timelineRows"></tbody></table></section></div><div id="timelineTrackingPane" hidden><div class="toolbar tracking-actions"><button id="importTrackingText" commandfor="importTrackingDialog" command="show-modal">粘贴表格导入</button><button id="importTrackingZip">拖入 Notion ZIP 导出</button><input id="trackingZipFile" type="file" accept=".zip,application/zip" hidden><button id="refreshTracking" class="primary">刷新在跑项目</button><button id="rebuildTrackingAll">重建全部历史</button><button id="syncTrackingFunding">同步资金表（只读）</button></div><div class="toolbar tracking-filters"><input id="trackingSearch" placeholder="搜索项目、申请人或 Topic ID"><select id="trackingStatus"><option value="In-Progress" selected>In-Progress</option><option value="">全部状态</option><option>Pending</option><option>Submitted</option><option>Pre-review</option><option>Completion</option><option>Closure</option><option>申请人有话说</option><option>Rejection</option></select><label class="inline-check" title="横向滚动表格时固定首列，便于确认当前行对应哪个提案"><input id="trackingFreezeCol" class="check" type="checkbox" checked> 冻结首列</label><span id="trackingStatusText" class="muted"></span></div><section class="panel table-wrap tracking-wrap"><table class="tracking-table" title="实际资助：进行中取已发放；已完成或关停取资助金额"><thead><tr><th>项目 / 提案</th><th>申请人</th><th>分类</th><th>最初发帖日期</th><th>拟资助金额</th><th title="进行中取已发放；已完成或关停取资助金额">实际资助金额</th><th>开始</th><th>计划结项</th><th>实际结项</th><th>约定更新</th><th>仓库链接</th><th>Demo 链接</th><th>阶段历史 / Pending</th><th>最近动态</th></tr></thead><tbody id="trackingRows"></tbody></table></section></div></section>
 <section class="view" id="view-templates">
+  <section class="panel liaison-corpus" aria-labelledby="liaisonCorpusTitle">
+    <div>
+      <h2 id="liaisonCorpusTitle">xingtian 已发布措辞</h2>
+      <span class="muted">仅参考行文与分段，决议和金额依本次材料确认。</span>
+    </div>
+    <div role="status">
+      <strong id="liaisonCorpusCount"></strong>
+      <span class="muted" id="liaisonCorpusMessage"></span>
+    </div>
+    <button type="button" id="liaisonCorpusSync" hidden>同步已发布回复</button>
+  </section>
   <div class="split">
     <section class="panel list-pane">
       <div class="panel-head template-list-header">
@@ -203,6 +214,62 @@
   <button id="reviewBackToTop" type="button" hidden>↑ 回到顶部</button>
 </section>
 </main></div>
+<dialog id="approvalDialog" aria-labelledby="approvalTitle" aria-describedby="approvalProject">
+  <form id="approvalForm" novalidate>
+    <header>
+      <h2 id="approvalTitle">核对立项通知</h2>
+      <p id="approvalProject"></p>
+    </header>
+    <div class="approval-body">
+      <p id="approvalWarnings" hidden></p>
+      <details id="approvalEvidence" hidden>
+        <summary>查看本次评审材料</summary>
+        <div id="approvalNotes"></div>
+      </details>
+      <div class="approval-fields">
+        <label>立项结论
+          <select id="approvalDecision">
+            <option value="approved">通过</option>
+            <option value="conditional">有条件通过</option>
+          </select>
+        </label>
+        <label><span>批准金额（USD）<small id="approvalLocked" hidden>已锁定</small></span>
+          <input id="approvalAmount" inputmode="decimal" required placeholder="仅填已确认金额" autocomplete="off">
+        </label>
+      </div>
+      <label><span id="approvalScopeLabel">本次范围与条件</span>
+        <textarea id="approvalScope" maxlength="1000" rows="3" aria-describedby="approvalScopeHint"
+          placeholder="写明本次交付、验收要求和排除项，可用中文或英文。"></textarea>
+        <span id="approvalScopeHint">仅写对外说明的范围和条件，勿重复金额、分期、周更或署名。</span>
+      </label>
+      <div class="approval-fields">
+        <label>发放安排
+          <select id="approvalSchedule">
+            <option value="unspecified">不写分期</option>
+            <option value="standard">首款 20% · 余款 80% 按需申请</option>
+            <option value="milestone">首款 20% · 余款 80% 按里程碑</option>
+          </select>
+        </label>
+        <label>已确认汇率（USD/CKB，可选）
+          <input id="approvalRate" inputmode="decimal" placeholder="留空不折算" autocomplete="off">
+        </label>
+      </div>
+      <div class="approval-checks">
+        <label class="inline-check"><input id="approvalWallet" type="checkbox" class="check">请申请人提供 CKB 收款地址</label>
+        <label class="inline-check"><input id="approvalTime" type="checkbox" class="check">已约定更新时间，无需再询问</label>
+      </div>
+      <p class="muted">每周在本帖以文字更新，委员会在帖内回复。</p>
+    </div>
+    <footer>
+      <p id="approvalError" role="alert" hidden></p>
+      <div class="actions">
+        <span class="muted">仅生成待审草稿，不会打款或发帖。</span>
+        <button type="button" id="approvalCancel">取消</button>
+        <button type="submit" class="primary">确认并起草</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
 <dialog id="reviewPublicationDialog" aria-labelledby="reviewPublicationTitle">
   <form id="reviewPublicationForm">
     <h2 id="reviewPublicationTitle">标记为已发布</h2>

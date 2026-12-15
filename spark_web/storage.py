@@ -502,7 +502,7 @@ class Store:
     def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
                           content: str, analysis: str = "", basis: dict | None = None,
                           replace_untouched: bool = True, *, reply_week: str = "",
-                          target_id: int | None = None, target_revision: str = "") -> int:
+                          target_id: int | None = None, target_revision: str = "", target_round_token: str = "") -> int:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
         content = review_text(content)
         basis = basis or {}
@@ -536,6 +536,8 @@ class Store:
                 if (not row or row["topic_id"] != topic_id or row["reply_week"] != reply_week
                         or row["published_post_id"] or _review_revision(row) != target_revision):
                     raise ReviewConflict("所选草稿已变更或已发布，请重新选择")
+                if target_round_token and self._review_document(conn, target_id)["round_token"] != target_round_token:
+                    raise ReviewConflict("起草期间审阅或批注发生变化，请刷新后再核对")
                 self._archive_round(conn, row, now)
                 conn.execute("""UPDATE review_drafts SET title=?,source_url=?,template=?,draft_content=?,
                     analysis=?,basis_json=?,round_base=NULL,decision_ack=NULL,status='pending',edited_at=?,reviewed_at=NULL,reviewed_by=NULL,

@@ -21,7 +21,7 @@ OUTCOMES = {
     "completed": "通过结项", "closed": "终止／关闭", "unknown": "未确认",
     "itemized": "按单项记录分别核对",
 }
-MEETING_OUTCOMES = {"通过": "approved", "待定": "deferred", "拒绝": "rejected",
+MEETING_OUTCOMES = {"通过": "approved", "有条件通过": "approved", "待定": "deferred", "拒绝": "rejected",
                     "完成": "completed", "关闭": "closed"}
 PRE_REVIEW_OUTCOMES = {"直接上会": "follow_up", "建议优化": "follow_up", "直接拒绝": "rejected"}
 REVIEW_CATEGORIES = {
@@ -45,6 +45,14 @@ _MATTER_PATTERNS = {
     "process": r"迁移帖子|移到子区|沟通安排|流程说明|交流安排|thread (?:moved|recategorized)|communication arrangements",
 }
 _MATTER_PATTERNS = {key: re.compile(pattern, re.I) for key, pattern in _MATTER_PATTERNS.items()}
+# In an approval, changing the scope or amount offered to the applicant is
+# a term of the offer. An amendment to an existing project remains a change.
+OFFER_CHANGE = re.compile(
+    r"(?:预算|金额|资助额|范围|交付物?)\s*(?:由.{1,24}?)?(?:调整|改为|调低|调减|下调|降低|削减|减至|缩减|缩小|限定|限于|仅限|压缩|收窄)"
+    r"|(?:调整|调低|下调|降低|削减|缩减|缩小|压缩|收窄|限定|变更)(?:本轮|资助|项目|交付)?(?:预算|范围|金额|交付物?)"
+    r"|(?:调整为|调整至|改为|减至|降至|下调至|只批|仅批|只资助|仅资助)\s*\$?\s*\d"
+    r"|(?:reduc(?:ed?|ing)|narrow(?:ed)?|revis(?:ed?|ing)|adjust(?:ed)?)\s+(?:the\s+)?(?:grant|funding|budget|scope)"
+    r"|(?:budget|scope) (?:change|revision|adjustment|reduction)", re.I)
 _OUTCOME_PATTERNS = {
     "deferred": re.compile(r"暂缓|暂(?:时)?不(?:予)?(?:通过|批准|发放)|待(?:复核|审核|验收|补充)|hold off|\bdeferred\b|pending review", re.I),
     "rejected": re.compile(r"决定拒绝|本轮拒绝|本次拒绝|已拒绝|(?:decided|agreed) to reject", re.I),
@@ -143,7 +151,15 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
             subjects.append("closure")
         if meeting_result == "完成" and not subjects:
             subjects.append("completion")
-        if not subjects and stage["id"] in {"submitted", "pending"} and (meeting_result or opinion_result):
+        if (stage["id"] in {"pre_review", "submitted", "pending"} and
+                (meeting_result or opinion_result) in ("通过", "有条件通过") and "change" in subjects and
+                set(subjects) <= {"application", "change"} and
+                all(OFFER_CHANGE.search(item["text"]) for item in evidence if "change" in item["ids"])):
+            subjects = ["application"]
+            evidence = [dict(item, ids=["application"]) for item in evidence]
+        if not subjects and (meeting_result or opinion_result) and (
+                stage["id"] in {"submitted", "pending"} or
+                stage["id"] == "pre_review" and meeting_result in {"通过", "有条件通过"}):
             subjects = ["application"]
             matter_source = "立项阶段与本议项决议" if meeting_result else "立项阶段与委员快速表态"
         else:
