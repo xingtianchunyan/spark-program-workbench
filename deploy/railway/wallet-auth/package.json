@@ -6,8 +6,8 @@
     "test": "node --test verify.test.js"
   },
   "dependencies": {
-    "@ckb-ccc/connector": "2.4.1",
-    "@ckb-ccc/shell": "1.4.0",
+    "@ckb-ccc/connector": "2.4.2",
+    "@ckb-ccc/shell": "1.4.1",
     "@joyid/ckb": "1.1.4"
   },
   "devDependencies": {

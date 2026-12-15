@@ -23,7 +23,7 @@ export function connectWallet({ button, request, network, fail, complete }) {
   connector.client = client.value;
   connector.name = "Spark Program Workbench";
   connector.locale = "zh-Hans";
-  connector.hideKhie = true;
+  connector.hideKhie = false;
 
   let connection;
   let selection;

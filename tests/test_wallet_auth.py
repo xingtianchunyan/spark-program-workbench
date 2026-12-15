@@ -100,6 +100,19 @@ class WalletLoginEndpointTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_wallet_page_allows_only_the_default_khie_relay_for_websockets(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/", headers={"Host": "spark-pilot.example", "X-Forwarded-Proto": "https"})
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        policy = response.getheader("Content-Security-Policy")
+        sources = policy.split("connect-src ")[1].split(";")[0].split()
+        self.assertEqual([src for src in sources if src.startswith("ws")], ["wss://relay.ckbccc.com"])
+        self.assertNotIn("*", sources)
+        picker = Path(__file__).resolve().parents[1] / "deploy/railway/wallet-auth/browser.js"
+        self.assertIn("connector.hideKhie = false", picker.read_text(encoding="utf-8"))
+
     def test_same_origin_wallet_login_reuses_existing_role_and_revoking_binding_closes_session(self):
         self.assertEqual(self.api(CHALLENGE, {"address": ADDRESS}, origin="https://other.example")[0], 403)
         self.assertEqual(self.api("/api/workbench")[1]["wallet_login"], ["mainnet", "testnet"])

@@ -1512,7 +1512,7 @@ class Handler(BaseHTTPRequestHandler):
         if content_type.startswith("text/html") and _wallet_login_available():
             rpc_origins = " ".join(f"https://{network}.{host}" for network in wallet_auth.NETWORKS
                                    for host in ("ckb.dev", "ckbapp.dev"))
-            policy += f"; connect-src 'self' {rpc_origins}"
+            policy += f"; connect-src 'self' {rpc_origins} wss://relay.ckbccc.com"
         self.send_header("Content-Security-Policy", policy)
         self.send_header("Cache-Control", "no-store")
         for key, value in (extra_headers or {}).items():
