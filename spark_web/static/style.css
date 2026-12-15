@@ -401,6 +401,7 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .review-comment strong,.review-applied summary{color:var(--blue);font-size:12px;font-weight:650}
 .review-comment p,.review-applied p{font-size:13px;line-height:1.6;margin:4px 0 8px;max-height:24vh;overflow:auto;unicode-bidi:plaintext}
 .review-comment small,.review-applied small{font-size:12px;line-height:1.55;color:#aab5c8}
+.review-comment small{white-space:pre-line}
 .review-comment .comment-alert{color:var(--amber)}
 .review-comment-actions{flex-wrap:wrap;align-items:center}
 .review-comment .review-comment-actions button{font-size:12px;padding:5px 9px;text-align:center}
@@ -432,12 +433,27 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #reviewApplyWarning{color:#f4dfb6;background:#31271b;border:1px solid #664e2c;border-radius:8px;padding:9px 11px;font-size:13px}
 #reviewApplyWarning strong{color:var(--amber);font-size:12px}
 #reviewApplyWarning p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:13vh;overflow:auto;margin:6px 0 0}
+#reviewApplyLegacy{color:#ffd29d}
+#reviewApplyUsd{padding:12px 14px;border:1px solid #71552e;border-radius:10px;background:#292217;color:#e5d6bd;font-size:13px;overflow-wrap:anywhere}
+#reviewApplyUsd strong{color:var(--amber)}
+#reviewApplyUsd p{margin:6px 0}
+#reviewApplyUsdAmount{font-size:19px;font-weight:650;font-variant-numeric:tabular-nums;color:#fff0ce}
+#reviewApplyUsdPreview{white-space:pre-wrap;max-height:18vh;overflow:auto;padding:7px 9px;border-radius:6px;background:#181712;color:#fff}
+#reviewApplyUsd label{display:flex;align-items:flex-start;gap:8px;margin:10px 0 0;color:#ffedc6;cursor:pointer}
+#reviewApplyConfirmUsd{flex:none;width:17px;height:17px;margin:1px 0 0;accent-color:var(--green)}
+#reviewApplySubmit:disabled{background:#323845;border-color:#464f5f;color:#acb6c5;opacity:1;cursor:not-allowed}
+#reviewApplyFields:has(#reviewApplyUsd:not([hidden])) #reviewApplyBody{height:46px;min-height:46px}
 @container(max-width:625px){
   #reviewCommentsPane{flex-basis:auto;padding:12px 0 0}
 }
 @media(max-width:520px){
   .comment-dialog{padding:16px 14px;max-height:94dvh}
   .comment-dialog h3{margin-bottom:12px}
+  #reviewApplyTitle{margin-bottom:6px}
+  #reviewApplyFields>label{margin:6px 0}
+  #reviewApplyFields .actions{margin-top:10px}
+  #reviewApplyUsd{padding:9px 10px}
+  #reviewApplyUsd p{margin:4px 0}
   #reviewLamp{white-space:normal}
 }
 #roundHistory details{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}

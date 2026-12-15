@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.24.0";
+const CLIENT_BUILD="2.24.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -17,7 +17,7 @@ function clientSignal(action){return fetch(`/api/client/${action}`,{method:'POST
 window.addEventListener('pageshow',()=>clientSignal('open'));
 window.addEventListener('pagehide',()=>{const body=new Blob([JSON.stringify({client_id:pageClientId})],{type:'application/json'});if(!navigator.sendBeacon('/api/client/close',body))clientSignal('close')});
 setInterval(()=>clientSignal('heartbeat'),15000);
-async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,approvalConfirmation:v.approval_confirmation,status:r.status});return v}
+async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,approvalConfirmation:v.approval_confirmation,usd_change:v.usd_change,status:r.status});return v}
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
 function tag(s){return `<span class="tag ${esc(s)}">${esc(s||"unknown")}</span>`}
 function empty(text){return `<div class="empty">${esc(text)}</div>`}
@@ -2167,6 +2167,7 @@ function reviewControls(){
   approval.checked=Boolean(reviewDocument?.my_approval);
   const [start,end]=reviewSelectedRange();
   $('#reviewCommentAdd').disabled=!editable||start===end;
+  $('#reviewApplyOpen').disabled=!active;
   $('#reviewAddManual').disabled=reviewBusy;
   for(const button of $$('#reviewComments .review-comment-actions button,#reviewPeers button')){
     button.disabled=!active;
@@ -2361,13 +2362,18 @@ function reviewProgress(d){
   return {open,count,color:needs?'orange':count?'blue':'red',label};
 }
 function reviewCommentOpen(c){
-  return !c.deleted_at&&!c.applied_text&&!c.superseded_by&&!['已采纳','不采纳','已被替代'].includes(c.disposition);
+  return !c.deleted_at&&!c.applied_text&&!c.superseded_by&&!['不采纳','已被替代'].includes(c.disposition)&&
+    (c.disposition!=='已采纳'||c.legacy_accepted===true);
 }
 function reviewCommentResult(c){
   if(c.deleted_at)return '已删除';
-  if(reviewCommentOpen(c))return '待处理';
-  const result=c.superseded_by?'已被替代 · 批注 #'+c.superseded_by:c.disposition||'已采纳';
-  return [result,c.handled_by,c.handled_at&&fmtDate(c.handled_at)].filter(Boolean).join(' · ');
+  const pending=reviewCommentOpen(c);
+  if(pending&&!c.legacy_accepted)return '待处理';
+  const result=pending?'旧版已采纳 · 待应用':c.superseded_by?'已被替代 · 批注 #'+c.superseded_by:c.disposition||'已采纳';
+  const events=[[result,c.handled_by,c.handled_at]];
+  if(c.legacy_handled_by||c.legacy_handled_at)
+    events.unshift(['旧版采纳',c.legacy_handled_by,c.legacy_handled_at]);
+  return events.map(([label,actor,time])=>[label,actor,time&&fmtDate(time)].filter(Boolean).join(' · ')).join('\n');
 }
 function reviewAppliedDetails(c){
   const details=document.createElement('details'),summary=document.createElement('summary');
@@ -2462,10 +2468,16 @@ function commentButton(group,label,handler,cls=''){
 function commentCanApply(d,c){
   return d&&d.viewer_status!=='published'&&reviewQueueMode!=='published'&&reviewCommentOpen(c);
 }
+function commentCanApplyManually(d,c){
+  return commentCanApply(d,c)&&c.can_manual&&(!c.usd_change||c.can_confirm_usd);
+}
 function renderReviewComments(){
   const d=reviewDocument,comments=d?.comments||[],list=$('#reviewComments');
   const pending=comments.filter(reviewCommentOpen).length;
   $('#reviewCommentsToggle').textContent='批注（'+comments.filter(c=>!c.deleted_at).length+'）'+(pending?' · '+pending+' 待处理':'');
+  const first=comments.find(c=>commentCanApplyManually(d,c)),launcher=$('#reviewApplyOpen');
+  launcher.hidden=!first;
+  launcher.onclick=first?()=>openReviewApply(d,first):null;
   list.replaceChildren();
   if(!comments.length){list.textContent=reviewQueueMode==='pending'?'选中草稿中的文字，即可添加批注。':'暂无批注。';return}
   const editable=reviewQueueMode==='pending'&&d.viewer_status==='pending';
@@ -2489,7 +2501,10 @@ function renderReviewComments(){
     quote.disabled=detached;quote.title=detached?'原文已变动':'定位到正文';
     const kind=reviewCommentKinds[item.kind]||reviewCommentKinds.note;
     const label=document.createElement('strong'),body=document.createElement('p');
-    label.textContent=kind.label;body.textContent=item.body;row.append(label,body);
+    const legacy=open&&item.legacy_accepted;
+    label.textContent=legacy?reviewCommentResult(item):item.legacy_handled_by||item.legacy_handled_at?'旧版批注':kind.label;
+    if(legacy)label.className='comment-alert';
+    body.textContent=item.body;row.append(label,body);
     if(!open){
       const result=document.createElement('small');
       result.textContent=reviewCommentResult(item);row.append(result);
@@ -2499,9 +2514,10 @@ function renderReviewComments(){
     if(!commentCanApply(d,item))continue;
     const group=document.createElement('div');group.className='review-comment-actions';
     const tips=[];
+    if(item.usd_change)tips.push(item.can_confirm_usd?'请核对金额后手动应用。':'待联络员确认金额。');
     if(detached)tips.push('原文已变动，需要手动重选。');
     else if(item.overlap_ids?.length)tips.push('与批注 #'+item.overlap_ids.join('、#')+' 重叠，待手动裁定。');
-    else if(item.can_adopt){
+    else if(!legacy&&!item.usd_change&&item.can_adopt){
       const addAdoptButton=(target,mode)=>{
         const button=commentButton(target,mode==='replace'?'采纳并替换':'采纳并改写',()=>applyReviewComment(d,item,mode),'primary');
         button.dataset.adoptKind=mode;
@@ -2519,19 +2535,18 @@ function renderReviewComments(){
       }
       if(d.approvals?.length)tips.push('修改将清除旧稿同意。');
     }
-    if(item.can_manual){
-      const manual=commentButton(group,'手动采纳',()=>openReviewApply(d,item),'comment-manual');
+    if(commentCanApplyManually(d,item)){
+      const manual=commentButton(group,legacy?'手动应用':'手动采纳',()=>openReviewApply(d,item),legacy?'primary':'comment-manual');
       manual.dataset.manualApply='';
-      manual.onpointerdown=e=>{if(e.button===0&&!reviewEditing)e.preventDefault()};
     }
     if(canManageRound())commentButton(group,'不采纳',()=>changeReviewRound(item,'不采纳'));
-    if(editable&&item.author===state.session?.username){
+    if(!legacy&&editable&&item.author===state.session?.username){
       commentButton(group,'编辑',()=>openReviewCommentEditor(item));
       commentButton(group,'删除',()=>deleteReviewComment(item),'danger');
     }
     if(tips.length){
       const hint=document.createElement('small');
-      hint.textContent=tips.join('');if(detached||item.overlap_ids?.length)hint.className='comment-alert';
+      hint.textContent=tips.join('');if(item.usd_change||detached||item.overlap_ids?.length)hint.className='comment-alert';
       row.append(hint);
     }
     if(group.childElementCount)row.append(group);
@@ -2550,7 +2565,7 @@ function reviewReadyToApply(d,item){
 async function applyReviewComment(d,item,kind,manualChanges=null){
   if(!reviewReadyToApply(d,item))return;
   const manual=!!manualChanges,dialog=$('#reviewApplyDialog');
-  if(manual?!item.can_manual:(!item.can_adopt||item.overlap_ids?.length||item.start_offset===null))return;
+  if(manual?!commentCanApplyManually(d,item):(!item.can_adopt||item.usd_change||item.legacy_accepted||item.overlap_ids?.length||item.start_offset===null))return;
   const progress=kind==='rewrite'?'改写中':'替换中';
   reviewBusy=true;reviewControls();
   reviewStatus(progress+'…');
@@ -2581,6 +2596,7 @@ async function applyReviewComment(d,item,kind,manualChanges=null){
     if(manual)$('#reviewApplyError').textContent=message;
     else toast(message,true);
     reviewStatus(message);
+    if(manual&&error.status===409)return error.usd_change;
   }finally{
     if(manual){$('#reviewApplyFields').disabled=false;$('#reviewApplyStatus').textContent=''}
     if(reviewDocument===d){
@@ -2591,18 +2607,45 @@ async function applyReviewComment(d,item,kind,manualChanges=null){
   }
 }
 function openReviewApply(d,item){
-  if(!reviewReadyToApply(d,item)||!item.can_manual)return;
+  if(!reviewReadyToApply(d,item)||!commentCanApplyManually(d,item))return;
   const dialog=$('#reviewApplyDialog'),selector=$('#reviewApplyComment'),kind=$('#reviewApplyKind');
   const body=$('#reviewApplyBody'),target=$('#reviewApplyDraft'),warning=$('#reviewApplyWarning');
   const submit=$('#reviewApplySubmit'),error=$('#reviewApplyError');
-  const choices=d.comments.filter(c=>c.can_manual&&reviewCommentOpen(c));
+  const legacy=$('#reviewApplyLegacy'),usd=$('#reviewApplyUsd'),confirmUsd=$('#reviewApplyConfirmUsd');
+  const choices=d.comments.filter(c=>commentCanApplyManually(d,c));
   const drafts=new Map();
-  let current,selection;
+  let current,selection,usdPreview;
   selector.replaceChildren(...choices.map(c=>new Option('#'+c.id+' · '+c.author+' · '+c.body.slice(0,60),c.id)));
   selector.value=item.id;
-  const [left,right]=reviewSelectedRange();
   target.value=d.draft_content;
+  function updateSubmit(){
+    submit.disabled=!kind.value||(current.start_offset===null&&!selection)||
+      !!(usdPreview&&(!current.can_confirm_usd||!confirmUsd.checked));
+  }
+  function showPreview(change){
+    // Only the server can supply the exact amount, punctuation and final replacement.
+    usdPreview=change;
+    confirmUsd.checked=false;confirmUsd.disabled=!change||!current.can_confirm_usd;
+    usd.hidden=!change;
+    $('#reviewApplyUsdAmount').textContent=change?change.before+' → '+change.after:'';
+    $('#reviewApplyUsdPreview').textContent=change?'实际替换　「'+(selection?.quote??current.quote)+'」 → 「'+change.replacement+'」':'';
+    const mode=reviewCommentKinds[kind.value];
+    $('#reviewApplyLabel').textContent=change?'建议金额':mode?.field||'批注内容';
+    let hint=mode?.hint||'请选择如何应用这条批注。';
+    if(change)hint=current.can_confirm_usd?'保留美元符号及标点。':'待联络员确认金额。';
+    else if(current.usd_change&&kind.value==='rewrite')hint='修改金额请使用直接替换。'+hint;
+    else if(current.usd_change&&kind.value==='replace')hint='提交时将重新核对金额。如有金额变更，需再次确认。';
+    $('#reviewApplyHint').textContent=hint+(d.approvals?.length?'修改将清除旧稿同意。':'')+'本轮审阅记录保留。';
+    submit.textContent=kind.value==='rewrite'?'确认改写并替换':kind.value==='replace'?'确认替换':'确认应用';
+    updateSubmit();
+  }
+  function resetPreview(){
+    error.textContent='';
+    const original=kind.value==='replace'&&current.start_offset!==null&&body.value===current.body;
+    showPreview(original?current.usd_change:null);
+  }
   function updateTarget(){
+    const previous=selection;
     selection=null;
     let start=current.start_offset,end=current.end_offset;
     if(start===null){
@@ -2624,37 +2667,41 @@ function openReviewApply(d,item){
         warning.append(p);
       }
     }
-    submit.disabled=!kind.value||(current.start_offset===null&&!selection);
-  }
-  function updateMode(){
-    const mode=reviewCommentKinds[kind.value];
-    $('#reviewApplyLabel').textContent=mode?.field||'批注内容';
-    $('#reviewApplyHint').textContent=(mode?.hint||'请选择如何采纳这条批注。')+
-      (d.approvals?.length?'修改将清除旧稿同意。':'')+'本轮审阅记录保留。';
-    submit.textContent=kind.value==='rewrite'?'确认改写并替换':kind.value==='replace'?'确认替换':'确认采纳';
-    error.textContent='';updateTarget();
+    if(previous?.start!==selection?.start||previous?.end!==selection?.end)resetPreview();
+    else updateSubmit();
   }
   function selectComment(){
     if(current)drafts.set(current.id,{body:body.value,kind:kind.value,start:target.selectionStart,end:target.selectionEnd});
     current=choices.find(c=>c.id===Number(selector.value));
     const saved=drafts.get(current.id);
-    kind.value=saved?saved.kind:['replace','rewrite'].includes(current.kind)?current.kind:'';
+    kind.value=saved?saved.kind:current.usd_change?'replace':
+      !current.legacy_accepted&&['replace','rewrite'].includes(current.kind)?current.kind:'';
     body.value=saved?.body??current.body;
+    legacy.hidden=!current.legacy_accepted;
+    legacy.textContent=current.legacy_accepted?reviewCommentResult(current):'';
     $('#reviewApplyOriginal').textContent='原选段 · '+current.quote;
     $('#reviewApplyTarget').hidden=current.start_offset!==null;
-    target.setSelectionRange(saved?.start??(current===item?left:0),saved?.end??(current===item?right:0));
-    updateMode();
+    target.setSelectionRange(saved?.start??0,saved?.end??0);
+    updateTarget();resetPreview();
   }
   target.onselect=target.onmouseup=target.onkeyup=updateTarget;
-  selector.onchange=selectComment;kind.onchange=updateMode;
-  $('#reviewApplyForm').onsubmit=event=>{
+  selector.onchange=selectComment;kind.onchange=body.oninput=resetPreview;
+  confirmUsd.onchange=updateSubmit;
+  $('#reviewApplyForm').onsubmit=async event=>{
     event.preventDefault();
     if(reviewBusy||!kind.value)return;
     updateTarget();
     if(submit.disabled)return;
     try{
       const changes={body:commentText(kind.value,body.value),...selection};
-      applyReviewComment(d,current,kind.value,changes);
+      if(usdPreview)changes.usd_confirmation=usdPreview;
+      const revised=await applyReviewComment(d,current,kind.value,changes);
+      if(!dialog.open)return;
+      showPreview(revised||usdPreview);
+      if(revised){
+        usd.scrollIntoView({block:'nearest'});
+        confirmUsd.focus({preventScroll:true});
+      }
     }catch(e){error.textContent=e.message}
   };
   $('#reviewApplyCancel').onclick=()=>dialog.close();
@@ -2662,6 +2709,8 @@ function openReviewApply(d,item){
   dialog.onclose=()=>{
     if(dialog.open)return;
     target.onselect=target.onmouseup=target.onkeyup=selector.onchange=kind.onchange=null;
+    body.oninput=confirmUsd.onchange=null;
+    usd.hidden=true;confirmUsd.checked=false;
     $('#reviewApplyForm').onsubmit=null;target.value=body.value='';
     selector.replaceChildren();warning.replaceChildren();
   };
