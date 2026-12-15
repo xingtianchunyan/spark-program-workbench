@@ -16,6 +16,14 @@ FIRST = dict(id=11, author="hanssen", kind="replace", quote=QUOTE, body="  Pleas
 DRAFT = dict(id=12, topic_id="123", title="Example", revision="r1", round_token="t1", decision_stamp="d1",
              reply_week="2026-12-09", viewer_status="pending", draft_content=TEXT, round_number=1,
              history=[], reviewers=[], other_reviews=[], approvals=[], comments=[FIRST])
+LIAISON = "xingtianchunyan"
+LEGACY = dict(FIRST, kind="note", disposition="已采纳", legacy_accepted=True, applied_text=None,
+              handled_by="zz_tovarishch", handled_at="2026-12-10T07:10:45Z", can_manual=True,
+              can_adopt=False, usd_change=None, can_confirm_usd=True)
+GRANT = TEXT + "\nGrant: $500, subject to review."
+USD = dict(before="$500", after="$400", replacement="$400,")
+AMOUNT = dict(LEGACY, id=15, quote="$500,", body="400", usd_change=USD,
+              start_offset=GRANT.index("$500,"), end_offset=GRANT.index("$500,") + 5)
 
 
 class CommentApplyFrontend(unittest.TestCase):
@@ -188,3 +196,128 @@ class CommentApplyFrontend(unittest.TestCase):
         payload = self.calls[0][1]
         self.assertEqual((payload["start"], payload["end"], payload["quote"]), (START, END, QUOTE))
         self.assertEqual(page.locator("#reviewDraft").input_value(), TEXT)
+
+    def test_legacy_acceptance_is_pending_and_accessible_with_sidebar_hidden(self):
+        page = self.page
+        self.show(dict(DRAFT, comments=[dict(LEGACY, author=LIAISON)]), LIAISON)
+        row = page.locator('.review-comment[data-comment-id="11"]')
+        self.assertIn("旧版已采纳 · 待应用", row.inner_text())
+        self.assertIn(LEGACY["handled_by"], row.inner_text())
+        self.assertNotRegex(row.inner_text(), "仅讨论|编辑|删除")
+        self.assertEqual(page.locator("#reviewLamp").get_attribute("data-color"), "orange")
+        self.assertTrue(page.locator("#reviewLamp").is_visible())
+        page.locator("#reviewCommentsToggle").click()
+        self.assertTrue(page.locator("#reviewCommentsPane").is_hidden())
+        toolbar = page.locator("#reviewApplyOpen")
+        self.assertIn("按批注修改", toolbar.inner_text())
+        toolbar.click()
+        self.assertEqual(page.locator("#reviewApplyKind").input_value(), "")
+        self.assertTrue(page.locator("#reviewApplySubmit").is_disabled())
+        page.locator("#reviewApplyKind").select_option("replace")
+        self.assertTrue(page.locator("#reviewApplySubmit").is_enabled())
+        page.locator("#reviewApplyCancel").click()
+        self.assertFalse(self.calls)
+
+    def assert_usd_preview(self, change):
+        page = self.page
+        preview = page.locator("#reviewApplyUsd")
+        preview.wait_for()
+        self.assertIn(change["before"] + ",", preview.inner_text())
+        self.assertIn(change["replacement"], preview.inner_text())
+        confirmation = page.locator("#reviewApplyConfirmUsd")
+        self.assertTrue(confirmation.is_visible())
+        self.assertFalse(confirmation.is_checked())
+        self.assertTrue(page.locator("#reviewApplySubmit").is_disabled())
+
+    def test_manual_amount_change_reconfirms_after_409_and_preserves_history(self):
+        page = self.page
+        page.set_viewport_size({"width": 375, "height": 640})
+        draft = dict(DRAFT, draft_content=GRANT, viewer_status="reviewed", comments=[AMOUNT])
+        self.show(draft, LIAISON)
+        manual = page.locator("[data-manual-apply]")
+        self.assertIn("手动应用", manual.inner_text())
+        manual.click()
+        self.assertEqual(page.locator("#reviewApplyKind").input_value(), "replace")
+        self.assertEqual(page.locator("#reviewApplyBody").input_value(), "400")
+        self.assert_usd_preview(USD)
+        self.assertTrue(page.locator("#reviewApplyDialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        confirmation = page.locator("#reviewApplyConfirmUsd")
+        confirmation.check()
+        page.locator("#reviewApplyBody").fill("300")
+        change = dict(USD, after="$300", replacement="$300,")
+        self.status, self.response = 409, {"error": "请核对", "usd_change": change}
+        submit = page.locator("#reviewApplySubmit")
+        submit.click()
+        page.wait_for_function("!reviewBusy")
+        self.assertNotIn("usd_confirmation", self.calls[0][1])
+        self.assertEqual(page.locator("#reviewDraft").input_value(), GRANT)
+        self.assert_usd_preview(change)
+        confirmation.check()
+        done = dict(AMOUNT, can_manual=False, can_confirm_usd=False, legacy_accepted=False,
+                    start_offset=None, end_offset=None, usd_change=None,
+                    applied_kind="replace", applied_instruction="300", applied_quote="$500,",
+                    applied_text="$300,", applied_manually=True, handled_by=LIAISON, handled_at="2026-12-12T12:00:00Z",
+                    legacy_handled_by=LEGACY["handled_by"], legacy_handled_at=LEGACY["handled_at"])
+        self.status, self.response = 200, dict(draft, revision="r2", modified=True, comments=[done],
+                                               draft_content=GRANT.replace("$500,", "$300,"))
+        submit.click()
+        self.wait_for_save()
+        self.assertEqual(self.calls[1], ("/api/drafts/comment/apply", dict(
+            id=12, revision="r1", round_token="t1", decision_stamp="d1", comment_id=15, kind="replace",
+            manual=True, body="300", usd_confirmation=change)))
+        row = page.locator(".review-comment")
+        self.assertIn(LEGACY["handled_by"], row.inner_text())
+        self.assertIn(page.evaluate("x=>fmtDate(x)", LEGACY["handled_at"]), row.inner_text())
+        self.assertIn(LIAISON, row.inner_text())
+        self.assertTrue(page.locator("#reviewApplyOpen").is_hidden())
+
+    def test_switching_modes_or_comments_revokes_amount_confirmation(self):
+        page = self.page
+        self.show(dict(DRAFT, draft_content=GRANT, comments=[AMOUNT, LEGACY]), LIAISON)
+        page.locator('[data-comment-id="15"] [data-manual-apply]').click()
+        confirmation = page.locator("#reviewApplyConfirmUsd")
+        confirmation.check()
+        page.locator("#reviewApplyKind").select_option("rewrite")
+        page.locator("#reviewApplyKind").select_option("replace")
+        self.assert_usd_preview(USD)
+        confirmation.check()
+        page.locator("#reviewApplyComment").select_option("11")
+        self.assertTrue(page.locator("#reviewApplyUsd").is_hidden())
+        page.locator("#reviewApplyComment").select_option("15")
+        self.assert_usd_preview(USD)
+        self.assertFalse(self.calls)
+        confirmation.check()
+        self.status, self.response = 409, {"error": "草稿已变更"}
+        page.locator("#reviewApplySubmit").click()
+        page.wait_for_function("!reviewBusy")
+        self.assertEqual(self.calls[0][1]["body"], "400")
+        self.assertEqual(self.calls[0][1]["usd_confirmation"], USD)
+
+    def test_reanchoring_identical_amount_requires_new_confirmation(self):
+        page = self.page
+        text = GRANT + "\nA second grant: $500, subject to review."
+        item = dict(AMOUNT, start_offset=None, end_offset=None, usd_change=None)
+        self.show(dict(DRAFT, draft_content=text, comments=[item]), LIAISON)
+        page.locator("[data-manual-apply]").click()
+        page.locator("#reviewApplyKind").select_option("replace")
+        self.status, self.response = 409, {"error": "请核对", "usd_change": USD}
+        for index in (text.index("$500,"), text.rindex("$500,")):
+            page.locator("#reviewApplyDraft").evaluate("""(el,i)=>{
+              el.focus();
+              const start=Array.from(el.value).slice(0,i).join('').length;
+              el.setSelectionRange(start,start+5);
+            }""", index)
+            page.locator("#reviewApplySubmit").click()
+            page.wait_for_function("!reviewBusy")
+            self.assertEqual(self.calls[-1][1]["start"], index)
+            self.assertNotIn("usd_confirmation", self.calls[-1][1])
+            self.assert_usd_preview(USD)
+            page.locator("#reviewApplyConfirmUsd").check()
+
+    def test_legacy_amount_waits_for_liaison(self):
+        item = dict(AMOUNT, can_manual=False, can_confirm_usd=False)
+        self.show(dict(DRAFT, draft_content=GRANT, comments=[item]), item["author"])
+        row = self.page.locator(".review-comment")
+        self.assertIn("待联络员确认金额", row.inner_text())
+        self.assertFalse(row.locator("[data-manual-apply], [data-adopt-kind]").count())
+        self.assertTrue(self.page.locator("#reviewApplyOpen").is_hidden())

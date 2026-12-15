@@ -183,3 +183,108 @@ class SuggestionFlow(unittest.TestCase):
         result = self.call("liaison", APPLY, self.payload(doc, manual=True))
         self.assertEqual(result["draft_content"], "New. " * 900)
         self.assertEqual(result["round_base"], body)
+
+    def legacy_accept(self, doc, index=0):
+        self.store.change_round(self.draft_id, doc["round_token"], "two",
+                                comment_id=doc["comments"][index]["id"], disposition="已采纳")
+        return self.item("liaison")
+
+    def test_legacy_accepted_amount_requires_liaison_confirmation_and_preserves_basis(self):
+        text = "Hi 🌱,\n\nGrant for **sample** at **$500, paid in CKB**."
+        basis = {"resolution": {"budget": "500"}, "draft_context": {"materials": {"ckb_price_usd": "0.001"}}}
+        with self.store.transaction() as db:
+            db.execute("UPDATE review_drafts SET draft_content=?,basis_json=? WHERE id=?",
+                       (text, json.dumps(basis), self.draft_id))
+        old = self.legacy_accept(self.note("liaison", "$500,", "400", "note"))["comments"][0]
+        self.store.mark_review_draft(self.draft_id, "two")
+        doc = self.item("liaison")
+        self.store.set_review_approval(self.draft_id, "two", doc["revision"], True, round_token=doc["round_token"])
+        # Simulate an existing database upgrade. Loading the document must not replay the edit.
+        with self.store.transaction() as db:
+            db.execute("ALTER TABLE review_draft_comments DROP COLUMN legacy_handled_by")
+            db.execute("ALTER TABLE review_draft_comments DROP COLUMN legacy_handled_at")
+        Store(self.store.path)
+        doc = self.item("liaison")
+        self.assertTrue(doc["comments"][0]["legacy_accepted"])
+        self.assertTrue(doc["comments"][0]["can_manual"])
+        self.assertTrue(doc["comments"][0]["can_confirm_usd"])
+        self.assertEqual(server._records()["records"][0]["drafts"][0]["unresolved"], 1)
+        change = doc["comments"][0]["usd_change"]
+        self.assertEqual(change, {"before": "$500", "after": "$400", "replacement": "$400,"})
+        data = self.payload(doc, kind="replace", manual=True, body="400")
+        self.assertEqual(self.call("liaison", APPLY, data, status=409)["usd_change"], change)
+        self.call("liaison", APPLY, data | {"usd_confirmation": True}, status=409)
+        self.call("liaison", APPLY, data | {"kind": "rewrite"}, status=400)
+        self.call("two", APPLY, data | {"usd_confirmation": change}, status=403)
+        self.call("one", APPLY, self.payload(doc, kind="replace"), status=409)
+        self.call("liaison", "/api/drafts/comment/delete", data, status=409)
+        self.call("liaison", "/api/drafts/comment/update", data, status=409)
+        confirmed = data | {"usd_confirmation": change}
+        revised = self.call("liaison", APPLY, confirmed | {"body": "450"}, status=409)
+        self.assertEqual(revised["usd_change"]["replacement"], "$450,")
+        self.assertEqual(self.item()["draft_content"], text)
+        self.assertEqual(self.item()["round_token"], doc["round_token"])
+        with patch.object(comment_rewrite, "_model", side_effect=AssertionError("unexpected AI")):
+            updated = self.call("liaison", APPLY, confirmed)
+        self.assertEqual(updated["draft_content"], text.replace("$500,", "$400,"))
+        self.assertEqual(updated["basis"], basis)
+        self.assertFalse(updated["approvals"])
+        self.assertTrue(updated["modified"])
+        self.assertEqual(updated["reviewers"], ["zz_tovarishch"])
+        self.assertEqual(server._records()["records"][0]["drafts"][0]["unresolved"], 0)
+        result = updated["comments"][0]
+        self.assertEqual((result["applied_text"], result["handled_by"]), ("$400,", "liaison"))
+        self.assertEqual((result["legacy_handled_by"], result["legacy_handled_at"]), ("two", old["handled_at"]))
+        self.assertFalse(result["legacy_accepted"] or result["can_manual"] or result["can_adopt"])
+        self.call("liaison", APPLY, confirmed, status=409)
+        self.call("liaison", APPLY, self.payload(updated, kind="replace", manual=True), status=409)
+        next_doc = self.call("liaison", "/api/drafts/round", self.payload(updated))
+        self.assertFalse(next_doc["comments"])
+        archived = next_doc["history"][0]["comments"][0]
+        self.assertEqual((archived["legacy_handled_by"], archived["applied_quote"]), ("two", "$500,"))
+
+    def test_new_usd_suggestion_cannot_be_applied_by_peer_or_unrelated_admin(self):
+        self.store.edit_review_draft(self.draft_id, self.item()["revision"], "Grant: $500.", "one")
+        self.note("one", "500", "400", "replace")
+        with self.store.transaction() as db:
+            db.execute("UPDATE users SET role='administrator' WHERE username='two'")
+        peer = self.item("two")
+        note = peer["comments"][0]
+        self.assertFalse(note["can_adopt"] or note["can_manual"] or note["can_confirm_usd"])
+        data = self.payload(peer, usd_confirmation=note["usd_change"])
+        self.call("two", APPLY, data, status=403)
+        self.call("two", APPLY, data | {"manual": True}, status=403)
+        updated = self.call("liaison", APPLY, data | {"manual": True})
+        self.assertEqual(updated["draft_content"], "Grant: $400.")
+
+    def test_legacy_rewrite_overlaps_and_manual_resolution(self):
+        self.legacy_accept(self.note("one", "Same.", "委婉一点", "note"))
+        self.note("two", "Same. Same.", "Other.")
+        doc = self.item("liaison")
+        self.assertEqual(doc["comments"][0]["overlap_ids"], [doc["comments"][1]["id"]])
+        self.assertFalse(any(c["can_adopt"] for c in self.item("one")["comments"]))
+        self.store.mark_review_draft(self.draft_id, "liaison")
+        doc = self.item("liaison")
+        with patch.object(comment_rewrite, "_model", return_value="Please confirm."):
+            applied = self.call("liaison", APPLY, self.payload(doc, kind="rewrite", manual=True))
+        self.assertEqual(applied["draft_content"], TEXT.replace("Same. Same.", "Same. Please confirm."))
+        self.assertEqual(applied["comments"][1]["disposition"], "已被替代")
+        self.assertEqual(applied["comments"][0]["legacy_handled_by"], "two")
+        self.assertEqual(applied["viewer_status"], "reviewed")
+
+    def test_reselected_legacy_amount_must_match_the_new_selection(self):
+        doc = self.legacy_accept(self.note("liaison", "Same.", "400", "note"))
+        self.store.edit_review_draft(self.draft_id, doc["revision"], "Budget $500, paid in CKB.", "one")
+        doc = self.item("liaison")
+        c = doc["comments"][0]
+        self.assertTrue(c["can_manual"])
+        self.assertIsNone(c["start_offset"])
+        data = self.payload(doc, manual=True, kind="replace")
+        self.call("liaison", APPLY, data, status=409)
+        data.update(start=7, end=12, quote="$500,")
+        preview = self.call("liaison", APPLY, data, status=409)["usd_change"]
+        self.assertEqual(preview["replacement"], "$400,")
+        data["usd_confirmation"] = preview
+        self.call("liaison", APPLY, data | {"start": 8, "end": 11, "quote": "500"}, status=409)
+        applied = self.call("liaison", APPLY, data)
+        self.assertEqual(applied["draft_content"], "Budget $400, paid in CKB.")
