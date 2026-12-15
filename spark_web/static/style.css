@@ -170,6 +170,8 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 .review-body{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.65;padding-right:6px}
 #reviewDraft{flex:1;width:100%;field-sizing:content;resize:vertical;background:#10151c;color:inherit;border:1px solid var(--line,#2a3340);border-radius:6px;padding:8px;font:inherit;font-size:13px;line-height:1.65}
 .review-edit-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+#reviewApprovalRewrite{background:#1b304a;border-color:#416693;color:#d5e7ff}
+#reviewApprovalRewrite:hover:enabled{background:#244570}
 .review-editor-layout{display:flex;align-items:flex-start;gap:8px}
 #reviewDraft{min-width:0;min-height:12rem}
 #reviewCommentsPane{flex:0 0 clamp(168px,23%,260px);min-width:0;padding:4px 4px 4px 8px;border-left:1px solid var(--line)}
@@ -509,20 +511,41 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #approvalForm header{border-bottom:1px solid var(--line)}
 #approvalTitle{font-size:17px;margin:0}
 #approvalProject{margin:3px 0 0;overflow-wrap:anywhere;color:var(--muted);max-height:10dvh;overflow:auto}
-.approval-body{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:14px 18px;overflow:auto}
+.approval-body{display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:14px 18px;overflow:auto;overscroll-behavior:contain}
 .approval-body p,.approval-body label{margin:0}
-#approvalWarnings,#approvalNotes{white-space:pre-wrap;overflow-wrap:anywhere}
+#approvalWarnings,#approvalNotes,#approvalReviewNotes{white-space:pre-wrap;overflow-wrap:anywhere}
 #approvalWarnings{padding:9px 12px;background:#352c22;color:var(--amber);border-radius:8px}
 #approvalNotes{margin-top:7px;line-height:1.65}
+#approvalReview{padding:10px 12px;background:#101b29;border:1px solid #2c4462;border-radius:8px}
+#approvalReview strong{color:#afd1ff}
+#approvalReview p,#approvalBudgetOnlyHint,#approvalScopeHint{font-size:12px;line-height:1.55;color:#a7b4c6}
+#approvalReview p{margin:3px 0 8px}
+#approvalReviewNotes{line-height:1.6;max-height:15dvh;overflow:auto;border-top:1px solid #2c4462;padding-top:6px}
+#approvalBudgetOnlyField .inline-check{color:var(--text);font-size:13px;font-weight:600}
+#approvalBudgetOnly{margin:0;accent-color:var(--green)}
+#approvalBudgetOnlyHint{margin:3px 0 0 21px}
+#approvalScopeField[hidden]{display:none}
 .approval-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#approvalSplit:not([hidden]){display:grid;gap:6px}
+#approvalSplit>div{display:flex;gap:9px;align-items:center}
+#approvalFirstPercent{min-width:0;width:78px;font-variant-numeric:tabular-nums}
+#approvalFirstPercent[aria-invalid=true]{border-color:var(--red)}
+#approvalRemainingPercent{font-variant-numeric:tabular-nums;white-space:nowrap;color:#c6dbff}
+@media(min-width:606px){
+  .approval-funding:has(#approvalSplit:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.15fr)}
+}
 .approval-fields label{grid-template-columns:minmax(0,1fr)}
 #approvalLocked{color:var(--amber)}
 #approvalForm :is(input,textarea,select){padding:8px;font-size:13px}
 #approvalForm :is(input:read-only:not([type=checkbox]),select:disabled){color:var(--muted);cursor:default}
 #approvalScope{min-height:84px}
-.approval-quote{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+.approval-quote,#approvalPrevious:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+#approvalPrevious{padding:6px 12px;background:#111721;color:#b4c1d5;font-size:12px;overflow-wrap:anywhere}
+#approvalUsePrevious{padding:7px 10px;font-size:12px;flex:none}
+.approval-quote{background:#111a18;border-color:#344831}
+#approvalConversion{font-size:12px;overflow-wrap:anywhere;color:#cae1c5;margin:0 0 3px}
 .approval-quote strong{font-variant-numeric:tabular-nums;color:var(--green);overflow-wrap:anywhere}
-.approval-quote small{display:block;margin-top:3px;color:var(--muted)}
+.approval-quote small{display:block;margin-top:3px;color:#a8b7ac}
 .approval-quote button{flex:none}
 .approval-checks{display:flex;gap:8px 20px;flex-wrap:wrap}
 .approval-checks .inline-check{color:var(--text)}
@@ -531,8 +554,10 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #approvalForm .actions{flex-wrap:wrap;justify-content:flex-end}
 #approvalForm .actions span{margin-right:auto;font-size:12px}
 #approvalError{margin:0 0 9px;color:var(--red)}
-@media(max-width:540px){
+@media(max-width:605px){
   .approval-fields{grid-template-columns:minmax(0,1fr)}
   #approvalForm header,#approvalForm footer,.approval-body{padding:11px 13px}
   #approvalForm .actions span{width:100%}
+  .approval-quote,#approvalPrevious:not([hidden]){gap:8px;padding:9px}
+  .approval-quote button{font-size:12px;padding:8px}
 }

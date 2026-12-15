@@ -352,7 +352,7 @@ def merged_templates() -> dict:
     })
     application_rules = {
         "approved": ("Approved (通过通知)", "确认本轮立项通过。"),
-        "conditional": ("Approved (通过通知)", "先写有条件通过，逐项说明已确认的条件与核验方式。"),
+        "conditional": ("Approved (通过通知)", "有条件通过可只调整金额。有其他条件时仅写已确认的要求。"),
         "deferred": ("Pending (打回待完善)", "说明立项尚待补充材料，明示要补什么和怎么核验。"),
         "rejected": ("Rejection (拒绝通知)", "用委员会口吻传达已经确认的立项拒绝。"),
     }
@@ -364,9 +364,9 @@ def merged_templates() -> dict:
         if key in ("approved", "conditional"):
             reference = approval_notice.SAMPLE.replace("[conditionally] ", "conditionally " if key == "conditional" else "")
             structure["sections"].update(
-                decision=instruction + "采用 xingtian 的四段立项通知，决定只写一次。",
-                reasons="只写已确认的范围、可核验的交付和明确排除项；有条件时请申请人确认，不重述主帖。",
-                next_steps="1. 范围或条件。2. 批准的美元金额、起草时 CKB 单价、整笔资助的 CKB 总数和钱包。3. 每周只在本帖文字更新。4. 锁定双方确认的提案版本作为验收基准。",
+                decision=instruction + "首段列出批准金额、起草时的 USD/CKB 单价和 CKB 总额。",
+                reasons="如仅调整资助金额，请申请人确认新金额。不要把委员个人意见写成交付要求或排除项。",
+                next_steps="1. 资金与钱包，说明 CKB 总额固定及已确认的发放安排。2. 每周在本帖文字更新。3. 以双方确认的提案为验收基准。",
                 format=reference)
         if key == "deferred":
             structure["sections"] = {"decision": draft_templates.PROPOSAL_PENDING_RULE,

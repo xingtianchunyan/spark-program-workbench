@@ -70,7 +70,7 @@
     "outcomes": [
       "approved"
     ],
-    "description": "简明宣布立项通过或有条件通过，范围、资金、文字更新和验收基准分四项说明。",
+    "description": "在开头说明立项结果、美元金额、单价和 CKB 总额。只调整金额时无需另列范围。",
     "sources": [
       {
         "topic_id": 10045,
@@ -99,11 +99,11 @@
       }
     ],
     "sections": {
-      "decision": "简明宣布立项通过或有条件通过，范围、资金、文字更新和验收基准分四项说明。",
-      "reasons": "聚焦同意的交付和排除项。有条件通过时请申请人确认范围和金额。",
-      "next_steps": "列出获批 USD 金额、起草时的 USD/CKB 单价、按此单价折算的 CKB 总额、收款地址需求、每周在本帖文字更新和验收基准。只引用已确认的预算与分期。"
+      "decision": "在开头说明立项结果、美元金额、单价和 CKB 总额。只调整金额时无需另列范围。",
+      "reasons": "只写委员会明确确认的条件。不采用有分歧的范围建议。仅调整金额时只请申请人确认资助金额。",
+      "next_steps": "依次写资金与钱包、每周在本帖文字更新、提案锁定。固定 CKB 总量，发放安排以本次核对为准。"
     },
-    "example": "We are pleased to inform you that the Spark Program Committee has [conditionally] approved your [project] proposal.\n\n1. Scope or Conditions of Approval\n   [Agreed deliverables and exclusions. Confirm any conditions.]\n\n2. Funding & Wallet Address\n   At the time of drafting, the reference price is [price] USD per CKB. The approved grant of [amount] USD comes to [total] CKB.\n\n3. Weekly Updates\n   Please post a brief written update in this thread each week.\n\n4. Proposal Content Lock\n   [Agreed version used to verify delivery.]",
+    "example": "We are pleased to inform you that the Spark Program Committee has [conditionally] approved the [project] proposal for [amount] USD (100% paid in CKB at [price] USD/CKB, approximately [total] CKB).\n\n[If only the budget changes, ask the applicant to confirm the revised amount. Otherwise state only confirmed conditions, if any.]\n\n1. Funding & Wallet Address\n   The grant is [amount] USD, payable entirely in CKB. The agreed [total] CKB will remain fixed regardless of exchange rate fluctuations. [Request the wallet address if needed. Include the confirmed payment schedule.]\n\n2. Weekly Sync\n   Please post a written progress update in this thread every week. [Ask for a regular time if not already agreed.]\n\n3. Proposal Content Lock\n   The agreed proposal is the baseline for delivery and acceptance. Please document any agreed changes in this thread.",
     "language": "en",
     "committee": true,
     "kind": "reply"

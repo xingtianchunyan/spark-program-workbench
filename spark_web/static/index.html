@@ -194,7 +194,7 @@
     <div class="review-pane" id="reviewPaneProposal" hidden><h4>提案原文（Nervos Talk）</h4><div id="reviewProposal" class="review-body"></div></div>
     <div class="review-pane" id="reviewPaneDraft">
       <h4>回复草稿</h4>
-      <div class="review-edit-actions"><button id="reviewEditMode" type="button" disabled>编辑正文</button><button id="reviewSave" disabled>保存修改</button><button id="reviewNewRound" type="button" hidden>提交新一轮审阅</button><button id="reviewCopyDraft" type="button" hidden>复制草稿</button><button id="reviewCommentAdd" disabled>添加批注</button><button id="reviewApplyOpen" type="button" class="primary" aria-haspopup="dialog" aria-controls="reviewApplyDialog" hidden>按批注修改</button><button id="reviewCommentsToggle" aria-controls="reviewCommentsPane" aria-expanded="true">批注（0）</button><span id="reviewEditStatus" class="muted" role="status"></span></div>
+      <div class="review-edit-actions"><button id="reviewEditMode" type="button" disabled>编辑正文</button><button id="reviewSave" disabled>保存修改</button><button id="reviewApprovalRewrite" type="button" aria-haspopup="dialog" aria-controls="approvalDialog" hidden>核对立项并重写</button><button id="reviewNewRound" type="button" hidden>提交新一轮审阅</button><button id="reviewCopyDraft" type="button" hidden>复制草稿</button><button id="reviewCommentAdd" disabled>添加批注</button><button id="reviewApplyOpen" type="button" class="primary" aria-haspopup="dialog" aria-controls="reviewApplyDialog" hidden>按批注修改</button><button id="reviewCommentsToggle" aria-controls="reviewCommentsPane" aria-expanded="true">批注（0）</button><span id="reviewEditStatus" class="muted" role="status"></span></div>
       <p id="recordWarning" class="pre-wrap" role="status" hidden></p>
       <div class="review-editor-layout">
         <section id="reviewBasis" class="review-basis" aria-label="正文和逐段起草依据" hidden>
@@ -227,6 +227,11 @@
         <summary>查看本次评审材料</summary>
         <div id="approvalNotes"></div>
       </details>
+      <section id="approvalReview" aria-labelledby="approvalReviewTitle" hidden>
+        <strong id="approvalReviewTitle">本轮批注参考</strong>
+        <p>意见仅供核对。其他项目的示例金额、单价和折算值不会套用。</p>
+        <div id="approvalReviewNotes" tabindex="0"></div>
+      </section>
       <div class="approval-fields">
         <label>立项结论
           <select id="approvalDecision">
@@ -238,25 +243,41 @@
           <input id="approvalAmount" inputmode="decimal" required placeholder="仅填已确认金额" autocomplete="off">
         </label>
       </div>
-      <label><span id="approvalScopeLabel">本次范围与条件</span>
+      <div id="approvalBudgetOnlyField" hidden>
+        <label class="inline-check"><input id="approvalBudgetOnly" type="checkbox" class="check" aria-controls="approvalScopeField" aria-describedby="approvalBudgetOnlyHint">仅调整资助金额</label>
+        <p id="approvalBudgetOnlyHint">勾选后省略范围与条件段，从资助与收款地址开始编号。</p>
+      </div>
+      <label id="approvalScopeField"><span id="approvalScopeLabel">本次范围与条件</span>
         <textarea id="approvalScope" maxlength="1000" rows="3" aria-describedby="approvalScopeHint"
           placeholder="写明本次交付、验收要求和排除项，可用中文或英文。"></textarea>
-        <span id="approvalScopeHint">仅写对外说明的范围和条件，勿重复金额、分期、周更或署名。</span>
+        <span id="approvalScopeHint">仅写已确认的交付范围与条件。有分歧的内容请勿写入。金额、分期、周更和署名由模板生成。</span>
       </label>
-      <div class="approval-fields">
+      <div class="approval-fields approval-funding">
         <label>发放安排
           <select id="approvalSchedule">
+            <option value="milestone">余款按里程碑拨付</option>
+            <option value="standard">余款按需申请</option>
             <option value="unspecified">不写分期</option>
-            <option value="standard">首款 20% · 余款 80% 按需申请</option>
-            <option value="milestone">首款 20% · 余款 80% 按里程碑</option>
           </select>
         </label>
-        <label>起草时 CKB 单价（USD/CKB）
+        <div id="approvalSplit">
+          <label for="approvalFirstPercent">首款比例（%）</label>
+          <div>
+            <input id="approvalFirstPercent" type="number" min="1" max="99" step="1" inputmode="numeric" required aria-describedby="approvalRemainingPercent">
+            <output id="approvalRemainingPercent" for="approvalFirstPercent" aria-live="polite"></output>
+          </div>
+        </div>
+        <label>起草时参考价（USD/CKB）
           <input id="approvalRate" inputmode="decimal" required aria-describedby="approvalQuoteSource" placeholder="请输入当前单价" autocomplete="off">
         </label>
       </div>
+      <div id="approvalPrevious" hidden>
+        <span id="approvalPreviousSummary"></span>
+        <button type="button" id="approvalUsePrevious">沿用原起草价</button>
+      </div>
       <div class="approval-quote">
         <div>
+          <small id="approvalConversion"></small>
           <strong id="approvalTotal" aria-live="polite"></strong>
           <small id="approvalQuoteSource"></small>
         </div>
