@@ -94,6 +94,8 @@
 .wm-history > * + * {margin-top:6px}
 .wm-history > a {display:inline-block;margin-right:8px}
 dialog.wm-dialog {max-height:90dvh;overflow:auto;background:var(--panel)}
+dialog.wm-dialog[open] {display:flex;flex-direction:column}
+.wm-dialog-body {overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-5px;padding:5px}
 .wm-dialog h3 {margin:0 0 8px;font-size:18px}
 .wm-dialog .wm-hint:not(:empty) {margin-top:8px}
 .wm-dialog .wm-originals {max-height:25vh;overflow:auto;margin:10px 0 14px}
@@ -111,7 +113,13 @@ dialog.wm-dialog {max-height:90dvh;overflow:auto;background:var(--panel)}
   border-radius:8px;
   background:#10131a;
 }
-.wm-dialog .wm-actions {justify-content:flex-end;margin-top:16px}
+.wm-dialog .wm-footer {
+  margin-top:14px;
+  padding-top:12px;
+  border-top:1px solid var(--line);
+}
+.wm-dialog .wm-footer .wm-hint:not(:empty) {margin:0 0 10px}
+.wm-dialog .wm-actions {justify-content:flex-end}
 .wm-dialog button.primary {background:var(--green);color:#10130b}
 .wm-dialog button:disabled, .wm-list button:disabled {cursor:default;opacity:.65}
 @container (max-width:720px) {
@@ -144,8 +152,16 @@ dialog.wm-dialog {max-height:90dvh;overflow:auto;background:var(--panel)}
 #meetingList button small, #weeklyCounts {color:#b1b9c7;font-weight:400}
 #weeklyPanel .week-head {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 #weeklyPanel .week-tools {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-#weeklyPanel #exportMeetingMd {background:#203545;color:#e0f4ff;border-color:#416981}
-#weeklyPanel #exportMeetingMd:hover:not(:disabled) {background:#2a495e}
+#weeklyPanel #copyWeekMd {background:#203545;color:#e0f4ff;border-color:#537d9a}
+#weeklyPanel #copyWeekMd:hover:not(:disabled) {background:#2a495e}
+#weeklyPanel .week-tools button:disabled {opacity:.65;cursor:default}
+#weekCopyDialog textarea {height:34vh;font:13px/1.6 ui-monospace,monospace}
+#weekCopyHint {color:#cbd4e5;font-size:14px;line-height:1.6}
+@media(max-width:480px){
+  #weeklyPanel .week-tools {gap:6px}
+  #weeklyPanel .week-tools button {padding:9px 7px;font-size:13px}
+  #weeklyHeading span {display:inline-block}
+}
 #weeklyPanel h2 {font-size:17px;margin:0 0 5px}
 #weeklyPanel .week-actions {flex-wrap:wrap;gap:8px;margin:16px 0 12px}
 #weeklyMessage:not(:empty) {color:#cbd4e5;font-size:13px;margin:10px 0;overflow-wrap:anywhere}
@@ -172,24 +188,46 @@ dialog.wm-resolution {width:min(650px,calc(100vw - 26px));padding:22px;border-co
   margin-top:16px;
 }
 .wm-edit-fields label {display:grid;gap:5px;margin:0}
-.wm-edit-fields :is(.wm-field-project-input,.wm-field-note,.wm-field-main,.wm-field-talk) {grid-column:1/-1}
+.wm-edit-fields :is(.wm-field-project-input,.wm-field-note) {grid-column:1/-1}
+.wm-edit-fields .wm-field-talk {grid-column:2/-1}
+.wm-edit-fields:has(.wm-field-budget[hidden]) .wm-field-round {grid-column:2/-1}
 .wm-edit-fields :is(input,select,textarea) {min-width:0;width:100%;margin:0}
 .wm-edit-fields input[readonly] {background:#161c26;color:#b1bfd4}
+.wm-reply-options:not([hidden]) {
+  grid-column:1/-1;
+  flex:1 0 100%;
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));
+  align-items:end;
+  gap:10px;
+  min-width:0;
+  padding:12px;
+  background:#10151f;
+  border:1px solid #35445b;
+  border-radius:9px;
+}
+.wm-fields .wm-reply-options {margin-bottom:12px}
+.wm-reply-options label {margin:0}
+.wm-reply-options :is(select,input) {min-width:0;background:#171e29;border-color:#435068}
+.wm-reply-help {grid-column:1/-1;font-size:12px;color:#b9d3ff}
 .wm-dialog label[hidden] {display:none}
 .wm-dialog label.wm-combine:not([hidden]) {
-  grid-column:1/-1;
   display:flex;
+  min-height:40px;
   gap:8px;
   align-items:center;
   color:var(--text);
   cursor:pointer;
 }
 .wm-dialog .wm-combine input {width:17px;height:17px;margin:0;accent-color:var(--green)}
+#resolutionRows .res-options {grid-column:1/-1;justify-self:start;color:#c0d8ff;font-size:12px;padding:5px 8px}
+#resolutionRows .res-note {min-height:32px;min-width:0;padding:6px 8px;font-size:12px}
 .wm-resolution .wm-help:not(:empty) {margin-top:14px;line-height:1.6;color:#bac9dd}
 .wm-resolution .wm-actions {gap:10px}
 .wm-resolution .wm-actions button {padding:8px 16px}
 @media(max-width:520px) {
   dialog.wm-resolution {padding:14px}
   .wm-edit-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
-  .wm-edit-fields .wm-field-decision {grid-column:1/-1}
+  .wm-edit-fields :is(.wm-field-decision,.wm-field-main,.wm-field-talk),
+  .wm-edit-fields:has(.wm-field-budget[hidden]) .wm-field-round {grid-column:1/-1}
 }

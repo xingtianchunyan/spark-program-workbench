@@ -42,10 +42,12 @@
       <div class="panel-head template-list-header">
         <div class="template-list-tabs" role="group" aria-label="模板分类">
           <button id="legacyTemplateTab" type="button" aria-pressed="true">模板</button>
+          <button id="minutesTemplateTab" type="button" aria-pressed="false">周纪要</button>
           <button id="roleTemplateTab" type="button" aria-pressed="false" hidden></button>
         </div>
         <button id="newTemplate">＋ 新增模板</button>
       </div>
+      <p class="muted" id="minutesTemplateHint" hidden>在会议纪要中选择决议和回复事项。模板用于整理措辞，修改结论或拨款金额请先编辑纪要。</p>
       <div id="templateList" class="menu-list"></div>
     </section>
     <section class="panel editor-pane">
@@ -118,7 +120,10 @@
     <section class="panel editor-pane">
       <section id="weeklyPanel" hidden aria-labelledby="weeklyHeading">
         <div class="week-head"><div><h2 id="weeklyHeading"></h2><small id="weeklyCounts"></small></div>
-          <div class="week-tools"><button id="weeklyRefresh">刷新纪要</button></div>
+          <div class="week-tools">
+            <button id="copyWeekMd" type="button">复制整周纪要 (MD)</button>
+            <button id="weeklyRefresh">刷新纪要</button>
+          </div>
         </div>
         <div class="actions week-actions">
           <button id="weeklyAll">全选可起草</button>
@@ -315,8 +320,11 @@
         </label>
       </div>
       <div id="approvalBudgetOnlyField" hidden>
-        <label class="inline-check"><input id="approvalBudgetOnly" type="checkbox" class="check" aria-controls="approvalScopeField" aria-describedby="approvalBudgetOnlyHint">仅调整资助金额</label>
-        <p id="approvalBudgetOnlyHint">勾选后省略范围与条件段，从资助与收款地址开始编号。</p>
+        <div class="approval-conditions">
+          <label class="inline-check"><input id="approvalBudgetOnly" type="checkbox" class="check" aria-controls="approvalScopeField" aria-describedby="approvalBudgetOnlyHint">仅调整资助金额</label>
+          <label class="inline-check"><input id="approvalScheduleOnly" type="checkbox" class="check" aria-controls="approvalScopeField" aria-describedby="approvalBudgetOnlyHint">仅调整拨款方式</label>
+        </div>
+        <p id="approvalBudgetOnlyHint">任选一项可省略交付条件。仅调整拨款方式时，请在下方指定发放安排和首款比例。</p>
       </div>
       <label id="approvalScopeField"><span id="approvalScopeLabel">本次范围与条件</span>
         <textarea id="approvalScope" maxlength="1000" rows="3" aria-describedby="approvalScopeHint"
@@ -384,6 +392,14 @@
 </dialog>
 <dialog id="reviewSharedBasisDialog"><form method="dialog"><div class="panel-head"><h2>整稿起草材料</h2><button>关闭</button></div><p class="muted">以下材料用于整份草稿，当前段落没有单独记录出处。</p><div id="reviewSharedBasis"></div></form></dialog>
 <dialog id="taskDialog"><form method="dialog"><h2 id="taskDialogTitle">任务</h2><input type="hidden" id="taskId"><label>任务名称<input id="taskTitle" required></label><div class="form-row"><label>类型<input id="taskType"></label><label>项目<input id="taskProject"></label></div><label>截止日期<input id="taskDeadline" type="date"></label><label>链接<input id="taskLink"></label><label>备注<textarea id="taskNote" class="short"></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="saveTask" class="primary">保存</button></div></form></dialog>
+<dialog id="weekCopyDialog" class="comment-dialog" aria-labelledby="weekCopyTitle" aria-describedby="weekCopyHint">
+  <form method="dialog">
+    <h3 id="weekCopyTitle">手动复制整周纪要</h3>
+    <p id="weekCopyHint">浏览器无法自动复制。已选中全部 Markdown，请按 Ctrl+C 或 ⌘C，也可长按复制。内容仅供委员会内部使用。</p>
+    <textarea id="weekCopyText" readonly spellcheck="false" aria-label="整周纪要 Markdown"></textarea>
+    <div class="actions"><button type="button" id="selectWeekText">全选</button><button>关闭</button></div>
+  </form>
+</dialog>
 <dialog id="importMeetingDialog" aria-labelledby="importHeading">
   <h2 id="importHeading">导入会议纪要文本</h2>
   <fieldset>
