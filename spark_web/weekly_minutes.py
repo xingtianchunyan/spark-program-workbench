@@ -230,14 +230,26 @@ def confirm(conn, topic, week, member, data, now):
     return dict(resolution, meeting_id="async-" + week, resolution_index=items.index(resolution))
 
 
-def by_week(conn, week=None):
+def uses_published_votes(saved, post):
+    return bool(post and any(i.get("origin_week") and i["origin_week"] <= post["reply_week"]
+                             for i in saved["items"]))
+
+
+def by_week(conn, week=None, *, published=None):
     groups = {}
-    for row in conn.execute("""SELECT m.week,m.opinions,r.data FROM async_minutes m
+    if published is None:
+        published = agenda_rounds.publication_index(conn)
+    for row in conn.execute("""SELECT m.topic_id,m.week,m.opinions,r.data FROM async_minutes m
         JOIN (SELECT max(id) AS last_id FROM async_minutes
               WHERE (? IS NULL OR week=?) GROUP BY week,topic_id) x ON x.last_id=m.id
         JOIN agenda_rounds r ON r.topic_id=m.topic_id AND r.week=m.week
         WHERE m.outcome<>'' ORDER BY m.id""", (week, week)):
-        value = _active(json.loads(row["data"]), json.loads(row["opinions"]))
+        info, post = agenda_rounds.project_carry(json.loads(row["data"]), row["week"],
+                                                 published.get(row["topic_id"], ()))
+        saved = json.loads(row["opinions"])
+        if uses_published_votes(saved, post):
+            continue
+        value = _active(info, saved)
         if value:
             groups.setdefault(row["week"], []).append(value)
     return groups

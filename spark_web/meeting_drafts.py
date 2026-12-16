@@ -519,6 +519,8 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
             try:
                 guard = draft_guard(topic_id, template)
                 item["selected"] = item["selected"] and bool(guard.get("selected", True))
+                if guard.get("blocked"):
+                    item.update(action="blocked", status="blocked", error=guard["blocked"], selected=False)
                 item["requires_confirmation"] = bool(guard.get("requires_confirmation", False))
                 item["warnings"].extend(str(value) for value in guard.get("warnings") or [])
             except Exception as exc:

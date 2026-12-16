@@ -37,6 +37,9 @@ def _status(row, record, duplicate):
         return "已发布", "本周已有公开回复，请到审阅队列查看"
     if record.get("drafts"):
         return "已起草", "本周已有草稿，请到审阅队列查看"
+    if record.get("prior_publication"):
+        post = row["prior_publication"] = record["prior_publication"]
+        return "此前已发布", f"{post['reply_week']} 周的回复已发布在第 {post['floor']} 楼，本周不重复起草"
     if record.get("live_pending"):
         return "会议中", "本项正等待会议主持人确认"
     row["confirmable"] = bool(row["source"] not in ("carried", "manual") and row["round"]
@@ -146,7 +149,7 @@ def _rows(week, meetings, records):
                    for k in ("decision", "budget", "note")):
                 duplicates.add(key)
     for topic, record in records.items():
-        if any(record.get(k) for k in ("history", "opinions", "past_rounds", "since", "warning", "live_pending", "drafts")):
+        if any(record.get(k) for k in ("prior_publication", "history", "opinions", "past_rounds", "since", "warning", "live_pending", "drafts")):
             sources.setdefault((topic, current[topic], None), None)
         for past in record.get("past_rounds", []):
             sources.setdefault((topic, str(past["number"]), None), None)
@@ -166,9 +169,14 @@ def build(meetings, records, *, memos=None):
             reviews[record["week"]][str(record["topic_id"])] = record
     result = []
     for week in sorted(originals.keys() | reviews.keys(), reverse=True):
-        rows = _rows(week, originals[week], reviews[week])
-        for row in rows:
+        rows = []
+        for row in _rows(week, originals[week], reviews[week]):
             memo = (memos or {}).get(row["key"])
+            # A late link can invalidate a frozen row without another agenda sync.
+            # Keep only genuine edits in the collapsed appendix.
+            if row.get("prior_publication") and row["source"] != "manual" and not memo:
+                continue
+            rows.append(row)
             if memo:
                 row.update(memo=memo["note"], memo_budget=memo["budget"], memo_talk_url=memo["talk_url"],
                            memo_project=memo.get("project", ""))

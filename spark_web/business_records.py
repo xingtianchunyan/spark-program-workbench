@@ -119,6 +119,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
     titles = {(p["week"], str(p["topic_id"])): p.get("title") for p in pre_reviews}
     by_week = defaultdict(list)
     formal_resolutions = defaultdict(list)
+    independent = set()
     resolutions = {}
     meetings[:] = [m for m in meetings if not m.get("automatic")]
     for meeting in meetings:
@@ -134,11 +135,14 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             row = group(week, topic, res.get("project"))
             row["formal"].append(dict(date=meeting["date"], outcome=res.get("decision"), note=res.get("note"),
                                       budget=res.get("budget"), meeting_id=meeting["id"]))
+            if not meeting.get("supplement_week"):
+                independent.add((week, topic))
             formal_resolutions[week, topic].append(res)
             resolutions[(str(meeting["id"]), index)] = decision_fields(res)
     with (nullcontext(connection) if connection is not None else store.read_snapshot()) as conn:
         generated = {}
-        for when, entries in weekly_minutes.by_week(conn).items():
+        published = agenda_rounds.publication_index(conn)
+        for when, entries in weekly_minutes.by_week(conn, published=published).items():
             generated[when] = weekly_minutes.build(when, entries)
             meetings.append(generated[when])
             by_week[when].append(generated[when])
@@ -150,13 +154,19 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
         for r in conn.execute("SELECT * FROM meeting_opinions ORDER BY username"):
             item = dict(r)
             opinions[(item.pop("week"), item.pop("topic_id"))].append(item)
-        deferred = {}
+        deferred, boundaries = {}, {}
         for cycle in conn.execute("SELECT * FROM agenda_rounds"):
             key = (cycle["week"],cycle["topic_id"])
-            info = json.loads(cycle["data"])
+            info, post = agenda_rounds.project_carry(json.loads(cycle["data"]), key[0], published.get(key[1], ()))
             effective = agenda_rounds.merge(info,opinions.get(key,[]))
-            if effective or info.get("since") or info["past"] or info.get("warning") or info.get("pre_week"):
+            if post:
+                boundaries[key] = post
+            prior = agenda_rounds.inactive_publication(info, key[0], post, effective)
+            if prior or effective or info.get("since") or info["past"] or info.get("warning") or info.get("pre_week"):
                 row = group(*key,info["title"])
+                # A separate manual meeting is independent of the automatic carry.
+                if prior and key not in independent:
+                    row["prior_publication"] = prior
                 row.update(phase=info["bucket"],current_floor=info.get("floor"),past_rounds=info["past"],round_number=info["number"],
                            pre_week=info.get("pre_week",""),warning=info.get("warning",""),
                            since=info.get("since",""), agenda_revision=hashlib.sha256(cycle["data"].encode()).hexdigest())
@@ -178,7 +188,9 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             if saved.get("confirmed_by"):
                 row["history"][-1].update(confirmed_by=saved["confirmed_by"],
                                           budget=(saved.get("resolution") or {}).get("budget", ""))
-            row["outcome"] = r["outcome"]
+            post = boundaries.get((r["week"], r["topic_id"]))
+            # Keep an obsolete tally in the immutable history, never as the active outcome.
+            row["outcome"] = "" if weekly_minutes.uses_published_votes(saved, post) else r["outcome"]
         latest, outcomes = {}, {}
         for key, items in opinions.items():
             op = opinion_snapshot(key[0], items)
@@ -332,7 +344,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row["tasks"].append("跟踪申请人补充材料")
         no_reply = any(NO_REPLY.search(str(f.get("note") or ""))
                        for f in [*row["formal"], row.get("weekly_resolution") or {}])
-        if (active and not row.get("origin_week") and (row["formal"] or
+        if (active and not row.get("origin_week") and not row.get("prior_publication") and (row["formal"] or
                 row["outcome"] and not row.get("requires_discussion") and not row.get("warning"))
                 and not row["drafts"] and not no_reply):
             row["tasks"].append("起草正式回复")
