@@ -36,7 +36,7 @@ CONDITIONAL_APPROVAL = re.compile(
 _OFFER_AMOUNT = re.compile(
     r"(原申请|原预算|申请金额|requested|核准|获批|批准|批|最终|建议|approved|suggested)"
     r"\s*(?:金额|预算|资助)?\s*[:：为]?\s*(?:\$|USD\s*)\s*(\d+(?:,\d{3})*(?:\.\d+)?)", re.I)
-NO_REPLY = re.compile(r"(?:^|[。；;\n])\s*(?:[-*]\s*)?(?:(?:本次|本轮|目前)?(?:暂不|无需|无须|不需要)回复|no\s+reply\s+needed)", re.I)
+NO_REPLY = re.compile(r"(?:^|[。；;\n])\s*(?:[-*]\s*)?(?:(?:本次|本轮|目前)?(?:(?:暂不|无需|无须|不需要|不)回复|暂无沟通)|no\s+reply\s+needed)", re.I)
 FOLLOW_UP = re.compile(r"简单催促|催更|提醒更新|催促|进度提醒|weekly\s+reminder|remind", re.I)
 FINAL_REMINDER = re.compile(r"(?:发出|发送|发布|发)[^。；\n]{0,15}(?:最后通牒|最终通知)|(?:send|issue) (?:a |the )?(?:final notice|ultimatum)", re.I)
 PRESSURE_REMINDER = re.compile(r"升级施压|压力提醒|加强催促|升级提醒", re.I)
@@ -196,6 +196,10 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
         if action != "generate":
             raise DraftNeedsConfirmation(reason)
         fallback = fallback or meeting_template
+        if resolution.get("weekly_phase"):
+            # Recorded terms take precedence. Do not turn individual remarks
+            # into fresh conditions, facts about payments, or a status change.
+            opinions = None
     elif (opinions and not (opinions["decision"] or opinions["conflict"])
           and any(row["note"] for row in opinions["items"])
           and all(NO_REPLY.search(row["note"]) for row in opinions["items"] if row["note"])):
@@ -218,6 +222,17 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     basis = draft_situations.build(
         topic_tags(topic), resolution=scoped_resolution, opinions=scoped_opinions, kind=kind, supplement=supplement,
         matter=matter, outcome=outcome, applicant_reply=applicant, initial_review=initial_review)
+    if (resolution or {}).get("weekly_phase"):
+        phase = resolution["weekly_phase"]
+        if basis["project_stage"]["id"] not in ("unknown", phase):
+            raise DraftNeedsConfirmation("论坛项目阶段已变化，请核对周纪要后再起草")
+        if phase == "in_progress" and resolution["decision"] == "反馈":
+            if basis["request"]["ids"] == ["unknown"]:
+                basis["request"] = dict(ids=["progress"], label="项目跟进", source="委员会周纪要")
+            if basis["request"]["ids"] in (["progress"], ["technical"], ["process"]):
+                basis["conclusion"] = dict(id="follow_up", label="进展反馈", source="委员会周纪要")
+        elif phase != "in_progress" and basis["request"]["ids"] == ["unknown"]:
+            basis["request"] = dict(ids=["application"], label="立项申请", source="委员会周纪要")
     reason = ""
     warnings = []
     payment_template = (requested in {first_payment.NAME, first_payment.GENERAL_NAME}
@@ -389,7 +404,20 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
                         opinions_by_topic: dict | None = None, requested_template: str = "", pre_review_topics=()) -> dict:
     items = []
     for index, resolution in enumerate(meeting.get("resolutions") or []):
+        topic_id = _topic_id(resolution.get("main_post_url"))
+        if meeting.get("automatic") and "only_topics" in meeting and topic_id not in meeting["only_topics"]:
+            continue
         item = _new_item(meeting, index, resolution)
+        if meeting.get("automatic") and topic_id in meeting.get("manual_topics", []):
+            item.update(topic_id=topic_id, action="skip", status="skipped",
+                        match_reason="同周已有人工纪要，请按人工纪要核对后起草")
+            items.append(item)
+            continue
+        if meeting.get("automatic") and topic_id in meeting.get("drafted_topics", []):
+            item.update(topic_id=topic_id, action="skip", status="skipped",
+                        match_reason="本周已有回复或草稿，请从审阅队列核对")
+            items.append(item)
+            continue
         action, template, reason = _template_choice(resolution)
         item.update(action=action, template=template, match_reason=reason,
                     status={"generate": "pending", "skip": "skipped"}.get(action, "blocked"))
@@ -444,7 +472,11 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
         opinions = (opinions_by_topic or {}).get(topic_id)
         if opinions:
             item["committee_opinions"] = opinions
-            if opinions["conflict"] or (opinions["decision"] and opinions["decision"] != item["decision"]):
+            aligned = (item["decision"] == opinions["decision"]
+                       or (item["decision"], opinions["decision"]) in {
+                           ("有条件通过","通过"), ("关闭","拒绝"), ("完成","通过")}
+                       or item["decision"] == "反馈")
+            if opinions["conflict"] or (opinions["decision"] and not aligned):
                 item["warnings"].append("会前表态与纪要有分歧，正式结论以本议项纪要为准")
         history = reply_history(topic, committee_members or set())
         try:
@@ -510,6 +542,9 @@ def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
         item.update(topic_id=topic_id, committee_opinions=opinions,
                     decision=opinions["decision"] or ("意见待协调" if opinions["conflict"] else "仅具体意见"))
         items.append(item)
+        if opinions["items"] and all(row.get("origin_week") for row in opinions["items"]):
+            item.update(action="skip", status="skipped", match_reason="本周沿用此前评审，避免重复起草")
+            continue
         try:
             topic = topic_loader(topic_id)
         except Exception as exc:

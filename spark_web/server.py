@@ -29,7 +29,8 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records
-from . import agenda_rounds, review_suggestions
+from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
+from . import minute_suggestion
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -323,12 +324,27 @@ def _meeting_week(meeting: dict | None) -> str:
         return meeting_agenda.week_start(utcnow())
 
 
+def _weekly_meeting(meeting_id):
+    meeting = weekly_minutes.meeting(STORE, meeting_id)
+    if meeting:
+        week = _meeting_week(meeting)
+        meeting["manual_topics"] = [business_records.meeting_topic(resolution)
+            for manual in legacy.load_data().get("meetings", [])
+            if not manual.get("automatic") and business_records.date_week(manual.get("date")) == week
+            for resolution in manual.get("resolutions") or []]
+    return meeting
+
+
+def _find_meeting(meeting_id):
+    return _weekly_meeting(meeting_id) or next((m for m in legacy.load_data().get("meetings", [])
+                                               if str(m.get("id")) == meeting_id), None)
+
+
 def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
     topic_id = legacy.topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
     meeting_id = str(payload.get("meeting_id") or "")
     if meeting_id:
-        meeting = next((item for item in legacy.load_data().get("meetings", [])
-                        if str(item.get("id")) == meeting_id), None)
+        meeting = _find_meeting(meeting_id)
         week = _meeting_week(meeting)
     else:
         week = str(payload.get("opinion_week") or _meeting_week(None))
@@ -575,6 +591,15 @@ def _pre_review_import_options(data: dict) -> dict:
             "use_weekly_report": data.get("use_weekly_report") in (True, "true")}
 
 
+def _live_member(session, *, speech=False):
+    name = _committee_talk_name(session.get("forum_username"))
+    if name in legacy.COMMITTEE_MEMBERS:
+        return name
+    if speech and not TEAM_MODE:
+        return session["username"]
+    raise PermissionError("请先绑定委员会账号")
+
+
 def _meeting_opinion_identity(session: dict) -> str:
     name = _committee_talk_name(session["forum_username"])
     return name if name in legacy.COMMITTEE_MEMBERS else session["username"]
@@ -622,13 +647,14 @@ def _agenda_title(topic_id, week):
     report = _current_forum_weekly()
     if report and meeting_agenda.report_week(report) == week:
         for item in _forum_weekly_payload(report)["agenda"]:
-            if str(item.get("topic_id")) == topic_id and item.get("bucket") == "pre_review":
+            if str(item.get("topic_id")) == topic_id and item.get("bucket") in agenda_rounds.BUCKETS:
                 return item.get("title") or "#" + topic_id
     if week == _meeting_week(None):
         items = legacy.meeting_items_get(refresh_if_empty=False).get("items") or {}
-        for item in items.get("pre_review", []):
-            if str(item.get("post_id")) == topic_id:
-                return item.get("title") or "#" + topic_id
+        for bucket in agenda_rounds.BUCKETS:
+            for item in items.get(bucket, []):
+                if str(item.get("post_id")) == topic_id:
+                    return item.get("title") or "#" + topic_id
     return ""
 
 
@@ -645,7 +671,7 @@ def _sync_agenda(refreshed):
             if row["bucket"] in agenda_rounds.BUCKETS:
                 cards[str(row["topic_id"])] = dict(bucket=row["bucket"],title=row["title"])
     for topic, signal in refreshed.get("applicant_updates",{}).items():
-        if signal["bucket"] in ("pending","in_progress"):
+        if signal["bucket"] in ("pending","in_progress","pre_review"):
             cards[topic] = dict(signal)
     for bucket in reversed(agenda_rounds.BUCKETS):
         for row in (refreshed.get("items") or {}).get(bucket,[]):
@@ -656,6 +682,8 @@ def _sync_agenda(refreshed):
             topic = str(row.get("id"))
             if topic in cards:
                 cards[topic]["bucket"] = bucket
+            elif bucket in ("pending", "in_progress"):
+                cards[topic] = dict(bucket=bucket, title=row.get("title"))
     with STORE.transaction() as conn:
         for old in conn.execute("SELECT * FROM applicant_floors"):
             if old["topic_id"] in cards:
@@ -2011,6 +2039,26 @@ class Handler(BaseHTTPRequestHandler):
                 proposal_error = str(exc)
             self.json(200, {**draft, "proposal": proposal, "proposal_error": proposal_error})
             return
+        if path in {"/api/live-meeting", "/api/voice", "/api/voice/vocabulary"}:
+            session = self._session()
+            if not session:
+                self.json(401, {"error": "请先登录"})
+                return
+            try:
+                member = _live_member(session, speech=path != "/api/live-meeting")
+                if path == "/api/live-meeting":
+                    result = live_meeting.state(STORE, member, _meeting_week(None))
+                elif path == "/api/voice":
+                    result = voice_provider.status()
+                else:
+                    topic = (urllib.parse.parse_qs(parsed.query).get("topic_id") or [""])[0]
+                    result = voice_vocabulary.context(STORE, member, topic, _meeting_week(None))
+                self.json(200, result)
+            except PermissionError as exc:
+                self.json(403, {"error": str(exc)})
+            except ValueError as exc:
+                self.json(400, {"error": str(exc)})
+            return
         if path == "/api/transcribe/status":
             if not self._session():
                 self.json(401, {"error": "请先登录"})
@@ -2183,6 +2231,34 @@ class Handler(BaseHTTPRequestHandler):
                 return
             session = self.require_auth()
             self.require_csrf(session)
+            if path == "/api/live-meeting/suggest":
+                self.json(200, minute_suggestion.suggest(STORE, _live_member(session), _meeting_week(None),
+                                                         self.body_json(max_bytes=4000), _call_ai))
+                return
+            if path == "/api/live-meeting":
+                member = _live_member(session)
+                data = self.body_json(max_bytes=64000)
+                if data.get("action") == "start":
+                    _sync_agenda(legacy.meeting_items_get(refresh_if_empty=False))
+                self.json(200, live_meeting.action(STORE, member, _meeting_week(None), data))
+                return
+            if path in {"/api/voice", "/api/voice/vocabulary", "/api/voice/polish"}:
+                member = _live_member(session, speech=True)
+                data = self.body_json(max_bytes=voice_provider.MAX_REQUEST_BYTES if path == "/api/voice" else 64000)
+                if path == "/api/voice/vocabulary":
+                    topic = data.get("topic_id")
+                    voice_vocabulary.save(STORE, member, topic, data.get("correction"))
+                    result = voice_vocabulary.context(STORE, member, topic, _meeting_week(None))
+                elif path == "/api/voice/polish":
+                    result = voice_vocabulary.polish(STORE, member, data, _call_ai)
+                else:
+                    vocabulary = []
+                    if data.get("action") in ("start", "file"):
+                        vocabulary = voice_vocabulary.context(STORE, member, data.get("topic_id"), _meeting_week(None))["terms"]
+                    owner = member, hashlib.sha256(session["csrf_token"].encode()).hexdigest()
+                    result = voice_provider.action(owner, data, vocabulary=vocabulary)
+                self.json(200, result)
+                return
             if path == "/api/ai/manage":
                 if not mcp_access.enabled() or session.get("auth_method") != "wallet" or not self._password_transport():
                     raise PermissionError("请在 HTTPS 工作台用委员会钱包登录")
@@ -2482,8 +2558,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ai/meeting-drafts/plan":
                 data = self.body_json()
                 meeting_id = str(data.get("meeting_id") or "")
-                meeting = next((item for item in legacy.load_data().get("meetings", [])
-                                if str(item.get("id")) == meeting_id), None)
+                meeting = _find_meeting(meeting_id)
+                if meeting and meeting.get("automatic") and "only_topics" in data:
+                    topics = data["only_topics"]
+                    if not isinstance(topics, list) or not 0 < len(topics) <= 1000:
+                        raise ValueError("请选择本周要起草的项目")
+                    meeting["only_topics"] = [voice_vocabulary.topic_id(t) for t in topics]
                 if not meeting:
                     raise KeyError("会议不存在")
                 signer = drafting_characters.identity(session.get("forum_username"))
@@ -2576,7 +2656,8 @@ class Handler(BaseHTTPRequestHandler):
                     plan = legacy.ai_draft_plan(
                         data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
                         forum_username=forum_username, committee_opinions=opinions, target=target,
-                        internal_pre_review=_active_pre_review(topic_id,week))
+                        internal_pre_review=_active_pre_review(topic_id,week),
+                        weekly_meeting=_weekly_meeting(str(data.get("meeting_id") or "")))
                     if plan["is_pre_review"]:
                         raise ValueError("此模板用于生成内部预审决议，委员会评审请使用立项回帖模板。")
                     env = load_env()
@@ -2609,12 +2690,15 @@ class Handler(BaseHTTPRequestHandler):
                             raise RuntimeError("AI 返回空草稿")
                     if not approval:
                         content = business_records.take_minutes(plan, content or "")
-                    if approval and plan["draft_basis"].get("meeting_id"):
-                        source = plan["draft_basis"]
-                        current = next((m for m in legacy.load_data().get("meetings", [])
-                                        if str(m.get("id")) == source["meeting_id"]), {})
-                        meeting_drafts.validated_resolution(current, source["meeting_id"], plan["resolution_index"],
-                                                            plan["writing"]["resolution_fingerprint"], topic_id)
+                    source = plan.get("draft_basis") or {}
+                    if source.get("meeting_id") and (approval or source["meeting_id"].startswith("async-")):
+                        current = _find_meeting(source["meeting_id"]) or {}
+                        fingerprint = meeting_drafts.resolution_fingerprint(
+                            source["meeting_id"], source["resolution_index"], source["resolution"])
+                        meeting_drafts.validated_resolution(current, source["meeting_id"], source["resolution_index"],
+                                                            fingerprint, topic_id)
+                        if topic_id in current.get("manual_topics", ()):
+                            raise ReviewConflict("已有正式会议记录，请按正式决议起草")
                     content = review_basis.finish_draft(plan, content, sources)
                     draft_id = _cache_review_draft(plan, content, week=week, target=target)
                     if not draft_id:
@@ -2825,10 +2909,7 @@ class Handler(BaseHTTPRequestHandler):
                 meeting_id = str(data.get("meeting_id") or "").strip()
                 resolutions = []
                 if meeting_id:
-                    meetings = legacy.load_data().get("meetings", [])
-                    meeting = next(
-                        (item for item in meetings
-                         if str(item.get("id")) == meeting_id), None)
+                    meeting = _find_meeting(meeting_id)
                     if meeting is None:
                         raise ValueError("所选会议不存在，请刷新页面后重试")
                     resolutions = meeting.get("resolutions") or []

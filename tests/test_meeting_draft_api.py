@@ -1086,6 +1086,58 @@ class MeetingDraftApiTests(unittest.TestCase):
                 self.assertEqual(result["draft_context"]["approval"]["schedule"], schedule)
         self.assertFalse(self.ai_calls)
 
+    def test_live_minutes_draft_only_confirmed_topics_once(self):
+        from spark_web import agenda_rounds, weekly_minutes
+        week = "2026-12-16"
+        meeting_id = "async-" + week
+        with self.store.transaction() as conn:
+            agenda_rounds.sync(conn, week, {
+                "101": dict(title="Alpha", bucket="pending"),
+                "202": dict(title="Beta", bucket="in_progress"),
+            }, [], server.utcnow())
+        for user in ("hanssen", "zz_tovarishch"):
+            self.store.save_meeting_opinion("101", week, user, "通过", "建议预算 500 美元")
+            self.store.save_meeting_opinion("202", week, user, "通过", "不应打款 PRIVATE_ONLY")
+        with self.store.transaction() as conn:
+            weekly_minutes.confirm(conn, "101", week, "xingtianchunyan",
+                                   dict(decision="有条件通过", budget="400", note="仅压缩预算"), server.utcnow())
+            weekly_minutes.confirm(conn, "202", week, "xingtianchunyan",
+                                   dict(decision="反馈", note="请补充周报。"), server.utcnow())
+
+        plan_url = "/api/ai/meeting-drafts/plan"
+        def lookup(topic):
+            return {**self.fetch_topic(topic), "tags": ["Pending" if str(topic) == "101" else "In-Progress"]}
+        with patch.object(server.legacy, "fetch_topic", side_effect=lookup):
+            status, plan = self.call(plan_url, dict(meeting_id=meeting_id, only_topics=["202"],
+                                                    template=role_reply_templates.AUTO_TEMPLATE))
+            self.assertEqual(status, 200, plan)
+            self.assertEqual(plan["total"], 1)
+            item = plan["items"][0]
+            self.assertEqual((item["resolution_index"], item["decision"], item["selected"]), (1, "反馈", True))
+            payload = dict(self.draft_payload(item), meeting_id=meeting_id,
+                           opinion_fingerprint=item["committee_opinions"]["fingerprint"])
+            self.data["meetings"].append({**self.meeting, "date": week})
+            self.assertEqual(self.call(plan_url, dict(meeting_id=meeting_id))[1]["skipped"], 2)
+            self.assertEqual(self.call("/api/ai/draft", payload)[0], 400)
+            self.data["meetings"].pop()
+            self.assertFalse(self.ai_calls)
+            status, reply = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 200, reply)
+            self.assertIn("请补充周报", reply["prompt"])
+            self.assertNotIn("PRIVATE_ONLY", reply["prompt"])
+            self.assertNotEqual(self.call("/api/ai/draft", payload)[0], 200)
+            status, plan = self.call(plan_url, dict(meeting_id=meeting_id))
+            self.assertEqual(status, 200, plan)
+            self.assertEqual([i["action"] for i in plan["items"]], ["generate", "skip"])
+            offer = dict(self.draft_payload(plan["items"][0]), meeting_id=meeting_id)
+            status, approved = self.confirmed_notice(offer, budget_only=True, scope="")
+            self.assertEqual(status, 200, approved)
+            self.assert_grant_notice(approved["content"], "400", "0.001171", "341,588")
+            self.assertNotIn("500 USD", approved["content"])
+            self.assertEqual(self.call(plan_url, dict(meeting_id=meeting_id))[1]["skipped"], 2)
+        self.assertEqual(len(self.store.review_drafts()), 2)
+        self.assertEqual(len(self.data["meetings"]), 1)
+
     def test_same_week_approval_preview_protects_record_and_stale_terms(self):
         week = "2026-11-25"
         for user in ("hanssen","zz_tovarishch"):

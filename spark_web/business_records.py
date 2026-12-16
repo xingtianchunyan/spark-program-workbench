@@ -1,12 +1,11 @@
 """Weekly records. Keep async decisions separate from manually edited resolutions."""
 from collections import defaultdict
 from contextlib import nullcontext
-from datetime import date, timedelta
 import hashlib
 import json
 import re
 
-from . import agenda_rounds
+from . import agenda_rounds, live_meeting, weekly_minutes
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
 from .meeting_drafts import _topic_id
 from .review_basis import clean_basis_markers
@@ -19,25 +18,39 @@ def snapshot(conn, topic, week):
 
 def record(conn, topic, week, at, title="", basis=None):
     """Append on actual changes, in the same transaction as the vote or draft."""
-    if agenda_rounds.read(conn,topic,week).get("bucket","pre_review") != "pre_review":
-        return
-    previous = conn.execute("""SELECT * FROM async_minutes WHERE topic_id=? AND week=?
-                              ORDER BY id DESC LIMIT 1""", (topic, week)).fetchone()
+    info = agenda_rounds.read(conn, topic, week)
+    title = info.get("title") or title
+    previous = weekly_minutes.latest(conn, topic, week)
     context = (basis or {}).get("draft_context") or {}
     formal = (context.get("committee_opinions") or {}).get("formal_review")
     if not (previous or title or formal):
         return
     current = snapshot(conn, topic, week)
-    if not current:
+    if not current or all(i.get("origin_week") for i in current["items"]):
         return
     outcome = current["decision"] if current["confirmed_majority"] else ""
     if formal:
         outcome = context["committee_opinions"]["decision"]
     summary = clean_basis_markers(context.get("minutes_summary") or "")
+    resolution = None if live_meeting.pending(conn, topic, week) else weekly_minutes.automatic(topic, info, current)
+    if resolution and outcome == current["decision"]:
+        current["resolution"] = resolution
+        outcome = resolution["decision"]
+        summary = summary or resolution["note"]
+    elif info and outcome and not formal:
+        current["requires_discussion"] = True
+        summary = "仅记录委员表态方向，待会议核对具体结论。"
     if previous and previous["fingerprint"] == current["fingerprint"]:
-        if not formal or not summary and previous["outcome"] == outcome:
+        earlier = json.loads(previous["opinions"])
+        # A draft's internal summary must never override a host confirmation.
+        if earlier.get("confirmed_by"):
             return
-        if previous["summary"] == summary and previous["outcome"] == outcome:
+        if not formal and earlier.get("resolution") == current.get("resolution"):
+            return
+        if not formal:
+            summary = previous["summary"] or summary
+        if (previous["outcome"] == outcome and (not summary or previous["summary"] == summary)
+                and earlier.get("resolution") == current.get("resolution")):
             return
     if not outcome and not previous:
         return
@@ -96,6 +109,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
     titles = {(p["week"], str(p["topic_id"])): p.get("title") for p in pre_reviews}
     by_week = defaultdict(list)
     resolutions = {}
+    meetings[:] = [m for m in meetings if not m.get("automatic")]
     for meeting in meetings:
         meeting.pop("async_entries", None)
         week = date_week(meeting.get("date"))
@@ -111,6 +125,14 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                                       budget=res.get("budget"), meeting_id=meeting["id"]))
             resolutions[(str(meeting["id"]), index)] = decision_fields(res)
     with (nullcontext(connection) if connection is not None else store.read_snapshot()) as conn:
+        generated = {}
+        for when, entries in weekly_minutes.by_week(conn).items():
+            generated[when] = weekly_minutes.build(when, entries)
+            meetings.append(generated[when])
+            by_week[when].append(generated[when])
+            for res in entries:
+                row = group(when, meeting_topic(res), res["project"])
+                row["weekly_resolution"] = res
         done = {r["key"] for r in conn.execute("SELECT key FROM meta WHERE key GLOB 'record_done:*'")}
         opinions = defaultdict(list)
         for r in conn.execute("SELECT * FROM meeting_opinions ORDER BY username"):
@@ -126,10 +148,16 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                            pre_week=info.get("pre_week",""),warning=info.get("warning",""),
                            since=info.get("since",""))
                 opinions[key] = effective
+                if (info.get("carried_resolution") and not info.get("warning") and effective
+                        and all(i.get("origin_week") for i in effective)):
+                    row["origin_week"] = info["parent"]
+                    row["carried_resolution"] = info["carried_resolution"]
         for r in conn.execute("SELECT * FROM async_minutes ORDER BY id"):
             row = group(r["week"], r["topic_id"], r["title"])
+            saved = json.loads(r["opinions"])
+            row["requires_discussion"] = bool(saved.get("requires_discussion"))
             row["history"].append(dict(at=r["at"], outcome=r["outcome"], summary=clean_basis_markers(r["summary"] or ""),
-                                       opinions=json.loads(r["opinions"])["items"]))
+                                       opinions=saved["items"]))
             row["outcome"] = r["outcome"]
         latest, outcomes = {}, {}
         for key, items in opinions.items():
@@ -141,9 +169,14 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
             row = group(*key, titles.get(key))
             row.update(votes=op["votes"], leaning_votes=op["leaning_votes"], opinions=op["items"],
                        majority=outcomes[key])
-            if op["confirmed_majority"] and all(i.get("origin_week") for i in items):
-                row["carried_outcome"] = op["decision"]
-            if row.get("phase","pre_review")=="pre_review" and key in titles and any(not i.get("origin_week") for i in items) and op["confirmed_majority"] and not row["history"]:
+            if row.get("carried_resolution") and not row["history"]:
+                prior = row["carried_resolution"]
+                row["outcome"] = row["carried_outcome"] = prior["decision"]
+                detail = " · ".join(filter(None, [prior.get("budget") and prior["budget"]+" USD", prior.get("note")]))
+                row["history"].append(dict(at=max(i["updated_at"] for i in items),
+                    outcome=prior["decision"], opinions=op["items"],
+                    summary=f"沿用 {row['origin_week']} 周决议" + (" · "+detail if detail else "")))
+            if (key in titles or row.get("phase")) and any(not i.get("origin_week") for i in items) and op["confirmed_majority"] and not row["history"]:
                 row["outcome"] = op["decision"]
                 row["history"].append(dict(at=max(i["updated_at"] for i in items),
                                            outcome=op["decision"], opinions=op["items"], summary=""))
@@ -190,11 +223,17 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
             linked = None
             if basis.get("resolution") and basis.get("meeting_id"):
                 key = (str(basis["meeting_id"]), basis.get("resolution_index"))
-                linked = resolutions.get(key)
+                # Other topics may be withdrawn and shift a weekly list index.
+                if key[0] == "async-" + week:
+                    res = row.get("weekly_resolution")
+                    linked = decision_fields(res) if res else None
+                else:
+                    linked = resolutions.get(key)
                 if linked != decision_fields(basis["resolution"]):
                     reasons.append("会议决议已变化")
+            automatic = basis.get("meeting_id") == "async-" + week
             formal_state = [decision_fields({"decision":f["outcome"],"budget":f["budget"],"note":f["note"]})
-                            for f in row["formal"]] if formal else []
+                            for f in row["formal"]] if formal or automatic else []
             if any(f[0]!=original or f[2] or f[3] for f in formal_state):
                 reasons.append("已有正式会议记录，请核对")
             stamp = hashlib.sha256(json.dumps([outcome if op else None,linked,formal_state]).encode()).hexdigest()
@@ -230,17 +269,18 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
         if row["history"]:
             if not row["outcome"] and not row.get("past_rounds"):
                 row["alerts"].append("原决议已失效，待复核")
-            if row["outcome"] == "通过" and any(re.search(r"条件|预算|比例|分期|金额", i["note"])
+            if row.get("requires_discussion") and not row["formal"]:
+                row["alerts"].append("本轮表态待会议确认")
+            if not row.get("origin_week") and not row.get("weekly_resolution") and row["outcome"] == "通过" and any(re.search(r"条件|预算|比例|分期|金额", i["note"])
                                                for i in row.get("opinions", [])):
                 row["alerts"].append("请核对资助条件及预算，表态不代表付款")
             row["summary"] = row["history"][-1]["summary"]
-            if not by_week[row["week"]]:
-                end = (date.fromisoformat(row["week"]) + timedelta(days=6)).isoformat()
-                auto = dict(id="async-"+row["week"], date=end, title="委员会周纪要 · "+row["week"]+" 至 "+end,
-                            resolutions=[], automatic=True)
+            if not by_week[row["week"]] or row.get("origin_week") and row["week"] not in generated:
+                auto = weekly_minutes.build(row["week"], [])
                 meetings.append(auto)
                 by_week[row["week"]].append(auto)
-            target = next((m for m in by_week[row["week"]] if any(meeting_topic(r)==row["topic_id"]
+                generated[row["week"]] = auto
+            target = generated.get(row["week"]) or next((m for m in by_week[row["week"]] if any(meeting_topic(r)==row["topic_id"]
                            for r in (m.get("resolutions") or []))), by_week[row["week"]][0])
             target.setdefault("async_entries", []).append(row)
         # Do not generate retrospective follow-ups from imported meeting minutes.
@@ -257,8 +297,11 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                 row["tasks"].append("跟进付款并核对交易")
             if re.search(r"(请|要求|等待).{0,12}(提交|补充|提供)", note) and not row.get("new_floors"):
                 row["tasks"].append("跟踪申请人补充材料")
-        no_reply = any(re.search(r"无需回复|不回复|暂无沟通",str(f["note"])) for f in row["formal"])
-        if active and (row["outcome"] or row["formal"]) and not row["drafts"] and not no_reply:
+        no_reply = any(re.search(r"无需回复|不回复|暂无沟通|暂不回复", str(f.get("note") or ""))
+                       for f in [*row["formal"], row.get("weekly_resolution") or {}])
+        if (active and not row.get("origin_week") and (row["formal"] or
+                row["outcome"] and not row.get("requires_discussion") and not row.get("warning"))
+                and not row["drafts"] and not no_reply):
             row["tasks"].append("起草正式回复")
         for draft in row["drafts"]:
             if draft["floor"]:

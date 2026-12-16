@@ -1,0 +1,300 @@
+{
+  "domains": "Blockchain technology meetings of the Nervos CKB ecosystem: UTXO model, layer-2 networks, smart contracts, token economics.",
+  "corrections": {
+    "MATE": "Matt",
+    "CKC": "CKCon",
+    "RGB 加加": "RGB++",
+    "RGB加加": "RGB++",
+    "nervous": "Nervos",
+    "Rhetic": "Retric",
+    "Utica": "UTXO",
+    "RGB Plus Plus": "RGB++",
+    "RGBPP": "RGB++",
+    "RGB PP": "RGB++",
+    "塞筷子": "side quest",
+    "c 康": "CKCon",
+    "cccom": "CKCon",
+    "high count": "headcount",
+    "GM": "GA",
+    "魏普": "Nervape",
+    "City Com": "CKCon",
+    "Janets": "Jan",
+    "six k b": "CKB",
+    "Mixi": "CKB",
+    "PKCOM": "CKCon",
+    "Citycom": "CKCon",
+    "Leon": "Neon",
+    "PKBA": "CKBA",
+    "Jackie": "Jacky",
+    "kelly": "tally",
+    "remoker": "Merkle",
+    "GNID": "JoyID",
+    "CKBG": "CKBA",
+    "CICCON": "CKCon",
+    "UTSO": "UTXO",
+    "nos talk": "Nervos Talk",
+    "proof of by": "Proof of Buy",
+    "proof of bye": "Proof of Buy",
+    "Fly Client": "FlyClient",
+    "CK Boost": "CKBoost",
+    "CK Builder": "CKBuilder",
+    "Bitcoin Lite": "Bitcoin Light",
+    "Groth 16": "Groth16",
+    "Xinran": "XinRan",
+    "雨彤": "Yutong",
+    "成珠": "Chengzhu",
+    "星染": "XinRan",
+    "雨琦": "Yuqi",
+    "宇坤": "Yukun",
+    "洪州": "Hongzhou",
+    "ZK Boost": "CKBoost",
+    "Abil": "Ebube",
+    "Raptor": "Rypto",
+    "Cecilia Melanie": "Cecilia Mulandi",
+    "Golden Walking": "Godwoken",
+    "X U D T": "xUDT",
+    "S U D T": "sUDT",
+    "S, U, D, T": "sUDT",
+    "CQCON": "CKCon",
+    "光纤网络": "Fiber 网络",
+    "fiber": "Fiber",
+    "country member": "contributing member",
+    "country members": "contributing members",
+    "risk five": "RISC-V",
+    "蜜源": "秘猿",
+    "numbers talk": "Nervos Talk",
+    "nova talk": "Nervos Talk",
+    "CKV": "CKB",
+    "Pasky": "Passkey",
+    "CGB": "CKB",
+    "Lair": "Layer",
+    "prove of buy": "Proof of Buy",
+    "Freshall": "Freshelle",
+    "Nova Spring": "Nervos Brain",
+    "Novas": "Nervos",
+    "Yu Kun": "Yukun",
+    "CKC Kong": "CKCon",
+    "REST five": "RISC-V",
+    "串儿瑞": "Treasury",
+    "ctb": "CKB",
+    "EVQ": "EvoCUE"
+  },
+  "terms": [
+    {
+      "source": "UTXO",
+      "target": "UTXO"
+    },
+    {
+      "source": "CKB",
+      "target": "CKB"
+    },
+    {
+      "source": "Nervos",
+      "target": "Nervos"
+    },
+    {
+      "source": "Cell模型",
+      "target": "Cell model"
+    },
+    {
+      "source": "Cell",
+      "target": "Cell"
+    },
+    {
+      "source": "RGB++",
+      "target": "RGB++"
+    },
+    {
+      "source": "Fiber网络",
+      "target": "Fiber Network"
+    },
+    {
+      "source": "Fiber",
+      "target": "Fiber Network"
+    },
+    {
+      "source": "秘猿",
+      "target": "Cryptape"
+    },
+    {
+      "source": "闪电网络",
+      "target": "Lightning Network"
+    },
+    {
+      "source": "Lightning Network",
+      "target": "闪电网络"
+    },
+    {
+      "source": "同构绑定",
+      "target": "isomorphic binding"
+    },
+    {
+      "source": "状态通道",
+      "target": "state channel"
+    },
+    {
+      "source": "支付通道",
+      "target": "payment channel"
+    },
+    {
+      "source": "主网",
+      "target": "mainnet"
+    },
+    {
+      "source": "测试网",
+      "target": "testnet"
+    },
+    {
+      "source": "代币",
+      "target": "token"
+    },
+    {
+      "source": "稳定币",
+      "target": "stablecoin"
+    },
+    {
+      "source": "Gas费",
+      "target": "gas fee"
+    },
+    {
+      "source": "锁仓",
+      "target": "token lock-up"
+    },
+    {
+      "source": "DAO",
+      "target": "DAO"
+    },
+    {
+      "source": "CKB-VM",
+      "target": "CKB-VM"
+    },
+    {
+      "source": "GA",
+      "target": "GA"
+    },
+    {
+      "source": "Nervos Nation",
+      "target": "Nervos Nation"
+    },
+    {
+      "source": "Spark Program",
+      "target": "Spark Program"
+    },
+    {
+      "source": "Force Bridge",
+      "target": "Force Bridge"
+    },
+    {
+      "source": "light client",
+      "target": "轻客户端"
+    },
+    {
+      "source": "轻客户端",
+      "target": "light client"
+    },
+    {
+      "source": "智能合约",
+      "target": "smart contract"
+    },
+    {
+      "source": "写放大",
+      "target": "write amplification"
+    },
+    {
+      "source": "交易池",
+      "target": "transaction pool"
+    },
+    {
+      "source": "二级发行",
+      "target": "secondary issuance"
+    },
+    {
+      "source": "计票",
+      "target": "vote counting"
+    },
+    {
+      "source": "挑战期",
+      "target": "challenge period"
+    },
+    {
+      "source": "存储键",
+      "target": "storage key"
+    },
+    {
+      "source": "用例",
+      "target": "test case"
+    },
+    {
+      "source": "断言",
+      "target": "assertion"
+    },
+    {
+      "source": "测试树",
+      "target": "test tree"
+    },
+    {
+      "source": "覆盖评审",
+      "target": "coverage review"
+    },
+    {
+      "source": "告警",
+      "target": "alert"
+    },
+    {
+      "source": "机会卡",
+      "target": "opportunity card"
+    },
+    {
+      "source": "多跳路由",
+      "target": "multi-hop routing"
+    },
+    {
+      "source": "资产会话",
+      "target": "asset session"
+    },
+    {
+      "source": "舟舟",
+      "target": "Zhouzhou"
+    },
+    {
+      "source": "朱砂",
+      "target": "Cinnabar"
+    },
+    {
+      "source": "自我进化",
+      "target": "self-evolving"
+    },
+    {
+      "source": "因果推断",
+      "target": "causal inference"
+    },
+    {
+      "source": "Watchtower",
+      "target": "瞭望塔"
+    },
+    {
+      "source": "preimage",
+      "target": "原像"
+    },
+    {
+      "source": "reorg",
+      "target": "链重组"
+    },
+    {
+      "source": "Sybil",
+      "target": "女巫"
+    },
+    {
+      "source": "syscall",
+      "target": "系统调用"
+    },
+    {
+      "source": "Nervos Community Catalyst",
+      "target": "Nervos Community Catalyst"
+    },
+    {
+      "source": "Payment Trinity",
+      "target": "Payment Trinity"
+    }
+  ]
+}

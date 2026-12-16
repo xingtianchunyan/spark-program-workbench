@@ -15,11 +15,11 @@
     window.addEventListener('message', async event => {
       if (event.source !== window || event.origin !== window.location.origin ||
           event.data?.source !== 'spark-workbench') return;
-      const {type, enabled, url} = event.data;
+      const {type, enabled, url, reuse} = event.data;
       if (type === 'hello') { toPage('available'); return; }
       if (!['subscribe', 'open-topic'].includes(type)) return;
       try {
-        const result = await chrome.runtime.sendMessage({type, enabled, url});
+        const result = await chrome.runtime.sendMessage({type, enabled, url, reuse: reuse === true});
         if (!result?.ok) toPage('failed', {request: type});
       } catch {
         toPage('unavailable');

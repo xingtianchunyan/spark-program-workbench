@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Spark Workbench · Talk 跟随",
   "description": "将当前 Nervos Talk 帖子的 Topic 和楼层同步到已连接的工作台浮窗。",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "permissions": [
     "activeTab",
     "scripting",
