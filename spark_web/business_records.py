@@ -6,7 +6,7 @@ import json
 import re
 
 from . import agenda_rounds, live_meeting, topic_titles, weekly_minutes, weekly_roster
-from .execution_decisions import FUNDING, INTERIM
+from .execution_decisions import FUNDING, INTERIM, REPLY_FIELDS, reply_options_key
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
 from .meeting_drafts import NO_REPLY, _topic_id
 from .review_basis import clean_basis_markers
@@ -105,7 +105,9 @@ def date_week(value):
 
 def decision_fields(res):
     # Links, titles and presentation edits do not change the actual resolution.
-    return tuple(" ".join(str(res.get(k) or "").split()) for k in ("decision","round","budget","note"))
+    fields = tuple(" ".join(str(res.get(k) or "").split()) for k in ("decision","round","budget","note"))
+    # Preserve earlier acknowledgement hashes when a record has no reply options.
+    return fields + reply_options_key(res)
 
 
 def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, board=None, current_week=None):
@@ -138,7 +140,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 continue
             row = group(week, topic, res.get("project"))
             row["formal"].append(dict(date=meeting["date"], outcome=res.get("decision"), note=res.get("note"),
-                                      budget=res.get("budget"), meeting_id=meeting["id"]))
+                                      budget=res.get("budget"), meeting_id=meeting["id"],
+                                      **{k: res[k] for k in REPLY_FIELDS if res.get(k)}))
             if not meeting.get("supplement_week"):
                 independent.add((week, topic))
             formal_resolutions[week, topic].append(res)
@@ -205,8 +208,9 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             row["history"].append(dict(at=r["at"], outcome=r["outcome"], summary=clean_basis_markers(r["summary"] or ""),
                                        opinions=saved["items"]))
             if saved.get("confirmed_by"):
-                row["history"][-1].update(confirmed_by=saved["confirmed_by"],
-                                          budget=(saved.get("resolution") or {}).get("budget", ""))
+                res = saved.get("resolution") or {}
+                row["history"][-1].update(confirmed_by=saved["confirmed_by"], budget=res.get("budget", ""),
+                                          **{k: res[k] for k in REPLY_FIELDS if res.get(k)})
             post = boundaries.get((r["week"], r["topic_id"]))
             # Keep an obsolete tally in the immutable history, never as the active outcome.
             row["outcome"] = "" if weekly_minutes.uses_published_votes(saved, post) else r["outcome"]
@@ -289,7 +293,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             active_round = round_number((basis.get("resolution") or {}).get("round") or row.get("round_number"))
             formal_state = [decision_fields(dict(f, round="")) for f in formal_resolutions[week, topic]
                             if not active_round or round_number(f.get("round")) in ("", active_round)] if formal or automatic else []
-            if any(f[0]!=original or f[2] or f[3] for f in formal_state):
+            if any(f[0] != original or any(f[2:]) for f in formal_state):
                 reasons.append("已有正式会议记录，请核对")
             stamp = hashlib.sha256(json.dumps([outcome if op else None,linked,formal_state]).encode()).hexdigest()
             if draft["decision_ack"]:
@@ -380,7 +384,9 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             note = str(item["note"] or "")
             if item["outcome"] == "完成":
                 row["tasks"].append("核对结项记录及 Notion")
-            if re.search(r"(批准|同意|安排).{0,12}(拨付|打款|支付|拨款)", note) and not re.search("已付|已打款|已支付|暂不|不同意", note):
+            if (item["outcome"] in ("", None, "反馈") and not item.get("funding_action")
+                    and re.search(r"(批准|同意|安排).{0,12}(拨付|打款|支付|拨款)", note)
+                    and not re.search("已付|已打款|已支付|暂不|不同意", note)):
                 row["tasks"].append("跟进付款并核对交易")
             if re.search(r"(请|要求|等待).{0,12}(提交|补充|提供)", note) and not row.get("new_floors"):
                 row["tasks"].append("跟踪申请人补充材料")

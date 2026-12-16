@@ -6,7 +6,7 @@ import json
 import re
 from decimal import Decimal
 
-from . import committee_writing, draft_templates, grant_quote, meeting_agenda, meeting_drafts
+from . import committee_writing, decision_guard, draft_templates, grant_quote, meeting_agenda, meeting_drafts
 
 STANDARD = meeting_drafts.APPLICATION_TEMPLATES["approved"]
 CONDITIONAL = meeting_drafts.APPLICATION_TEMPLATES["conditional"]
@@ -154,8 +154,9 @@ def terms(payload, topic_id, post, choice, resolution, opinions, target, supplem
     if old and not locked:
         conditional = old.get("conditional", conditional)
     budget_only = bool(conditional and old.get("budget_only"))
-    scope = _scope_hint([note]) if note and conditional and not budget_only else ""
-    if "budget_only" in old and not budget_only:
+    schedule_only = bool(conditional and old.get("schedule_only") and not budget_only)
+    scope = _scope_hint([note]) if note and conditional and not (budget_only or schedule_only) else ""
+    if "budget_only" in old and not (budget_only or schedule_only):
         scope = old.get("scope", scope)
     # For the liaison to read while confirming this revision. Never pass the example
     # text, amounts or suggested edits to the model or the public notice.
@@ -165,7 +166,8 @@ def terms(payload, topic_id, post, choice, resolution, opinions, target, supplem
     form = dict(title=post.get("title"), project=project, fingerprint=fp, notes=hints, warnings=warnings,
                 amount=budget or (next(iter(corrected)) if len(corrected) == 1 else old.get("amount", "")),
                 amount_locked=bool(budget), conditional=conditional, conditional_locked=locked,
-                scope=scope, budget_only=budget_only, schedule=old.get("schedule", "milestone"),
+                scope=scope, budget_only=budget_only, schedule_only=schedule_only,
+                schedule=old.get("schedule", "milestone"),
                 first_percent=old.get("first_percent") or 20,
                 review_notes=review_notes, previous_rate=old.get("rate", ""),
                 previous_total=old.get("ckb_total", ""),
@@ -196,13 +198,19 @@ def terms(payload, topic_id, post, choice, resolution, opinions, target, supplem
     budget_only = selected.get("budget_only", False)
     if type(budget_only) is not bool or (budget_only and not selected["conditional"]):
         raise ValueError("仅调整资助金额适用于有条件通过，请核对立项结论")
+    schedule_only = selected.get("schedule_only", False)
+    if type(schedule_only) is not bool or (schedule_only and (not selected["conditional"] or budget_only)):
+        raise ValueError("仅调整拨款方式适用于有条件通过，不能同时选择仅调整资助金额")
+    if schedule_only and selected["schedule"] == "unspecified":
+        raise ValueError("仅调整拨款方式时请选择具体发放安排")
     if locked and selected["conditional"] != conditional:
         raise ValueError("请按已确认的立项结论起草")
-    scope = "" if budget_only else selected.get("scope", "")
+    financial_only = budget_only or schedule_only
+    scope = "" if financial_only else selected.get("scope", "")
     if not isinstance(scope, str) or len(scope) > 1000:
         raise ValueError("立项范围或条件请控制在 1000 字以内")
     scope = scope.strip()
-    if selected["conditional"] and not budget_only and not any(c.isalpha() for c in scope):
+    if selected["conditional"] and not financial_only and not any(c.isalpha() for c in scope):
         raise ValueError("请写明本次有条件通过的具体条件")
     if (MONEY.search(scope) or MEETING.search(scope) or committee_writing.public_text(scope) != scope
             or re.search(r"\[\[|\]\]|https?://|@|\bck[bt]1[a-z0-9]{20,}", scope, re.I)):
@@ -212,7 +220,7 @@ def terms(payload, topic_id, post, choice, resolution, opinions, target, supplem
     conditional = selected["conditional"]
     schedule, wallet, known = (selected[k] for k in ("schedule", "wallet_needed", "time_known"))
     warnings = [w for w in warnings if "不符" in w]
-    return dict(conditional=conditional, budget_only=budget_only, project=project,
+    return dict(conditional=conditional, budget_only=budget_only, schedule_only=schedule_only, project=project,
                 amount=amount, rate=rate, schedule=schedule, first_percent=first,
                 wallet_needed=wallet, time_known=known, scope=scope, confirmed=True,
                 ckb_total=str(total), rate_source=source, rate_as_of=as_of,
@@ -221,7 +229,7 @@ def terms(payload, topic_id, post, choice, resolution, opinions, target, supplem
 
 def needs_model(approval):
     scope = approval["scope"]
-    if approval.get("budget_only") or not scope:
+    if approval.get("budget_only") or approval.get("schedule_only") or not scope:
         return False
     if approval["language"] == "zh":
         return not re.search("[一-鿿]", scope)
@@ -238,7 +246,7 @@ def prompt(approval, guide):
 
 
 def _scope(approval, body):
-    if approval.get("budget_only"):
+    if approval.get("budget_only") or approval.get("schedule_only"):
         return ""
     value = body.strip() if needs_model(approval) else approval["scope"]
     if needs_model(approval) and approval["confirmed"]:
@@ -257,6 +265,8 @@ def _scope(approval, body):
     if value and (MEETING.search(value) or MONEY.search(value) or UNSAFE.search(value)
                   or len(value) > 1000 or (approval["language"] == "en" and len(value.split()) > 95)):
         raise ValueError("范围段包含额外决定、金额或无关内容，请精简为交付条件后重试")
+    if needs_model(approval) and approval["confirmed"]:
+        decision_guard.validate_body(value, {"decision": "有条件通过" if approval["conditional"] else "通过"})
     if not value and approval["conditional"]:
         raise ValueError("未生成可核对的立项条件，请补充后再试")
     return value
@@ -282,6 +292,9 @@ def render(plan, body, sources):
     if a.get("budget_only"):
         scope = ("请在本帖确认是否接受调整后的资助金额。" if zh else
                  "Please confirm in this thread whether you accept the revised grant amount.")
+    elif a.get("schedule_only"):
+        scope = ("请在本帖确认是否接受下方调整后的拨款方式。" if zh else
+                 "Please confirm in this thread whether you accept the revised payment schedule below.")
     elif conditional:
         scope += (" 请在本帖确认是否接受上述条件和资助金额。" if zh else
                   " Please confirm in this thread whether you accept these terms and the grant amount.")
@@ -317,9 +330,15 @@ def render(plan, body, sources):
 
     # Cite the confirmed terms, not a single member's proposal for the scope.
     sources["RULE"] = {"label": "立项通知模板", "text": "按周在本帖文字更新，以双方确认的提案版本验收。", "url": ""}
-    condition = "仅调整资助金额" if a.get("budget_only") else a["scope"]
+    condition = a["scope"]
+    if a.get("budget_only"):
+        condition = "仅调整资助金额"
+    elif a.get("schedule_only"):
+        mode = "按里程碑拨付" if a["schedule"] == "milestone" else "按需申请"
+        condition = f"仅调整拨款方式，首款 {first}%，余款 {rest}% {mode}"
     sources["TERMS"] = {"label": "起草人核对的立项信息" if a["confirmed"] else "本次立项材料 · 请核对",
                         "text": "\n".join(filter(None, (f"{result} · {amount} USD", condition, grant))), "url": ""}
+    ctx["fixed_decision"] = decision
     add(decision, ["TERMS", "D", "FX"])
     if scope:
         add(scope, ["TERMS", "D"])

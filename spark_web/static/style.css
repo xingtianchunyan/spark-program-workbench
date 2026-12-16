@@ -544,7 +544,8 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #approvalReview p{margin:3px 0 8px}
 #approvalReviewNotes{line-height:1.6;max-height:15dvh;overflow:auto;border-top:1px solid #2c4462;padding-top:6px}
 #approvalBudgetOnlyField .inline-check{color:var(--text);font-size:13px;font-weight:600}
-#approvalBudgetOnly{margin:0;accent-color:var(--green)}
+.approval-conditions{display:flex;flex-wrap:wrap;gap:6px 18px}
+.approval-conditions input{margin:0;accent-color:var(--green)}
 #approvalBudgetOnlyHint{margin:3px 0 0 21px}
 #approvalScopeField[hidden]{display:none}
 .approval-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}

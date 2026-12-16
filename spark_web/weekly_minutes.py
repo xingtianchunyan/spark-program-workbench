@@ -240,6 +240,8 @@ def confirm(conn, topic, week, member, data, now):
     elif budget:
         raise ValueError("仅立项通过时填写批准预算")
     resolution = _resolution(topic, info, decision, note, budget)
+    options = {key: data[key] for key in execution_decisions.REPLY_FIELDS if key in data}
+    resolution.update(execution_decisions.recorded_options(dict(resolution, **options)))
     if "deferred_fingerprint" in info or info.get("warning"):
         # The host has explicitly checked this version of the applicant material.
         info.pop("deferred_fingerprint", None)

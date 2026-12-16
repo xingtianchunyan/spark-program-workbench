@@ -14,7 +14,8 @@ from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
 from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
-from .execution_decisions import COMBINED, FUNDING, INTERIM, check_execution, valid_funding
+from . import execution_replies
+from .execution_decisions import FUNDING, INTERIM, check_execution, valid_funding
 
 
 _LOCK = threading.RLock()
@@ -121,6 +122,14 @@ def replace_section(name: str, value: Any) -> dict:
     with _LOCK:
         if name not in _EDITABLE_SECTIONS:
             raise ValueError("不允许修改该数据区")
+        if name == "meetings":
+            if not isinstance(value, list) or not all(isinstance(m, dict) for m in value):
+                raise ValueError("JSON 顶层必须是会议数组")
+            for meeting in value:
+                # Selection scope is temporary, verified by the server per request.
+                for key in ("minutes_batch", "minutes_phases", "only_indices"):
+                    meeting.pop(key, None)
+                _validate_execution_rows(meeting.get("resolutions"), options_only=True)
         data = load_data()
         data[name] = value
         save_data(data)
@@ -333,7 +342,7 @@ def tracker_module():
 
 
 def merged_templates() -> dict:
-    """内置 20 个模板（桌面版 TEMPLATES）+ 用户保存的覆盖，与桌面版行为一致。"""
+    """在桌面模板基础上补充正式决议和角色模板，保留用户自定义内容。"""
     data = load_data()
     merged: dict[str, dict] = {}
     try:
@@ -376,10 +385,11 @@ def merged_templates() -> dict:
                                      "closing": structure["sections"]["closing"]}
             reference = draft_templates.PROPOSAL_PENDING_RULE
         merged[name] = {"desc": instruction, "template": reference, "source_text": reference, "structure": structure}
-    for name in ("拨款审批", "预算、范围或工期变更"):
+    for name in ("拨款审批", "预算、范围或工期变更", *execution_replies.TEMPLATES):
         structure = draft_templates.defaults(name, builtin=True)
         reference = draft_templates.section_outline(structure["sections"])
-        merged[name] = {"desc": name, "template": reference, "source_text": reference, "structure": structure}
+        description = structure["sections"]["decision"] if name in execution_replies.TEMPLATES else name
+        merged[name] = {"desc": description, "template": reference, "source_text": reference, "structure": structure}
     payment_reference = "Hi [@{username}](https://talk.nervos.org/u/{username}),\n\n" + first_payment.BODY + (
         "\n\nBest,\\\n{signer}\\\nOn behalf of the Spark Program Committee")
     merged[first_payment.NAME] = {
@@ -407,6 +417,10 @@ def merged_templates() -> dict:
                         "source_text": info.get("source_text", text), "structure": resolved}
         if original.get("role_template"):
             merged[name]["role_template"] = original["role_template"]
+    for name in (*execution_replies.TEMPLATES, *meeting_drafts.APPLICATION_TEMPLATES.values(),
+                 *draft_templates.REPORT_FORMATS, "周报互动-轻柔提醒", "周报互动-压力提醒", "周报互动-最后通牒"):
+        if name in merged:
+            merged[name]["minutes_template"] = True
     return merged
 
 
@@ -528,7 +542,7 @@ def get_ckb_usd_rate() -> tuple[float | None, float | None]:
     return None, None
 
 
-def format_resolution_info(meeting: dict | None) -> tuple[str, str]:
+def format_resolution_info(meeting: dict | None, *, situation=None) -> tuple[str, str]:
     """把会议决议格式化为桌面版同款文本（项目/决议/轮次/预算/备注），返回 (info, date)。"""
     if not meeting:
         return "", ""
@@ -538,7 +552,8 @@ def format_resolution_info(meeting: dict | None) -> tuple[str, str]:
     lines = []
     for r in resolutions:
         lines.append(f"项目: {r.get('project', '')}")
-        lines.append(f"决议: {r.get('decision', '')}")
+        decision = execution_replies.decision_summary(situation) if situation else r.get("decision", "")
+        lines.append(f"决议: {decision}")
         lines.append(f"轮次: {r.get('round', '')}")
         label = "本期批准拨款" if r.get("decision") in FUNDING else "预算"
         lines.append(f"{label}: {r.get('budget', '')}")
@@ -652,7 +667,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         else:
             resolution_index, resolution = meeting_drafts.unique_resolution_for_topic(meeting, topic_id)
             match_reason = "单帖按 Topic 唯一匹配会议决议"
-        resolution_info, meeting_date = format_resolution_info(dict(meeting, resolutions=[resolution]))
+        meeting_date = str(meeting.get("date", ""))
         draft_basis = {
             "meeting_id": meeting_id,
             "meeting_date": meeting_date,
@@ -672,12 +687,13 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     # checks. Only a confirmed weekly resolution may supply applicant-facing terms.
     execution = (resolution or {}).get("decision") in draft_situations.EXECUTION
     interim = (resolution or {}).get("decision") == INTERIM
-    resolution_only = bool(resolution and (execution or resolution.get("weekly_phase") or payload.get("minutes_batch")))
+    resolution_only = bool(resolution and (draft_situations.structured(resolution) or resolution.get("weekly_phase")
+                                           or payload.get("minutes_batch")))
     opinion_material = None if resolution_only else committee_opinions
     choice = meeting_drafts.resolve_draft_inputs(
         templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
         resolution=resolution, opinions=committee_opinions, supplement=supplement_content,
-        minutes_batch=payload.get("minutes_batch", False),
+        minutes_batch=payload.get("minutes_batch", False), minutes_phase=payload.get("minutes_phase", ""),
         matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
         initial_review=initial,
         confirm_formal_review=payload.get("confirm_formal_review") is True)
@@ -686,6 +702,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     template_text, structure = template["template"], template["structure"]
     basis, applicant_reply = choice["draft_situation"], choice["applicant_reply"]
     payment = choice.get("payment")
+    execution = execution or basis.get("recorded_decision") in ("完成", "关闭")
+    if template_name in execution_replies.TEMPLATES and not execution:
+        raise ValueError("请先在周纪要中确认相应的执行决议，再使用此模板")
+    if resolution:
+        resolution_info, _ = format_resolution_info(dict(meeting, resolutions=[resolution]),
+                                                    situation=basis if execution else None)
     if execution:
         weekly_material = None
         supplement_content = ""
@@ -695,11 +717,6 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         chinese = len(re.findall(r"[\u4e00-\u9fff]", sample)) > len(re.findall(r"[A-Za-z]+", sample))
         language = "zh" if chinese else "en"
         structure = dict(structure, opening=language, ending_language=language)
-    elif (resolution or {}).get("decision") == COMBINED:
-        funding = draft_templates.defaults("拨款审批", builtin=True)["sections"]
-        structure = {**structure, "sections": {
-            **structure["sections"],
-            "format": "在同一份回复中，里程碑评审结论之后明确本期拨款获批。" + funding["reasons"]}}
     if payload.get("opinion_batch") and structure["kind"] != "reply":
         raise ValueError("会前意见批量起草请使用项目回帖模板")
 
@@ -857,7 +874,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         materials["applicant_reply"] = applicant_reply
     if approval:
         materials["ckb_price_usd"] = approval["rate"]
-    elif kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
+    elif not execution and kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
         price, _ = get_ckb_usd_rate()
         if price:
             materials["ckb_price_usd"] = f"{price:.8g}"
@@ -871,6 +888,14 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                "draft_situation": basis, "selected_template": template_name,
                "template_automatic": automatic}
     draft_basis = {"current_tags": meeting_drafts.topic_tags(topic_full), **(draft_basis or {}), "draft_context": context}
+    decision_instructions = ""
+    if execution and not interim:
+        options = basis["reply_options"]
+        language = "zh" if template_name == "关停通知" else structure["opening"]
+        fixed = execution_replies.fixed_decision(resolution, options, language)
+        if fixed:
+            context["fixed_decision"] = fixed
+        decision_instructions = execution_replies.reply_instructions(basis, fixed)
     if writing:
         context["writing"] = writing
         if choice.get("formal_review"):
@@ -911,7 +936,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     if interim:
         body = ("谢谢你提交材料。委员会已收到，目前仍在评审中。" if language == "zh" else
                 "Thank you for the update. The committee has received it and is still reviewing it.")
+        context["fixed_decision"] = body
         interim_text = "\n\n".join(filter(None, (opening, body, signature)))
+        stages = []
+    elif execution and context.get("fixed_decision") and not public_note and kind == "reply":
+        # An outcome alone needs neither model inference nor invented reasons.
         stages = []
     elif approval:
         context["approval"] = approval
@@ -941,6 +970,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             applicant_reply=materials.get("applicant_reply"),
             situation=({**basis, "matched_clauses": []} if writing else basis), writing=writing, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection),
             proposal_pending=bool(pending), rejection_reasons_only=reasons_only)}]
+    if decision_instructions and stages:
+        stages[0]["prompt"] += "\n\n## 本轮正文范围\n" + decision_instructions
     if (stages and not execution and not approval and committee_opinions and kind=="reply" and not payment and
             (writing or {}).get("mode") not in ("brief","edit") and
             (committee_opinions.get("last_reply_floor") or committee_opinions.get("review_warning")
@@ -1197,17 +1228,28 @@ def _project_match_score(project_name: str, post: dict) -> float:
 _HISTORICAL_MEETING_FIELDS = ("talk_topic_url", "transcript", "ai_summary", "meet_link")
 
 
-def _validate_execution_rows(rows):
+def _validate_execution_rows(rows, *, options_only=False):
+    from .execution_decisions import REPLY_FIELDS, recorded_options
+
     # Validate the original editor and text imports as well as weekly edits.
+    if rows is not None and not isinstance(rows, list):
+        raise ValueError("会议决议必须为数组")
     for index, row in enumerate(rows or [], 1):
+        # Historical JSON can contain old decision labels and missing amounts.
+        if options_only and isinstance(row, dict) and not any(k in row for k in REPLY_FIELDS):
+            continue
         if not isinstance(row, dict) or not isinstance(row.get("decision", ""), str):
             raise ValueError(f"第 {index} 条决议格式无效")
         decision = row.get("decision")
-        if decision in draft_situations.EXECUTION or decision == "暂无沟通":
-            try:
+        try:
+            if decision in draft_situations.EXECUTION or decision == "暂无沟通":
                 check_execution(decision, row.get("budget") or "", str(row.get("note") or ""))
-            except ValueError as exc:
-                raise ValueError(f"第 {index} 条决议需核对，{exc}") from exc
+            options = recorded_options(row)
+            for key in REPLY_FIELDS:
+                row.pop(key, None)
+            row.update(options)
+        except ValueError as exc:
+            raise ValueError(f"第 {index} 条决议需核对，{exc}") from exc
 
 
 def new_meeting(payload: dict) -> dict:
