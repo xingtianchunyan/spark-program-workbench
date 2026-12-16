@@ -41,12 +41,12 @@ class WeeklyMinutes(unittest.TestCase):
         return weekly_minutes.meeting(self.store, "async-" + week)["resolutions"]
 
     def test_all_stages_are_recorded_and_unchanged_reviews_are_not_redrafted(self):
-        self.vote("1", "通过", "建议继续更新周报")
+        self.vote("1", "通过", "M1 通过评审")
         self.vote("2", "待定", "需要补充交付物")
         self.vote("3", "拒绝")
         self.vote("4", "待定")
         self.sync(WEEK)
-        self.assertEqual([r["decision"] for r in self.rows()], ["反馈", "待定", "拒绝", "待定"])
+        self.assertEqual([r["decision"] for r in self.rows()], ["通过评审", "待定", "拒绝", "待定"])
         self.assertTrue(all(self.settled(t) for t in self.cards))
         self.sync(NEXT)
         self.sync(NEXT)
@@ -77,7 +77,7 @@ class WeeklyMinutes(unittest.TestCase):
         self.vote("3", "拒绝", "不支持", (C,))
         self.assertFalse(self.settled("3"))
         self.assertFalse(self.rows())
-        pending = business_records.project(self.store, [])[0]
+        pending = next(row for row in business_records.project(self.store, []) if row["topic_id"] == "3")
         self.assertTrue(pending["requires_discussion"])
         self.assertNotIn("起草正式回复", pending["tasks"])
         with self.store.read_snapshot() as conn:
@@ -174,12 +174,91 @@ class WeeklyMinutes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.confirm("1", **bad)
         self.confirm("1", decision="反馈", note="暂无沟通")
-        projected = business_records.project(self.store, [])
-        self.assertFalse(projected[0]["tasks"])
+        projected = next(row for row in business_records.project(self.store, []) if row["topic_id"] == "1")
+        self.assertFalse(projected["tasks"])
         plan = meeting_drafts.plan_meeting_drafts(weekly_minutes.meeting(self.store, "async-" + WEEK),
                                                   templates={}, topic_loader=self.fail, post_matcher=self.fail)
         self.assertEqual(plan["skipped"], 1)
         self.assertEqual(plan["ready"], 0)
+
+    def test_no_ballots_can_record_communication_without_inventing_votes(self):
+        response = self.confirm("1", decision="待定论")
+        self.assertEqual(self.confirm("1", decision="待定论"), response)
+        self.assertEqual(response["resolution_index"], 0)
+        self.sync(WEEK)
+        self.assertFalse(self.settled("1"))
+        self.assertEqual([r["decision"] for r in self.rows()], ["待定论"])
+        original, = self.store.query("SELECT * FROM async_minutes")
+        saved = json.loads(original["opinions"])
+        self.assertEqual((saved["items"], saved["votes"], saved["confirmed_majority"]), ([], {}, False))
+        self.assertEqual((saved["confirmed_by"], original["fingerprint"]), (HOST, ""))
+        self.assertFalse(self.store.meeting_opinions("1", WEEK))
+        with self.store.transaction() as db:
+            weekly_minutes.defer(db, "1", WEEK)
+        self.assertFalse(self.rows())
+        self.confirm("1", decision="提醒更新")
+        self.assertTrue(self.settled("1"))
+        self.confirm("2", decision="暂无沟通")
+        self.assertTrue(self.settled("2"))
+        self.assertEqual([r["decision"] for r in self.rows()], ["提醒更新", "暂无沟通"])
+        self.assertFalse(self.store.query("SELECT * FROM meeting_opinions"))
+        with self.assertRaises(ValueError):
+            self.confirm("3", decision="暂无沟通")
+        self.sync(NEXT)
+        self.assertFalse(self.settled("1", NEXT))
+
+    def test_interim_does_not_close_the_round_or_erase_the_next_majority(self):
+        self.vote("1", "通过", "M1 通过评审", members=(A,))
+        with self.assertRaises(ValueError):
+            self.confirm("1", decision="同意拨款", budget="40%")
+        self.confirm("1", decision="待定论")
+        self.assertFalse(self.settled("1"))
+        self.vote("1", "通过", "M1 通过评审", members=(B,))
+        self.assertEqual([r["decision"] for r in self.rows()], ["通过评审"])
+        self.assertTrue(self.settled("1"))
+        self.assertEqual(len(self.store.meeting_opinions("1", WEEK)), 2)
+        self.assertEqual([r["outcome"] for r in self.store.query("SELECT outcome FROM async_minutes ORDER BY id")],
+                         ["待定论", "通过评审"])
+
+    def test_empty_interim_is_retired_on_restart_and_does_not_save_extraneous_notes(self):
+        self.confirm("1", decision="待定论", note="仅供内部：不要记录这个金额 400 USD")
+        self.assertEqual(self.rows()[0]["note"], "")
+        prior, = self.store.query("SELECT summary, opinions FROM async_minutes")
+        self.assertEqual(prior["summary"], "")
+        self.assertNotIn("400", prior["opinions"])
+        self.store.restart_agenda("1", WEEK, self.store.agenda_context("1", WEEK)["token"], HOST)
+        self.sync(WEEK)
+        self.assertFalse(self.rows())
+        self.assertFalse(self.settled("1"))
+        record = next(row for row in business_records.project(self.store, []) if row["topic_id"] == "1")
+        self.assertFalse(record["outcome"])
+        self.assertEqual(record["round_number"], 2)
+        self.assertEqual(record["history"][0]["outcome"], "待定论")
+        self.assertEqual(self.confirm("1", decision="待定论")["round"], "2")
+        self.cards["1"]["latest_op_floor"] = 2
+        self.sync(WEEK)
+        self.assertFalse(self.rows())
+        self.assertFalse(self.settled("1"))
+
+    def test_host_must_confirm_the_direction_and_explicit_payment(self):
+        self.vote("1", "通过", "同意拨款 40%")
+        self.assertFalse(self.rows())
+        for decision, budget in [("通过评审", "40%"), ("同意拨款", ""), ("通过评审 + 同意拨款", "120%"),
+                                 ("未通过评审", ""), ("待定论", ""), ("关闭", ""), ("", "")]:
+            with self.subTest(decision=decision), self.assertRaises(ValueError):
+                self.confirm("1", decision=decision, budget=budget, note="同意拨款 40%")
+        self.confirm("1", decision="通过评审 + 同意拨款", budget="40%")
+        self.sync(WEEK)
+        row, = self.rows()
+        self.assertEqual((row["decision"], row["budget"]), ("通过评审 + 同意拨款", "40%"))
+        self.vote("1", "拒绝", "缺少运行日志")
+        for decision in ("通过评审", "同意拨款", "完成", "未通过评审"):
+            with self.subTest(decision=decision), self.assertRaises(ValueError):
+                self.confirm("1", decision=decision, budget="400" if decision == "同意拨款" else "",
+                             note="仅供内部：缺少运行日志")
+        self.confirm("1", decision="未通过评审", note="请补充运行日志。\n仅供内部：下周复核")
+        row, = self.rows()
+        self.assertEqual((row["decision"], row["note"]), ("未通过评审", "请补充运行日志。"))
 
     def test_invalidated_earlier_project_does_not_break_other_completed_draft(self):
         self.vote("2", "待定")

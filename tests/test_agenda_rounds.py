@@ -105,7 +105,7 @@ class Continuity(unittest.TestCase):
                 self.assertEqual([len(r["items"]) for r in result["past"]],[1 if recurring else 2,1,1])
                 self.assertFalse(result["items"])
                 self.assertEqual(self.store.query("SELECT week,outcome FROM async_minutes"),
-                                 [{"week": FIRST, "outcome": "反馈" if recurring else "通过"}])
+                                 [{"week": FIRST, "outcome": "通过"}])
                 self.assertEqual(len(business_records.project(self.store,[])[0]["past_rounds"]),3)
 
     def test_pre_review_warns_only(self):

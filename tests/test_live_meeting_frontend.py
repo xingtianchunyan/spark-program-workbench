@@ -39,6 +39,7 @@ class MeetingUI(unittest.TestCase):
         self.page.goto("https://workbench.invalid/")
         js = (STATIC / "app.js").read_text("utf-8")
         self.page.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
+        self.page.add_script_tag(path=STATIC / "minutes_table.js")
         self.queue = [dict(topic_id="32", bucket="in_progress", title="MeterNet", number=2),
                       dict(topic_id="11", bucket="pending", title="CellCat", number=1)]
         self.room = dict(active=False, member=LIAISON, host="", week=WEEK, phase="idle", revision=0, session_id="",
@@ -405,7 +406,10 @@ class MeetingUI(unittest.TestCase):
         box = p.locator(".live-dialog")
         self.assertIn("Hanssen", box.inner_text())
         self.assertIn("zz", box.inner_text())
-        self.assertEqual(box.locator("select").input_value(), "反馈")
+        self.assertEqual(box.locator("select").input_value(), "")
+        self.assertFalse(box.locator("option[value='未通过评审']").count())
+        box.locator("select").select_option("通过评审")
+        self.assertFalse(box.locator("input[name=payout]").is_checked())
         self.assertFalse(box.locator("input[name=budget]").is_visible())
         box.locator("textarea").fill("请提交验收视频")
         box.locator("button[type=submit]").click()
@@ -418,7 +422,8 @@ class MeetingUI(unittest.TestCase):
             dict(url="https://talk.nervos.org/t/32", reuse=True),
             dict(url="https://talk.nervos.org/t/11", reuse=True)])
         first = next(o for o in self.calls if o["action"] == "next")
-        self.assertEqual((first["force"], first["token"], first["decision"]), (True, "t1", "反馈"))
+        self.assertEqual((first["force"], first["token"], first["decision"], first["budget"]),
+                         (True, "t1", "通过评审", ""))
         self.step("next")
         p.set_viewport_size(dict(width=360, height=630))
         self.assertTrue(box.evaluate("b=>b.scrollWidth<=b.clientWidth"))
@@ -463,19 +468,94 @@ class MeetingUI(unittest.TestCase):
         self.assertFalse(p.evaluate("SparkMeeting.locked()"))
         self.assertIsNone(p.evaluate("fixture.session"))
 
-    def test_no_majority_and_stale_dialog_never_create_resolution(self):
+    def test_stale_no_majority_dialog_never_creates_resolution(self):
         self.show()
         p = self.page
         self.room.update(majority="")
         p.locator("#liveEnter").click()
         self.step("next")
         box = p.locator(".live-dialog")
-        self.assertEqual(box.locator("select").input_value(), "defer")
+        self.assertEqual(box.locator("select").input_value(), "")
+        self.assertEqual(box.locator("option").all_text_contents(),
+                         ["请选择本次处理方式", "待定论 · 需回复", "提醒更新", "暂无沟通", "暂缓本项，不起草"])
+        box.locator("select").select_option("待定论")
         self.room.update(token="changed")
         p.evaluate("window.dispatchEvent(new Event('pageshow'))")
         box.locator("[type=submit]:disabled").wait_for()
         self.assertIn("已变化", box.locator("[role=alert]").inner_text())
+        self.assertTrue(box.locator("select").is_disabled())
         self.assertFalse([o for o in self.calls if o["action"] == "next"])
+
+    def test_combined_milestone_payment_requires_separate_acknowledgement_and_amount(self):
+        self.room.update(busy=[], missing=[])
+        self.show()
+        p = self.page
+        p.locator("#liveEnter").click()
+        self.step("next")
+        box = p.locator(".live-dialog")
+        box.locator("button[type=submit]").click()
+        self.assertTrue(box.is_visible())
+        box.locator("select").select_option("通过评审")
+        check = box.locator("input[name=payout]")
+        amount = box.locator("input[name=budget]")
+        self.assertFalse(amount.is_visible())
+        check.check()
+        self.assertTrue(amount.is_visible())
+        amount.fill("400 USD")
+        check.uncheck()
+        self.assertTrue(amount.is_hidden())
+        self.assertEqual(amount.input_value(), "")
+        check.check()
+        amount.fill("100.01%")
+        box.locator("button[type=submit]").click()
+        self.assertIn("100%", box.get_by_role("alert").inner_text())
+        self.assertFalse([o for o in self.calls if o["action"] == "next"])
+        amount.fill("40%")
+        box.locator("button[type=submit]").click()
+        p.wait_for_function("fixture.session.current.topic_id==='11'")
+        first = next(o for o in self.calls if o["action"] == "next")
+        self.assertEqual((first["decision"], first["budget"]), ("通过评审 + 同意拨款", "40%"))
+
+    def test_interim_reply_requires_force_and_leaves_unapproved_text_behind(self):
+        self.room.update(majority="", opinions=[dict(username="hanssen", note="先查错")])
+        self.show()
+        p = self.page
+        p.locator("#liveEnter").click()
+        self.step("next")
+        box = p.locator(".live-dialog")
+        box.locator("select").select_option("提醒更新")
+        box.locator("textarea").fill("请提交视频")
+        box.locator("select").select_option("待定论")
+        self.assertFalse(box.locator("textarea").is_visible())
+        self.assertFalse(box.locator("input[name=budget]").is_visible())
+        self.assertFalse(box.locator(".live-suggest").is_visible())
+        box.locator("button[type=submit]").click()
+        self.assertTrue(box.is_visible())
+        box.locator("input[name=force]").check()
+        box.locator("button[type=submit]").click()
+        p.wait_for_function("fixture.session.current.topic_id==='11'")
+        first = next(o for o in self.calls if o["action"] == "next")
+        self.assertEqual((first["decision"], first["budget"], first["note"], first["force"]),
+                         ("待定论", "", "", True))
+
+    def test_no_communication_records_minutes_without_triggering_automatic_drafting(self):
+        self.room.update(majority="待定", busy=[], missing=[])
+        self.show()
+        p = self.page
+        p.locator("#liveAuto").check()
+        p.locator("#liveEnter").click()
+        for target in ("discussion", "review"):
+            self.step("next")
+            box = p.locator(".live-dialog")
+            box.locator("select").select_option("暂无沟通")
+            self.assertTrue(box.locator("input[name=budget]").is_hidden())
+            box.locator("button[type=submit]").click()
+            if target == "discussion":
+                p.wait_for_function("fixture.session.current.topic_id==='11'")
+            else:
+                p.wait_for_function("fixture.session.phase==='review'")
+        self.assertEqual([c["decision"] for c in self.calls if c["action"] == "next"], ["暂无沟通"] * 2)
+        self.assertEqual(p.evaluate("fixture.called"), [["prepare", ""]])
 
     def test_active_review_scopes_navigation_and_restores_all_drafts_on_end(self):
         self.review_room()

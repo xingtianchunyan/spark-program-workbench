@@ -59,14 +59,20 @@ class WeeklyConsensus(unittest.TestCase):
                 self.assertEqual(items, original)
         self.assertIsNone(resolve(votes("方案靠谱", "现有用户需要", "通过")))
 
-    def test_progress_needs_real_feedback(self):
-        entry = resolve(votes("请继续更新周报。建议附图。", "继续更新周报。进度不错。", "通过"), "in_progress")
-        self.assertEqual((entry["decision"], entry["note"]), ("反馈", "请继续更新周报。"))
-        entry = resolve(votes("请继续更新周报。", "建议继续更新周报。", "通过"), "in_progress")
-        self.assertEqual(entry["note"], "建议继续更新周报。")
-        for a, b in [("同意", "通过"), ("请展示演示", "请发布文档"), ("", "")]:
+    def test_progress_needs_unambiguous_milestone_agreement(self):
+        for note in ("M1 通过评审。", "里程碑 2 验收通过", "第一个里程碑通过", "Milestone 1 passed"):
+            entry = resolve(votes(note, note, "通过"), "in_progress")
+            self.assertEqual((entry["decision"], entry["note"], entry["budget"]), ("通过评审", note, ""))
+        for a, b in [("同意", "通过"), ("请展示演示", "请发布文档"), ("", ""),
+                     ("请继续更新周报。", "请继续更新周报。"), ("通过评审", "通过评审"),
+                     ("M1 通过评审", "M2 通过评审"), ("M1 通过评审", ""),
+                     ("M1 通过评审", "M1 通过评审，拨款 40%"), ("M1 未通过评审", "M1 未通过评审")]:
             with self.subTest(a):
                 self.assertIsNone(resolve(votes(a, b, "通过"), "in_progress"))
+        for choice in ("拒绝", "待定"):
+            self.assertIsNone(resolve(votes("M1 通过评审", "M1 通过评审", choice), "in_progress"))
+        entry = resolve(votes("请继续更新周报。", "建议继续更新周报。"), "pending")
+        self.assertEqual(entry["note"], "建议继续更新周报。")
 
     def test_a_second_vote_alone_does_not_approve_a_private_request(self):
         items = votes("请提交完整报告。", "")

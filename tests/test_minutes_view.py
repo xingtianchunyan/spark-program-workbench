@@ -65,11 +65,11 @@ class MinutesView(unittest.TestCase):
         self.assertEqual(result[0]["meeting_ids"], ["m", "async-" + WEEK])
         rows = result[0]["rows"]
         self.assertEqual([(r["source"], r["decision"]) for r in rows],
-                         [("manual", "待定"), ("async", "拒绝"), ("host", "反馈")])
+                         [("host", "反馈"), ("manual", "待定"), ("async", "拒绝")])
         self.assertTrue(all(r["selectable"] for r in rows))
-        self.assertFalse(rows[0]["confirmable"])
-        self.assertEqual(rows[0]["majority"], "拒绝")
-        self.assertEqual(rows[0]["note"], "书面决议")
+        self.assertFalse(rows[1]["confirmable"])
+        self.assertEqual(rows[1]["majority"], "拒绝")
+        self.assertEqual(rows[1]["note"], "书面决议")
         self.assertEqual(next(r for r in records if r["topic_id"] == "1")["opinions"][0]["note"], "原话")
         for row in rows:
             self.assertNotIn("opinions", row)
@@ -85,7 +85,10 @@ class MinutesView(unittest.TestCase):
                    resolution("2", round="2"), resolution(""), resolution("")]
         groups, _, _ = self.view([dict(id="m", date=WEEK, resolutions=entries)])
         rows = groups[0]["rows"]
-        self.assertEqual(len(set(r["key"] for r in rows)), 5)
+        self.assertEqual(len(set(r["key"] for r in rows)), 6)
+        self.assertEqual((rows[0]["topic_id"], rows[0]["phase"]), ("3", "in_progress"))
+        self.assertFalse(rows[0]["selectable"])
+        rows = rows[1:]
         self.assertTrue(all(r["source"] == "manual" for r in rows))
         self.assertEqual([r["round"] for r in rows], ["1", "1", "2", "", ""])
         self.assertEqual([r["selectable"] for r in rows], [True, False, True, False, False])
@@ -118,7 +121,9 @@ class MinutesView(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(len(rows), 3)
         self.assertFalse(any(r["selectable"] or r["decision"] for r in rows.values()))
-        self.assertEqual([k for k, r in rows.items() if r["confirmable"]], ["2"])
+        self.assertEqual([k for k, r in rows.items() if r["confirmable"]], ["3", "2"])
+        self.assertFalse(rows["3"]["majority"])
+        self.assertEqual(rows["3"]["status"], "待定论 · 需回复")
         self.assertEqual(rows["2"]["majority"], "通过")
         self.assertFalse(rows["2"]["budget"])
         self.vote("2", "通过", "压缩预算", (B,))
@@ -137,11 +142,12 @@ class MinutesView(unittest.TestCase):
         self.vote("2", "拒绝")
         self.sync()
         groups, _, records = self.view()
-        row = groups[0]["rows"][0]
+        row = next(r for r in groups[0]["rows"] if r["topic_id"] == "2")
         self.assertFalse(row["selectable"] or row["decision"] or row["budget"])
         self.assertTrue(row["confirmable"])
         self.assertEqual(row["majority"], "拒绝")
-        old = next(h for h in records[0]["history"] if h.get("confirmed_by") == HOST)
+        record = next(r for r in records if r["topic_id"] == "2")
+        old = next(h for h in record["history"] if h.get("confirmed_by") == HOST)
         self.assertEqual((old["outcome"], old["budget"], old["summary"]), ("有条件通过", "400", "仅压缩预算"))
         with self.store.read_snapshot() as db:
             self.assertFalse(weekly_minutes.settled(db, "2", WEEK))
