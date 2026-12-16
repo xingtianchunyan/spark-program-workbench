@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 
-from . import agenda_rounds, live_meeting, weekly_minutes
+from . import agenda_rounds, live_meeting, topic_titles, weekly_minutes
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
 from .meeting_drafts import NO_REPLY, _topic_id
 from .review_basis import clean_basis_markers
@@ -104,7 +104,7 @@ def decision_fields(res):
     return tuple(" ".join(str(res.get(k) or "").split()) for k in ("decision","round","budget","note"))
 
 
-def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
+def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, board=None):
     """One read snapshot, no writes on page load. Historical records need no data rewrite."""
     groups = {}
     def group(week, topic, title=""):
@@ -113,7 +113,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
             groups[key] = dict(week=week, topic_id=str(topic), title="", history=[], drafts=[],
                                publications=[], alerts=[], tasks=[], formal=[], outcome="", votes={})
         row = groups[key]
-        row["title"] = row["title"] or title
+        row["title"] = row["title"] or topic_titles.usable_title(title, topic)
         return row
 
     titles = {(p["week"], str(p["topic_id"])): p.get("title") for p in pre_reviews}
@@ -288,6 +288,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                 if row:
                     row["live_pending"] = True
         floors = {r["topic_id"]:json.loads(r["floors"]) for r in conn.execute("SELECT * FROM applicant_floors")}
+        topic_titles.fill(groups.values(), conn, board=board, meetings=meetings, pre_reviews=pre_reviews, tracking=tracking)
     last = {}
     for row in groups.values():
         topic = row["topic_id"]

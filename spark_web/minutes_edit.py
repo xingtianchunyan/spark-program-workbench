@@ -1,0 +1,107 @@
+"""Edits to one revision-checked item. Votes and generated snapshots stay immutable."""
+from datetime import date, timedelta
+import json
+import os
+
+from . import approval_notice, business_records, legacy, meeting_drafts
+from .storage import ReviewConflict
+
+_FIELDS = ("project", "decision", "round", "budget", "note", "main_post_url", "talk_url")
+_CHOICES = {"通过", "有条件通过", "待定", "拒绝", "反馈", "关闭", "完成", "预审"}
+_PREFIX = "minute_memo:"
+
+
+def memos(conn):
+    return {item["key"][len(_PREFIX):]: json.loads(item["value"])
+            for item in conn.execute("SELECT key,value FROM meta WHERE key GLOB 'minute_memo:*'")}
+
+
+def _fields(row, payload):
+    values = {}
+    for key in _FIELDS:
+        value = payload.get(key, row.get(key, ""))
+        if not isinstance(value, str):
+            raise ValueError("请核对纪要字段格式")
+        values[key] = value.strip()
+    if not values["project"]:
+        raise ValueError("请填写项目名称")
+    if values["decision"] and values["decision"] not in _CHOICES | {row["decision"]}:
+        raise ValueError("请选择有效决议")
+    if values["decision"] in ("通过", "有条件通过") and values["budget"] and (
+            values["budget"] != row["budget"] or values["decision"] != row["decision"]
+    ) and not approval_notice._usd(values["budget"]):
+        raise ValueError("请填写有效的美元金额，最多两位小数")
+    for name in ("main_post_url", "talk_url"):
+        url = values[name]
+        if url and url != row.get(name) and not meeting_drafts._topic_id(url):
+            raise ValueError("请填写有效的 Nervos Talk 帖子链接")
+    if row["source"] != "manual" and (
+            business_records.meeting_topic(values) != row["topic_id"]
+            or business_records.round_number(values["round"]) != row["round"]):
+        raise ValueError("请保留原评审的主帖和轮次")
+    return values
+
+
+def _replace(meetings, row, fields):
+    source = next((m for m in meetings if str(m.get("id")) == row["meeting_id"]
+                   and not m.get("automatic")), None)
+    if not source:
+        raise ReviewConflict("原纪要已变化，请刷新后重试")
+    item = meeting_drafts.validated_resolution(source, row["meeting_id"], row["resolution_index"],
+                                              row["resolution_fingerprint"], row["topic_id"])
+    # An inferred round or resolved title is not a change to the imported source.
+    if fields["round"] == row["original_round"] or (not row["original_round"] and fields["round"] == row["round"]):
+        fields.pop("round")
+    if fields["project"] == row["project"] and item.get("project"):
+        fields.pop("project")
+    if fields["talk_url"] != (item.get("talk_url") or ""):
+        item.pop("talk_file", None)
+    if business_records.meeting_topic(fields) != row["topic_id"]:
+        item.pop("weekly_phase", None)
+    item.update(fields)
+    return source
+
+
+def _supplement(meetings, week, row, fields):
+    # Share a single supplemental document in this week. Never clone other rows.
+    source = next((m for m in meetings if m.get("supplement_week") == week and not m.get("automatic")
+                   and business_records.date_week(m.get("date")) == week), None)
+    if not source:
+        end = (date.fromisoformat(week) + timedelta(days=6)).isoformat()
+        source = dict(id=os.urandom(4).hex(), date=end, title="周纪要 · 手动补充",
+                      supplement_week=week, created=date.today().isoformat(), resolutions=[])
+        meetings.append(source)
+    if row.get("phase"):
+        fields["weekly_phase"] = row["phase"]
+    source["resolutions"].append(fields)
+    return source
+
+
+def save(conn, week, row, payload):
+    fields = _fields(row, payload)
+    manual = row["source"] == "manual"
+    memo_key = _PREFIX + row["key"]
+    memo_only = payload.get("memo_only") is True
+    if memo_only and ("memo" not in row or fields["decision"]):
+        raise ValueError("请打开已有备注进行编辑")
+    if memo_only or (not manual and not fields["decision"]):
+        # A private working note must not displace a future automatic decision,
+        # authorize a draft, or change the committee's tally.
+        memo = {key: fields[key] for key in ("note", "budget", "talk_url")}
+        if fields["project"] != row["project"] or row.get("memo_project"):
+            memo["project"] = fields["project"]
+        if any(memo.values()):
+            conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                         (memo_key, json.dumps(memo, ensure_ascii=False)))
+        else:
+            conn.execute("DELETE FROM meta WHERE key=?", (memo_key,))
+        return {"memo": True}
+    if not manual and row["status"] == "会议中":
+        raise ReviewConflict("会议中的决议请由主持人确认，当前可先保存备注")
+    data = legacy.load_data()
+    meetings = data.setdefault("meetings", [])
+    source = _replace(meetings, row, fields) if manual else _supplement(meetings, week, row, fields)
+    legacy.save_data(data)
+    if not manual and not row["meeting_id"] and "memo" in row:
+        conn.execute("DELETE FROM meta WHERE key=?", (memo_key,))
+    return {"meeting_id": source["id"], "memo": False}
