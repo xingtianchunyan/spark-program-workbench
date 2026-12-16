@@ -8,6 +8,7 @@
 node_modules
 **/node_modules
 asr_venv
+archive/meeting-audio
 runtime_uploads
 meetings
 current_access.txt
