@@ -38,6 +38,43 @@ def _load(conn, week):
     return (json.loads(row["payload"]), row["host_seen"]) if row else (None, 0)
 
 
+def guard_opinion(conn, member, week, topic, number, meeting):
+    """Validate a live submission inside the same write transaction as the ballot."""
+    from .storage import ReviewConflict
+
+    _check(member, week)
+    if (not isinstance(meeting, dict) or not isinstance(meeting.get("session_id"), str)
+            or type(meeting.get("revision")) is not int or type(number) is not int):
+        raise ValueError("缺少有效的会议进度或项目轮次")
+    session, _ = _load(conn, week)
+    if (not session or meeting["session_id"] != session["session_id"]
+            or meeting["revision"] != session["revision"]):
+        raise ReviewConflict("会议进度已变化，请同步后重试")
+    index = len(session["completed"])
+    if index >= len(session["queue"]):
+        raise ReviewConflict("会议已进入草稿审阅阶段")
+    card = session["queue"][index]
+    info = agenda_rounds.read(conn, topic, week)
+    if (card["topic_id"] != topic or card["number"] != number
+            or any(info.get(k) != card[k] for k in ("number", "bucket"))
+            or agenda_rounds.closed(conn, topic, week, info)):
+        raise ReviewConflict("当前项目或评审轮次已变化，请同步后重试")
+    if "expected_own" in meeting:
+        # Only another edit by this member conflicts. Colleagues can vote concurrently.
+        items = meeting_agenda.opinion_items(agenda_rounds.effective(conn, topic, week))
+        own = next((item for item in items if item["username"] == member), None)
+        snapshot = ({key: own.get(key) or "" for key in ("decision", "note", "origin_week", "updated_at")}
+                    if own else None)
+        if meeting["expected_own"] != snapshot:
+            raise ReviewConflict("你在另一处修改过本轮意见，请刷新核对后再提交")
+
+
+def queued_topics(conn, week):
+    """Keep the host's frozen agenda accessible after a restart or board refresh."""
+    session, _ = _load(conn, week)
+    return [card["topic_id"] for card in session["queue"]] if session else []
+
+
 def pending(conn, topic, week):
     """New ballots on the live agenda wait for the host, even if the tally is clear."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_meeting'").fetchone():
