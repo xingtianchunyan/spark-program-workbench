@@ -110,15 +110,15 @@
     <button id="importMeetingText" type="button" aria-haspopup="dialog">📥 导入纪要文本</button>
     <button id="importMeetings">导入 JSON</button>
     <input id="meetingFile" type="file" accept="application/json" hidden>
-    <button id="exportMeetings">导出 JSON</button>
-    <button id="exportMeetingMd" title="仅供内部核对，包含已保存的历史资料">导出内部 Markdown</button>
+    <button id="exportMeetings" title="导出所有周的原始会议数据">导出全部 JSON</button>
+    <button id="exportMeetingMd" type="button" title="仅供内部核对，包含已保存的历史资料">导出内部 Markdown</button>
   </div>
   <div class="split">
     <section class="panel list-pane"><div id="meetingList" class="menu-list"></div></section>
     <section class="panel editor-pane">
       <section id="weeklyPanel" hidden aria-labelledby="weeklyHeading">
         <div class="week-head"><div><h2 id="weeklyHeading"></h2><small id="weeklyCounts"></small></div>
-          <button id="weeklyRefresh">刷新纪要</button>
+          <div class="week-tools"><button id="weeklyRefresh">刷新纪要</button></div>
         </div>
         <div class="actions week-actions">
           <button id="weeklyAll">全选可起草</button>

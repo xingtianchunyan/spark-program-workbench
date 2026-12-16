@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.27.0";
+const CLIENT_BUILD="2.27.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -1222,36 +1222,54 @@ async function refreshResPosts(){
 function meetingPayload(){
   return {date:$("#meetingDate").value,title:$("#meetingTitle").value,resolutions:collectResolutions()};
 }
+// Keep user text literal in Markdown tables. A project name can itself contain
+// a vertical bar, and a note can contain line breaks or pasted HTML.
+function minutesCell(value){
+  return String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/[\\|`*\[\]~]/g,'\\$&').replace(/\r\n?|\n/g,'<br>');
+}
+function minutesLink(value){
+  if(!value)return '';
+  const url=String(value).trim();
+  return /^https?:\/\/[^\s<>|\\]+$/i.test(url)?'<'+url+'>':minutesCell(url);
+}
 function resolutionMarkdown(rows){
-  const lines=['| 项目 | 决议 | 轮次 | 预算 | 备注 |','| --- | --- | --- | --- | --- |'];
+  const lines=['| 项目 | 决议 | 轮次 | 金额或比例 | 备注 | 帖子 |','| --- | --- | --- | --- | --- | --- |'];
   for(const row of rows){
-    const cells=[row.project,row.decision,row.round,row.budget,row.note]
-      .map(v=>String(v??'').replace(/\|/g,'/').replace(/\r?\n/g,'<br>'));
+    const cells=[row.project,row.decision,row.round,row.budget,row.note].map(minutesCell);
+    cells.push([row.main_post_url,row.talk_url].filter(Boolean).map(minutesLink).join('<br>'));
     lines.push('| '+cells.join(' | ')+' |');
   }
   return lines.join('\n');
 }
-function meetingMarkdown(m){
-  const lines=['# '+(m.title||'委员会会议'),'','日期：'+(m.date||'')];
-  if(m.meet_link)lines.push('Meet：'+m.meet_link);
-  if(m.talk_topic_url)lines.push('Talk：'+m.talk_topic_url);
-  if(m.resolutions?.length)lines.push('','## 决议','',resolutionMarkdown(m.resolutions));
+function meetingMarkdown(m,level=1){
+  const heading='#'.repeat(level);
+  const lines=[heading+' '+minutesCell(m.title||'委员会会议'),'','日期：'+minutesCell(m.date)];
+  if(m.meet_link)lines.push('Meet：'+minutesLink(m.meet_link));
+  if(m.talk_topic_url)lines.push('Talk：'+minutesLink(m.talk_topic_url));
+  if(m.resolutions?.length)lines.push('',heading+'# 决议','',resolutionMarkdown(m.resolutions));
   if(m.async_entries?.length){
-    lines.push('','## 委员评审记录');
-    for(const r of m.async_entries)lines.push('','### '+r.title,'',r.outcome||'待复核','',r.summary||'详见工作台内部评审记录');
+    lines.push('',heading+'# 委员评审记录');
+    for(const r of m.async_entries)lines.push('',heading+'## '+minutesCell(r.title),'',minutesCell(r.outcome||'待复核'),'',
+      minutesCell(r.summary||'详见工作台内部评审记录'));
   }
-  if(m.ai_summary)lines.push('','## AI 总结','',m.ai_summary);
-  if(m.transcript)lines.push('','## 转写文本','',m.transcript);
+  if(m.ai_summary)lines.push('',heading+'# AI 总结','',minutesCell(m.ai_summary));
+  if(m.transcript)lines.push('',heading+'# 转写文本','',minutesCell(m.transcript));
   return lines.join('\n');
+}
+function downloadMinutes(text,filename){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text,'\n'],{type:'text/markdown;charset=utf-8'}));
+  a.download=filename;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
 }
 function exportMeetingMd(){
   const week=globalThis.SparkMinutes?.currentWeek?.();
+  if(week)return SparkMinutes.exportWeek(week);
   const m=(state.meetings||[]).find(x=>String(x.id)===String(currentMeeting));
-  if(!m&&!week)return toast('请先选择会议',true);
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob([week?SparkMinutes.markdown(week):meetingMarkdown(m)],{type:'text/markdown'}));
-  a.download='internal-meeting-'+(week?.end||m?.date||'unknown')+'.md';
-  a.click();URL.revokeObjectURL(a.href);
+  if(!m)return toast('请先选择会议',true);
+  downloadMinutes(meetingMarkdown(m),'internal-meeting-'+(m.date||'unknown')+'.md');
 }
 function openMeetingDialog(manual=false){
   if(globalThis.SparkMinutes?.editing())return toast('请先保存或放弃原纪要的修改。',true);
