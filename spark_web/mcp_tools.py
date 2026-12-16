@@ -3,20 +3,22 @@ import json
 import re
 
 from . import agenda_rounds, business_records, legacy, mcp_access as auth, meeting_agenda as agenda, weekly_report
+from . import execution_decisions, minutes_brief, weekly_roster
 from .storage import Store, checksum, utcnow
 
 VOTABLE = ("pre_review", "pending", "in_progress")
 PRIVATE = re.compile(
-    r"(?i)\b(?:ck[bt]1[a-z0-9]{16,}|0x[a-f0-9]{40,}|sk-[a-z0-9_-]{8,}|(?:secret|ntn)_[a-z0-9_-]{10,})"
+    r"(?i)(?<![a-z0-9_])(?:ck[bt]1[a-z0-9]{16,}|0x[a-f0-9]{40,}|sk-[a-z0-9_-]{8,}|(?:secret|ntn)_[a-z0-9_-]{10,})"
     r"|(?:bearer\s+|(?:api[_ -]?key|access_token|password|secret)\s*[:=]\s*)[^\s,;]+"
-    r"|https?://(?:www\.|app\.)?notion\.(?:so|com)/\S+|[\w.+-]+@[\w.-]+\.\w+")
+    r"|https?://(?:www\.|app\.)?notion\.(?:so|com)/\S+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.\w+")
 
 
 def clean(value):
     if isinstance(value, str):
         return PRIVATE.sub("[已隐藏]", value)
     if isinstance(value, dict):
-        return {k: clean(v) for k, v in value.items()}
+        return {k: clean(minutes_brief.public_note(v) if k in {"note", "original_note"} and isinstance(v, str)
+                         else v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [clean(x) for x in value]
     return value
@@ -50,6 +52,15 @@ def board(conn):
     cache = json.loads(row[0]) if row else {}
     row = conn.execute("SELECT value FROM meta WHERE key=?", (weekly_report.META_KEY,)).fetchone()
     report = json.loads(row[0]) if row else None
+    # A persisted forum snapshot can outlive its week. Only the matching agenda
+    # establishes eligibility, not the full list of projects in the minutes.
+    if not weekly_roster.current_agenda(current(), {"updated_at": cache.get("at")}):
+        cache["visible"] = []
+    roster = conn.execute("SELECT value FROM meta WHERE key=?", ("weekly_roster:" + current(),)).fetchone()
+    if roster:
+        panel = json.loads(roster[0]).get("panel")
+        if panel is not None:
+            cache["panel"] = {str(v) for v in panel}
     summaries = {}
     source = legacy.load_cache() or {}
     classified = source.get("classified") or {}
@@ -66,12 +77,13 @@ def board(conn):
 
 def context(conn, topic, week, cache=None):
     agenda.opinion_key(topic, week)
-    info = agenda_rounds.read(conn, topic, week)
-    rows = agenda_rounds.effective(conn, topic, week)
+    info, rows, prior = agenda_rounds.context(conn, topic, week, agenda_rounds.read(conn, topic, week))
     posts = agenda_rounds.publications(conn, topic, week)
-    closed = bool(set(posts)-set(info.get("handled_posts", [])))
+    closed = bool(prior or set(posts)-set(info.get("handled_posts", [])))
     visible = bool(cache is not None and week == current() and (
         topic in cache.get("visible", []) or topic in cache["summaries"] or info.get("bucket") == "pre_review"))
+    if cache is not None and week == current() and "panel" in cache:
+        visible = topic in cache["panel"]
     stage = (cache or {}).get("stages", {}).get(topic)
     visible = visible and (not stage or stage == info.get("bucket"))
     eligible = visible and info.get("bucket") in VOTABLE and not closed
@@ -116,20 +128,8 @@ def projects(conn, grant, agenda_only, mine, bucket, offset):
 
 
 def minutes(conn, topic, week):
-    results = []
-    for meeting in legacy.load_data().get("meetings") or []:
-        if business_records.date_week(meeting.get("date")) != week:
-            continue
-        for res in meeting.get("resolutions") or []:
-            tid = business_records.meeting_topic(res)
-            if not topic or topic == tid:
-                results.append(dict(source="meeting", topic_id=tid, **pick(res, "project decision round note")))
-    for row in conn.execute("""SELECT topic_id,title,outcome,summary,at FROM async_minutes WHERE week=?
-        AND id IN (SELECT max(id) FROM async_minutes WHERE week=? GROUP BY topic_id)
-        AND outcome<>'' ORDER BY id""", (week, week)):
-        if not topic or topic == row[0]:
-            results.append(dict(source="async", **dict(row)))
-    return results
+    from . import mcp_weekly
+    return mcp_weekly.decisions(conn, topic, week)
 
 
 DRAFT_FIELDS = "id topic_id title template reply_week reply_number viewer_status published_floor my_review my_approval approvals review_due_at"
@@ -149,7 +149,8 @@ def draft(conn, owner, draft_id):
     resolutions = minutes(conn, topic, week) if topic.isdigit() and week else []
     latest = context(conn, topic, current()) if topic.isdigit() and week != current() else ctx
     review = progress(conn).get(draft_id, {})
-    original = pick(doc["basis"].get("resolution") or {}, "decision round note")
+    original = pick(doc["basis"].get("resolution") or {}, "decision round note budget weekly_phase " +
+                    " ".join(execution_decisions.REPLY_FIELDS))
     changed = bool(basis and basis.get("items") != ctx.get("opinions"))
     comments = [pick(c, "author quote body created_at") for c in doc["comments"] if not c.get("deleted_at")]
     return dict(**pick(doc, DRAFT_FIELDS+" draft_content round_number other_reviews revision"),
@@ -200,7 +201,53 @@ def proposal(conn, grant, kind, version, topic="", decision="", note="", draft_i
 
 
 def prepare(conn, grant, **fields):
-    item = proposal(conn, grant, **fields)
+    return _queue(conn, grant, proposal(conn, grant, **fields))
+
+
+def _can_prepare_minutes(conn, grant):
+    return bool(grant["prepare"] and grant["member"] == "xingtianchunyan" and conn.execute(
+        "SELECT 1 FROM users WHERE username=? AND enabled=1 AND role!='viewer'", (grant["owner"],)).fetchone())
+
+
+def prepare_minutes(conn, grant, week, row_id, version, note):
+    """Stage only a proposed explanation. A wallet user must review it in the weekly editor."""
+    from . import mcp_weekly
+    if not _can_prepare_minutes(conn, grant):
+        raise PermissionError("仅联络员使用已授权准备建议的连接可整理纪要说明")
+    if (not 0 < len(note.strip()) <= 4000 or clean(note) != note or "[已隐藏]" in note
+            or minutes_brief.public_note(note) != note.strip()):
+        raise ValueError("请提供 1 至 4000 字的说明，去掉敏感信息和脱敏占位符")
+    week = mcp_weekly.normalize_week(week)
+    row, _ = mcp_weekly.lookup(conn, row_id, week)
+    if row["revision"] != version:
+        raise ValueError("周纪要已变化，请重新核对")
+    if (not row["topic_id"] or row["past_round"] or row.get("reopen_required")
+            or row["status"] in {"此前已发布", "已发布", "会议中", "历史记录"}
+            or row["reason"].startswith("同轮有不同人工决议")):
+        raise ValueError("此条目需要在工作台单独处理")
+    display = dict(kind="minutes_note", week=week, topic_id=row["topic_id"], number=row["round"],
+                   title=row["project"], decision=minutes_brief.decision_label(row), budget=row["budget"],
+                   original_note=row["note"], note=note.strip(), row_id=row_id, version=version)
+    return _queue(conn, grant, {"display": display, "version": version})
+
+
+def consume_minutes(conn, owner, key, bindings, week, row):
+    """Recheck and consume a private suggestion inside the ordinary wallet edit transaction."""
+    proposal = conn.execute("SELECT * FROM ai_proposals WHERE id=? AND expires>?", (key, auth.now())).fetchone()
+    if not proposal:
+        raise ValueError("纪要建议已过期或已处理，请重新准备")
+    grant = auth.active(conn, proposal["grant_id"], bindings)
+    if grant["owner"] != owner or not _can_prepare_minutes(conn, grant):
+        raise PermissionError("仅本人可保存有效授权的纪要建议")
+    data = json.loads(proposal["proposal"])["display"]
+    if (data["kind"] != "minutes_note" or data["week"] != week or data["row_id"] != checksum(row["key"])
+            or data["version"] != row["revision"]):
+        raise ValueError("周纪要已变化，请重新核对")
+    conn.execute("DELETE FROM ai_proposals WHERE id=?", (key,))
+    auth.event(conn, owner, "confirmed_minutes_note", row["topic_id"], dict(grant=grant["id"], week=week))
+
+
+def _queue(conn, grant, item):
     auth.cleanup(conn)
     gid = grant["id"]
     rows = conn.execute("SELECT id,proposal FROM ai_proposals WHERE grant_id=?", (gid,)).fetchall()
@@ -229,6 +276,9 @@ def confirm(store, owner, key, bindings):
         grant, item = fetch(conn)
     data = item["display"]
     kind, topic = data["kind"], data["topic_id"]
+
+    if kind == "minutes_note":
+        raise ValueError("请在周纪要弹窗中核对并保存建议")
 
     def guard(conn):
         # Repeat all checks under the SAME write lock as the existing business operation.
@@ -280,11 +330,15 @@ def knowledge(query, precedents):
 
 
 def register_tools(register):
+    from . import mcp_weekly
+
     @register
     def my_profile(conn, grant):
         """本人身份、能力和本周周三日期。所有建议只存入本人待确认，不能自动生效。"""
         return dict(member=grant["member"], voting_member=grant["member"] in agenda.VOTING_MEMBERS,
                     prepare=bool(grant["prepare"]), week=current(), choices=list(agenda.BALLOTS),
+                    can_prepare_minutes=_can_prepare_minutes(conn, grant),
+                    forum_snapshot_at=board(conn).get("at"),
                     counted_as=agenda.BALLOTS)
 
     @register
@@ -334,9 +388,47 @@ def register_tools(register):
         return result
 
     @register
-    def meeting_decisions(conn, grant, week: str = "", topic_id: str = "", offset: int = 0):
-        """按周三日期查询会议纪要决议和异步预审结论，保留来源，非当前轮投票。"""
-        return page(minutes(conn, topic_id, agenda.validate_week(week or current())), offset, 10)
+    def list_meeting_weeks(conn, grant, offset: int = 0):
+        """列出有记录的周次、起草及待核对数量，按北京时间周三至周二。先找目标周，不用较早周次冒充本周。"""
+        return mcp_weekly.weeks(conn, offset)
+
+    @register
+    def meeting_decisions(conn, grant, week: str = "", topic_id: str = "", offset: int = 0, status: str = ""):
+        """按周内任一日期读取统一周纪要，默认本周。status 可筛选可起草、待核对、已起草、已发布等，附录须指定此前已发布。用 next_offset 翻页。多数表态不等于正式决议。"""
+        return mcp_weekly.rows(conn, week, topic_id, status, offset)
+
+    @register
+    def check_weekly_minutes(conn, grant, week: str = "", offset: int = 0):
+        """一次检查本周或指定日期所在周，列出需要补充材料、核对、起草或复核的事项。只检查已同步数据，无写入。"""
+        return mcp_weekly.check(conn, week, offset)
+
+    @register
+    def get_weekly_item(conn, grant, row_id: str, week: str = ""):
+        """用 meeting_decisions 的 row_id 和同一周日期核对决议、金额、原始意见与草稿。未定事项请提示联络员核对。"""
+        return mcp_weekly.detail(conn, row_id, week)
+
+    @register
+    def weekly_brief(conn, grant, week: str = "", offset: int = 0, version: str = ""):
+        """读取与复制按钮同源的简版 Markdown，默认本周。若有 next_offset，用同一 week 和 version 继续，原样拼接各段。"""
+        normalized = mcp_weekly.normalize_week(week)
+        data = mcp_weekly.snapshot(conn)
+        group = next((g for g in data["weeks"] if g["week"] == normalized), None)
+        if not group:
+            raise ValueError("该周暂无纪要，请用 list_meeting_weeks 核对周次")
+        text = clean(minutes_brief.markdown(group, data["records"]))
+        digest = checksum(text)
+        if offset < 0 or offset >= len(text):
+            raise ValueError("无效的复制起点")
+        if (version or offset) and version != digest:
+            raise ValueError("周纪要已变化，请从头重新读取")
+        end = offset + 12000
+        return dict(week=normalized, end=group["end"], version=digest, markdown=text[offset:end],
+                    next_offset=end if end < len(text) else None)
+
+    @register
+    def prepare_minutes_note(conn, grant, week: str, row_id: str, version: str, note: str):
+        """联络员专用。按 get_weekly_item 中的原话和已定事实整理一项说明，存入本人 AI 待确认。仅建议文字，不可指定决定、金额、链接或代发。"""
+        return prepare_minutes(conn, grant, week, row_id, version, note)
 
     @register
     def list_tasks(conn, grant, topic_id: str = "", offset: int = 0):
@@ -361,14 +453,15 @@ def register_tools(register):
         from .storage import _review_view
         if status not in ("pending", "reviewed", "published", "all"):
             raise ValueError("无效列表")
-        own = {r["draft_id"]: dict(r) for r in conn.execute(
-            "SELECT * FROM review_draft_reviews WHERE username=?", (grant["owner"],))}
+        reviews = {}
+        for review in conn.execute("SELECT * FROM review_draft_reviews"):
+            reviews.setdefault(review["draft_id"], []).append(dict(review))
         rows = conn.execute("""SELECT id,topic_id,title,template,created_at,review_started_at,reply_week,
             reply_number,published_floor,published_post_id FROM review_drafts
             WHERE (?='' OR topic_id=?) ORDER BY created_at DESC,id DESC""", (topic_id, topic_id))
         items = []
         for row in rows:
-            obj = _review_view(row, [own[row[0]]] if row[0] in own else [], grant["owner"])
+            obj = _review_view(row, reviews.get(row[0], []), grant["owner"])
             if status in ("all", obj["viewer_status"]):
                 items.append(pick(obj, DRAFT_FIELDS))
         result = page(items, offset)

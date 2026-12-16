@@ -489,6 +489,27 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 /* Wallet-only committee delegation and private suggestions. */
 #aiAccess[hidden],#aiInbox[hidden],#aiDialog:not([open]){display:none}
 #aiAccess code,#aiDialog{overflow-wrap:anywhere}
+#aiAccess .aiHeading{justify-content:space-between;margin:0 0 10px}
+#aiAccess .aiHeading label{display:flex;align-items:center;gap:10px;margin:0;white-space:nowrap;color:#c3cbd8}
+#aiAccess .aiHeading select{width:auto;max-width:100%;padding:6px 10px;font-size:13px}
+#aiAccess h3{font-size:14px;margin:0}
+#aiAccess button{font-size:13px;white-space:nowrap}
+#aiAccess .aiAddress,#aiAccess .aiStarter{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;gap:12px}
+#aiAccess .aiAddress code,#aiAccess .aiStarter p{flex:1 1 285px;min-width:0;user-select:all;overflow-wrap:anywhere}
+#aiAccess .aiAddress code{font-size:13px}
+#aiAccess .aiStarter{margin:14px 0 18px}
+#aiAccess .aiStarter p,#aiAccess .aiPrivacy,#aiGrants p{font-size:13px;color:#bbc4d4;margin:0}
+#aiAccess #aiSteps{margin:12px 0}
+#aiTokenSetup summary{color:var(--blue);cursor:pointer}
+#aiConfig{padding:12px;background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);user-select:all;border-radius:8px}
+#aiGrants .aiRow{border-top:1px solid var(--line);padding-top:10px;justify-content:space-between;font-size:13px}
+#aiGrants span{overflow-wrap:anywhere}
+#aiDialog label{color:#c3cbd8;font-size:13px}
+@media(max-width:480px){
+  #aiAccess,#aiDialog{padding:14px}
+  #aiAccess .aiHeading label{width:100%}
+  #aiAccess .aiHeading select{flex:1;min-width:0}
+}
 #aiDialog{width:min(680px,94vw);max-height:86vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:22px}
 #aiDialog::backdrop{background:rgba(0,0,0,.68)}
 #aiDialog h2{font-size:18px;margin:0 0 14px}

@@ -380,6 +380,12 @@
     if (!automatic && weekly && row.round) round.placeholder = '默认第 ' + row.round + ' 轮';
     const budget = field('预算（美元）', 'budget', provisional ? row.memo_budget : row.budget);
     const note = field('决议说明 / 备注', 'note', provisional ? row.memo : row.note, 'textarea');
+    if (options.suggestedNote) {
+      if (note.value) dialog.append(el('div', 'wm-text', (provisional ? '已有内部备注' : '原说明') + ' · ' + note.value));
+      dialog.append(el('div', 'wm-text', '请核对建议文字、金额和条件。保存前可编辑，取消会保留待确认建议。'));
+      if (provisional && note.value) dialog.append(el('div', 'wm-text', '仅记备注会将新文字追加到原备注。原备注不会带入正式说明。'));
+      note.value = options.suggestedNote;
+    }
     const main = field('主帖链接', 'main', row.main_post_url);
     const related = field('关联帖链接', 'talk', provisional ? row.memo_talk_url : row.talk_url);
     const readFields = decisionFields({row, phase, decision, choices, initial, budget, note});
