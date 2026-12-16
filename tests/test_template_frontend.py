@@ -61,6 +61,14 @@ const test = `
   assert.equal($('#templateContent').value,'');
   assert.equal($('#saveTemplate').hidden,true);
   assert.equal(draftOptionsUpdated(),true);
+  state.templates['拨款 · 暂缓']={minutes_template:true,desc:'暂缓',structure:{sections:{}}};
+  $('#minutesTemplateTab').onclick();
+  assert.equal($('#minutesTemplateTab')['aria-pressed'],'true');
+  assert.equal($('#minutesTemplateHint').hidden,false);
+  assert.equal($('#templateName').value,'拨款 · 暂缓');
+  assert.doesNotMatch($('#templateList').innerHTML,/新模板/);
+  $('#legacyTemplateTab').onclick();
+  assert.equal($('#templateName').value,'新模板');
 })()`;
 const suite = vm.runInNewContext(template + test, {
   currentTemplate:'', state, $, $$:()=>[], esc:value=>value, empty:value=>value,

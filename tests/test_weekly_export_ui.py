@@ -1,4 +1,4 @@
-"""Download all saved minutes for the selected week in one Markdown file."""
+"""Copy or download all saved minutes for one selected week as Markdown."""
 import unittest
 from datetime import date, timedelta
 from html import unescape
@@ -22,6 +22,7 @@ class WeeklyExportPage(unittest.TestCase):
         self.downloads = []
         self.page.on("download", lambda file: self.downloads.append(file))
         self.export = self.page.locator("#exportMeetingMd")
+        self.copy = self.page.locator("#copyWeekMd")
 
     def download(self, week):
         before = len(self.downloads)
@@ -36,6 +37,20 @@ class WeeklyExportPage(unittest.TestCase):
         self.assertFalse(self.workbench.calls)
         self.assertFalse(self.workbench.fixture.app.ai_calls)
         return unescape(text).replace(r"\<", "<").replace(r"\>", ">").replace(r"\&", "&")
+
+    def copy_text(self):
+        p = self.page
+        p.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=self.workbench.base)
+        p.evaluate("navigator.clipboard.writeText('先前的内容')")
+        before = len(self.downloads)
+        with p.expect_response("**/api/business-records") as refreshed:
+            self.copy.click()
+        self.assertEqual(refreshed.value.request.method, "GET")
+        p.wait_for_function("async () => await navigator.clipboard.readText() !== '先前的内容'")
+        p.locator("#toast", has_text="已复制").wait_for()
+        self.assertEqual(len(self.downloads), before)
+        self.assertFalse(p.locator("#weekCopyDialog").is_visible())
+        return p.evaluate("navigator.clipboard.readText()")
 
     def test_export_includes_unchecked_items_conflicting_originals_and_only_selected_week(self):
         p, f = self.page, self.workbench.fixture
@@ -69,6 +84,7 @@ class WeeklyExportPage(unittest.TestCase):
         # No manual meeting exists in the other week.
         p.locator(f'#meetingList [data-week="{first}"]').click()
         text = self.download(first)
+        self.assertEqual(self.copy_text(), self.downloads[-1].path().read_text("utf-8"))
         self.assertIn("仅属于上周的意见", text)
         for part in ("周三补充会", "请补充集成记录", "请补充演示", "Quiet"):
             self.assertNotIn(part, text)
@@ -94,9 +110,11 @@ class WeeklyExportPage(unittest.TestCase):
         p.locator("#meetingEditor summary").click()
         p.locator(".res-note").last.fill("不要导出本次编辑")
         self.assertTrue(self.export.is_disabled())
+        self.assertTrue(self.copy.is_disabled())
         self.assertFalse(self.downloads)
         p.once("dialog", lambda dialog: dialog.accept())
         p.locator("#discardMeeting").click()
+        self.assertTrue(self.copy.is_enabled())
         text = self.download(ui.api.WEEK)
         self.assertNotIn("不要导出本次编辑", text)
         self.assertIn("请演示本地流程", text)
@@ -109,6 +127,77 @@ class WeeklyExportPage(unittest.TestCase):
         self.assertFalse(self.downloads)
         self.assertTrue(self.export.is_enabled())
         self.assertIn("请补充演示", self.download(ui.api.WEEK))
+
+    def test_copy_fetches_the_whole_week_and_matches_download_without_side_effects(self):
+        p, f = self.page, self.workbench.fixture
+        selected = self.workbench.row("Alpha").locator(".wm-select")
+        writes = []
+
+        def capture_write(request):
+            if request.method != "GET" and "/api/client/" not in request.url:
+                writes.append(request.url)
+
+        p.on("request", capture_write)
+        for number, checked in enumerate((False, True), 1):
+            if checked:
+                selected.check()
+            # Change an unchecked project on the server without refreshing the page.
+            note = f"会后补充 | 复核 {number}"
+            f.manual["resolutions"][1]["note"] = note
+            copied = self.copy_text()
+            self.assertEqual(selected.is_checked(), checked)
+            self.assertIn(note.replace("|", r"\|"), copied)
+            self.assertIn("预算应当调整为 500 USD", copied)
+            self.assertTrue(copied.endswith("\n"))
+            self.download(ui.api.WEEK)
+            self.assertEqual(copied, self.downloads[-1].path().read_text("utf-8"))
+        self.assertFalse(writes)
+
+    def test_failed_read_keeps_clipboard_and_allows_copy_retry(self):
+        p = self.page
+        p.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=self.workbench.base)
+        p.evaluate("navigator.clipboard.writeText('其他内容')")
+
+        def unavailable(route):
+            self.assertTrue(self.copy.is_disabled())
+            self.assertTrue(self.export.is_disabled())
+            route.fulfill(status=503, json={"error": "暂时不可用"})
+
+        p.route("**/api/business-records", unavailable, times=1)
+        self.copy.click()
+        p.locator("#toast", has_text="暂时不可用").wait_for()
+        self.assertEqual(p.evaluate("navigator.clipboard.readText()"), "其他内容")
+        self.assertFalse(p.locator("#weekCopyDialog").is_visible())
+        self.assertTrue(self.copy.is_enabled())
+        self.assertTrue(self.export.is_enabled())
+        self.assertIn("仍需保留委员原话", self.copy_text())
+        self.assertFalse(self.downloads)
+
+    def test_blocked_clipboard_offers_selected_readonly_markdown_and_restores_focus(self):
+        p = self.page
+        self.download(ui.api.WEEK)
+        expected = self.downloads[-1].path().read_text("utf-8")
+        p.evaluate("""() => {
+            navigator.clipboard.writeText = async () => { throw new DOMException('Blocked', 'NotAllowedError') };
+        }""")
+        self.copy.click()
+        dialog = p.locator("#weekCopyDialog")
+        dialog.wait_for()
+        area = dialog.locator("#weekCopyText")
+        self.assertEqual(area.input_value(), expected)
+        selected = """el => el.readOnly && el === document.activeElement &&
+            el.selectionStart === 0 && el.selectionEnd === el.value.length"""
+        self.assertTrue(area.evaluate(selected))
+        area.press("ArrowLeft")
+        self.assertFalse(area.evaluate(selected))
+        dialog.get_by_role("button", name="全选", exact=True).click()
+        self.assertTrue(area.evaluate(selected))
+        dialog.get_by_role("button", name="关闭", exact=True).click()
+        dialog.wait_for(state="hidden")
+        p.wait_for_function("() => !document.querySelector('#weekCopyText').value")
+        self.assertTrue(self.copy.is_enabled())
+        self.assertTrue(self.copy.evaluate("el => el === document.activeElement"))
+        self.assertEqual(len(self.downloads), 1)
 
     def test_history_memo_and_escaped_table_content_survive_download(self):
         p = self.page

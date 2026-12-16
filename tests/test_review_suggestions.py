@@ -103,6 +103,22 @@ class SuggestionFlow(unittest.TestCase):
         self.assertEqual((old["content"], old["final"]), (TEXT, updated["draft_content"]))
         self.assertEqual(old["comments"][0]["applied_text"], "Different.")
 
+    def test_contradictory_decision_does_not_apply_or_mutate_the_review(self):
+        fixed = "The committee has approved M2."
+        basis = {"resolution": {"decision": "通过评审"}, "draft_context": {"fixed_decision": fixed}}
+        with self.store.transaction() as conn:
+            conn.execute("UPDATE review_drafts SET draft_content=?,basis_json=? WHERE id=?",
+                         (fixed + "\n\nPlease share a video.", json.dumps(basis), self.draft_id))
+        self.note(quote="approved", suggestion="rejected")
+        self.note(quote="Please share a video.", suggestion="简化", kind="rewrite")
+        doc = self.item("two")
+        self.assertIn("待核对", self.call("two", APPLY, self.payload(doc), status=400)["error"])
+        with patch.object(comment_rewrite, "_model", return_value="The funds have been transferred."):
+            self.assertIn("待核对", self.call("two", APPLY, self.payload(doc, 1), status=400)["error"])
+        after = self.item("two")
+        for key in ("round_token", "revision", "basis", "draft_content", "comments"):
+            self.assertEqual(doc[key], after[key])
+
     def test_permissions_mode_and_stale_protection(self):
         doc = self.note()
         data = self.payload(doc)

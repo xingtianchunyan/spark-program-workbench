@@ -109,6 +109,37 @@ class MeetingImportDialog(unittest.TestCase):
         self.assertEqual(self.edit.count(), 0)
         self.store.assert_not_called()
 
+    def test_staged_reply_settings_round_trip_through_the_original_editor(self):
+        p = self.page
+        p.locator("#importDate").fill("2026-12-15")
+        self.edit.first.click()
+        p.locator(".wm-decision").select_option("通过评审")
+        p.locator(".wm-milestone-id").fill("m2")
+        p.locator(".wm-funding-action").select_option("defer")
+        p.locator(".wm-main").fill("https://talk.nervos.org/t/880")
+        p.locator(".wm-note").fill("验收完成\n请补充收据")
+        p.locator(".wm-save").click()
+        self.assertIn("M2 · 暂缓拨款", p.locator("#importResolutions").inner_text())
+        self.save.click()
+        self.workbench.row("First").wait_for()
+        p.locator("#meetingEditor summary").click()
+        row = p.locator(".res-row").filter(has=p.locator(".res-options", has_text="M2"))
+        self.assertIn("暂缓拨款", row.inner_text())
+        row.locator(".res-options").click()
+        self.assertEqual(p.locator(".wm-note").input_value(), "验收完成\n请补充收据")
+        p.locator(".wm-funding-action").select_option("decline")
+        p.locator(".wm-save").click()
+        p.locator(".wm-dialog").wait_for(state="detached")
+        self.assertIn("本期不予拨款", row.inner_text())
+        self.assertTrue(p.locator("#copyWeekMd").is_disabled())
+        saved = p.evaluate("meetingPayload().resolutions[0]")
+        self.assertEqual((saved["milestone_id"], saved["funding_action"]), ("M2", "decline"))
+        row.locator(".res-decision").select_option("提醒更新")
+        changed = p.evaluate("meetingPayload().resolutions[0]")
+        for key in ("milestone_id", "funding_action", "reply_matter"):
+            self.assertNotIn(key, changed)
+        self.store.assert_called_once()
+
     def test_late_parse_response_does_not_override_new_text(self):
         p = self.page
         blocked = []
