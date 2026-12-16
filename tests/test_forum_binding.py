@@ -46,9 +46,9 @@ class ForumBindingTests(unittest.TestCase):
     def test_forum_settings_only_reports_presence_of_legacy_password(self):
         self.data_path.write_text(json.dumps({"nervos_username": "member", "nervos_password": "legacy"}),
                                   encoding="utf-8")
-        with patch("spark_web.legacy.DATA_PATH", self.data_path), patch.object(server, "_hf_token", return_value=None):
+        with patch("spark_web.legacy.DATA_PATH", self.data_path):
             self.assertEqual(server._forum_settings_payload(),
-                             {"talk_username": "member", "talk_password_saved": True, "hf_token_configured": False})
+                             {"talk_username": "member", "talk_password_saved": True})
 
 
 if __name__ == "__main__":

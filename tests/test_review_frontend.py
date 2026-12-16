@@ -78,8 +78,8 @@ for(const tab of ['reviewed','published']){
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.25.2"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.25.2"', self.config)
+        self.assertIn('CLIENT_BUILD="2.26.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.26.0"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
 
@@ -198,12 +198,12 @@ console.log('REVIEW_CATEGORY_TEST_OK');
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REVIEW_CATEGORY_TEST_OK", result.stdout)
 
-    def test_ai_drafting_link_is_between_meeting_agenda_and_review(self):
+    def test_meeting_navigation_follows_the_committee_workflow(self):
         nav = self.html.split('<nav id="nav">', 1)[1].split("</nav>", 1)[0]
         import re
         links = re.findall(r'data-view="([^"]+)"', nav)
         index = links.index("meeting-items")
-        self.assertEqual(links[index:index + 3], ["meeting-items", "draft", "review"])
+        self.assertEqual(links[index:index + 4], ["meeting-items", "meetings", "draft", "review"])
 
     def test_review_week_matches_report_dates_across_timezone_and_year_boundaries(self):
         import os

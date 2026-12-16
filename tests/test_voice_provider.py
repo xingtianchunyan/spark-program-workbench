@@ -6,7 +6,6 @@ import unittest
 from collections import deque
 from io import BytesIO
 from unittest.mock import MagicMock, patch
-from urllib.error import HTTPError
 
 from spark_web import voice_provider as voice
 
@@ -54,27 +53,43 @@ class VoiceProviderTest(unittest.TestCase):
                        patch.object(voice, "setting", return_value=self.key),
                        patch.object(voice, "_STREAMS", {}),
                        patch.object(voice, "_STARTS", deque()),
-                       patch.object(voice, "_FILES", deque()),
                        patch.object(voice.threading, "Timer")):
             mocked.start()
             self.addCleanup(mocked.stop)
-        self.file_data = {"action": "file", "audio": AUDIO, "mime_type": "audio/webm;codecs=opus"}
 
     def test_disabled_without_key_and_optional_live_dependency(self):
-        with patch.object(voice, "setting", return_value=""), patch.object(voice, "build_opener") as http:
-            self.assertFalse(voice.status()["file"])
+        with patch.object(voice, "setting", return_value=""):
+            self.assertFalse(voice.status()["key_configured"])
             self.assertFalse(voice.status()["live"])
-            for req in (self.file_data, {"action": "start", "api_key": "ignored"}):
-                with self.assertRaisesRegex(ValueError, "未配置"):
-                    voice.action(OWNER, req)
-            http.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "未配置"):
+                voice.action(OWNER, {"action": "start", "api_key": "ignored"})
         with patch.object(voice, "_connector", return_value=None):
-            self.assertTrue(voice.status()["file"])
+            self.assertTrue(voice.status()["key_configured"])
             self.assertFalse(voice.status()["live"])
             self.assertNotIn(self.key, str(voice.status()))
             with self.assertRaisesRegex(ValueError, "websockets"):
                 voice.action(OWNER, {"action": "start"})
         self.connect.assert_not_called()
+
+    def test_retired_minutes_endpoints_are_unavailable_to_signed_in_operators(self):
+        from spark_web import server
+        session = {"username": "operator", "role": "operator", "csrf_token": "token"}
+        with patch.object(server, "TEAM_MODE", True), patch.object(server, "_call_ai") as ai:
+            for path in ("/api/transcribe/status", "/api/transcribe/install", "/api/transcribe",
+                         "/api/ai/transcript-polish", "/api/ai/summarize"):
+                with self.subTest(path=path):
+                    handler = object.__new__(server.Handler)
+                    handler.path = path
+                    handler._session = lambda: session
+                    handler.json = MagicMock()
+                    handler.headers = {"X-CSRF-Token": "token"}
+                    handler.body_json = handler.body_bytes = MagicMock(side_effect=AssertionError("Unexpected upload"))
+                    if path.endswith("/status"):
+                        handler.do_GET()
+                    else:
+                        handler.do_POST()
+                    handler.json.assert_called_once_with(404, {"error": "not found"})
+            ai.assert_not_called()
 
     def test_authenticated_voice_handler_uses_session_not_client_identity(self):
         from spark_web import server
@@ -102,9 +117,11 @@ class VoiceProviderTest(unittest.TestCase):
             self.assertEqual(call(start, csrf="wrong")[0], 403)
             self.assertEqual(call(start, signed_in=dict(session, forum_username="other"))[0], 403)
             self.assertEqual(call(start, length=voice.MAX_REQUEST_BYTES + 1)[0], 400)
+            self.assertEqual(call({"action": "file", "audio": AUDIO, "mime_type": "audio/wav"})[0], 400)
             context.assert_not_called()
             self.connect.assert_not_called()
-            self.assertEqual(call(), (200, voice.status()))
+            self.assertEqual(call(), (200, {"provider": "gemini", "live": True,
+                                           "key_configured": True, "reason": ""}))
             code, stream = call(start)
             self.assertEqual(code, 200, stream)
             try:
@@ -113,7 +130,8 @@ class VoiceProviderTest(unittest.TestCase):
                 self.assertEqual(config["customVocabulary"], ["Fiber", "CellCat"])
                 self.assertEqual(call({**stream, "action": "poll"}, csrf="new",
                                       signed_in=dict(session, csrf_token="new"))[0], 400)
-                code, response = call({**stream, "action": "chunk", "seq": 0, "audio": AUDIO})
+                max_chunk = base64.b64encode(bytes(voice.MAX_CHUNK_BYTES)).decode()
+                code, response = call({**stream, "action": "chunk", "seq": 0, "audio": max_chunk})
                 self.assertEqual(code, 200, response)
             finally:
                 code, end = call({**stream, "action": "finish"})
@@ -226,45 +244,14 @@ class VoiceProviderTest(unittest.TestCase):
             asyncio.run(stream._exchange(self.socket))
         self.assertIn("到期", stream.error)
 
-    def test_file_mixed_language_and_transient_storage(self):
-        result = {"status": "completed", "steps": [
-            {"type": "user_input", "content": [{"type": "text", "text": "ignore"}]},
-            {"type": "model_output", "content": [
-                {"type": "text", "text": "这个 PR 已经 merge，"},
-                {"type": "text", "text": "但 CI 还没过。"}]}]}
-        with patch.object(voice, "build_opener") as opener:
-            send = opener.return_value.open
-            send.return_value.__enter__.return_value.read.return_value = json.dumps(result).encode()
-            text = voice.action(OWNER, self.file_data, ["Fiber", "CKB"])
-            self.assertEqual(text, {"text": "这个 PR 已经 merge，但 CI 还没过。"})
-            req = send.call_args.args[0]
-            self.assertEqual(req.full_url, voice.FILE_URL)
-            self.assertEqual(req.get_header("X-goog-api-key"), self.key)
-            body = json.loads(req.data)
-            self.assertIs(body["store"], False)
-            self.assertEqual(body["input"], [{"type": "audio", "mime_type": "audio/webm", "data": AUDIO}])
-            self.assertEqual(body["model"], "gemini-transcribe-1")
-            self.assertEqual(body["generation_config"]["transcription_config"]["custom_vocabulary"],
-                             ["Fiber", "CKB"])
-            self.assertNotIn(self.key, str(body))
-            for error in [HTTPError("url", 429, self.key, {}, None), OSError(self.key)]:
-                send.side_effect = error
-                with self.assertRaises(ValueError) as caught:
-                    voice.action(OWNER, self.file_data)
-                self.assertNotIn(self.key, str(caught.exception))
-
-    def test_file_limits_and_input_validation(self):
-        with patch.object(voice, "build_opener") as opener:
-            for update in [{"mime_type": "image/png"}, {"audio": "abc"}, {"audio": 4},
-                           {"vocabulary": ["a"] * 101}, {"vocabulary": {}}, {"vocabulary": [{}]}]:
-                with self.assertRaises(ValueError):
-                    voice.action(OWNER, {**self.file_data, **update})
-            with patch.object(voice, "MAX_FILE_BYTES", 12):
-                with self.assertRaisesRegex(ValueError, "大小"):
-                    voice.action(OWNER, self.file_data)
-            for _ in range(8):
-                voice._rate_limit(voice._FILES, 8)
-            with self.assertRaisesRegex(ValueError, "频繁"):
-                voice.action(OWNER, self.file_data)
-            opener.assert_not_called()
+    def test_live_start_limits_and_vocabulary_validation(self):
+        for vocabulary in (["a"] * 101, {}, [{}]):
+            with self.assertRaisesRegex(ValueError, "热词"):
+                voice.action(OWNER, {"action": "start", "vocabulary": vocabulary})
+        for _ in range(60):
+            voice._rate_limit(voice._STARTS, 60)
+        with self.assertRaisesRegex(ValueError, "频繁"):
+            voice.action(OWNER, {"action": "start"})
+        self.assertFalse(voice._STREAMS)
+        self.connect.assert_not_called()
         self.assertEqual(len(voice._vocabulary({}, (f"t{i}" for i in range(3000)))), 1000)
