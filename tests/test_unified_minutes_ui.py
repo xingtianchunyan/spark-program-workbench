@@ -42,6 +42,8 @@ class WeeklyPage(unittest.TestCase):
         p.on("request", self.capture)
         p.route("**/*", lambda route: route.continue_() if route.request.url.startswith(self.base + "/")
                 else route.abort())
+        # This page never needs to read a live Notion table.
+        p.route('**/api/notion/preview*', lambda route: route.fulfill(json={'tabs': []}))
         p.context.add_cookies([dict(name="spark_session", value=f.app.token, url=self.base)])
         p.set_default_timeout(5000)
         p.goto(self.base)
@@ -103,7 +105,7 @@ class WeeklyPage(unittest.TestCase):
     def test_confirmation_and_changed_selection(self):
         p = self.page
         self.row('Project 303').locator('.wm-select').check()
-        self.row('Project 404').locator('.wm-edit').click()
+        self.row('Project 404').locator('.wm-confirm').click()
         p.locator('.wm-decision').select_option("有条件通过")
         p.locator('.wm-budget').fill('400')
         p.locator('.wm-note').fill('按里程碑拨付')
@@ -117,7 +119,12 @@ class WeeklyPage(unittest.TestCase):
         p.locator('.wm-select:checked').wait_for(state='detached')
         self.assertIn("取消勾选", p.locator('#weeklyMessage').inner_text())
         self.assertTrue(p.locator('#weeklyGenerate').is_disabled())
-        self.row('Beta').locator('.wm-manual').click()
+        self.row('Beta').locator('.wm-edit').click()
+        self.assertFalse(p.locator("#meetingEditor").evaluate("el=>el.open"))
+        self.assertEqual(p.locator('.wm-note').input_value(), "请演示本地流程。")
+        p.locator('.wm-note').fill("取消时不保存")
+        p.locator('.wm-cancel').click()
+        p.locator('#meetingEditor summary').click()
         self.assertTrue(p.locator("#meetingEditor").evaluate("el=>el.open"))
         p.locator('.res-note').last.fill("暂时编辑中")
         with p.expect_response('**/api/business-records'):
@@ -146,24 +153,107 @@ class WeeklyPage(unittest.TestCase):
         p = self.page
         self.fixture.vote('505', '拒绝', '仅保留在评审原话中')
         p.locator('#weeklyRefresh').click()
-        self.row('#505').locator('.wm-supplement').click()
-        self.assertEqual(p.locator('.res-project').count(), 1)
-        self.assertEqual(p.locator('.res-main').input_value(), 'https://talk.nervos.org/t/505')
-        self.assertEqual(p.locator('.res-decision').input_value(), '拒绝')
-        self.assertEqual(p.locator('.res-note').input_value(), '')
-        self.assertEqual(p.locator('#meetingDate').input_value(), '2026-12-15')
-        p.locator('.res-note').fill('未进入本期资助范围')
-        def retain(data):
-            self.fixture.app.data.update(data)
-        with patch.object(api.server.legacy, 'save_data', side_effect=retain):
-            p.locator('#saveMeeting').click()
-            self.row('#505').locator('.wm-manual').wait_for()
+        self.row('#505').locator('.wm-edit').click()
+        self.assertEqual(p.locator('.wm-main').input_value(), 'https://talk.nervos.org/t/505')
+        self.assertEqual(p.locator('.wm-decision').input_value(), '')
+        self.assertEqual(p.locator('.wm-note').input_value(), '')
+        p.locator('.wm-decision').select_option('拒绝')
+        p.locator('.wm-note').fill('未进入本期资助范围')
+        with patch.object(api.server.legacy, 'save_data', side_effect=self.fixture.app.data.update):
+            p.locator('.wm-save').click()
+            p.locator('.wm-dialog').wait_for(state='detached')
+        self.assertEqual(self.fixture.app.data['meetings'][-1]['date'], '2026-12-15')
         self.assertTrue(self.row('#505').locator('.wm-select').is_enabled())
         self.assertEqual(p.locator("#meetingList button").count(), 1)
         self.assertEqual(len(self.fixture.app.data['meetings']), 2)
         self.row('#505').locator('.wm-toggle').click()
         self.assertIn('仅保留在评审原话中', self.row('#505').inner_text())
         self.assertEqual(self.fixture.app.ai_calls, [])
+
+    def test_week_without_a_manual_or_automatic_source_remains_editable(self):
+        p, f = self.page, self.fixture
+        f.app.data['meetings'].clear()
+        with f.store.transaction() as db:
+            db.execute("DELETE FROM async_minutes")
+            db.execute("DELETE FROM meeting_opinions")
+        f.vote('303', '通过', '保留记录', members=(api.B,))
+        p.locator('#weeklyRefresh').click()
+        p.locator('.wm-state', has_text='待表决').first.wait_for()
+        self.assertTrue(p.locator('#meetingEditor').is_hidden())
+        self.assertEqual(p.locator('.wm-edit:enabled').count(), p.locator('.wm-row').count())
+        self.row('303').locator('.wm-edit').click()
+        self.assertIn('保留记录', p.locator('.wm-dialog').text_content())
+        p.locator('.wm-note').fill('会后核对交付日期')
+        p.locator('.wm-save').click()
+        p.locator('.wm-dialog').wait_for(state='detached')
+        self.assertIn('会后核对交付日期', self.row('303').inner_text())
+        self.assertTrue(self.row('303').locator('.wm-select').is_disabled())
+        self.assertFalse(f.app.data['meetings'])
+        self.row('303').locator('.wm-edit').click()
+        self.assertEqual(p.locator('.wm-note').input_value(), '会后核对交付日期')
+        self.assertEqual(p.locator('.wm-decision').input_value(), '')
+        p.locator('.wm-cancel').click()
+        f.vote('303', '通过', '保留记录', members=(api.A,))
+        p.locator('#weeklyRefresh').click()
+        self.row('303').locator('.wm-confirm').click()
+        p.locator('.wm-budget').fill('400')
+        p.locator('.wm-note').fill('按里程碑拨付')
+        p.locator('.wm-save').click()
+        p.locator('.wm-dialog').wait_for(state='detached')
+        self.row('303').locator('.wm-edit-memo').click()
+        self.assertEqual(p.locator('.wm-note').input_value(), '会后核对交付日期')
+        p.locator('.wm-note').fill('交付日期已确认')
+        p.locator('.wm-save').click()
+        p.locator('.wm-dialog').wait_for(state='detached')
+        self.assertIn('交付日期已确认', self.row('303').inner_text())
+        self.assertIn('按里程碑拨付', self.row('303').inner_text())
+        self.assertIn('400 USD', self.row('303').inner_text())
+        self.assertEqual(f.app.ai_calls, [])
+
+    def test_imported_edit_only_changes_its_row_and_clears_its_selection(self):
+        p, f = self.page, self.fixture
+        p.locator('#weeklyAll').click()
+        self.row('Beta').locator('.wm-edit').click()
+        p.locator('.wm-note').fill('第一行\n第二行')
+        with patch.object(api.server.legacy, 'save_data', side_effect=f.app.data.update):
+            p.locator('.wm-save').click()
+            p.locator('.wm-dialog').wait_for(state='detached')
+        self.assertFalse(p.locator("#meetingEditor").evaluate("el=>el.open"))
+        self.assertTrue(self.row('Alpha').locator('.wm-select').is_checked())
+        self.assertFalse(self.row('Beta').locator('.wm-select').is_checked())
+        self.row('Beta').locator('.wm-edit').click()
+        self.assertEqual(p.locator('.wm-note').input_value(), '第一行\n第二行')
+        self.assertEqual(f.app.ai_calls, [])
+
+    def test_published_topic_uses_agenda_title_in_both_views(self):
+        p, f = self.page, self.fixture
+        title = 'Spark Program | TalkDID — Bind did:ckb to Nervos Talk'
+        draft = f.store.save_review_draft('11206', '', 'https://talk.nervos.org/t/11206', '', 'Saved reply',
+                                          replace_untouched=False, reply_week=api.WEEK)
+        with f.store.transaction() as db:
+            db.execute("""UPDATE review_drafts SET published_post_id=991, published_floor=9,
+                          published_at='2026-12-14T10:00:00+00:00' WHERE id=?""", (draft,))
+        before = f.store.review_document(draft)
+        agenda = {'items': {'pre_review': [{'post_id': '11206', 'title': title}]}}
+        with patch.object(api.server.legacy, 'meeting_items_get', return_value=agenda):
+            p.locator('#weeklyRefresh').click()
+            row = self.row('TalkDID')
+            row.locator('.wm-edit').click()
+            self.assertEqual(p.locator('.wm-project-input').input_value(), title)
+            self.assertEqual(p.locator('.wm-decision').input_value(), '')
+            p.locator('.wm-note').fill('已于第九楼回复')
+            p.locator('.wm-save').click()
+            p.locator('.wm-dialog').wait_for(state='detached')
+            self.assertIn('已于第九楼回复', row.inner_text())
+            self.assertTrue(row.locator('.wm-select').is_disabled())
+            p.locator('#weeklyReview').click()
+            with p.expect_response('**/api/drafts/item?*'):
+                p.locator('#reviewPublishedTab').click()
+            self.assertIn(title, p.locator('#reviewTitle').text_content())
+            self.assertNotIn('无标题', p.locator('#reviewTitle').text_content())
+            self.assertEqual(p.locator('#reviewOpenOriginal').get_attribute('href'),
+                             'https://talk.nervos.org/t/11206')
+        self.assertEqual(f.store.review_document(draft), before)
 
     def test_transient_failure_retries_only_the_remaining_row(self):
         p = self.page
