@@ -467,8 +467,8 @@ class Store:
     def agenda_context(self,topic,week):
         with self.read_snapshot() as conn:
             info = agenda_rounds.read(conn,topic,week)
-            rows = agenda_rounds.effective(conn,topic,week)
-            return {**info,"closed":agenda_rounds.closed(conn,topic,week,info),
+            current, rows, prior = agenda_rounds.context(conn, topic, week, info)
+            return {**current,"prior_publication":prior,"closed":agenda_rounds.closed(conn,topic,week,info),
                     "token":checksum([info,rows,agenda_rounds.publications(conn,topic,week)]),"items":rows}
 
     def restart_agenda(self, topic, week, token, actor):
@@ -482,8 +482,15 @@ class Store:
             agenda_rounds.write(conn,topic,week,info)
 
     def meeting_opinion_weeks(self) -> list[str]:
-        return [row["week"] for row in self.query("""SELECT week FROM meeting_opinions UNION SELECT week FROM agenda_rounds
-            WHERE json_array_length(data,'$.inherited')>0 ORDER BY week DESC""")]
+        with self.read_snapshot() as conn:
+            weeks = {r[0] for r in conn.execute("SELECT DISTINCT week FROM meeting_opinions")}
+            published = agenda_rounds.publication_index(conn)
+            for topic, week, data in conn.execute("""SELECT topic_id,week,data FROM agenda_rounds
+                    WHERE json_array_length(data,'$.inherited')>0"""):
+                if week not in weeks and agenda_rounds.project_carry(
+                        json.loads(data), week, published.get(topic, ()))[0]["inherited"]:
+                    weeks.add(week)
+            return sorted(weeks, reverse=True)
 
     def weekly_meeting_opinions(self, week: str) -> dict:
         from .meeting_agenda import opinion_snapshot
@@ -574,8 +581,14 @@ class Store:
         now = utcnow()
         reply_week = reply_week or week_start(basis.get("meeting_date") or week or now)
         minutes_batch = bool(basis.get("minutes_batch") or minutes_guard)
-        automatic = basis.get("meeting_id") == "async-" + reply_week and target_id is None
+        weekly = basis.get("meeting_id") == "async-" + reply_week
+        automatic = weekly and target_id is None
+        uses_round = weekly or basis.get("supplement_week") or opinions or (minutes_batch and not basis.get("meeting_id"))
         with self.transaction() as conn:
+            # Publication can be matched while the model is running. Independent
+            # imported resolutions and free-form drafts do not consume a carry.
+            if uses_round and agenda_rounds.prior_publication(conn, topic_id, reply_week):
+                raise ReviewConflict("此前评审已发布，请开启新一轮评审后再起草")
             if minutes_batch and target_id is not None:
                 raise ReviewConflict("周纪要批量起草不能覆盖已有草稿")
             if automatic or minutes_batch:

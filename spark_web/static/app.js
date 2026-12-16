@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.26.1";
+const CLIENT_BUILD="2.26.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -1073,12 +1073,12 @@ function recordStatus(r){
   const tags=[];
   if(r.alerts.length||r.warning)tags.push('待复核');
   if(r.new_floors?.length)tags.push('申请人新回复');
-  if(r.publications.length)tags.push('已发布');
+  if(r.publications.length||r.prior_publication)tags.push('已发布');
   for(const d of r.drafts)if(!d.floor&&!tags.includes(draftProgress(d)))tags.push(draftProgress(d));
   if(r.requires_discussion&&!r.formal.length)tags.push('待讨论');
   else if(r.since&&['pending','in_progress'].includes(r.phase)&&!r.drafts.some(d=>d.created_at>=r.since))
     tags.push(r.majority?'多数意见 · '+r.majority:Object.keys(r.votes).length>1?'待讨论':'待评审');
-  else if(!r.drafts.length&&!r.publications.length)
+  else if(!r.drafts.length&&!r.publications.length&&!r.prior_publication)
     tags.push(r.carried_outcome?'沿用上轮结论':r.outcome||r.formal.length?'已决议未起草':Object.keys(r.votes).length>1?'待讨论':'待评审');
   return tags;
 }
@@ -1825,7 +1825,7 @@ function renderMeetingItems(){
     }
     if(key==='pre_review'){
       for(const r of state?.records||[]){
-        if(r.week===preReviewWeek&&((r.history.length&&!r.phase)||r.phase===key)&&!list.some(i=>String(i.post_id)===r.topic_id))
+        if(r.week===preReviewWeek&&(!r.prior_publication||r.drafts.length)&&((r.history.length&&!r.phase)||r.phase===key)&&!list.some(i=>String(i.post_id)===r.topic_id))
           list.push({title:r.title,post_id:r.topic_id,recordWeek:r.week});
       }
     }

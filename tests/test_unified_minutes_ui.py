@@ -255,6 +255,51 @@ class WeeklyPage(unittest.TestCase):
                              'https://talk.nervos.org/t/11206')
         self.assertEqual(f.store.review_document(draft), before)
 
+    def test_late_publication_moves_supplement_out_of_counts_and_selection(self):
+        p, f = self.page, self.fixture
+        first, topic, title = '2026-12-02', '505', 'FiberStream Pay'
+        url = 'https://talk.nervos.org/t/' + topic
+        cards = {topic: dict(title=title, bucket='pre_review')}
+        with f.store.transaction() as db:
+            api.agenda_rounds.sync(db, first, cards, [], api.server.utcnow())
+        f.store.save_meeting_opinion(topic, first, api.A, '拒绝', '上一周的意见')
+        with f.store.transaction() as db:
+            api.agenda_rounds.sync(db, api.WEEK, cards, [], api.server.utcnow())
+        f.app.data['meetings'].append(dict(id='added', date='2026-12-15', title='手动补充',
+            supplement_week=api.WEEK, resolutions=[dict(project=title, main_post_url=url, round='1',
+                weekly_phase='pre_review', decision='拒绝', note='', budget='', talk_url='')]))
+        draft = f.store.save_review_draft(topic, title, url, 'reply', 'Posted', reply_week=first)
+        p.locator('#weeklyRefresh').click()
+        self.row(title).locator('.wm-select').check()
+        with f.store.transaction() as db:
+            db.execute("""UPDATE review_drafts SET published_post_id=2020, published_floor=9,
+                          published_at='2026-12-08T16:30:00Z' WHERE id=?""", (draft,))
+        p.locator('#weeklyRefresh').click()
+        group = p.locator('.wm-prior')
+        summary = group.locator('> summary')
+        summary.wait_for()
+        self.assertEqual(summary.inner_text(), '此前已发布的补录与备注（1）')
+        self.assertTrue(self.row(title).is_hidden())
+        self.assertEqual(p.locator('#weeklyCounts').inner_text(), '4 项 · 3 项可起草 · 1 项待核对')
+        self.assertEqual(p.locator('#meetingList .active small').inner_text(), '4 项 · 3 项可起草')
+        self.assertTrue(p.locator('#weeklyGenerate').is_disabled())
+        summary.click()
+        p.locator('#weeklyAll').click()
+        self.assertEqual(p.locator('.wm-select:checked').count(), 3)
+        self.assertEqual(group.locator('.wm-state a').get_attribute('href'), url + '/9')
+        group.locator('.wm-edit').click()
+        p.locator('.wm-note').fill('历史补充')
+        with patch.object(api.server.legacy, 'save_data', side_effect=f.app.data.update):
+            p.locator('.wm-save').click()
+            p.locator('.wm-dialog').wait_for(state='detached')
+        self.assertIn('历史补充', group.inner_text())
+        exported = p.evaluate('SparkMinutes.markdown(SparkMinutes.currentWeek())')
+        decisions, prior = exported.split('## 此前已发布的补录与备注（1）')
+        self.assertNotIn(title, decisions)
+        self.assertIn('历史补充', prior)
+        self.assertIn(url + '/9', prior)
+        self.assertEqual(self.calls, [])
+
     def test_transient_failure_retries_only_the_remaining_row(self):
         p = self.page
         self.row('Beta').locator('.wm-select').check()

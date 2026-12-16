@@ -57,7 +57,8 @@ def guard_opinion(conn, member, week, topic, number, meeting):
     info = agenda_rounds.read(conn, topic, week)
     if (card["topic_id"] != topic or card["number"] != number
             or any(info.get(k) != card[k] for k in ("number", "bucket"))
-            or agenda_rounds.closed(conn, topic, week, info)):
+            or agenda_rounds.closed(conn, topic, week, info)
+            or agenda_rounds.prior_publication(conn, topic, week)):
         raise ReviewConflict("当前项目或评审轮次已变化，请同步后重试")
     if "expected_own" in meeting:
         # Only another edit by this member conflicts. Colleagues can vote concurrently.
@@ -111,8 +112,9 @@ def _view(conn, member, week, session, host_seen, now):
     topic = card["topic_id"]
     info = agenda_rounds.read(conn, topic, week)
     closed = agenda_rounds.closed(conn, topic, week, info)
-    stale = closed or any(info.get(key) != card[key] for key in ("number", "bucket"))
-    opinions = meeting_agenda.opinion_items(agenda_rounds.effective(conn, topic, week))
+    info, items, prior = agenda_rounds.context(conn, topic, week, info)
+    stale = closed or bool(prior) or any(info.get(key) != card[key] for key in ("number", "bucket"))
+    opinions = meeting_agenda.opinion_items(items)
     summary = meeting_agenda.ballot_summary(opinions)
     # An inherited vote is historical evidence, not a click in this week's meeting.
     voters = {o["username"] for o in opinions if o["decision"] in meeting_agenda.OPINION_GROUP
@@ -156,6 +158,8 @@ def _start(conn, member, week, topics):
                     bucket=info["bucket"], number=info["number"])
         if agenda_rounds.closed(conn, topic, week, info):
             skipped.append(dict(card, reason="本轮已发布", settled=False))
+        elif agenda_rounds.prior_publication(conn, topic, week):
+            skipped.append(dict(card, reason="此前已发布", settled=False))
         elif weekly_minutes.settled(conn, topic, week):
             skipped.append(dict(card, reason="已有明确决议", settled=True))
         else:
