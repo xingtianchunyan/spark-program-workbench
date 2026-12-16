@@ -27,5 +27,3 @@
 .spark-voice .sv-original { color:var(--text); font-size:13px }
 .spark-voice .sv-terms { max-height:6em; color:#bdcef0 }
 #reviewCommentDialog:has(.spark-voice) {max-height:90vh;overflow-y:auto}
-.asr-panel .toolbar:has(#sv-file) { flex-wrap:wrap }
-#sv-file { color:#c0d6ff;border-color:#45679e }

@@ -18,9 +18,8 @@
 .board-prefix.prop{color:var(--green);border:1px solid #4a6a2e}
 .board-prefix.non{color:var(--red);border:1px solid #70404a}
 .res-table{display:grid;gap:6px;margin-bottom:12px}
-.res-row{display:grid;grid-template-columns:auto 1.4fr 84px 56px 90px 1.6fr 1.4fr 1.6fr;gap:6px;align-items:center;border:1px solid var(--line);background:var(--panel2);border-radius:9px;padding:6px}
+.res-row{display:grid;grid-template-columns:auto 1.4fr 104px 56px 90px 1.6fr 1.4fr 1.6fr;gap:6px;align-items:center;border:1px solid var(--line);background:var(--panel2);border-radius:9px;padding:6px}
 .res-row input,.res-row select{padding:6px 8px;font-size:12px;width:100%}
-.res-row .res-check{width:15px;height:15px}
 .res-talk{display:flex;gap:4px;align-items:center}.res-talk button{padding:5px 8px;font-size:13px}
 .res-talk small{white-space:nowrap}
 .mi-view-controls{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
@@ -135,7 +134,7 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
   .mi-layout,.mi-lists{grid-template-columns:minmax(0,1fr)}
   .mi-layout[data-focus="all"] :is(.mi-list,.mi-detail){max-height:65dvh}
 }
-@media(max-width:1200px){.res-row{grid-template-columns:auto 1fr 84px;grid-auto-rows:auto}.res-row input,.res-row select{grid-column:span 1}}
+@media(max-width:1200px){.res-row{grid-template-columns:auto 1fr 104px;grid-auto-rows:auto}.res-row input,.res-row select{grid-column:span 1}}
 .timeline-track-row,#boardGrid .card{cursor:pointer}.timeline-track-row:hover,#boardGrid .card:hover{background:#242b36}.card-track,.timeline-track-title{border:0;background:none;color:var(--blue);padding:0;text-align:left;font:inherit;font-weight:650;cursor:pointer}.card-track:hover,.timeline-track-title:hover{text-decoration:underline;border:0}
 .tracking-weekday{width:auto;min-width:104px;margin-left:6px;padding:4px 6px}.tracking-table.tracking-rejection :is(th,td):is(:nth-child(5),:nth-child(6),:nth-child(7),:nth-child(8),:nth-child(10)),.tracking-table.tracking-early :is(th,td):is(:nth-child(6),:nth-child(7),:nth-child(8),:nth-child(10)),.tracking-table.tracking-closure :is(th,td):is(:nth-child(5),:nth-child(8),:nth-child(10)){display:none}
 .tracking-table.tracking-completion :is(th,td):nth-child(10),.tracking-table.tracking-related :is(th,td):is(:nth-child(5),:nth-child(6),:nth-child(7),:nth-child(8),:nth-child(9),:nth-child(10)){display:none}
@@ -189,12 +188,10 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 #nav .nav-priority:hover,#nav .nav-priority.active{background:#242934;border-color:var(--nav-accent);color:var(--text)}
 #nav .nav-priority.active{box-shadow:inset 3px 0 var(--nav-accent)}
 .nav-badge{position:absolute;top:2px;right:5px;background:var(--red);color:#1c0b10;border-radius:999px;min-width:16px;height:16px;padding:0 4px;font-size:10px;font-style:normal;font-weight:800;line-height:16px;text-align:center;pointer-events:none}
+#reviewArchive summary{margin:12px 0 8px;color:var(--blue);cursor:pointer}
 .review-meeting-sel{margin-bottom:8px;padding:6px 9px;font-size:12px}
 .review-filter-row{display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap}
 .review-filter-row input[type=text],.review-filter-row input:not([type]){max-width:200px;padding:6px 9px;font-size:12px}
-.asr-panel{margin-top:14px;border:1px solid var(--line,#2a3340);border-radius:8px;padding:12px}
-.asr-panel .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
-#asrTimer{min-width:64px}
 @media(max-width:1100px){.review-panes:not(.mode-draft){grid-template-columns:minmax(0,1fr)}}
 @container(max-width:625px){.review-editor-layout{flex-direction:column;align-items:stretch}#reviewCommentsPane{flex:0 0 auto;border-left:0;border-top:1px solid var(--line);padding:4px 0}}
 .tracking-freeze .tracking-table thead th{z-index:3}
@@ -405,7 +402,7 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #recordProgress button{font-size:12px;padding:4px 9px}
 #recordProgress .active{color:var(--accent);border-color:currentColor}
 .record-link{color:#bbef73;font-size:12px;text-decoration:underline}
-.record-detail,#asyncMinutes,#recordTasks{padding:9px 12px;margin:6px 0;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.record-detail,#recordTasks{padding:9px 12px;margin:6px 0;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
 .record-detail summary,#recordTasks summary{cursor:pointer;font-size:13px}
 #recordWarning{color:#ffca80;padding:6px 10px;border-left:3px solid currentColor}
 #reviewVersion,#reviewLamp{font-size:12px;color:var(--muted);white-space:nowrap}

@@ -1,4 +1,4 @@
-"""Opt-in Gemini transcription. Only this server talks to the upstream service.
+"""Opt-in Gemini live transcription. Only this server talks to the upstream service.
 
 Each stream belongs to one authenticated session. Incoming PCM is sequenced,
 final text is acknowledged separately, so a lost HTTP reply can be retried.
@@ -15,30 +15,21 @@ import threading
 import time
 from collections import deque
 from itertools import chain, islice
-from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .config import setting
 
 LIVE_URL = ("wss://generativelanguage.googleapis.com/ws/"
             "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
-FILE_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
-MAX_FILE_BYTES = 8 * 1024 * 1024
-MAX_REQUEST_BYTES = 4 * ((MAX_FILE_BYTES + 2) // 3) + 128_000
 PCM_PER_SEC = 32_000  # 16 kHz, mono, signed 16-bit little endian
+MAX_CHUNK_BYTES = PCM_PER_SEC * 2
+MAX_REQUEST_BYTES = 4 * ((MAX_CHUNK_BYTES + 2) // 3) + 4096  # base64 PCM + JSON envelope
 IDLE_SECONDS = 25
 ROTATE_SECONDS = 540
 STOP_SECONDS = 580
 RETRY_SECONDS = 20
-_FILE_MIME = {"audio/wav", "audio/webm", "audio/mpeg", "audio/mp3", "audio/m4a",
-              "audio/aac", "audio/ogg", "audio/flac", "audio/aiff", "audio/opus"}
-_MIME_ALIASES = {"audio/mp4": "audio/m4a", "audio/x-m4a": "audio/m4a",
-                 "audio/x-wav": "audio/wav", "audio/x-flac": "audio/flac"}
 _LOCK = threading.Lock()
 _STREAMS = {}
 _STARTS = deque()
-_FILES = deque()
-_FILE_SLOTS = threading.BoundedSemaphore(2)
 # Websocket debug logs can contain credentials and meeting audio.
 _QUIET = logging.Logger("spark-gemini-live")
 _QUIET.disabled = True
@@ -59,7 +50,7 @@ def _key():
 def status():
     enabled = bool(_key())
     live = enabled and _connector() is not None
-    return {"provider": "gemini", "live": live, "file": enabled, "max_file_bytes": MAX_FILE_BYTES,
+    return {"provider": "gemini", "live": live, "key_configured": enabled,
             "reason": "" if live else "缺少 websockets 依赖" if enabled else "未配置 Gemini 转写密钥"}
 
 
@@ -107,50 +98,6 @@ def _failure(code):
     return "Gemini 转写未完成，请检查网络、输入及服务状态。"
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _recording(key, data, terms):
-    mime = data.get("mime_type")
-    if not isinstance(mime, str):
-        raise ValueError("缺少音频类型。")
-    mime = mime.partition(";")[0].strip().lower()
-    mime = _MIME_ALIASES.get(mime, mime)
-    if mime not in _FILE_MIME:
-        raise ValueError("不支持此音频格式，请选择 WAV、WebM、MP3 等音频文件。")
-    if not _FILE_SLOTS.acquire(blocking=False):
-        raise ValueError("已有录音正在转写，请稍后再试。")
-    try:
-        _audio_length(data.get("audio"), MAX_FILE_BYTES)
-        _rate_limit(_FILES, 8)
-        body = {"model": "gemini-transcribe-1", "store": False,
-                "input": [{"type": "audio", "data": data["audio"], "mime_type": mime}],
-                "generation_config": {"transcription_config": {
-                    "language_codes": [], "custom_vocabulary": terms, "mode": {"type": "verbatim"}}}}
-        try:
-            request = Request(FILE_URL, data=json.dumps(body).encode(),
-                              headers={"Content-Type": "application/json", "x-goog-api-key": key})
-            with build_opener(_NoRedirect()).open(request, timeout=100) as response:
-                result = json.loads(response.read(4 * 1024 * 1024))
-            if result.get("error") or result.get("status") not in (None, "completed"):
-                raise RuntimeError()
-            text = "".join(part["text"] for step in result.get("steps", [])
-                           if step.get("type") == "model_output" for part in step.get("content", [])
-                           if part.get("type") == "text").strip()
-        except HTTPError as exc:
-            exc.close()
-            raise ValueError(_failure(exc.code)) from None
-        except Exception:
-            raise ValueError(_failure(None)) from None
-        if not text:
-            raise ValueError("未识别到语音，请检查音量或换用其他音频。")
-        return {"text": text}
-    finally:
-        _FILE_SLOTS.release()
-
-
 class _Stream:
     """One short-lived, bounded connection servicing one microphone."""
     def __init__(self, owner):
@@ -190,7 +137,7 @@ class _Stream:
             raise ValueError("语音片段顺序错误或会话已结束。")
         if seq < self.seq:  # Acknowledgement lost; never re-send PCM.
             return
-        size = _audio_length(data.get("audio"), PCM_PER_SEC * 2)
+        size = _audio_length(data.get("audio"), MAX_CHUNK_BYTES)
         now = time.monotonic()
         if size % 2:
             raise ValueError("PCM 采样长度无效。")
@@ -317,13 +264,11 @@ def action(owner, data, vocabulary=()):
     if not owner or not isinstance(data, dict):
         raise ValueError("无效的转写请求。")
     kind = data.get("action")
-    if kind in ("start", "file"):
+    if kind == "start":
         key = _key()
         if not key:
             raise ValueError("未配置 Gemini 转写密钥。")
         terms = _vocabulary(data, vocabulary)
-        if kind == "file":
-            return _recording(key, data, terms)
         return _start(owner, key, terms)
     stream_id = data.get("stream_id")
     if kind not in ("chunk", "poll", "finish") or not isinstance(stream_id, str):

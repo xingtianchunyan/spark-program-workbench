@@ -665,9 +665,14 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         resolution_info, meeting_date = "", ""
     supplement_content = str(payload.get("supplement") or "").strip()
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
+    # Keep the complete vote snapshot in draft_basis for review and stale-data
+    # checks. Only a confirmed weekly resolution may supply applicant-facing terms.
+    resolution_only = bool(resolution and (resolution.get("weekly_phase") or payload.get("minutes_batch")))
+    opinion_material = None if resolution_only else committee_opinions
     choice = meeting_drafts.resolve_draft_inputs(
         templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
         resolution=resolution, opinions=committee_opinions, supplement=supplement_content,
+        minutes_batch=payload.get("minutes_batch", False),
         matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
         initial_review=initial,
         confirm_formal_review=payload.get("confirm_formal_review") is True)
@@ -717,12 +722,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     elif payload.get("approval_terms") is not None:
         raise ValueError("立项结论或材料已变化，请重新核对后起草")
     writing = None
-    opinion_material = committee_opinions
     if formal and kind == "reply" and not payment:
-        if (resolution or {}).get("weekly_phase") and opinion_material:
-            # Keep the original vote snapshot for auditing and conflict checks.
-            # Only the approved resolution text may enter this reply.
-            opinion_material = {**opinion_material, "items": []}
         opinion_material, writing = committee_writing.prepare(
             opinion_material or {"items": [], "votes": {}}, formal, payload, signer, profile,
             choice.get("formal_wording", ""), recorded=bool(resolution))
@@ -862,9 +862,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         context["committee_opinions"]["formal_review"] = choice.get("formal_review", False)
         if choice.get("formal_review"):
             context["committee_opinions"].update(decision=choice["formal_decision"], conflict=False)
-        opinion_guidance = meeting_agenda.opinion_prompt(
-            opinion_material, recorded_decision=bool(resolution),
-            formal_decision=choice.get("formal_decision", ""), wording=choice.get("formal_wording", ""))
+        if not resolution_only:
+            opinion_guidance = meeting_agenda.opinion_prompt(
+                opinion_material, recorded_decision=bool(resolution),
+                formal_decision=choice.get("formal_decision", ""), wording=choice.get("formal_wording", ""))
+    if resolution_only:
+        opinion_guidance = "结论、理由、金额及对申请人的要求仅以本项周纪要为准。未记录的理由或条件不要补写。"
 
     # A selected persona supplies style; otherwise only legacy text templates
     # use a short excerpt of the workspace-wide wording guidance.
@@ -1161,19 +1164,22 @@ def _project_match_score(project_name: str, post: dict) -> float:
     return len(overlap) / len(set(wanted)) + len(overlap) / len(set(title))
 
 
+# Retain imported details and accept older clients without adding blank fields to new minutes.
+_HISTORICAL_MEETING_FIELDS = ("talk_topic_url", "transcript", "ai_summary", "meet_link")
+
+
 def new_meeting(payload: dict) -> dict:
     data = load_data()
     meeting = {
         "id": os.urandom(4).hex(),
         "date": str(payload.get("date") or dt.date.today().isoformat()),
         "title": str(payload.get("title") or "委员会会议"),
-        "talk_topic_url": str(payload.get("talk_topic_url") or ""),
         "resolutions": payload.get("resolutions") or [],
-        "transcript": str(payload.get("transcript") or ""),
-        "ai_summary": str(payload.get("ai_summary") or ""),
-        "meet_link": str(payload.get("meet_link") or ""),
         "created": dt.date.today().isoformat(),
     }
+    for key in _HISTORICAL_MEETING_FIELDS:
+        if payload.get(key):
+            meeting[key] = str(payload[key])
     data.setdefault("meetings", []).append(meeting)
     save_data(data)
     return meeting
@@ -1183,7 +1189,7 @@ def update_meeting(meeting_id: str, payload: dict) -> dict:
     data = load_data()
     for meeting in data.get("meetings", []):
         if str(meeting.get("id")) == str(meeting_id):
-            for key in ("date", "title", "talk_topic_url", "resolutions", "transcript", "ai_summary", "meet_link"):
+            for key in ("date", "title", "resolutions", *_HISTORICAL_MEETING_FIELDS):
                 if key in payload:
                     meeting[key] = payload[key]
             save_data(data)

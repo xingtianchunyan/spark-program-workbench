@@ -30,9 +30,8 @@ class MeetingVoiceTests(unittest.TestCase):
         self.page = page = self.browser.new_page(offline=True)
         self.addCleanup(page.close)
         self.calls, self.errors = [], []
-        self.approve, self.live = True, True
+        self.live = True
         self.saved = None
-        page.on("dialog", lambda d: d.accept() if self.approve else d.dismiss())
         page.on("pageerror", lambda err: self.errors.append(str(err)))
         page.set_default_timeout(4000)
         page.route("**/*", self.serve)
@@ -98,12 +97,10 @@ class MeetingVoiceTests(unittest.TestCase):
             return route.fulfill(json=dict(text="建议先补充测试。"))
         if path == "/api/voice":
             if route.request.method == "GET":
-                return route.fulfill(json=dict(live=self.live, file=True, max_file_bytes=8388608))
+                return route.fulfill(json=dict(provider="gemini", key_configured=True, live=self.live))
             data = route.request.post_data_json
             self.calls.append(data)
             action = data["action"]
-            if action == "file":
-                return route.fulfill(json=dict(text="会议转写结果"))
             if action == "start":
                 return route.fulfill(json=dict(stream_id=data["topic_id"]))
             if action == "chunk":
@@ -146,7 +143,7 @@ class MeetingVoiceTests(unittest.TestCase):
     def test_key_help_only_when_server_reports_no_key(self):
         p = self.page
         p.route("**/api/voice", lambda route: route.fulfill(json=dict(
-            provider="gemini", file=False, live=False, reason="未配置 Gemini 转写密钥")))
+            provider="gemini", key_configured=False, live=False, reason="未配置 Gemini 转写密钥")))
         self.select("100")
         p.locator(".sv-toggle").click()
         help_box = p.locator(".sv-key-help")
@@ -154,6 +151,7 @@ class MeetingVoiceTests(unittest.TestCase):
         self.assertEqual(help_box.get_by_role("link", name="Google AI Studio").get_attribute("href"),
                          "https://aistudio.google.com/apikey")
         self.assertIn("SPARK_GEMINI_TRANSCRIBE_KEY", help_box.inner_text())
+        self.assertNotIn("录音转写", help_box.inner_text())
         self.assertEqual(help_box.locator("input,textarea").count(), 0)
         self.assertEqual(p.locator('.sv-engine option[value="gemini"]:disabled').count(), 1)
         self.assertNotEqual(p.locator('.sv-engine').input_value(), "gemini")
@@ -255,26 +253,28 @@ class MeetingVoiceTests(unittest.TestCase):
         p.locator("#sv-review").click()
         self.assertEqual(p.locator('#reviewCommentQuote').text_content(),"demo")
 
-    def test_file_transcription_requires_explicit_choice(self):
+    def test_minutes_do_not_mount_voice_or_require_audio_upload_controls(self):
         p = self.page
         p.evaluate("""()=>{
           $('#view-meeting-items').classList.remove('active');
           $('#view-meetings').classList.add('active');
-          currentMeeting='2026-12';
-          asrBlob=new Blob(['wav'],{type:'audio/wav'});asrFileName='mock.wav';
-          $('#meetingTranscript').value='手写';
+          renderMeetings();
         }""")
-        self.approve=False
-        self.assert_control_contrast(p.locator("#sv-file"))
-        p.locator('#sv-file').click()
-        p.locator('#sv-file:enabled').wait_for()
-        self.assertEqual(self.calls,[])
-        self.approve=True
-        p.locator('#sv-file').click()
-        p.wait_for_function("document.querySelector('#meetingTranscript').value.includes('转写结果')")
-        self.assertEqual(p.locator('#meetingTranscript').input_value(),"手写\n会议转写结果")
-        self.assertEqual(self.calls[0]['action'],'file')
-        self.assertEqual(self.calls[0]['audio'],'d2F2')
+        minutes = p.locator("#view-meetings")
+        self.assertTrue(minutes.is_visible())
+        self.assertEqual(minutes.locator(".asr-panel, #sv-file, .spark-voice, input[accept*='audio']").count(), 0)
+        self.assertFalse(p.evaluate("!!window.worklet || !!window.recognizer || SparkVoice.busy()"))
+        self.assertEqual(self.calls, [])
+
+    def test_configured_key_with_unavailable_live_transport_does_not_prompt_for_key(self):
+        p = self.page
+        p.route("**/api/voice", lambda route: route.fulfill(json=dict(
+            provider="gemini", key_configured=True, live=False, reason="缺少 websockets 依赖")))
+        self.select("100")
+        p.locator(".sv-toggle").click()
+        self.assertTrue(p.locator(".sv-key-help").is_hidden())
+        self.assertIn("缺少 websockets", p.locator(".sv-reason").inner_text())
+        self.assertEqual(p.locator(".sv-engine").input_value(), "browser")
 
     def test_docked_floating_card_and_manual_windows_fallback(self):
         self.live = False
