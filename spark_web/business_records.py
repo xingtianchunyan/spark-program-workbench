@@ -7,7 +7,7 @@ import re
 
 from . import agenda_rounds, live_meeting, weekly_minutes
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
-from .meeting_drafts import _topic_id
+from .meeting_drafts import NO_REPLY, _topic_id
 from .review_basis import clean_basis_markers
 
 
@@ -28,6 +28,15 @@ def record(conn, topic, week, at, title="", basis=None):
     current = snapshot(conn, topic, week)
     if not current or all(i.get("origin_week") for i in current["items"]):
         return
+    earlier = json.loads(previous["opinions"]) if previous else {}
+    if earlier.get("confirmed_by"):
+        # A new ballot must not silently replace an explicitly confirmed
+        # amount or wording, even when all votes now point the same way.
+        if previous["fingerprint"] == current["fingerprint"]:
+            return
+        if info and not info.get("warning"):
+            info["warning"] = "委员意见已更新，请重新核对已确认的决议"
+            agenda_rounds.write(conn, topic, week, info)
     outcome = current["decision"] if current["confirmed_majority"] else ""
     if formal:
         outcome = context["committee_opinions"]["decision"]
@@ -41,16 +50,10 @@ def record(conn, topic, week, at, title="", basis=None):
         current["requires_discussion"] = True
         summary = "仅记录委员表态方向，待会议核对具体结论。"
     if previous and previous["fingerprint"] == current["fingerprint"]:
-        earlier = json.loads(previous["opinions"])
-        # A draft's internal summary must never override a host confirmation.
-        if earlier.get("confirmed_by"):
-            return
-        if not formal and earlier.get("resolution") == current.get("resolution"):
-            return
-        if not formal:
-            summary = previous["summary"] or summary
-        if (previous["outcome"] == outcome and (not summary or previous["summary"] == summary)
-                and earlier.get("resolution") == current.get("resolution")):
+        # A previously pending ballot can become an automatic resolution on
+        # sync. Its earlier "待会议核对" text belongs only in the old snapshot.
+        if earlier.get("resolution") == current.get("resolution") and (
+                not formal or previous["outcome"] == outcome and (not summary or previous["summary"] == summary)):
             return
     if not outcome and not previous:
         return
@@ -82,6 +85,13 @@ def meeting_topic(resolution):
     return _topic_id(resolution.get("main_post_url"))
 
 
+def round_number(value):
+    """Match older 'R1' and '第 1 轮' entries without collapsing named rounds."""
+    text = str(value or "").strip()
+    match = re.fullmatch(r"(?:R(?:ound)?|第)?\s*0*([1-9][0-9]*)\s*轮?", text, re.I)
+    return match[1] if match else text
+
+
 def date_week(value):
     try:
         return week_start(str(value))
@@ -108,6 +118,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
 
     titles = {(p["week"], str(p["topic_id"])): p.get("title") for p in pre_reviews}
     by_week = defaultdict(list)
+    formal_resolutions = defaultdict(list)
     resolutions = {}
     meetings[:] = [m for m in meetings if not m.get("automatic")]
     for meeting in meetings:
@@ -123,6 +134,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
             row = group(week, topic, res.get("project"))
             row["formal"].append(dict(date=meeting["date"], outcome=res.get("decision"), note=res.get("note"),
                                       budget=res.get("budget"), meeting_id=meeting["id"]))
+            formal_resolutions[week, topic].append(res)
             resolutions[(str(meeting["id"]), index)] = decision_fields(res)
     with (nullcontext(connection) if connection is not None else store.read_snapshot()) as conn:
         generated = {}
@@ -138,6 +150,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
         for r in conn.execute("SELECT * FROM meeting_opinions ORDER BY username"):
             item = dict(r)
             opinions[(item.pop("week"), item.pop("topic_id"))].append(item)
+        deferred = {}
         for cycle in conn.execute("SELECT * FROM agenda_rounds"):
             key = (cycle["week"],cycle["topic_id"])
             info = json.loads(cycle["data"])
@@ -146,8 +159,10 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                 row = group(*key,info["title"])
                 row.update(phase=info["bucket"],current_floor=info.get("floor"),past_rounds=info["past"],round_number=info["number"],
                            pre_week=info.get("pre_week",""),warning=info.get("warning",""),
-                           since=info.get("since",""))
+                           since=info.get("since",""), agenda_revision=hashlib.sha256(cycle["data"].encode()).hexdigest())
                 opinions[key] = effective
+                if info.get("deferred_fingerprint"):
+                    deferred[key] = info["deferred_fingerprint"]
                 if (info.get("carried_resolution") and not info.get("warning") and effective
                         and all(i.get("origin_week") for i in effective)):
                     row["origin_week"] = info["parent"]
@@ -156,8 +171,13 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
             row = group(r["week"], r["topic_id"], r["title"])
             saved = json.loads(r["opinions"])
             row["requires_discussion"] = bool(saved.get("requires_discussion"))
+            row["saved_opinion_fingerprint"] = r["fingerprint"]
+            row["confirmed_by"] = saved.get("confirmed_by", "")
             row["history"].append(dict(at=r["at"], outcome=r["outcome"], summary=clean_basis_markers(r["summary"] or ""),
                                        opinions=saved["items"]))
+            if saved.get("confirmed_by"):
+                row["history"][-1].update(confirmed_by=saved["confirmed_by"],
+                                          budget=(saved.get("resolution") or {}).get("budget", ""))
             row["outcome"] = r["outcome"]
         latest, outcomes = {}, {}
         for key, items in opinions.items():
@@ -168,7 +188,10 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
             latest[key] = op["fingerprint"]
             row = group(*key, titles.get(key))
             row.update(votes=op["votes"], leaning_votes=op["leaning_votes"], opinions=op["items"],
-                       majority=outcomes[key])
+                       majority=outcomes[key], opinion_fingerprint=op["fingerprint"],
+                       deferred=deferred.get(key) == op["fingerprint"])
+            if key in titles and not row.get("round_number"):
+                row["legacy_pre_review"] = True
             if row.get("carried_resolution") and not row["history"]:
                 prior = row["carried_resolution"]
                 row["outcome"] = row["carried_outcome"] = prior["decision"]
@@ -232,8 +255,9 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                 if linked != decision_fields(basis["resolution"]):
                     reasons.append("会议决议已变化")
             automatic = basis.get("meeting_id") == "async-" + week
-            formal_state = [decision_fields({"decision":f["outcome"],"budget":f["budget"],"note":f["note"]})
-                            for f in row["formal"]] if formal or automatic else []
+            active_round = round_number((basis.get("resolution") or {}).get("round") or row.get("round_number"))
+            formal_state = [decision_fields(dict(f, round="")) for f in formal_resolutions[week, topic]
+                            if not active_round or round_number(f.get("round")) in ("", active_round)] if formal or automatic else []
             if any(f[0]!=original or f[2] or f[3] for f in formal_state):
                 reasons.append("已有正式会议记录，请核对")
             stamp = hashlib.sha256(json.dumps([outcome if op else None,linked,formal_state]).encode()).hexdigest()
@@ -255,6 +279,14 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                 row["publications"].append(pub)
                 if actual != week:
                     group(actual, topic, draft["title"])["publications"].append(pub)
+        # Only the uncompleted items on the host's queue are awaiting a live decision.
+        live = conn.execute("SELECT week,payload FROM live_meeting").fetchone()
+        if live:
+            session = json.loads(live["payload"])
+            for card in session["queue"][len(session["completed"]):]:
+                row = groups.get((live["week"], card["topic_id"]))
+                if row:
+                    row["live_pending"] = True
         floors = {r["topic_id"]:json.loads(r["floors"]) for r in conn.execute("SELECT * FROM applicant_floors")}
     last = {}
     for row in groups.values():
@@ -297,7 +329,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None):
                 row["tasks"].append("跟进付款并核对交易")
             if re.search(r"(请|要求|等待).{0,12}(提交|补充|提供)", note) and not row.get("new_floors"):
                 row["tasks"].append("跟踪申请人补充材料")
-        no_reply = any(re.search(r"无需回复|不回复|暂无沟通|暂不回复", str(f.get("note") or ""))
+        no_reply = any(NO_REPLY.search(str(f.get("note") or ""))
                        for f in [*row["formal"], row.get("weekly_resolution") or {}])
         if (active and not row.get("origin_week") and (row["formal"] or
                 row["outcome"] and not row.get("requires_discussion") and not row.get("warning"))

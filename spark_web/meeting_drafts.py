@@ -36,7 +36,9 @@ CONDITIONAL_APPROVAL = re.compile(
 _OFFER_AMOUNT = re.compile(
     r"(原申请|原预算|申请金额|requested|核准|获批|批准|批|最终|建议|approved|suggested)"
     r"\s*(?:金额|预算|资助)?\s*[:：为]?\s*(?:\$|USD\s*)\s*(\d+(?:,\d{3})*(?:\.\d+)?)", re.I)
-NO_REPLY = re.compile(r"(?:^|[。；;\n])\s*(?:[-*]\s*)?(?:(?:本次|本轮|目前)?(?:(?:暂不|无需|无须|不需要|不)回复|暂无沟通)|no\s+reply\s+needed)", re.I)
+NO_REPLY = re.compile(
+    r"(?:^|[，,。；;：:\n])\s*(?:[-*]\s*)?(?:(?:本次|本周|本轮|目前|这周)?\s*"
+    r"(?:(?:暂不|无需|无须|不需要|不用|不)回复|暂无沟通)|no\s+reply\s+needed)", re.I)
 FOLLOW_UP = re.compile(r"简单催促|催更|提醒更新|催促|进度提醒|weekly\s+reminder|remind", re.I)
 FINAL_REMINDER = re.compile(r"(?:发出|发送|发布|发)[^。；\n]{0,15}(?:最后通牒|最终通知)|(?:send|issue) (?:a |the )?(?:final notice|ultimatum)", re.I)
 PRESSURE_REMINDER = re.compile(r"升级施压|压力提醒|加强催促|升级提醒", re.I)
@@ -190,13 +192,13 @@ def _template_choice(resolution: dict) -> tuple[str, str, str]:
 def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, requested: str = "",
                          role_author: str = "", fallback: str = "", batch: bool = False,
                          resolution=None, opinions=None, supplement="", matter="", outcome="",
-                         initial_review=False, confirm_formal_review=False) -> dict:
+                         initial_review=False, confirm_formal_review=False, minutes_batch=False) -> dict:
     if resolution:
         action, meeting_template, reason = _template_choice(resolution)
         if action != "generate":
             raise DraftNeedsConfirmation(reason)
         fallback = fallback or meeting_template
-        if resolution.get("weekly_phase"):
+        if resolution.get("weekly_phase") or minutes_batch:
             # Recorded terms take precedence. Do not turn individual remarks
             # into fresh conditions, facts about payments, or a status change.
             opinions = None
@@ -222,8 +224,14 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     basis = draft_situations.build(
         topic_tags(topic), resolution=scoped_resolution, opinions=scoped_opinions, kind=kind, supplement=supplement,
         matter=matter, outcome=outcome, applicant_reply=applicant, initial_review=initial_review)
-    if (resolution or {}).get("weekly_phase"):
-        phase = resolution["weekly_phase"]
+    phase = (resolution or {}).get("weekly_phase")
+    if (not phase and minutes_batch and (resolution or {}).get("decision") == "反馈"
+            and basis["project_stage"]["id"] == "in_progress"
+            and committee_writing.public_text(str(resolution.get("note") or ""))):
+        # Older manual minutes have no weekly_phase. Use the verified Talk tag
+        # for a follow-up without adding synthetic fields to the source record.
+        phase = "in_progress"
+    if phase:
         if basis["project_stage"]["id"] not in ("unknown", phase):
             raise DraftNeedsConfirmation("论坛项目阶段已变化，请核对周纪要后再起草")
         if phase == "in_progress" and resolution["decision"] == "反馈":
@@ -403,7 +411,12 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
                         committee_members: set[str] | None = None, role_author: str = "",
                         opinions_by_topic: dict | None = None, requested_template: str = "", pre_review_topics=()) -> dict:
     items = []
+    # A unified week can span several source meetings. Filter in place so that
+    # every fingerprint still refers to the original, unfiltered resolution.
+    indices = set(meeting["only_indices"]) if "only_indices" in meeting else None
     for index, resolution in enumerate(meeting.get("resolutions") or []):
+        if indices is not None and index not in indices:
+            continue
         topic_id = _topic_id(resolution.get("main_post_url"))
         if meeting.get("automatic") and "only_topics" in meeting and topic_id not in meeting["only_topics"]:
             continue
@@ -482,7 +495,7 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
         try:
             choice = resolve_draft_inputs(
                 templates, topic, history, role_author=role_author, batch=True, fallback=template,
-                resolution=resolution, opinions=opinions,
+                resolution=resolution, opinions=opinions, minutes_batch=meeting.get("minutes_batch", False),
                 initial_review=initial_review_topic(topic, topic_id in pre_review_topics),
                 requested=requested_template or (role_reply_templates.AUTO_TEMPLATE if role_author else ""))
         except (first_payment.FirstPaymentError, DraftNeedsConfirmation) as exc:

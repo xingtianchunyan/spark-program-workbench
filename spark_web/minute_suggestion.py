@@ -1,11 +1,14 @@
-"""Suggest text for the host's open confirmation, with no authority to vote or save."""
+"""Preview a weekly or live meeting note, with no authority to vote or save."""
 from __future__ import annotations
 
 import json
 import re
 
-from . import committee_writing, legacy, live_meeting, meeting_agenda
+from . import committee_writing, legacy, live_meeting, meeting_agenda, weekly_minutes
 from .storage import ReviewConflict
+
+
+_IDENTITY = re.compile("|".join(map(re.escape, live_meeting.MEMBERS)), re.I)
 
 
 def suggest(store, member, week, data, call):
@@ -18,10 +21,21 @@ def suggest(store, member, week, data, call):
             raise ReviewConflict("意见或议项已变化，请重新核对")
         return current
 
+    def guarded_call(*args, **kwargs):
+        response = call(*args, **kwargs)
+        checked()
+        return response
+
     state = checked()
+    return summarize(state["current"]["title"], state["current"]["bucket"], state["majority"],
+                     state["opinions"], guarded_call)
+
+
+def summarize(title, phase, majority, opinions, call):
+    """Call only on request. The caller checks its own revision before and after."""
     notes = [{"vote": meeting_agenda.OPINION_GROUP.get(item["decision"], ""),
-              "text": committee_writing.public_text(item["note"])}
-             for item in state["opinions"] if item["username"] in meeting_agenda.VOTING_MEMBERS]
+              "text": _IDENTITY.sub("某委员", committee_writing.public_text(item["note"]))}
+             for item in opinions if item["username"] in meeting_agenda.VOTING_MEMBERS]
     if not any(n["text"] for n in notes):
         raise ValueError("暂无可整理的具体意见，请直接填写纪要说明")
     provider, key, model = legacy.ai_credentials()
@@ -33,17 +47,15 @@ def suggest(store, member, week, data, call):
               "不要把单个委员的建议写成承诺。省略表决、委员身份、金额、付款、比例、签约和决议本身。"
               "不推测已验收或已结项。没有共识时仅返回「无」。"
               "只用一两句中文，不带标题。\n" + json.dumps(
-                  dict(project=state["current"]["title"], phase=state["current"]["bucket"],
-                       majority=state["majority"], notes=notes), ensure_ascii=False))
+                  dict(project=_IDENTITY.sub("某委员", title), phase=phase,
+                       majority=majority, notes=notes), ensure_ascii=False))
     content, error = call("meeting_summary", provider, key, prompt, model, timeout=60)
-    checked()
     if error or not isinstance(content, str) or not content.strip() or len(content) > 800:
         raise ValueError("整理失败，请保留原文并手动填写")
     text = committee_writing.public_text(content).strip()
     if text.strip("。.!！") in ("", "无", "无共识"):
         raise ValueError("未提取到一致意见，请按实际讨论结果填写")
-    if (re.search(r"[$¥＄%％]|\d[\d,]*\s*(?:元|刀|美金|CKB)|金额|预算|美元|付款|拨款|支付|资助|已结项|已验收|"
-                  r"通过立项|批准|同意立项|批准立项|拒绝立项|\b(?:usd|usdt|approve[ds]?|paid|funding)\b", text, re.I)
-            or any(m in text.casefold() for m in live_meeting.MEMBERS)):
+    if (weekly_minutes.FINANCIAL.search(text) or _IDENTITY.search(text)
+            or re.search(r"已结项|已验收|通过立项|批准|同意立项|拒绝立项|某委员|\bapprove[ds]?\b", text, re.I)):
         raise ValueError("包含需人工核对的内容，未采用。请手动填写纪要说明")
     return {"text": text}
