@@ -552,7 +552,8 @@ def build_ai_prompt(payload: dict) -> tuple[str, str, str]:
 
 def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                   internal_pre_review: dict | None = None, forum_username: str | None = None,
-                  committee_opinions: dict | None = None, target: dict | None = None) -> dict:
+                  committee_opinions: dict | None = None, target: dict | None = None,
+                  weekly_meeting: dict | None = None) -> dict:
     """Build the draft from one Talk topic and, when supplied, one verified decision."""
     data = load_data()
     settings = ai_settings()
@@ -583,7 +584,14 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     else:
         character = characters[signer["character_id"]] if signer else None
     meeting_id = str(payload.get("meeting_id") or "")
-    meeting = next((x for x in data.get("meetings", []) if str(x.get("id")) == meeting_id), None)
+    if weekly_meeting and meeting_id and weekly_meeting.get("id") == meeting_id:
+        meeting = weekly_meeting
+        if (not payload.get("resolution_fingerprint") or payload.get("resolution_index") is None
+                or str(topic_id) in meeting.get("manual_topics", [])
+                or str(topic_id) in meeting.get("drafted_topics", [])):
+            raise ValueError("请从本周决议清单核对，已有人工纪要、草稿或回复的项目不能重复自动起草")
+    else:
+        meeting = next((x for x in data.get("meetings", []) if str(x.get("id")) == meeting_id), None)
     if meeting_id and not meeting:
         raise KeyError("会议不存在")
     # A committee-card request has no meeting selector. Use only an unambiguous,
@@ -711,8 +719,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     writing = None
     opinion_material = committee_opinions
     if formal and kind == "reply" and not payment:
+        if (resolution or {}).get("weekly_phase") and opinion_material:
+            # Keep the original vote snapshot for auditing and conflict checks.
+            # Only the approved resolution text may enter this reply.
+            opinion_material = {**opinion_material, "items": []}
         opinion_material, writing = committee_writing.prepare(
-            committee_opinions or {"items": [], "votes": {}}, formal, payload, signer, profile,
+            opinion_material or {"items": [], "votes": {}}, formal, payload, signer, profile,
             choice.get("formal_wording", ""), recorded=bool(resolution))
         if resolution:
             writing["resolution_fingerprint"] = meeting_drafts.resolution_fingerprint(meeting_id, resolution_index, resolution)

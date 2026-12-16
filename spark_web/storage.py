@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import agenda_rounds, mcp_access
+from . import agenda_rounds, mcp_access, live_meeting, voice_vocabulary
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
 from .review_basis import clean_basis_markers
@@ -326,7 +326,8 @@ class Store:
     def _init(self) -> None:
         conn = self._connect()
         try:
-            conn.executescript(SCHEMA+agenda_rounds.SCHEMA+mcp_access.SCHEMA)
+            conn.executescript(SCHEMA + agenda_rounds.SCHEMA + mcp_access.SCHEMA +
+                               live_meeting.SCHEMA + voice_vocabulary.SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
             draft_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}
             if "edited_at" not in draft_columns:
@@ -572,6 +573,15 @@ class Store:
         now = utcnow()
         reply_week = reply_week or week_start(basis.get("meeting_date") or week or now)
         with self.transaction() as conn:
+            if basis.get("meeting_id") == "async-" + reply_week and target_id is None:
+                # Two hosts/tabs can finish the same background AI request simultaneously.
+                from . import weekly_minutes
+                if conn.execute("SELECT 1 FROM review_drafts WHERE topic_id=? AND reply_week=? LIMIT 1",
+                                (topic_id, reply_week)).fetchone():
+                    raise ReviewConflict("该项目本周已有草稿，请在审阅队列中核对")
+                entries = weekly_minutes.resolutions(conn, reply_week)
+                if not basis.get("resolution") or basis["resolution"] not in entries:
+                    raise ReviewConflict("本周决议已更新，请重新读取后起草")
             if opinions:
                 from .meeting_agenda import opinion_snapshot
 

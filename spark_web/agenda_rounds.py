@@ -50,6 +50,8 @@ def archive(conn, topic, week, info, now, reason):
     if items:
         past.append(dict(bucket=info.get("bucket"),items=items,ended=now,reason=reason,
                          number=info["number"],floor=info.get("floor")))
+    info.pop("carried_resolution", None)
+    info.pop("deferred_fingerprint", None)
     info.update(inherited=[],past=past,since=now,change=reason,warning="",pre_week="",closed=False,
                 number=info.get("number",1)+1)
     # Keep immutable minutes, but withdraw the previous active result.
@@ -62,6 +64,8 @@ def archive(conn, topic, week, info, now, reason):
 
 def sync(conn, week, cards, pre, now):
     """Synchronize only known agenda cards. A project absent from a weekly report is not withdrawn."""
+    from . import business_records, weekly_minutes
+
     previous = {}
     for row in conn.execute("SELECT * FROM agenda_rounds WHERE week<? ORDER BY week",(week,)):
         previous[row["topic_id"]] = (row["week"],json.loads(row["data"]))
@@ -94,7 +98,7 @@ def sync(conn, week, cards, pre, now):
                 old = dict(bucket="pre_review",pre_week=prior)
             handled = old.get("handled_posts",[])
             boundary = any(w>=prior and pid not in handled for w,pid in published.get(topic,[]))
-            if prior and old["bucket"] == bucket and not boundary:
+            if prior and old["bucket"] == bucket and not boundary and bucket != "in_progress":
                 info.update(number=old.get("number",1),pre_week=old.get("pre_week",""),
                             latest_hash=old.get("latest_hash",""),
                             warning=old.get("warning",""),floor=old.get("floor",0),body=old.get("body",""))
@@ -103,14 +107,21 @@ def sync(conn, week, cards, pre, now):
                 info.update(parent=prior,handled_posts=handled)
             elif prior:
                 info["number"] = old.get("number",1)+1
+                if bucket == "in_progress":
+                    info["change"] = "每周重新评审"
         elif info["bucket"] != bucket:
             archive(conn,topic,week,info,now,"阶段变更")
             info.update(bucket=bucket,body="",latest_hash="",floor=0,handled_posts=publications(conn,topic,week))
+        elif bucket == "in_progress" and info.get("inherited"):
+            # Upgrade an already opened week. Retain all actual submissions.
+            info.update(inherited=[], number=info["number"]+1, change="每周重新评审")
+            info.pop("parent", None)
         if (week,topic) in known and bucket=="pre_review" and not info.get("since"):
             info["pre_week"] = week
         floor = card.get("latest_op_floor") or 0
         body = card.get("body_hash") or ""
-        baseline = info.get("floor") or (0 if info.get("since") else card.get("previous_floor")) or 0
+        new_cycle = not before and info.get("change") == "每周重新评审"
+        baseline = info.get("floor") or (0 if info.get("since") or new_cycle else card.get("previous_floor")) or 0
         latest = card.get("latest_hash")
         reason = ""
         if floor > baseline > 0:
@@ -132,9 +143,27 @@ def sync(conn, week, cards, pre, now):
                 info["parent"]<=w<week and pid not in info.get("handled_posts",[])
                 for w,pid in published.get(topic,[])):
             info["inherited"] = []
+            info.pop("carried_resolution", None)
             info["pre_week"] = ""
+        if (bucket in ("pending", "pre_review") and info.get("parent") and info.get("inherited")
+                and not info.get("warning") and not info.get("carried_resolution")):
+            # Also handle an already-opened week after upgrading. Never refresh
+            # frozen votes with edits subsequently made in an earlier week.
+            prior = info["parent"]
+            old = read(conn, topic, prior) or {"bucket": bucket}
+            votes = effective(conn, topic, prior)
+            if [{**r, "origin_week":r.get("origin_week", prior)} for r in votes] == info["inherited"]:
+                confirmed = weekly_minutes.carry(conn, topic, prior, old)
+                if confirmed:
+                    info["carried_resolution"] = confirmed
         if before!=info:
             write(conn,topic,week,info)
+        # Earlier releases only archived pre-review votes. Fill in this week's
+        # known cards on sync, never creating votes from inherited entries.
+        if not closed(conn, topic, week, info) and conn.execute(
+                "SELECT 1 FROM meeting_opinions WHERE topic_id=? AND week=? AND updated_at>=? LIMIT 1",
+                (topic, week, info.get("since", ""))).fetchone():
+            business_records.record(conn, topic, week, now, info["title"])
 
 
 def publications(conn,topic,week):
