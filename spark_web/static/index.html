@@ -125,6 +125,23 @@
           <button id="weeklyGenerate" class="primary" disabled>批量生成草稿（0）</button>
           <button id="weeklyReview">进入审阅队列 →</button>
         </div>
+        <details class="week-guide">
+          <summary>各阶段决议选项</summary>
+          <table>
+            <thead><tr><th>In-progress</th><th>Pending</th><th>预审项目</th></tr></thead>
+            <tbody>
+              <tr><td>通过评审</td><td>通过</td><td>通过</td></tr>
+              <tr><td>未通过评审</td><td>有条件通过</td><td>有条件通过</td></tr>
+              <tr><td>提醒更新</td><td>待定</td><td>待定</td></tr>
+              <tr><td>同意拨款</td><td>拒绝</td><td>拒绝</td></tr>
+              <tr><td>暂无沟通</td><td>暂无沟通</td><td></td></tr>
+              <tr><td>完成</td><td></td><td></td></tr>
+              <tr><td>关闭</td><td></td><td></td></tr>
+            </tbody>
+          </table>
+          <p>通过评审后可同时勾选「同意拨款」，填写本期比例或美元金额。仅通过评审不代表同意拨款。</p>
+          <p>尚无明确多数时，进行中项目可通过「核对」确认阶段性回复。已有明确结论，可直接「编辑」本周决议。选择「暂无沟通」会跳过起草。</p>
+        </details>
         <div id="weeklyMessage" role="status"></div>
         <div id="weeklyTable"></div>
       </section>
@@ -490,10 +507,10 @@
     </div>
     <p>委员用钱包登录后，可关闭工作台，在侧栏跟随主持人、投票和语音录入意见。审阅时再打开工作台。</p>
     <div class="ext-heading">
-      <a id="panelDownload" class="ext-download" href="/api/review-panel.zip" download hidden>下载评审侧栏 v2.1.0 ↓</a>
+      <a id="panelDownload" class="ext-download" href="/api/review-panel.zip" download hidden>下载评审侧栏 v2.2.0 ↓</a>
       <a href="https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca" target="_blank" rel="noopener noreferrer">查看 Chrome 商店 ↗</a>
     </div>
-    <p>商店版由 Chrome 自动更新，会议功能需要 v2.1.0 或更高版本。手动包仅限钱包登录的委员下载。请只启用一个版本。</p>
+    <p>商店版由 Chrome 自动更新，新版评审和拨款选项需要 v2.2.0 或更高版本。手动包仅限钱包登录的委员下载。请只启用一个版本。</p>
   </section>
   <section>
     <h3>手动安装或更新</h3>

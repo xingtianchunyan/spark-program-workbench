@@ -10,6 +10,7 @@ from typing import Callable
 
 from . import committee_writing, draft_situations, first_payment, meeting_agenda, role_reply_templates
 from .draft_templates import latest_applicant_reply, reply_history
+from .execution_decisions import COMBINED, INTERIM, check_execution
 from .forum import TALK_TOPIC_PATH
 
 
@@ -169,13 +170,25 @@ def _template_choice(resolution: dict) -> tuple[str, str, str]:
     if decision == "有条件通过":
         decision = "通过"
     note = str(resolution.get("note") or "").strip()
+    if decision == "暂无沟通":
+        return "skip", "", "本轮暂无沟通，无需回复"
     if NO_REPLY.search(note):
         return "skip", "", "备注明确说明本次无需回复"
     if decision == "预审" or decision == "反馈" and PRE_REVIEW.search(note):
         return "skip", "", "内部预审供委员会评审参考"
     if not decision:
         return "blocked", "", "决议缺失，无法安全起草"
-    if FOLLOW_UP.search(note) or PRESSURE_REMINDER.search(note) or FINAL_REMINDER.search(note):
+    if decision in draft_situations.EXECUTION:
+        try:
+            check_execution(decision, resolution.get("budget"), note)
+        except ValueError as exc:
+            return "blocked", "", str(exc)
+    if decision == INTERIM:
+        return "generate", SIMPLE_TEMPLATE, "仅确认收到材料，仍在评审，不承诺结论或拨款"
+    if decision in draft_situations.EXECUTION and decision != "提醒更新":
+        subject = draft_situations.EXECUTION[decision][0][0]
+        return "generate", SCENE_TEMPLATES[subject], "按执行决议起草一份回复：" + decision
+    if decision == "提醒更新" or FOLLOW_UP.search(note) or PRESSURE_REMINDER.search(note) or FINAL_REMINDER.search(note):
         if FINAL_REMINDER.search(note):
             return "generate", "周报互动-最后通牒", "备注明确要求发出最后通知"
         if PRESSURE_REMINDER.search(note):
@@ -195,9 +208,9 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
                          resolution=None, opinions=None, supplement="", matter="", outcome="",
                          initial_review=False, confirm_formal_review=False, minutes_batch=False) -> dict:
     if resolution:
-        action, meeting_template, reason = _template_choice(resolution)
+        action, meeting_template, meeting_reason = _template_choice(resolution)
         if action != "generate":
-            raise DraftNeedsConfirmation(reason)
+            raise DraftNeedsConfirmation(meeting_reason)
         fallback = fallback or meeting_template
         if resolution.get("weekly_phase") or minutes_batch:
             # Recorded terms take precedence. Do not turn individual remarks
@@ -244,9 +257,30 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             basis["request"] = dict(ids=["application"], label="立项申请", source="委员会周纪要")
     reason = ""
     warnings = []
+    decision = (resolution or {}).get("decision")
+    if decision in draft_situations.EXECUTION:
+        if (phase and phase != "in_progress") or basis["project_stage"]["id"] not in ("in_progress", "unknown"):
+            raise DraftNeedsConfirmation("执行决议与当前项目阶段不一致，请核对后再起草")
+        # A combined decision is a single reply. Use the milestone structure
+        # plus the approved funding section, never a payment receipt template.
+        role = ""
+        if decision not in (INTERIM, "提醒更新") and role_author:
+            role = role_reply_templates.match(templates, role_author, basis)
+        name = role or (meeting_template if meeting_template in templates else SIMPLE_TEMPLATE)
+        if preferred is not None:
+            if requested in (role, meeting_template, SIMPLE_TEMPLATE):
+                name = requested
+            elif not batch:
+                raise DraftNeedsConfirmation("所选模板与执行决议不符，请按本轮决议匹配模板")
+            else:
+                warnings.append("所选模板与执行决议不符，按本轮决议重新匹配")
+        if name not in templates or templates[name].get("structure", {}).get("kind", "reply") != "reply":
+            raise DraftNeedsConfirmation("请核对执行决议的回复模板")
+        return dict(template=name, draft_situation=basis, applicant_reply=None, warnings=warnings,
+                    reason=meeting_reason, needs_review=False)
     payment_template = (requested in {first_payment.NAME, first_payment.GENERAL_NAME}
                         or (preferred or {}).get("role_template", {}).get("matter") == "payment")
-    if kind == "reply" and (not requested or automatic or payment_template):
+    if kind == "reply" and decision not in ("完成", "关闭") and (not requested or automatic or payment_template):
         notes = [str((resolution or {}).get("note") or ""), supplement,
                  *(row["note"] for row in (opinions or {}).get("items", []))]
         payment = first_payment.facts(notes, required=requested == first_payment.NAME and not batch)
@@ -488,8 +522,9 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
             item["committee_opinions"] = opinions
             aligned = (item["decision"] == opinions["decision"]
                        or (item["decision"], opinions["decision"]) in {
-                           ("有条件通过","通过"), ("关闭","拒绝"), ("完成","通过")}
-                       or item["decision"] == "反馈")
+                           ("有条件通过","通过"), ("关闭","拒绝"), ("完成","通过"),
+                           ("通过评审","通过"), ("未通过评审","拒绝"), ("同意拨款","通过"), (COMBINED,"通过")}
+                       or item["decision"] in ("反馈", "提醒更新", INTERIM))
             if opinions["conflict"] or (opinions["decision"] and not aligned):
                 item["warnings"].append("会前表态与纪要有分歧，正式结论以本议项纪要为准")
         history = reply_history(topic, committee_members or set())

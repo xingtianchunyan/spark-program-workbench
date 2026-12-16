@@ -42,7 +42,8 @@
       if(!topics.includes(String(row.topic_id))||row.action==='skip'){skipped++;continue}
       // Never infer payments, grant terms or an override of an existing draft.
       if(row.action!=='generate'||!row.selected||row.needs_review||row.requires_confirmation||
-         row.budget||['通过','有条件通过'].includes(row.decision)||row.draft_situation?.request?.ids?.includes('payment')){
+         row.budget||['通过','有条件通过','同意拨款','通过评审 + 同意拨款','暂无沟通'].includes(row.decision)||
+         row.draft_situation?.request?.ids?.includes('payment')){
         attention++;continue;
       }
       if(!await stillHost(room))return;
@@ -97,8 +98,9 @@
     generateButton.disabled=!canManage()||busy||!selected.size||dirty;
     $('#weeklyRefresh').disabled=busy;
     $('#weeklyReview').disabled=busy;
+    const replies=rows.filter(r=>r.needs_reply).length;
     $('#weeklyCounts').textContent=rows.length+' 项 · '+count+' 项可起草 · '+
-      rows.filter(r=>r.status==='待核对').length+' 项待核对';
+      rows.filter(r=>r.status==='待核对').length+' 项待核对'+(replies?' · '+replies+' 项需回复':'');
     for(const item of $('#meetingList').querySelectorAll('button'))item.disabled=busy;
     for(const id of ['newMeeting','importMeetings','importMeetingText'])$('#'+id).disabled=busy||!canManage();
     editor.inert=busy;
@@ -133,7 +135,7 @@
       async onConfirm(row,fields){
         await post('/api/weekly-minutes/confirm',{week:week.week,...identity(row),...fields});
         selected.delete(row.key);results.delete(row.key);
-        message.textContent=row.project+' 的决议已确认，委员原话已保留。';
+        message.textContent=row.project+(fields.decision==='待定论'?' 的阶段性回复已确认，仍待定论。':' 的决议已确认，委员原话已保留。');
         await refreshRecords('meetings');
       }
     });
@@ -282,8 +284,7 @@
 
   function markdown(week){
     const current=mainRows(week),prior=week.rows.filter(MinutesTable.isPrior);
-    const rows=current.map(r=>({...r,decision:(r.decision||'未决')+'（'+r.status+'）'}));
-    const lines=[meetingMarkdown({title:'委员会周纪要 · '+reviewWeekLabel(week.week),date:week.end,resolutions:rows})];
+    const lines=[meetingMarkdown({title:'委员会周纪要 · '+reviewWeekLabel(week.week),date:week.end})];
     function appendNotes(row){
       const rec=recordFor(row.topic_id,week.week);
       const items=row.past_round?rec?.past_rounds?.find(r=>String(r.number)===row.round)?.items:rec?.opinions;
@@ -293,7 +294,14 @@
       lines.push('','### '+row.project+' · 委员原始意见'+(row.round?' · 第 '+row.round+' 轮':''),'',
         ...items.map(item=>describeCommitteeOpinion(item)+(item.origin_week?'（沿用 '+item.origin_week+'）':'')));
     }
-    current.forEach(appendNotes);
+    for(const group of MinutesTable.groups(current)){
+      const rows=group.rows.map(r=>{
+        const choice=MinutesTable.decisionLabel(r);
+        return {...r,decision:choice==='—'||r.status.startsWith(choice)?r.status:choice+'（'+r.status+'）'};
+      });
+      lines.push('','## '+group.title,'',resolutionMarkdown(rows));
+      group.rows.forEach(appendNotes);
+    }
     if(prior.length)lines.push('', '## 此前已发布的补录与备注（'+prior.length+'）');
     for(const row of prior){
       const pub=row.prior_publication;

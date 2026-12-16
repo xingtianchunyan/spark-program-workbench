@@ -170,7 +170,7 @@ class MinutesTableTests(unittest.TestCase):
         self.assertEqual(p.evaluate("calls.slice(-2)"), [
             ["confirm", "check", dict(decision="有条件通过", budget="400", note="以 $400 为准")], ["dirty", False]])
 
-    def test_active_project_requires_feedback_and_retains_edits_on_failure(self):
+    def test_active_project_requires_choice_and_retains_edits_on_failure(self):
         p = self.page
         p.evaluate("""()=>{
           opts.canSuggest=false;
@@ -179,10 +179,13 @@ class MinutesTableTests(unittest.TestCase):
           render();
         }""")
         p.locator(".wm-confirm").click()
-        self.assertEqual(p.locator(".wm-suggest,.wm-budget").count(), 0)
-        self.assertEqual(p.locator(".wm-decision option").all_text_contents(), ["反馈", "完成"])
+        self.assertEqual(p.locator(".wm-suggest,.wm-budget:visible").count(), 0)
+        self.assertEqual(p.locator(".wm-decision option:enabled").all_text_contents(),
+                         ["通过评审", "同意拨款", "完成", "提醒更新", "暂无沟通"])
+        self.assertEqual(p.locator(".wm-decision").input_value(), "")
         p.locator(".wm-save").click()
-        self.assertIn("进展反馈", p.locator('[role="alert"]').inner_text())
+        self.assertIn("请选择", p.locator('[role="alert"]').inner_text())
+        p.locator(".wm-decision").select_option("通过评审")
         p.locator(".wm-note").fill("本周进展正常")
         p.locator(".wm-save").click()
         self.assertIn("决议已更新", p.locator('[role="alert"]').inner_text())
@@ -207,7 +210,7 @@ class MinutesTableTests(unittest.TestCase):
         p.evaluate("complete('上一弹窗的建议')")
         self.assertTrue(p.locator(".wm-preview").is_hidden())
         self.assertEqual(p.locator(".wm-note").input_value(), "原始说明")
-        self.assertEqual(p.locator(".wm-decision option").all_text_contents(), ["待定"])
+        self.assertEqual(p.locator(".wm-decision option").all_text_contents(), ["待定", "暂无沟通"])
         p.locator(".wm-save").click()
         p.wait_for_selector(".wm-dialog", state="detached")
         self.assertEqual(p.evaluate("calls.slice(-2)"), [
@@ -238,3 +241,100 @@ class MinutesTableTests(unittest.TestCase):
             p.set_viewport_size(dict(width=width, height=800))
             self.assertTrue(p.evaluate("""() => [...document.querySelectorAll('.wm-list, .wm-grid, .wm-detail')]
                 .every(e=>e.scrollWidth<=e.clientWidth)"""), width)
+
+    def test_staged_edits_keep_legacy_values_but_limit_new_decisions_by_phase(self):
+        p = self.page
+        approvals = ['通过', '有条件通过', '待定', '拒绝']
+        execution = ['通过评审', '未通过评审', '提醒更新', '同意拨款', '暂无沟通', '完成', '关闭']
+        for phase, choices in [('pre_review', approvals), ('pending', approvals + ['暂无沟通']),
+                               ('in_progress', execution)]:
+            p.evaluate("""phase=>{MinutesTable.editResolution({weekly_phase:phase,project:'Import'},
+                        {onSave:fields=>calls.push(fields)})}""", phase)
+            self.assertEqual(p.locator('.wm-decision').input_value(), '')
+            self.assertEqual(p.locator('.wm-decision option').all_text_contents(), ['未决'] + choices)
+            p.locator('.wm-cancel').click()
+            p.locator('.wm-dialog').wait_for(state='detached')
+        p.evaluate("week.rows[3].phase='in_progress';render()")
+        p.locator('.wm-row[data-key="edit"] .wm-edit').click()
+        self.assertEqual(p.locator('.wm-decision').input_value(), '反馈')
+        p.locator('.wm-note').fill('历史补充')
+        p.locator('.wm-save').click()
+        self.assertEqual(p.evaluate('calls[1][2].decision'), '反馈')
+
+    def test_no_majority_interim_separate_from_manual_edit_and_reopened_memo(self):
+        p = self.page
+        p.evaluate("""Object.assign(week.rows[1], {phase:'in_progress', majority:'', needs_reply:true,
+                      status:'待定论 · 需回复', note:''}); render()""")
+        row = p.locator('.wm-row[data-key="check"]')
+        self.assertTrue(row.locator('.wm-select').is_disabled())
+        self.assertIn('待定论 · 需回复', row.inner_text())
+        row.locator('.wm-confirm').click()
+        self.assertEqual(p.locator('.wm-suggest').count(), 0)
+        self.assertEqual(p.locator('.wm-decision optgroup').get_attribute('label'), '阶段性回复')
+        self.assertEqual(p.locator('.wm-decision option:enabled').all_text_contents(),
+                         ['提醒更新', '暂无沟通', '待定论 · 需回复'])
+        p.locator('.wm-note').fill('个人意见不得转入待定论')
+        p.locator('.wm-decision').select_option('待定论')
+        self.assertTrue(p.locator('.wm-note').is_hidden())
+        p.locator('.wm-save').click()
+        p.locator('.wm-dialog').wait_for(state='detached')
+        self.assertEqual(p.evaluate('calls[1]'), ['confirm', 'check', dict(decision='待定论', budget='', note='')])
+        p.evaluate("Object.assign(week.rows[1],{reopen_required:true,status:'需重新评审'});render()")
+        self.assertEqual(row.locator('.wm-confirm').count(), 0)
+        row.locator('.wm-edit').click()
+        self.assertTrue(p.locator('.wm-decision').is_disabled())
+        p.locator('.wm-note').fill('等待新版')
+        p.locator('.wm-save').click()
+        p.locator('.wm-dialog').wait_for(state='detached')
+        fields = p.evaluate('calls.at(-2)[2]')
+        self.assertEqual((fields['decision'], fields['note']), ('', '等待新版'))
+        self.assertNotIn('memo_only', fields)
+
+    def test_failed_assessment_requires_explanation_and_no_disbursement(self):
+        p = self.page
+        p.evaluate("Object.assign(week.rows[1],{phase:'in_progress',majority:'拒绝',note:''});render()")
+        p.locator('.wm-confirm').click()
+        self.assertEqual(p.locator('.wm-decision option:enabled').all_text_contents(),
+                         ['未通过评审', '关闭', '提醒更新', '暂无沟通'])
+        p.locator('.wm-decision').select_option('未通过评审')
+        p.locator('.wm-save').click()
+        self.assertIn('公开原因', p.locator('[role="alert"]').inner_text())
+        self.assertFalse(p.locator('.wm-budget').is_visible())
+        p.locator('.wm-note').fill('缺少测试结果')
+        p.locator('.wm-save').click()
+        self.assertEqual(p.evaluate('calls[1][2]'), dict(decision='未通过评审', budget='', note='缺少测试结果'))
+
+    def test_disbursement_value_format_and_changing_mind(self):
+        p = self.page
+        for valid in ['40%', '99.99％', '100%', '400', '$400', '400.04 USD', 'USD 20']:
+            self.assertTrue(p.evaluate('MinutesTable.validFunding', valid), valid)
+        for invalid in ['0', '0%', '100.01%', '$-40', '40.888', '40% USD', '拨款 400', '']:
+            self.assertFalse(p.evaluate('MinutesTable.validFunding', invalid), invalid)
+        p.evaluate("Object.assign(week.rows[1],{phase:'in_progress',note:''});render()")
+        p.locator('.wm-confirm').click()
+        p.locator('.wm-decision').select_option('通过评审')
+        self.assertFalse(p.locator('.wm-also-pay').is_checked())
+        p.locator('.wm-also-pay').check()
+        p.locator('.wm-budget').fill('101%')
+        p.locator('.wm-save').click()
+        self.assertIn('100%', p.locator('[role="alert"]').inner_text())
+        p.locator('.wm-budget').fill('400 USD')
+        p.locator('.wm-also-pay').uncheck()
+        self.assertFalse(p.locator('.wm-budget').is_visible())
+        p.locator('.wm-save').click()
+        self.assertEqual(p.evaluate('calls[1][2]'), dict(decision='通过评审', budget='', note=''))
+
+    def test_switching_a_staged_grant_never_authorizes_reuse_of_its_amount(self):
+        p = self.page
+        for phase, choice in [('pending', '暂无沟通'), ('', '通过评审'), ('', '同意拨款')]:
+            p.evaluate("""phase=>{MinutesTable.editResolution({weekly_phase:phase, project:'Import',
+                        decision:'通过', budget:'400'}, {onSave:fields=>calls.push(fields)})}""", phase)
+            p.locator('.wm-decision').select_option(choice)
+            if choice == '同意拨款':
+                self.assertEqual(p.locator('.wm-budget').input_value(), '')
+                p.locator('.wm-budget').fill('40%')
+            else:
+                self.assertTrue(p.locator('.wm-budget').is_hidden())
+            p.locator('.wm-save').click()
+            p.locator('.wm-dialog').wait_for(state='detached')
+        self.assertEqual(p.evaluate('calls.map(row=>row.budget)'), ['', '', '40%'])

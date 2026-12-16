@@ -3,11 +3,10 @@ from datetime import date, timedelta
 import json
 import os
 
-from . import approval_notice, business_records, legacy, meeting_drafts
+from . import approval_notice, business_records, execution_decisions, legacy, meeting_drafts
 from .storage import ReviewConflict
 
 _FIELDS = ("project", "decision", "round", "budget", "note", "main_post_url", "talk_url")
-_CHOICES = {"通过", "有条件通过", "待定", "拒绝", "反馈", "关闭", "完成", "预审"}
 _PREFIX = "minute_memo:"
 
 
@@ -25,11 +24,17 @@ def _fields(row, payload):
         values[key] = value.strip()
     if not values["project"]:
         raise ValueError("请填写项目名称")
-    if values["decision"] and values["decision"] not in _CHOICES | {row["decision"]}:
-        raise ValueError("请选择有效决议")
-    if values["decision"] in ("通过", "有条件通过") and values["budget"] and (
-            values["budget"] != row["budget"] or values["decision"] != row["decision"]
-    ) and not approval_notice._usd(values["budget"]):
+    decision, budget = values["decision"], values["budget"]
+    phase = row.get("phase") or ""
+    changed = decision != row["decision"] or budget != row["budget"]
+    # An old, imported decision can still be annotated without reclassifying it.
+    if decision and decision != row["decision"] and (
+            decision == execution_decisions.INTERIM or not execution_decisions.allowed(phase, decision)):
+        raise ValueError("请选择与当前项目阶段相符的决议")
+    if decision in execution_decisions.FUNDING or decision == "未通过评审" or (
+            changed and execution_decisions.allowed("in_progress", decision)):
+        execution_decisions.check_execution(decision, budget, values["note"])
+    if decision in ("通过", "有条件通过") and budget and changed and not approval_notice._usd(budget):
         raise ValueError("请填写有效的美元金额，最多两位小数")
     for name in ("main_post_url", "talk_url"):
         url = values[name]
@@ -79,6 +84,8 @@ def _supplement(meetings, week, row, fields):
 
 def save(conn, week, row, payload):
     fields = _fields(row, payload)
+    if row.get("reopen_required") and fields["decision"]:
+        raise ReviewConflict("此前已发布，请先开启新一轮评审，当前可先保存备注")
     manual = row["source"] == "manual"
     memo_key = _PREFIX + row["key"]
     memo_only = payload.get("memo_only") is True

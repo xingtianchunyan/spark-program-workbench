@@ -8,7 +8,7 @@ import json
 import secrets
 import time
 
-from . import agenda_rounds, meeting_agenda, weekly_minutes
+from . import agenda_rounds, meeting_agenda, weekly_minutes, weekly_roster
 
 
 SCHEMA = """
@@ -141,7 +141,7 @@ def state(store, member, week):
 def _start(conn, member, week, topics):
     if not isinstance(topics, list) or not topics or len(topics) > 1000:
         raise ValueError("请先刷新本周上会项目，选择有项目的队列")
-    queue, skipped, seen = [], [], set()
+    queue, skipped, seen, order = [], [], set(), []
     for topic in topics:
         if not isinstance(topic, (int, str)):
             raise ValueError("无效的上会项目")
@@ -154,6 +154,7 @@ def _start(conn, member, week, topics):
             skipped.append(dict(topic_id=topic, title="#" + topic, bucket="", number=0,
                                 reason="不在本周评审范围", settled=False))
             continue
+        order.append(topic)
         card = dict(topic_id=topic, title=info.get("title") or "#" + topic,
                     bucket=info["bucket"], number=info["number"])
         if agenda_rounds.closed(conn, topic, week, info):
@@ -168,6 +169,7 @@ def _start(conn, member, week, topics):
         raise ValueError("本周没有可评审的项目，请先刷新上会项目")
     # Stable sorting keeps the host's card order within each column.
     queue.sort(key=lambda card: BUCKETS.index(card["bucket"]))
+    weekly_roster.capture(conn, week, host=order)
     return dict(session_id=secrets.token_hex(16), revision=1, host=member, queue=queue,
                 skipped=skipped, completed=[], draft_id=0, meeting_id="async-" + week)
 

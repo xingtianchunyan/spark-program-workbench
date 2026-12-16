@@ -4,6 +4,8 @@ import datetime as dt
 import re
 from collections import Counter
 
+from .committee_writing import public_text
+from .execution_decisions import FUNDING
 from .draft_templates import (
     PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN,
     PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply,
@@ -201,11 +203,12 @@ def generation_sources(plan, analysis=""):
                 "\n".join(filter(None, (amount, payment["wallet"], payment["tx_hash"], payment.get("update_date")))),
                 f"https://explorer.nervos.org/en/transaction/{payment['tx_hash']}")
         if decision:
+            budget_label = "本期批准拨款" if decision.get("decision") in FUNDING else "预算"
             add("D", "会议决议", "\n".join(
                 f"{label}：{decision[key]}" for key, label in
-                (("decision", "结论"), ("round", "轮次"), ("budget", "预算")) if decision.get(key)),
+                (("decision", "结论"), ("round", "轮次"), ("budget", budget_label)) if decision.get(key)),
                 decision.get("talk_url") or "")
-            add_parts("N", "本轮决议备注", decision.get("note"))
+            add_parts("N", "本轮决议备注", public_text(str(decision.get("note") or "")))
         if price := materials.get("ckb_price_usd"):
             if grant := context.get("approval"):
                 stamp = dt.datetime.fromtimestamp(grant["rate_as_of"], dt.timezone.utc)

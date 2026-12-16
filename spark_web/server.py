@@ -30,7 +30,7 @@ from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracki
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records
 from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
-from . import minute_suggestion, minutes_edit, minutes_view, topic_titles
+from . import minute_suggestion, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -632,7 +632,7 @@ def _meeting_opinion_can_vote(session: dict) -> bool:
 def _records(*, connection=None):
     meetings = [dict(m) for m in legacy.load_data().get("meetings", []) if isinstance(m, dict)]
     records = business_records.project(STORE, meetings, _pre_review_decisions(), project_tracking.load(),
-                                       connection=connection)
+                                       connection=connection, board=legacy.load_cache(), current_week=_meeting_week(None))
     return {"records": records, "meetings": meetings}
 
 
@@ -678,6 +678,9 @@ def _edit_week_row(session, data):
         if (row["source"] != "manual" or data.get("memo_only") is True) and not _can_confirm_week(session):
             raise PermissionError("请由联络员编辑自动汇总的周纪要")
         result = minutes_edit.save(conn, week, row, data)
+        if week == _meeting_week(None) and row["phase"] in weekly_roster.RECURRING:
+            # A note can be the week's first edit, before the first agenda sync.
+            weekly_roster.capture(conn, week, classified=(legacy.load_cache() or {}).get("classified") or {})
     STORE.audit(session["username"], "weekly_minutes_edited", row["topic_id"],
                 {"week": week, "source": row["source"], "round": row["round"], **result})
     return result
@@ -691,13 +694,15 @@ def _week_action(session, data, *, preview):
         week, rows, records = _weekly_rows(data, connection=conn)
         row = _checked_week_row(rows, data)
         if not row["confirmable"] or live_meeting.pending(conn, row["topic_id"], week):
-            raise ReviewConflict("该项尚未形成有效多数、仍在会上讨论或已有正式记录，请刷新后核对")
+            raise ReviewConflict("该项状态已变化、仍在会上讨论或已有正式记录，请刷新后核对")
         record = next(r for r in records if r["week"] == week and r["topic_id"] == row["topic_id"])
         return week, row, record
 
     if preview:
         with STORE.read_snapshot() as conn:
             week, row, record = check(conn)
+        if row["phase"] == "in_progress" and row["majority"] in ("", "待定"):
+            raise ValueError("尚无明确多数，请直接核对阶段性回复，或编辑本周决议")
         suggestion = minute_suggestion.summarize(row["project"], row["phase"], row["majority"],
                                                   record["opinions"], _call_ai)
         # The model runs outside the DB transaction. Recheck on return.
@@ -788,16 +793,18 @@ def _visible_order(cached):
 
 def _sync_agenda(refreshed):
     week = _meeting_week(None)
+    refreshed = weekly_roster.current_agenda(week, refreshed)
     pre = _pre_review_decisions()
     cards = {}
     for p in pre:
         if p["week"] == week:
             cards[str(p["topic_id"])] = dict(bucket="pre_review",title=p.get("title"))
     report = _current_forum_weekly()
-    if report and meeting_agenda.report_week(report)==week:
-        for row in _forum_weekly_payload(report)["agenda"]:
-            if row["bucket"] in agenda_rounds.BUCKETS:
-                cards[str(row["topic_id"])] = dict(bucket=row["bucket"],title=row["title"])
+    weekly = (_forum_weekly_payload(report)["agenda"]
+              if report and meeting_agenda.report_week(report) == week else [])
+    for row in weekly:
+        if row["bucket"] in agenda_rounds.BUCKETS:
+            cards[str(row["topic_id"])] = dict(bucket=row["bucket"],title=row["title"])
     for topic, signal in refreshed.get("applicant_updates",{}).items():
         if signal["bucket"] in ("pending","in_progress","pre_review"):
             cards[topic] = dict(signal)
@@ -817,6 +824,11 @@ def _sync_agenda(refreshed):
             if old["topic_id"] in cards:
                 cards[old["topic_id"]]["previous_floor"] = max(json.loads(old["floors"]),default=0)
         agenda_rounds.sync(conn,week,cards,pre,utcnow())
+        opinions, rounds = agenda_rounds.weekly_context(conn, week)
+        decisions = {(p["week"], str(p["topic_id"])): p for p in pre}
+        panel = _panel_topics(conn, week, refreshed, weekly, decisions, rounds,
+                              (report or {}).get("agenda_week"), opinions)
+        weekly_roster.capture(conn, week, classified=board, panel=panel, refreshed=refreshed)
         if refreshed.get("updated_at"):
             # _MEETING_ITEMS is in memory. Keep just the visible, ordered IDs
             # across deploys, never treating the whole project tracker as due.
@@ -841,6 +853,7 @@ def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
 
 def _panel_topics(conn, week, cached, weekly, decisions, rounds, automatic, opinions):
     """Full meeting order before any personal filters, mirroring renderMeetingItems."""
+    cached = weekly_roster.current_agenda(week, cached)
     order = _visible_order(cached)
     if not cached.get("updated_at") and not any(order.values()):
         saved = conn.execute("SELECT value FROM meta WHERE key='panel_agenda'").fetchone()
@@ -1318,6 +1331,8 @@ def refresh_board(actor: str = "local-admin") -> dict:
                     result["errors"].append(f"auto_tasks: {exc}")
         except Exception as exc:
             result["errors"].append(f"ai_classify: {exc}")
+        with STORE.transaction() as conn:
+            weekly_roster.capture(conn, _meeting_week(None), classified=classified)
         LAST_REFRESH_AT = time.monotonic()
         seeded = STORE.get_meta("board_seeded_v1")
         states = {"in_progress": "in_progress", "completion": "completion", "closure": "closure"}
@@ -1892,7 +1907,7 @@ class Handler(BaseHTTPRequestHandler):
             value["project_tracking"] = project_tracking.load()
             value["records"] = business_records.project(STORE, value.setdefault("meetings", []),
                                                        _pre_review_decisions(), value["project_tracking"],
-                                                       board=value.get("board"))
+                                                       board=value.get("board"), current_week=_meeting_week(None))
             _include_weeks(value, session)
             value["draft_situation_options"] = {
                 "matters": {key: label for key, label in draft_situations.MATTERS.items()
@@ -2744,7 +2759,10 @@ class Handler(BaseHTTPRequestHandler):
 
                     sources = review_basis.generation_sources(plan)
                     approval = plan["draft_context"].get("approval")
-                    if approval and not plan["stages"]:
+                    if plan.get("interim_text"):
+                        prompt = "按阶段性回复模板确认收到材料，未调用模型。"
+                        content = plan["interim_text"]
+                    elif approval and not plan["stages"]:
                         prompt = "按已核对的范围和金额分段生成立项通知，未调用模型。"
                         content = ""
                     elif plan.get("fixed_body"):
@@ -2771,7 +2789,8 @@ class Handler(BaseHTTPRequestHandler):
                                                             fingerprint, topic_id)
                         if topic_id in current.get("manual_topics", ()):
                             raise ReviewConflict("已有正式会议记录，请按正式决议起草")
-                    content = review_basis.finish_draft(plan, content, sources)
+                    if not plan.get("interim_text"):
+                        content = review_basis.finish_draft(plan, content, sources)
                     guard = None
                     if data.get("minutes_batch"):
                         plan["draft_basis"]["minutes_batch"] = True
@@ -3316,9 +3335,11 @@ class Handler(BaseHTTPRequestHandler):
                     prompt = (
                         "请从以下会议记录中提取结构化信息，返回严格JSON格式：\n"
                         "{\"date\":\"日期\",\"title\":\"会议标题\",\"resolutions\":["
-                        "{\"project\":\"项目名称\",\"decision\":\"通过/拒绝/待定/关闭/完成\",\"budget\":\"预算金额\",\"note\":\"备注\"}"
+                        "{\"project\":\"项目名称\",\"decision\":\"通过/有条件通过/拒绝/待定/通过评审/未通过评审/同意拨款/通过评审 + 同意拨款/提醒更新/暂无沟通/关闭/完成\",\"budget\":\"预算金额\",\"note\":\"备注\"}"
                         "]}\n\n"
-                        "有条件通过按通过记录，备注须保留有条件通过及其条件。预算只写本轮核准总额，未核准留空。"
+                        "区分立项和里程碑评审，未通过评审绝不能写成通过。保留有条件通过及其条件。"
+                        "仅在明确同意拨款时填本期比例或美元金额，评审通过不代表拨款或已付款。"
+                        "立项预算只写本轮核准总额，未核准留空。"
                         "申请额、委员建议、分期金额仅在备注中按原含义记录。\n"
                         f"会议记录：\n{text[:8000]}\n\n"
                         "请只返回JSON，不要解释。"
@@ -3333,12 +3354,14 @@ class Handler(BaseHTTPRequestHandler):
                     parsed = json.loads(match.group())
                     for res in parsed.get("resolutions", []):
                         raw = str(res.get("decision") or "").strip()
+                        res.pop("weekly_phase", None)
+                        res.pop("talk_file", None)
                         if raw in ("有条件通过", "附条件通过", "无条件通过"):
                             note = str(res.get("note") or "")
                             if not note.startswith(raw):
                                 res["note"] = raw + "，" + note
-                            raw = "通过"
-                        res["decision"] = legacy.standardize_decision(raw)
+                            raw = "通过" if raw == "无条件通过" else "有条件通过"
+                        res["decision"] = raw if raw == "有条件通过" else legacy.standardize_decision(raw)
                     self.json(200, {"parsed": parsed})
                     return
                 self.json(200, {"parsed": legacy.parse_meeting_text(text)})

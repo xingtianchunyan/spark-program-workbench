@@ -24,6 +24,15 @@
   padding:9px 12px;
 }
 .wm-empty {padding:24px;text-align:center}
+.wm-phase {
+  margin:0;
+  padding:8px 12px;
+  background:#1e2a3c;
+  color:#c7dcff;
+  border-top:1px solid var(--line);
+  font-size:13px;
+  line-height:1.5;
+}
 .wm-prior {margin-top:12px}
 .wm-prior > summary {cursor:pointer;font-size:13px;color:#b9d3ff;padding:8px 0}
 .wm-prior .wm-select {visibility:hidden}
@@ -89,6 +98,7 @@ dialog.wm-dialog {max-height:90dvh;overflow:auto;background:var(--panel)}
 .wm-dialog .wm-hint:not(:empty) {margin-top:8px}
 .wm-dialog .wm-originals {max-height:25vh;overflow:auto;margin:10px 0 14px}
 .wm-dialog .wm-fields {display:flex;gap:12px;flex-wrap:wrap}
+.wm-fields > label:first-child {flex-basis:215px}
 .wm-dialog label {color:#c1ccde;flex:1 1 160px;min-width:0}
 .wm-dialog input, .wm-dialog select, .wm-dialog textarea {font-size:14px}
 .wm-dialog textarea {min-height:112px}
@@ -162,6 +172,16 @@ dialog.wm-resolution {width:min(650px,calc(100vw - 26px));padding:22px;border-co
 .wm-edit-fields :is(.wm-field-project-input,.wm-field-note,.wm-field-main,.wm-field-talk) {grid-column:1/-1}
 .wm-edit-fields :is(input,select,textarea) {min-width:0;width:100%;margin:0}
 .wm-edit-fields input[readonly] {background:#161c26;color:#b1bfd4}
+.wm-dialog label[hidden] {display:none}
+.wm-dialog label.wm-combine:not([hidden]) {
+  grid-column:1/-1;
+  display:flex;
+  gap:8px;
+  align-items:center;
+  color:var(--text);
+  cursor:pointer;
+}
+.wm-dialog .wm-combine input {width:17px;height:17px;margin:0;accent-color:var(--green)}
 .wm-resolution .wm-help:not(:empty) {margin-top:14px;line-height:1.6;color:#bac9dd}
 .wm-resolution .wm-actions {gap:10px}
 .wm-resolution .wm-actions button {padding:8px 16px}
