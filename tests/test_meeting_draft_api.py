@@ -804,7 +804,7 @@ class MeetingDraftApiTests(unittest.TestCase):
             self.assertEqual(row["template"], "立项 · 待补材料")
             single = {"topic_id": "101", "meeting_id": "m1", "template": role_reply_templates.AUTO_TEMPLATE}
             first = "After review by the Spark Program committee, your proposal has been assigned a status of **Pending**."
-            again = "After review by the Spark Program committee, your proposal still assigned a status of **Pending**."
+            again = "Your proposal remains **Pending**."
             for payload in (single, self.draft_payload(row)):
                 status, generated = self.call("/api/ai/draft", payload)
                 self.assertEqual(status, 200, generated)
@@ -1055,6 +1055,35 @@ class MeetingDraftApiTests(unittest.TestCase):
         saved = self.store.review_document(doc["id"])
         self.assertEqual(len(saved["history"][-1]["comments"]), 2)
         self.assertEqual(saved["history"][-1]["final"], doc["draft_content"])
+
+    def test_schedule_only_requires_explicit_terms_and_does_not_add_delivery_conditions(self):
+        self.meeting["resolutions"][0].update(decision="有条件通过", budget="400", note="按里程碑拨款。")
+        payload = self.draft_payload(self.plan()["items"][0])
+        status, result = self.call("/api/ai/draft", payload)
+        self.assertEqual(status, 409, result)
+        terms = result["approval_confirmation"]
+        self.assertFalse(terms["schedule_only"])
+        terms.update(schedule_only=True, scope="残留范围 STALE_SCOPE", first_percent=35)
+        for bad in (dict(amount="500"), dict(schedule_only="true"), dict(conditional=False),
+                    dict(budget_only=True), dict(schedule="unspecified")):
+            status, result = self.call("/api/ai/draft", dict(payload, approval_terms={**terms, **bad}))
+            self.assertEqual(status, 400, result)
+        self.assertFalse(self.store.review_drafts())
+        for schedule in ("standard", "milestone"):
+            terms.update(schedule=schedule)
+            status, result = self.call("/api/ai/draft", dict(payload, approval_terms=terms))
+            self.assertEqual(status, 200, result)
+            approved = result["draft_context"]["approval"]
+            self.assertTrue(approved["schedule_only"])
+            self.assertFalse(approved["budget_only"])
+            self.assertEqual(approved["scope"], "")
+            self.assertIn("revised payment schedule", result["content"])
+            self.assertNotRegex(result["content"], "STALE_SCOPE|revised grant amount")
+            _, funding = self.assert_grant_notice(result["content"], "400", "0.001171", "341,588")
+            self.assertIn("35%", funding)
+            self.assertIn("65%", funding)
+            self.assertEqual("milestone" in funding.lower(), schedule == "milestone")
+        self.assertFalse(self.ai_calls)
 
     def test_budget_only_preserves_formal_amount_and_allows_schedule_choice(self):
         self.meeting["resolutions"][0].update(budget="$400", note="有条件通过，原申请 $900，核准 $400。")

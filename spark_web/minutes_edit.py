@@ -34,6 +34,13 @@ def _fields(row, payload):
     if decision in execution_decisions.FUNDING or decision == "未通过评审" or (
             changed and execution_decisions.allowed("in_progress", decision)):
         execution_decisions.check_execution(decision, budget, values["note"])
+    # Older clients submit only the note and other original fields. Retain
+    # options on such edits but never carry them to a different decision.
+    same = decision == row["decision"] and (
+        "reply_matter" not in payload or payload["reply_matter"] == row.get("reply_matter", ""))
+    previous = row if same else {}
+    options = {k: payload.get(k, previous.get(k, "")) for k in execution_decisions.REPLY_FIELDS}
+    values.update(execution_decisions.recorded_options(dict(values, phase=phase, **options)))
     if decision in ("通过", "有条件通过") and budget and changed and not approval_notice._usd(budget):
         raise ValueError("请填写有效的美元金额，最多两位小数")
     for name in ("main_post_url", "talk_url"):
@@ -63,6 +70,12 @@ def _replace(meetings, row, fields):
         item.pop("talk_file", None)
     if business_records.meeting_topic(fields) != row["topic_id"]:
         item.pop("weekly_phase", None)
+    elif row.get("phase") and fields["decision"] and fields["decision"] != row["decision"]:
+        # A newly selected decision belongs to the verified agenda phase. Keep
+        # unedited historical imports intact, including absent metadata.
+        item["weekly_phase"] = row["phase"]
+    for key in execution_decisions.REPLY_FIELDS:
+        item.pop(key, None)
     item.update(fields)
     return source
 

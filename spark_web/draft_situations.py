@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from . import execution_decisions
 from .execution_decisions import COMBINED, FUNDING, INTERIM
 
 
@@ -102,6 +103,54 @@ def stage_tags(tags) -> set[str]:
     return {tag.strip().casefold().replace("-", "_") for tag in tags} & (STAGES.keys() - {"unknown", "pre_review"})
 
 
+def structured(resolution) -> bool:
+    """An old unscoped '通过' can refer to a milestone, not necessarily a grant."""
+    row = resolution or {}
+    decision = row.get("decision")
+    return (decision in EXECUTION or decision in MEETING_OUTCOMES and
+            bool(row.get("weekly_phase") or row.get("phase") or
+                 any(row.get(key) for key in execution_decisions.REPLY_FIELDS)))
+
+
+def _recorded_basis(stage, row, matter, outcome):
+    decision = row["decision"]
+    options = execution_decisions.reply_options(row)
+    funding = options.get("funding_action")
+    subject = options.get("reply_matter")
+    label, detail = decision, ""
+    source = "已确认的执行决议"
+    if decision in EXECUTION:
+        ids, result, _ = EXECUTION[decision]
+        if decision == "未通过评审" and subject in ("completion", "funding"):
+            ids = (subject,)
+            result = "rejected" if subject == "funding" and funding == "decline" else "deferred"
+            label = "结项待补材料" if subject == "completion" else (
+                "本期不予拨款" if funding == "decline" else "暂缓拨款")
+        if decision == "提醒更新" and subject == "progress":
+            label = "日常进展回应"
+        if decision in FUNDING:
+            detail = "本期批准拨款 " + str(row.get("budget") or "")
+        elif funding and "funding" not in ids:
+            ids += ("funding",)
+            detail = "同时暂缓本期拨款" if funding == "defer" else "同时不批准本期拨款"
+        if options.get("milestone_id"):
+            detail = " · ".join(filter(None, (options["milestone_id"], detail)))
+    else:
+        source = "委员会周纪要"
+        result = MEETING_OUTCOMES[decision]
+        ids = ({"完成": "completion", "关闭": "closure"}.get(decision, "application"),)
+        if ids == ("application",):
+            label, detail = OUTCOMES[result], decision
+    if (matter and matter != ids[0]) or (outcome and outcome != result):
+        raise ValueError("本次诉求或结论与已关联的决议不一致，请核对周纪要")
+    request = dict(ids=list(ids), label="、".join(MATTERS[key] for key in ids), source=source)
+    conclusion = dict(id=result, label=label, source=source)
+    if detail:
+        conclusion["detail"] = detail
+    return dict(project_stage=stage, request=request, conclusion=conclusion, matched_clauses=[],
+                recorded_decision=decision, reply_options=options)
+
+
 def clause_matches(text: str, source: str, *, request_only=False, grant_decision="") -> list[dict]:
     matches = []
     clauses = [s.strip(" \t-*") for s in _CLAUSE_BREAK.split(text)]
@@ -154,16 +203,8 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
         text = applicant_reply["text"]
         source = f"申请人公开跟帖 #{applicant_reply['floor']}"
     meeting_result = str((resolution or {}).get("decision") or "")
-    if meeting_result in EXECUTION:
-        ids, result, _ = EXECUTION[meeting_result]
-        if (matter and matter not in ids) or (outcome and outcome != result):
-            raise ValueError("本次诉求或结论与已关联的执行决议不一致")
-        source = "已确认的执行决议"
-        request = dict(ids=list(ids), label="、".join(MATTERS[key] for key in ids), source=source)
-        conclusion = dict(id=result, label=meeting_result, source=source)
-        if meeting_result in FUNDING:
-            conclusion["detail"] = "本期批准拨款 " + str(resolution.get("budget") or "")
-        return dict(project_stage=stage, request=request, conclusion=conclusion, matched_clauses=[])
+    if structured(resolution):
+        return _recorded_basis(stage, resolution, matter, outcome)
     opinion_result = (opinions or {}).get("decision", "")
     grant_decision = (meeting_result or opinion_result) if stage["id"] in {"pre_review", "submitted", "pending"} else ""
     if grant_decision not in ("通过", "有条件通过"):
@@ -253,7 +294,8 @@ def prompt_context(basis: dict) -> str:
     lines = [f"{index}. {heading}：{value['label']}（依据：{value['source']}）" +
              (f" · {value['detail']}" if value.get("detail") else "")
              for index, (heading, value) in enumerate(fields, 1)]
-    decision = basis["conclusion"]["label"]
+    decision = basis.get("recorded_decision", basis["conclusion"]["label"])
+    options = basis.get("reply_options") or {}
     if decision in EXECUTION:
         lines.append("本轮只处理执行事项，不作立项、结项或关闭决定。不得声称已付款、提供交易凭据或承诺付款日期。")
         if "milestone" in basis["request"]["ids"]:
@@ -264,8 +306,22 @@ def prompt_context(basis: dict) -> str:
                          "不得按总预算或历史付款推算、换算或填入其他金额。"
                          + ("同一份回复先写里程碑结论，再写拨款批准。" if decision == COMBINED
                             else "不推定任何里程碑通过评审。"))
+        elif options.get("funding_action") in ("defer", "decline"):
+            lines.append("本期申请暂缓，列出核对条件。" if options["funding_action"] == "defer"
+                         else "仅本期申请不予批准，说明已确认的理由，不推断资助终止。")
         else:
             lines.append("本项未授权拨款，不说明或推测任何资金安排。")
+        if options.get("reply_matter") == "completion":
+            lines.append("仅列出结项尚缺的材料和核验方式，不宣布项目结项。")
+        if decision == "提醒更新":
+            lines.append({"strong": "加强催促，只用已确认的要求。", "final": "最终通知，期限与后果须有明确依据。",
+                          "gentle": "普通提醒，只询问进展，不得升级为警告或最终通知。"}
+                         .get(options.get("reminder_level"), "回应日常进展，不作验收判断，不催更。"))
+    elif decision in ("完成", "关闭") and basis.get("recorded_decision"):
+        lines.append("只处理已确认的本次结项或关闭，不推断尾款、退款、封帖或其他资金安排。")
+        if decision == "关闭":
+            lines.append({"project": "关闭对象为项目。", "funding": "只终止后续资助，不宣布关闭项目。"}
+                         .get(options.get("closure_scope"), "未指明关闭范围，不自行推断。"))
     scoped = [f"- {match['source']} · {'、'.join(MATTERS[key] for key in match['ids'])}：{match['text']}"
               for match in basis.get("matched_clauses", [])[:8]]
     return "## 三项起草依据\n" + "\n".join(lines) + (
@@ -295,7 +351,9 @@ def review_category(basis: dict, template: str) -> dict:
     if basis.get("pre_review_decision") or context.get("kind") == "pre_review":
         key = "pre_review"
     elif resolution.get("decision") in EXECUTION:
-        key = EXECUTION[resolution["decision"]][2]
+        matter = resolution.get("reply_matter")
+        key = ({"funding": "payment", "completion": "deferred"}.get(matter)
+               if resolution["decision"] == "未通过评审" else None) or EXECUTION[resolution["decision"]][2]
     elif resolution.get("decision") in MEETING_OUTCOMES:
         key = MEETING_OUTCOMES[resolution["decision"]]
     elif opinions.get("conflict") and not (context.get("committee_opinions") or {}).get("formal_review"):

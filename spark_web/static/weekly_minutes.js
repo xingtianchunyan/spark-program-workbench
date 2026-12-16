@@ -80,8 +80,9 @@
   const selected=new Map(),results=new Map();
   const editor=$('#meetingEditor'),source=$('#meetingSource');
   const message=$('#weeklyMessage'),generateButton=$('#weeklyGenerate');
-  const exportButton=$('#exportMeetingMd');
-  let activeWeek='',busy=false,checking=false,exporting=false,editorId='';
+  const exportButton=$('#exportMeetingMd'),copyButton=$('#copyWeekMd');
+  const copyDialog=$('#weekCopyDialog'),copyText=$('#weekCopyText');
+  let activeWeek='',busy=false,checking=false,exporting='',editorId='';
   const canManage=()=>state.session?.role!=='viewer';
   const currentWeek=()=>state?.weeks?.find(w=>w.week===activeWeek);
   const mainRows=week=>week.rows.filter(row=>!MinutesTable.isPrior(row));
@@ -98,10 +99,13 @@
     generateButton.textContent=busy?'正在起草…':'批量生成草稿（'+selected.size+'）';
     generateButton.disabled=!canManage()||busy||!selected.size||dirty;
     $('#weeklyRefresh').disabled=busy;
-    exportButton.disabled=dirty||busy||exporting;
-    exportButton.textContent=exporting?'正在导出…':'导出整周纪要 (.md)';
-    exportButton.title=dirty?'请先保存或放弃原纪要的修改':
-      '导出 '+reviewWeekLabel(week.week)+' 的全部已保存纪要，含委员原话和内部备注，无需勾选';
+    copyButton.disabled=exportButton.disabled=dirty||busy||!!exporting;
+    copyButton.textContent=exporting==='copy'?'正在复制…':'复制整周纪要 (MD)';
+    exportButton.textContent=exporting==='download'?'正在下载…':'下载 .md';
+    const range=reviewWeekLabel(week.week)+' 的全部已保存纪要，含委员原话和内部备注，无需勾选';
+    const warning='请先保存或放弃原纪要的修改';
+    copyButton.title=dirty?warning:'复制 '+range;
+    exportButton.title=dirty?warning:'下载 '+range;
     $('#weeklyReview').disabled=busy;
     const replies=rows.filter(r=>r.needs_reply).length;
     $('#weeklyCounts').textContent=rows.length+' 项 · '+count+' 项可起草 · '+
@@ -181,7 +185,7 @@
     const list=$('#meetingList');list.replaceChildren();
     $('#weeklyPanel').hidden=!week;
     const tools=$('#weeklyPanel .week-tools');
-    if(exportButton.parentElement!==tools)tools.append(exportButton);
+    if(exportButton.parentElement!==tools)copyButton.after(exportButton);
     if(!week){
       list.innerHTML=empty('暂无会议');editor.hidden=true;currentMeeting=editorId='';dirty=false;return;
     }
@@ -206,7 +210,9 @@
     const revisions=new Map(week.rows.filter(eligible).map(row=>[row.key,row.revision]));
     for(const [key,revision] of selected)if(revisions.get(key)!==revision)selected.delete(key);
     if(before!==selected.size&&!busy)message.textContent='已取消勾选发生变化的条目，请重新核对。';
-    $('#weeklyHeading').textContent='委员会周纪要 · '+reviewWeekLabel(week.week);
+    const dates=document.createElement('span');
+    dates.textContent=reviewWeekLabel(week.week);
+    $('#weeklyHeading').replaceChildren('委员会周纪要 · ',dates);
     const raw=week.meeting_ids.map(meetingById).filter(Boolean);
     const m=raw.find(x=>String(x.id)===String(currentMeeting))||raw[0];
     editor.hidden=!m||!canManage();
@@ -289,21 +295,51 @@
     }
   };
 
-  async function exportWeek(selectedWeek){
-    if(exporting||busy||checking||dirty)return;
-    exporting=true;
+  function selectWeekText(){
+    copyText.focus();
+    copyText.select();
+    copyText.scrollTop=0;
+  }
+  $('#selectWeekText').onclick=selectWeekText;
+  copyDialog.onclose=()=>{
+    copyText.value='';
+    copyButton.focus({preventScroll:true});
+  };
+  copyButton.onclick=()=>exportWeek(currentWeek(),'copy');
+
+  async function copyMinutes(text,label){
+    if(navigator.clipboard?.writeText){
+      try{
+        await navigator.clipboard.writeText(text);
+        toast('已复制 '+label+' 的整周纪要（Markdown），仅供委员会内部使用。');
+        return;
+      }catch{
+        // Keep the user-selected text available when clipboard access is denied.
+      }
+    }
+    $('#weekCopyTitle').textContent='手动复制 · '+label;
+    copyText.value=text;
+    copyDialog.showModal();
+    selectWeekText();
+  }
+
+  async function exportWeek(selectedWeek,mode='download'){
+    if(!selectedWeek||exporting||busy||checking||dirty)return;
+    exporting=mode;
     controls();
     try{
       // Retrieve the latest saved version without replacing the editor, selection
-      // or active week while a download is in flight.
+      // or active week while a copy or download is in flight.
       const data=await api('/api/business-records');
       const week=data.weeks?.find(w=>w.week===selectedWeek.week);
       if(!week)throw new Error('所选周已无纪要，请刷新后再试。');
-      downloadMinutes(markdown(week,data),'spark-minutes-'+week.week+'_'+week.end+'.md');
+      const text=markdown(week,data)+'\n';
+      if(mode==='copy')await copyMinutes(text,reviewWeekLabel(week.week));
+      else downloadMinutes(text,'spark-minutes-'+week.week+'_'+week.end+'.md');
     }catch(error){
-      toast('整周纪要导出失败，'+error.message,true);
+      toast((mode==='copy'?'整周纪要复制失败，':'整周纪要导出失败，')+error.message,true);
     }finally{
-      exporting=false;
+      exporting='';
       controls();
     }
   }
@@ -340,11 +376,11 @@
       }
     }
     for(const group of MinutesTable.groups(current)){
-      const rows=group.rows.map(r=>{
-        const choice=MinutesTable.decisionLabel(r);
-        return {...r,decision:choice==='—'||r.status.startsWith(choice)?r.status:choice+'（'+r.status+'）'};
+      const table=resolutionMarkdown(group.rows,r=>{
+        const choice=r.decision||MinutesTable.decisionLabel(r);
+        return choice==='—'||r.status.startsWith(choice)?r.status:choice+'（'+r.status+'）';
       });
-      lines.push('','## '+group.title,'',resolutionMarkdown(rows));
+      lines.push('','## '+group.title,'',table);
       group.rows.forEach(appendNotes);
     }
     if(prior.length)lines.push('', '## 此前已发布的补录与备注（'+prior.length+'）');
@@ -372,7 +408,7 @@
       }
       lines.push('','### '+minutesCell(rec.title||row.project));
       for(const h of history){
-        const details=[h.at,h.outcome||'待复核',h.budget,h.confirmed_by&&'确认人 '+h.confirmed_by,h.summary];
+        const details=[h.at,h.outcome||'待复核',MinutesTable.recordedReply(h),h.budget,h.confirmed_by&&'确认人 '+h.confirmed_by,h.summary];
         lines.push('',details.filter(Boolean).map(minutesCell).join(' · '));
         if(h.opinions?.length&&!known.includes(JSON.stringify(h.opinions)))opinions(h.opinions);
       }

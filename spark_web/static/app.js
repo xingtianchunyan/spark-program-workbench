@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.27.1";
+const CLIENT_BUILD="2.28.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -348,7 +348,7 @@ async function loadLiaisonCorpus(sync=false){
 $('#liaisonCorpusSync').onclick=()=>loadLiaisonCorpus(true);
 
 let templateEditing=false,templateCreating=false,templateSaving=false,templateGroup='legacy';
-const templateSelections={legacy:'',role:''};
+const templateSelections={legacy:'',minutes:'',role:''};
 const AUTO_ROLE_TEMPLATE='__role_auto__';
 function ownRoleTemplateEntries(){
   const account=state.session?.draft_identity?.account;
@@ -418,11 +418,15 @@ function fillTemplateFields(name,t={}){
 function renderTemplates(){
   const signer=state.session?.draft_identity;
   const roleTab=$('#roleTemplateTab');
-  if(!signer)templateGroup='legacy';
+  if(!signer&&templateGroup==='role')templateGroup='legacy';
   roleTab.hidden=!signer;roleTab.textContent=signer?.name||'';
   roleTab.setAttribute('aria-pressed',String(templateGroup==='role'));
   $('#legacyTemplateTab').setAttribute('aria-pressed',String(templateGroup==='legacy'));
+  const minutes=templateGroup==='minutes';
+  $('#minutesTemplateTab').setAttribute('aria-pressed',String(minutes));
+  $('#minutesTemplateHint').hidden=!minutes;
   const entries=templateGroup==='role'?ownRoleTemplateEntries():
+    minutes?Object.entries(state.templates||{}).filter(([,item])=>item.minutes_template):
     Object.entries(state.templates||{}).filter(([,item])=>!item.role_template);
   const names=entries.map(([name])=>name);
   if(!templateCreating&&!names.includes(currentTemplate))currentTemplate=names[0]||'';
@@ -438,6 +442,7 @@ function renderTemplates(){
   templateMode(templateEditing,templateCreating);
 }
 $('#legacyTemplateTab').onclick=()=>setTemplateGroup('legacy');
+$('#minutesTemplateTab').onclick=()=>setTemplateGroup('minutes');
 $('#roleTemplateTab').onclick=()=>setTemplateGroup('role');
 function newTemplate(){
   if(templateSaving)return;
@@ -497,7 +502,8 @@ function renderDraftOptions(){
   type.innerHTML=`<option value="${AUTO_ROLE_TEMPLATE}">自动匹配${own.length?' · '+esc(signer.name):''}</option>`+
     (own.length?`
     <optgroup label="${esc(signer.name)} 的模板">${own.map(option).join('')}</optgroup>`:'')+
-    `<optgroup label="原有模板">${original.map(option).join('')}</optgroup>`;
+    `<optgroup label="周纪要决议">${original.filter(([,t])=>t.minutes_template).map(option).join('')}</optgroup>`+
+    `<optgroup label="其他模板">${original.filter(([,t])=>!t.minutes_template).map(option).join('')}</optgroup>`;
   for(const [id,field] of [['draftMatter','matters'],['draftOutcome','outcomes']]){
     const select=$('#'+id),value=select.value;
     select.innerHTML='<option value="">根据已有材料核对</option>'+
@@ -701,7 +707,7 @@ function confirmApprovalTerms(data){
   return new Promise(resolve=>{
     const box=$('#approvalDialog'),form=$('#approvalForm'),error=$('#approvalError');
     const decision=$('#approvalDecision'),amount=$('#approvalAmount'),scope=$('#approvalScope');
-    const budgetOnly=$('#approvalBudgetOnly'),reviewNotes=$('#approvalReviewNotes');
+    const budgetOnly=$('#approvalBudgetOnly'),scheduleOnly=$('#approvalScheduleOnly'),reviewNotes=$('#approvalReviewNotes');
     const schedule=$('#approvalSchedule'),rate=$('#approvalRate');
     const first=$('#approvalFirstPercent'),remaining=$('#approvalRemainingPercent');
     const wallet=$('#approvalWallet'),time=$('#approvalTime');
@@ -718,6 +724,7 @@ function confirmApprovalTerms(data){
     decision.value=data.conditional?'conditional':'approved';
     decision.disabled=!!data.conditional_locked;
     budgetOnly.checked=!!(data.conditional&&data.budget_only);
+    scheduleOnly.checked=!!(data.conditional&&data.schedule_only&&!budgetOnly.checked);
     amount.value=data.amount||'';amount.readOnly=!!data.amount_locked;
     $('#approvalLocked').hidden=!amount.readOnly;
     const total=$('#approvalTotal'),source=$('#approvalQuoteSource'),refresh=$('#approvalRefresh');
@@ -766,7 +773,7 @@ function confirmApprovalTerms(data){
     first.value=data.first_percent??20;
     const hasSplit=()=>schedule.value==='milestone'||schedule.value==='standard';
     const firstPercent=()=>/^[1-9]\d?$/.test(first.value)?Number(first.value):null;
-    schedule.onchange=first.oninput=()=>{
+    first.oninput=()=>{
       $('#approvalSplit').hidden=first.disabled=!hasSplit();
       first.required=hasSplit();
       const percent=firstPercent();
@@ -774,25 +781,31 @@ function confirmApprovalTerms(data){
       remaining.textContent=!hasSplit()?'':percent===null?'余款 —':'余款 '+(100-percent)+'%';
       error.hidden=true;
     };
-    schedule.onchange();
+    first.oninput();
     wallet.checked=!!data.wallet_needed;time.checked=!!data.time_known;
     error.hidden=true;
-    decision.onchange=budgetOnly.onchange=()=>{
+    function updateConditions(){
       const conditional=decision.value==='conditional';
       $('#approvalBudgetOnlyField').hidden=budgetOnly.disabled=!conditional;
       if(!conditional)budgetOnly.checked=false;
-      $('#approvalScopeField').hidden=scope.disabled=budgetOnly.checked;
-      scope.required=conditional&&!budgetOnly.checked;
+      scheduleOnly.disabled=!conditional||!hasSplit();
+      if(scheduleOnly.disabled)scheduleOnly.checked=false;
+      $('#approvalScopeField').hidden=scope.disabled=budgetOnly.checked||scheduleOnly.checked;
+      scope.required=conditional&&!scope.disabled;
       $('#approvalScopeLabel').textContent=scope.required?'已确认的范围与条件（必填）':'本次范围（可选）';
       error.hidden=true;
-    };
+    }
+    decision.onchange=updateConditions;
+    schedule.onchange=()=>{first.oninput();updateConditions()};
+    budgetOnly.onchange=()=>{if(budgetOnly.checked)scheduleOnly.checked=false;updateConditions()};
+    scheduleOnly.onchange=()=>{if(scheduleOnly.checked)budgetOnly.checked=false;updateConditions()};
     decision.onchange();
     let terms=null;
     const invalid=(field,message)=>{error.textContent=message;error.hidden=false;field.focus()};
     form.onsubmit=event=>{
       event.preventDefault();
       const usd=amount.value.trim(),price=rate.value.trim(),conditional=decision.value==='conditional';
-      const budget_only=conditional&&budgetOnly.checked,text=budget_only?'':scope.value.trim();
+      const budget_only=conditional&&budgetOnly.checked,text=scope.disabled?'':scope.value.trim();
       if(!/^\d{1,9}(?:\.\d{1,2})?$/.test(usd)||!/[1-9]/.test(usd))
         return invalid(amount,'请填写大于零的批准金额，最多两位小数，不带币种或千分位。');
       if((scope.required&&!/\p{L}/u.test(text))||text.length>1000)
@@ -806,12 +819,13 @@ function confirmApprovalTerms(data){
       terms={fingerprint:data.fingerprint,conditional,budget_only,amount:usd,
         scope:text,rate:price,...(auto()?{quote}:{}),schedule:schedule.value,wallet_needed:wallet.checked,time_known:time.checked};
       if(hasSplit())terms.first_percent=firstPercent();
+      if(scheduleOnly.checked)terms.schedule_only=true;
       box.close();
     };
     $('#approvalCancel').onclick=()=>box.close();
     box.onclose=()=>{
       closed=true;clearInterval(timer);refresh.onclick=usePrevious.onclick=amount.oninput=rate.oninput=null;
-      decision.onchange=budgetOnly.onchange=schedule.onchange=first.oninput=null;
+      decision.onchange=budgetOnly.onchange=scheduleOnly.onchange=schedule.onchange=first.oninput=null;
       box.onclose=null;form.onsubmit=null;form.reset();
       $('#approvalNotes').textContent=reviewNotes.textContent=warnings.textContent='';
       resolve(terms);
@@ -875,7 +889,8 @@ function resetDraftSituation(){
   draftOpinionSourceWeek='';
 }
 function approvalSummary(approval){
-  const conclusion=approval.conditional?(approval.budget_only?'有条件通过（仅调整金额）':'有条件通过'):'通过';
+  const condition=approval.budget_only?'（仅调整金额）':approval.schedule_only?'（仅调整拨款方式）':'';
+  const conclusion=approval.conditional?'有条件通过'+condition:'通过';
   const amount=approval.amount?approval.amount+' USD':'金额待核对';
   const grant=approval.ckb_total?amount+' → '+BigInt(approval.ckb_total).toLocaleString('en-US')+' CKB':amount;
   return [conclusion,grant,approval.confirmed?'已核对':'待核对'].join(' · ');
@@ -1184,7 +1199,7 @@ function renderMeetings(preserveEditor=false){
   renderMeetingEditor(m,preserveEditor&&m.id!=null&&String(selected)===String(m.id)&&
     (!m.automatic||globalThis.SparkMinutes?.editing()));
 }
-function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRows").innerHTML=rows.map((r,i)=>`<div class="res-row" data-i="${i}"><button type="button" class="res-remove danger" title="从原纪要移除本条，保存后生效" aria-label="移除第 ${i+1} 条决议">×</button><input class="res-project" data-i="${i}" value="${esc(r.project||'')}" placeholder="项目名称"><select class="res-decision" data-i="${i}">${[...new Set([r.decision||'',...resolutionChoices(r.weekly_phase)])].map(d=>`<option value="${esc(d)}">${esc(d||'未决')}</option>`).join('')}</select><input class="res-round" data-i="${i}" value="${esc(r.round||'')}" placeholder="轮次" title="轮次"><input class="res-budget" data-i="${i}" value="${esc(r.budget||'')}" placeholder="预算" title="预算"><input class="res-note" data-i="${i}" value="${esc(r.note||'')}" placeholder="备注" title="备注"><input class="res-main" data-i="${i}" value="${esc(r.main_post_url||'')}" placeholder="主帖 URL" title="主帖 URL"><span class="res-talk"><input class="res-talk-url" data-i="${i}" value="${esc(r.talk_url||'')}" placeholder="关联帖 URL" title="关联帖 URL"><button class="res-fetch" data-i="${i}" title="获取 Talk 帖子内容并保存到本地">📎</button>${r.talk_file?`<small class="muted" title="${esc(r.talk_file)}">已存</small>`:''}</span></div>`).join('')||'<p class="muted">暂无决议，点击「➕ 添加决议」或「📥 导入纪要文本」</p>';
+function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRows").innerHTML=rows.map((r,i)=>`<div class="res-row" data-i="${i}"><button type="button" class="res-remove danger" title="从原纪要移除本条，保存后生效" aria-label="移除第 ${i+1} 条决议">×</button><input class="res-project" data-i="${i}" value="${esc(r.project||'')}" placeholder="项目名称"><select class="res-decision" data-i="${i}">${[...new Set([r.decision||'',...resolutionChoices(r.weekly_phase)])].map(d=>`<option value="${esc(d)}">${esc(d||'未决')}</option>`).join('')}</select><input class="res-round" data-i="${i}" value="${esc(r.round||'')}" placeholder="轮次" title="轮次"><input class="res-budget" data-i="${i}" value="${esc(r.budget||'')}" placeholder="预算" title="预算"><textarea class="res-note" rows="1" data-i="${i}" placeholder="备注" title="备注">${esc(r.note||'')}</textarea><input class="res-main" data-i="${i}" value="${esc(r.main_post_url||'')}" placeholder="主帖 URL" title="主帖 URL"><span class="res-talk"><input class="res-talk-url" data-i="${i}" value="${esc(r.talk_url||'')}" placeholder="关联帖 URL" title="关联帖 URL"><button class="res-fetch" data-i="${i}" title="获取 Talk 帖子内容并保存到本地">📎</button>${r.talk_file?`<small class="muted" title="${esc(r.talk_file)}">已存</small>`:''}</span></div>`).join('')||'<p class="muted">暂无决议，点击「➕ 添加决议」或「📥 导入纪要文本」</p>';
   // Keep the provenance of the row shown in this editor, even after a background refresh.
   $$('#resolutionRows .res-row').forEach((row,i)=>{
     row.originalResolution=rows[i];
@@ -1194,18 +1209,51 @@ function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRo
     };
     row.querySelector('.res-fetch').disabled=!!m.automatic;
     row.querySelector('.res-fetch').onclick=()=>fetchTalkLink(i);
+    const edit=document.createElement('button');
+    edit.type='button';
+    edit.className='res-options';
+    edit.setAttribute('aria-haspopup','dialog');
+    row.append(edit);
+    function updateOptions(){
+      const r=readResolution(row);
+      edit.hidden=!['通过评审','未通过评审','通过评审 + 同意拨款','同意拨款','提醒更新','完成','关闭'].includes(r.decision);
+      edit.textContent=['编辑回复选项',MinutesTable.decisionLabel(r),MinutesTable.replyLabel(r)].filter(Boolean).join(' · ');
+    }
+    updateOptions();
+    row.querySelector('.res-decision').onchange=()=>{
+      row.querySelector('.res-budget').value='';
+      updateOptions();
+    };
+    row.querySelector('.res-main').onchange=updateOptions;
+    edit.onclick=()=>MinutesTable.editResolution(readResolution(row),{
+      title:'编辑原始决议',saveText:'暂存修改',
+      onSave:async changes=>{
+        const original=readResolution(row);
+        if(changes.main_post_url!==original.main_post_url)delete original.weekly_phase;
+        if(changes.talk_url!==original.talk_url)delete original.talk_file;
+        const resolutions=$$('#resolutionRows .res-row').map(item=>item===row?{...original,...changes}:readResolution(item));
+        renderResolutionRows({...m,resolutions});
+        $('#resolutionRows').dispatchEvent(new Event('input',{bubbles:true}));
+      }
+    });
   });
 }
+function readResolution(row){
+  const original=row.originalResolution;
+  const read=key=>row.querySelector('.res-'+key).value.trim();
+  const r={project:read('project'),decision:read('decision'),round:read('round'),budget:read('budget'),
+    note:read('note'),main_post_url:read('main'),talk_url:read('talk-url')};
+  if(original && r.main_post_url===(original.main_post_url||'')){
+    if(original.weekly_phase)r.weekly_phase=original.weekly_phase;
+    if(r.decision===original.decision){
+      for(const key of MinutesTable.replyKeys)if(original[key])r[key]=original[key];
+    }
+  }
+  if(original?.talk_file&&r.talk_url===original.talk_url)r.talk_file=original.talk_file;
+  return r;
+}
 function collectResolutions(){
-  return $$('#resolutionRows .res-row').map(row=>{
-    const original=row.originalResolution;
-    const read=key=>row.querySelector('.res-'+key).value.trim();
-    const r={project:read('project'),decision:read('decision'),round:read('round'),budget:read('budget'),
-      note:read('note'),main_post_url:read('main'),talk_url:read('talk-url')};
-    if(original?.weekly_phase&&r.main_post_url===(original.main_post_url||''))r.weekly_phase=original.weekly_phase;
-    if(original?.talk_file&&r.talk_url===original.talk_url)r.talk_file=original.talk_file;
-    return r;
-  }).filter(r=>r.project);
+  return $$('#resolutionRows .res-row').map(readResolution).filter(r=>r.project);
 }
 function addResolutionRow(){
   const m=(state.meetings||[]).find(x=>String(x.id)===String(currentMeeting));
@@ -1233,10 +1281,12 @@ function minutesLink(value){
   const url=String(value).trim();
   return /^https?:\/\/[^\s<>|\\]+$/i.test(url)?'<'+url+'>':minutesCell(url);
 }
-function resolutionMarkdown(rows){
+function resolutionMarkdown(rows,decisionText=row=>row.decision){
   const lines=['| 项目 | 决议 | 轮次 | 金额或比例 | 备注 | 帖子 |','| --- | --- | --- | --- | --- | --- |'];
   for(const row of rows){
-    const cells=[row.project,row.decision,row.round,row.budget,row.note].map(minutesCell);
+    const cells=[row.project,decisionText(row),row.round,row.budget,row.note].map(minutesCell);
+    const reply=MinutesTable.recordedReply(row);
+    if(reply)cells[1]+='<br>'+minutesCell(reply);
     cells.push([row.main_post_url,row.talk_url].filter(Boolean).map(minutesLink).join('<br>'));
     lines.push('| '+cells.join(' | ')+' |');
   }
@@ -1259,7 +1309,7 @@ function meetingMarkdown(m,level=1){
 }
 function downloadMinutes(text,filename){
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob([text,'\n'],{type:'text/markdown;charset=utf-8'}));
+  a.href=URL.createObjectURL(new Blob([text],{type:'text/markdown;charset=utf-8'}));
   a.download=filename;
   a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),60000);
@@ -1269,7 +1319,7 @@ function exportMeetingMd(){
   if(week)return SparkMinutes.exportWeek(week);
   const m=(state.meetings||[]).find(x=>String(x.id)===String(currentMeeting));
   if(!m)return toast('请先选择会议',true);
-  downloadMinutes(meetingMarkdown(m),'internal-meeting-'+(m.date||'unknown')+'.md');
+  downloadMinutes(meetingMarkdown(m)+'\n','internal-meeting-'+(m.date||'unknown')+'.md');
 }
 function openMeetingDialog(manual=false){
   if(globalThis.SparkMinutes?.editing())return toast('请先保存或放弃原纪要的修改。',true);
@@ -1298,7 +1348,8 @@ function openMeetingDialog(manual=false){
     edit.textContent='编辑';
     edit.setAttribute('aria-haspopup','dialog');
     function update(){
-      const label=[row.project||'未命名项目',row.decision||'未决',row.budget].filter(Boolean).join(' · ');
+      const label=[row.project||'未命名项目',MinutesTable.decisionLabel(row),MinutesTable.replyLabel(row),row.budget]
+        .filter(Boolean).join(' · ');
       edit.setAttribute('aria-label','编辑第 '+(index+1)+' 条决议 · '+(row.project||'未命名项目'));
       summary.innerHTML='<strong>'+esc(index+1+'. '+label)+'</strong><div class="wm-summary">'+esc(row.note)+'</div>';
     }

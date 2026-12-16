@@ -120,6 +120,7 @@ def _row(week, topic, number, record, source, current, duplicate):
                main_post_url=str(resolution.get("main_post_url") or ("https://talk.nervos.org/t/" + topic if topic else "")))
     for name in ("decision", "budget", "note"):
         row[name] = str(resolution.get(name) or "")
+    row.update({k: resolution[k] for k in execution_decisions.REPLY_FIELDS if k in resolution})
     row["status"], row["reason"] = _status(row, record, duplicate)
     raw = json.dumps([row, record.get("agenda_revision")], sort_keys=True)
     row["revision"] = hashlib.sha256(raw.encode()).hexdigest()
@@ -157,8 +158,9 @@ def _rows(week, meetings, records):
             sources[key] = source
         elif not prior.automatic and not source.automatic:
             # Equivalent round labels are already grouped by the normalized key.
-            if any(prior.resolution.get(k, "") != source.resolution.get(k, "")
-                   for k in ("decision", "budget", "note")):
+            left, right = prior.resolution, source.resolution
+            if (any(left.get(k, "") != right.get(k, "") for k in ("decision", "budget", "note"))
+                    or execution_decisions.reply_options_key(left) != execution_decisions.reply_options_key(right)):
                 duplicates.add(key)
     for topic, record in records.items():
         if any(record.get(k) for k in ("roster", "prior_publication", "history", "opinions", "past_rounds", "since", "warning", "live_pending", "drafts")):
