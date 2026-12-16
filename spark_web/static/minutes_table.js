@@ -4,6 +4,43 @@
   const sources = {manual:'手动纪要', host:'确认决议', async:'异步评审', carried:'沿用决议', pending:'评审中'};
   const phases = {in_progress:'进行中', pending:'待定项目', pre_review:'预审项目'};
   const isPrior = row => row.status === '此前已发布' && !!row.prior_publication;
+  const headings = {in_progress:'进行中 · In-progress', pending:'待定 · Pending', pre_review:'预审项目', other:'其他纪要'};
+  const phaseOf = row => {
+    const phase = row.phase || row.weekly_phase;
+    return phase === 'submitted' ? 'pre_review' : phase;
+  };
+  const amountLabel = value => /^\d+(?:\.\d+)?$/.test(value) ? value + ' USD' : value;
+  const decisionLabel = row => row.decision || (row.status === '待定论 · 需回复' ? '待定论' :
+    row.status === '本周无更新' ? '—' : row.majority ? '多数' + row.majority : '未决');
+  const sourceLabel = row => row.status === '本周无更新' || row.reopen_required ? '' : sources[row.source];
+
+  // Keep the server's agenda order within each column, including past rounds.
+  function groups(rows) {
+    const grouped = new Map(Object.keys(headings).map(key => [key, []]));
+    for (const row of rows) (grouped.get(phaseOf(row)) || grouped.get('other')).push(row);
+    return [...grouped].filter(([, items]) => items.length).map(([phase, items]) =>
+      ({phase, title:headings[phase] + '（' + items.length + '）', rows:items}));
+  }
+
+  const combined = '通过评审 + 同意拨款';
+  const execution = ['通过评审','未通过评审','提醒更新','同意拨款','暂无沟通','完成','关闭'];
+  const approvals = ['通过','有条件通过','待定','拒绝'];
+  function decisionOptions(phase) {
+    if (phase === 'in_progress') return [...execution];
+    if (phase === 'pending') return [...approvals, '暂无沟通'];
+    if (phase === 'pre_review' || phase === 'submitted') return [...approvals];
+    return [...approvals, ...execution];
+  }
+
+  function confirmOptions(phase, majority) {
+    if (phase === 'in_progress') {
+      const votes = {通过:['通过评审','同意拨款','完成'], 拒绝:['未通过评审','关闭']};
+      return [...(votes[majority] || ['待定论']), '提醒更新', '暂无沟通'];
+    }
+    if (majority === '通过') return ['通过','有条件通过'];
+    if (phase === 'pending' && (!majority || majority === '待定')) return [majority, '暂无沟通'].filter(Boolean);
+    return [majority].filter(Boolean);
+  }
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -72,7 +109,7 @@
       if (warning) history.append(el('div', 'wm-hint', warning));
     }
     for (const item of (record.history || []).slice().reverse()) {
-      history.append(el('div', 'wm-text', [item.at, item.outcome || '待复核', item.budget && item.budget+' USD', item.summary].filter(Boolean).join(' · ')));
+      history.append(el('div', 'wm-text', [item.at, item.outcome || '待复核', item.budget && amountLabel(item.budget), item.summary].filter(Boolean).join(' · ')));
       if (item.opinions?.length && JSON.stringify(item.opinions) !== JSON.stringify(items)) {
         history.append(originals(item.opinions));
       }
@@ -93,16 +130,97 @@
     return box;
   }
 
+  function validFunding(value) {
+    const match = value.trim().match(/^(?:(?:\$|USD) *([0-9]{1,9}(?:\.[0-9]{1,2})?)|([0-9]{1,9}(?:\.[0-9]{1,2})?)(?: *(USD|[%％]))?)$/i);
+    if (!match) return false;
+    const amount = Number(match[1] || match[2]);
+    return amount > 0 && (!['%', '％'].includes(match[3]) || amount <= 100);
+  }
+
+  // Editors may record the meeting's own conclusion. Verification offers only
+  // majority-compatible actions. Both dialogs require an explicit payment choice.
+  function decisionFields({phase, decision, choices, initial, budget, note, confirming = false}) {
+    const selected = initial === combined ? '通过评审' : initial;
+    const active = phase === 'in_progress';
+    const interim = el('optgroup');
+    interim.label = '阶段性回复';
+    for (const item of new Set([...choices, selected].filter(Boolean))) {
+      if (item === '待定论') interim.append(new Option('待定论 · 需回复', item));
+      else decision.add(new Option(item, item));
+    }
+    if (interim.children.length) decision.append(interim);
+    if (selected) decision.value = selected;
+    const alsoPay = el('input', 'wm-also-pay');
+    alsoPay.type = 'checkbox';
+    alsoPay.checked = initial === combined;
+    const extra = el('label', 'wm-combine');
+    extra.append(alsoPay, '同时同意拨款');
+    budget.parentElement.after(extra);
+    const value = () => decision.value === '通过评审' && alsoPay.checked ? combined : decision.value;
+    const paying = () => [combined, '同意拨款'].includes(value());
+    const budgetField = budget.parentElement;
+    const originalBudget = budget.value;
+    // Never silently reuse a private memo or an original grant as a payout.
+    const amounts = {payment:'', other:''};
+    let mode = paying() ? 'payment' : 'other';
+    amounts[mode] = originalBudget;
+    const label = budgetField.firstChild;
+    const originalLabel = label.textContent;
+    const originalHint = note.placeholder;
+    const grant = confirming && !active && choices.includes('通过');
+    function refresh() {
+      amounts[mode] = budget.value;
+      mode = paying() ? 'payment' : 'other';
+      budget.value = amounts[mode];
+      extra.hidden = decision.value !== '通过评审';
+      label.textContent = paying() ? '拨款比例或美元金额' : originalLabel;
+      const executionOnly = active || execution.includes(decision.value) || decision.value === '待定论';
+      budgetField.hidden = !paying() && (confirming ? !grant :
+        executionOnly && !!decision.value && !(decision.value === initial && originalBudget));
+      budget.placeholder = paying() ? '如 40% 或 400 USD' : grant ? '请手动确认金额' : '';
+      budget.required = paying() || grant;
+      note.parentElement.hidden = confirming && decision.value === '待定论';
+      note.required = decision.value === '未通过评审';
+      note.placeholder = note.required ? '必填，请说明未通过评审的公开原因或需补充的材料' :
+        decision.value === '待定论' ? '仅确认已收到申请，不承诺评审结果或拨款' : originalHint;
+    }
+    decision.addEventListener('change', () => {
+      alsoPay.checked = false;
+      refresh();
+    });
+    alsoPay.onchange = refresh;
+    refresh();
+    return error => {
+      const fields = {decision:value(), budget:budgetField.hidden ? '' : budget.value.trim(),
+        note:note.parentElement.hidden ? '' : note.value.trim()};
+      function fail(control, message) {
+        error.textContent = message;
+        control.focus();
+      }
+      if (confirming && !fields.decision) return fail(decision, '请选择本次决议或阶段性回复。');
+      if (paying() && !validFunding(fields.budget)) {
+        return fail(budget, '请填写大于 0 且不超过 100% 的比例，或大于 0 的美元金额，最多两位小数。');
+      }
+      if (grant && (!/^[0-9]{1,9}(?:\.[0-9]{1,2})?$/.test(fields.budget) || Number(fields.budget) <= 0)) {
+        return fail(budget, '请输入大于 0 的美元金额，最多两位小数。');
+      }
+      if (note.required && !fields.note) return fail(note, '请填写未通过评审的公开原因或需补充的材料。');
+      return fields;
+    };
+  }
+
   function editResolution(row, options) {
     const weekly = !!options.context;
     const automatic = weekly && row.source !== 'manual';
-    const provisional = options.memoOnly || (automatic && !row.meeting_id);
+    const memoOnly = options.memoOnly || row.reopen_required;
+    const provisional = memoOnly || (automatic && !row.meeting_id);
+    const phase = phaseOf(row);
     const dialog = el('dialog', 'wm-dialog wm-resolution');
     const title = options.title || '编辑周纪要';
     dialog.setAttribute('aria-label', title);
     dialog.append(el('h3', '', title));
     if (weekly) {
-      const meta = [sources[row.source], row.status, row.majority && '多数意见为' + row.majority];
+      const meta = [sourceLabel(row), row.status, row.majority && '多数意见为' + row.majority];
       dialog.append(el('div', 'wm-meta', meta.filter(Boolean).join(' · ')));
       if (options.context.items.length) {
         const history = el('details', 'wm-history');
@@ -128,20 +246,18 @@
     const project = field('项目名称', 'project-input', row.project);
     const decision = field('决议', 'decision', '', 'select');
     const initial = provisional ? '' : row.decision || '';
-    const choices = typeof DECISIONS === 'undefined' ? ['通过','有条件通过','待定','拒绝','反馈','关闭','完成'] : DECISIONS;
+    const choices = memoOnly || (automatic && row.status === '会议中') ? [] : decisionOptions(phase);
     if (!initial) decision.add(new Option(provisional ? '仅记备注，保留原状态' : '未决', ''));
-    if (!options.memoOnly && (!automatic || row.status !== '会议中')) {
-      for (const item of new Set([...choices, initial].filter(Boolean))) decision.add(new Option(item, item));
-    }
-    decision.value = initial;
+    decision.disabled = !choices.length && !initial;
     const round = field('轮次', 'round', weekly && !automatic ? row.original_round : row.round);
     if (!automatic && weekly && row.round) round.placeholder = '默认第 ' + row.round + ' 轮';
     const budget = field('预算（美元）', 'budget', provisional ? row.memo_budget : row.budget);
     const note = field('决议说明 / 备注', 'note', provisional ? row.memo : row.note, 'textarea');
     const main = field('主帖链接', 'main', row.main_post_url);
     const related = field('关联帖链接', 'talk', provisional ? row.memo_talk_url : row.talk_url);
-    main.readOnly = round.readOnly = automatic || !!options.memoOnly;
-    project.readOnly = !!options.memoOnly;
+    const readFields = decisionFields({phase, decision, choices, initial, budget, note});
+    main.readOnly = round.readOnly = automatic || !!memoOnly;
+    project.readOnly = !!memoOnly;
     related.placeholder = main.placeholder = 'https://talk.nervos.org/t/…';
     const hint = el('div', 'wm-meta wm-help');
     const error = el('div', 'wm-hint');
@@ -155,11 +271,13 @@
         project.focus();
         return;
       }
-      const controls = dialog.querySelectorAll('input, textarea, select, button');
+      const resolution = readFields(error);
+      if (!resolution) return;
+      const controls = dialog.querySelectorAll(':is(input, textarea, select, button):enabled');
       controls.forEach(control => control.disabled = true);
       try {
-        await options.onSave({project:project.value.trim(), decision:decision.value, round:round.value.trim(),
-          budget:budget.value.trim(), note:note.value.trim(), main_post_url:main.value.trim(), talk_url:related.value.trim()});
+        await options.onSave({project:project.value.trim(), ...resolution, round:round.value.trim(),
+          main_post_url:main.value.trim(), talk_url:related.value.trim()});
         dialog.close();
       } catch (err) {
         error.textContent = err.message || '保存失败，请重试。';
@@ -167,8 +285,13 @@
       }
     });
     function explain() {
-      save.textContent = options.saveText || (!automatic ? '保存修改' : decision.value ? '保存手动决议' : '保存备注');
+      save.textContent = options.saveText || (memoOnly ? '保存备注' : !automatic ? '保存修改' :
+        decision.value ? '保存手动决议' : '保存备注');
       if (!weekly) return;
+      if (row.reopen_required) {
+        hint.textContent = '此前已发布，本周仅可保存内部备注。如需重新决议，请先在上会项目开启新一轮评审。';
+        return;
+      }
       if (isPrior(row)) {
         hint.textContent = '仅更新这条纪要或备注。已发布的回复不变，本周不会重复起草。';
         return;
@@ -177,7 +300,8 @@
         '此项将以手动决议为准，说明将用于起草。委员原话和原评审记录会保留。' :
         '备注仅供内部查看，不确认决议，也不改变起草状态。') +
         (['已起草', '已发布'].includes(row.status) ? '已有草稿和公开回复不会更改。' : '') +
-        (row.status === '会议中' ? '会中决议请由主持人确认。' : '');
+        (row.status === '会议中' ? '会中决议请由主持人确认。' : '') +
+        (row.status === '待定论 · 需回复' && row.confirmable ? '如暂时没有结论，可从「核对」选择阶段性回复。' : '');
     }
     decision.onchange = explain;
     explain();
@@ -199,18 +323,20 @@
     if (warning) dialog.append(el('div', 'wm-hint', warning));
     dialog.append(originals(context.items));
 
-    const active = row.phase === 'in_progress';
-    const grant = !active && row.majority === '通过';
-    const choices = active ? ['反馈', {通过:'完成', 拒绝:'关闭'}[row.majority]].filter(Boolean)
-      : grant ? ['通过', '有条件通过'] : [row.majority];
+    const phase = phaseOf(row);
+    const active = phase === 'in_progress';
+    const choices = confirmOptions(phase, row.majority);
     const decision = el('select', 'wm-decision');
-    for (const value of choices) decision.add(new Option(value, value));
-    if (choices.includes(row.decision)) decision.value = row.decision;
+    if (active || !row.majority) {
+      const prompt = new Option(choices.includes('待定论') ? '请选择决议或阶段性回复' : '请选择决议', '');
+      prompt.disabled = prompt.selected = true;
+      decision.add(prompt);
+    }
     const budget = el('input', 'wm-budget');
     const note = el('textarea', 'wm-note');
     note.value = row.note || '';
     note.maxLength = 4000;
-    note.placeholder = active ? '请记录进展反馈，本轮不回复可填「暂无沟通」' : '仅记录已达成共识的理由和条件';
+    note.placeholder = active ? '请记录可公开的评审意见' : '仅记录已达成共识的理由和条件';
     function field(container, title, input) {
       const label = el('label', '', title);
       label.append(input);
@@ -218,31 +344,24 @@
     }
     const fields = el('div', 'wm-fields');
     field(fields, '决议', decision);
-    if (grant) {
-      budget.inputMode = 'decimal';
-      budget.placeholder = '请手动确认金额';
-      budget.value = row.budget || '';
-      field(fields, '批准金额（美元）', budget);
-    }
+    if (!active) budget.inputMode = 'decimal';
+    budget.value = active ? '' : row.budget || '';
+    field(fields, '批准金额（美元）', budget);
     dialog.append(fields);
     field(dialog, '决议说明', note);
+    const initial = !active && choices.includes(row.decision) ? row.decision : '';
+    const readFields = decisionFields({phase, decision, choices, initial, budget, note, confirming:true});
+    if (active) dialog.append(el('div', 'wm-meta', choices.includes('待定论') ?
+      '尚无明确多数，可选择「待定论 · 需回复」先回复申请人。已有会议结论时，请从「编辑」记录手动决议。' :
+      '多数表态为「' + row.majority + '」。仅列出与表态相符的决议及沟通选项。'));
     const error = el('div', 'wm-hint');
     error.setAttribute('role', 'alert');
     const actions = el('div', 'wm-line wm-actions');
     const cancel = button('wm-cancel', '取消', () => dialog.close());
     const save = button('wm-save primary', '确认决议', async () => {
       error.textContent = '';
-      const fields = {decision:decision.value, note:note.value.trim(), budget:budget.value.trim()};
-      if (grant && (!/^[0-9]{1,9}(?:\.[0-9]{1,2})?$/.test(fields.budget) || Number(fields.budget) <= 0)) {
-        error.textContent = '请输入大于 0 的美元金额，最多两位小数。';
-        budget.focus();
-        return;
-      }
-      if (active && !fields.note) {
-        error.textContent = '请填写进展反馈或结论。';
-        note.focus();
-        return;
-      }
+      const fields = readFields(error);
+      if (!fields) return;
       const controls = dialog.querySelectorAll('button, input, select, textarea');
       controls.forEach(control => control.disabled = true);
       try {
@@ -253,7 +372,8 @@
         controls.forEach(control => control.disabled = false);
       }
     });
-    if (options.canSuggest !== false && options.onSuggest && context.items.some(i => i.note)) {
+    decision.onchange = () => { save.textContent = decision.value === '待定论' ? '确认阶段性回复' : '确认决议'; };
+    if (!choices.includes('待定论') && options.canSuggest !== false && options.onSuggest && context.items.some(i => i.note)) {
       const preview = el('div', 'wm-preview');
       preview.hidden = true;
       const suggest = button('wm-suggest', 'AI 整理建议', async () => {
@@ -319,7 +439,15 @@
     if (rows.length) list.append(header);
     else list.append(el('div', 'wm-empty', '本周暂无评审或决议。'));
 
-    for (const row of rows) {
+    for (const group of groups(rows)) {
+      const heading = el('h4', 'wm-phase', group.title);
+      heading.dataset.phase = group.phase;
+      list.append(heading);
+      for (const row of group.rows) appendRow(row);
+    }
+    return list;
+
+    function appendRow(row) {
       const context = rowContext(row, index.get(String(row.topic_id)));
       const prior = isPrior(row) && row.prior_publication;
       const result = !prior && options.results.get(row.key);
@@ -342,12 +470,12 @@
       title.append(el('span', '', row.project || '未命名项目'));
       title.title = '查看委员原始意见和历史 · ' + row.project;
       const round = /^\d+$/.test(row.round) ? '第 ' + row.round + ' 轮' : row.round;
-      const meta = [phases[row.phase], round,
-        row.past_round ? '历史轮次' : sources[row.source], context.items.length + ' 条意见'];
+      const meta = [phases[phaseOf(row)], round,
+        row.past_round ? '历史轮次' : sourceLabel(row), context.items.length + ' 条意见'];
       project.append(title, el('div', 'wm-meta', meta.filter(Boolean).join(' · ')));
       const decision = el('div', 'wm-choice');
-      decision.append(el('strong', '', row.decision || (row.majority ? '多数' + row.majority : '未决')));
-      if (row.budget) decision.append(el('span', 'wm-money', /^\d+(?:\.\d+)?$/.test(row.budget) ? row.budget + ' USD' : row.budget));
+      decision.append(el('strong', '', decisionLabel(row)));
+      if (row.budget) decision.append(el('span', 'wm-money', amountLabel(row.budget)));
       else if (row.confirmable && row.phase !== 'in_progress' && row.majority === '通过') {
         decision.append(el('span', 'wm-hint', '待核金额'));
       }
@@ -357,7 +485,8 @@
       note.title = summary || '';
       const status = el('div', 'wm-state');
       const progress = {working:'起草中', success:'已起草', error:'起草失败'}[result?.status];
-      const color = result?.status === 'error' ? 'wm-hint' : row.selectable ? 'wm-ready' : row.confirmable ? 'wm-hint' : '';
+      const color = result?.status === 'error' ? 'wm-hint' : row.selectable ? 'wm-ready' :
+        row.confirmable || row.needs_reply ? 'wm-hint' : '';
       status.append(el('strong', color, progress || row.status));
       if (prior && /^\d+$/.test(row.topic_id) && /^\d+$/.test(prior.floor)) {
         const reply = link(row.topic_id, '第 ' + prior.floor + ' 楼', prior.floor);
@@ -375,13 +504,13 @@
         edit.title = '编辑纪要 · ' + row.project;
         action.append(edit);
       }
-      if (options.canEdit && row.meeting_id && 'memo' in row) {
+      if (options.canEdit && row.meeting_id && 'memo' in row && !row.reopen_required) {
         action.append(button('wm-edit-memo', '备注', () => editResolution(row, {
           context, title:'编辑内部备注', memoOnly:true, saveText:'保存备注', onDirty:options.onDirty,
           onSave:fields => options.onEdit(row, {...fields, memo_only:true})
         })));
       }
-      if (!prior && options.canEdit && row.confirmable) {
+      if (!prior && options.canEdit && row.confirmable && !row.reopen_required) {
         action.append(button('wm-confirm', '核对', () => confirmDialog(row, context, options)));
       }
       for (const control of action.children) control.disabled = busy;
@@ -399,8 +528,7 @@
       expand(open.has(row.key), open.get(row.key));
       list.append(article);
     }
-    return list;
   }
 
-  window.MinutesTable = {render, editResolution, isPrior};
+  window.MinutesTable = {render, editResolution, isPrior, groups, decisionOptions, confirmOptions, validFunding, decisionLabel};
 })();
