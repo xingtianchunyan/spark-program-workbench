@@ -116,6 +116,38 @@ class MinutesTableTests(unittest.TestCase):
         self.assertNotIn("$400", old.inner_text())
         self.assertEqual(p.evaluate("calls"), [])
 
+    def test_prior_memo_is_collapsed_and_editable_without_hiding_current_work(self):
+        p = self.page
+        p.evaluate("""()=>{
+          const pub={reply_week:'2026-12-02',floor:9,post_id:2020};
+          Object.assign(week.rows[4], {prior_publication:pub,status:'此前已发布',memo:'旧记录'});
+          Object.assign(week.rows[3], {prior_publication:pub}); // This week already has a draft.
+          render();
+        }""")
+        active = p.locator('#weeklyTable > .wm-list')
+        self.assertEqual(active.locator('.wm-row').count(), 4)
+        self.assertIn('已起草', active.inner_text())
+        self.assertNotIn('SeedSong', active.inner_text())
+        archive = p.locator('.wm-prior')
+        self.assertFalse(archive.evaluate('el=>el.open'))
+        archive.locator('summary').click()
+        self.assertEqual(archive.locator('.wm-select:enabled,.wm-confirm').count(), 0)
+        self.assertEqual(archive.locator('.wm-state a').get_attribute('href'), 'https://talk.nervos.org/t/13/9')
+        archive.locator('.wm-toggle').click()
+        p.evaluate("render()")
+        self.assertTrue(archive.locator('.wm-detail').is_visible())
+        archive.locator('.wm-edit').click()
+        self.assertEqual(p.locator('.wm-note').input_value(), '旧记录')
+        self.assertIn('不会重复起草', p.locator('.wm-help').inner_text())
+        p.locator('.wm-note').fill('补充备注')
+        p.locator('.wm-save').click()
+        p.wait_for_selector('.wm-dialog', state='detached')
+        self.assertEqual(p.evaluate('calls[1][2].note'), '补充备注')
+        p.evaluate("opts.canEdit=opts.canManage=false;week.week='2026-12-16';week.rows=week.rows.slice(-1);render()")
+        self.assertFalse(archive.evaluate('el=>el.open'))
+        self.assertEqual(archive.locator('.wm-edit').count(), 0)
+        self.assertTrue(active.locator('.wm-empty').is_visible())
+
     def test_ai_preview_explicit_approval_and_amount(self):
         p = self.page
         p.locator(".wm-confirm").click()
