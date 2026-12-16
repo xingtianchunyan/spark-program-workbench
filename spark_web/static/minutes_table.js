@@ -58,6 +58,7 @@
     if (/^\d+$/.test(row.topic_id)) head.append(link(row.topic_id, '打开主帖'));
     box.append(head);
     if (row.reason) box.append(el('div', 'wm-hint', row.reason));
+    if (row.memo) box.append(el('div', 'wm-text', '内部备注 · ' + row.memo));
     if (row.note) box.append(el('div', 'wm-text', row.note));
     if (past) box.append(el('div', 'wm-meta', [past.ended, past.reason].filter(Boolean).join(' · ')));
     box.append(el('strong', 'wm-label', '委员原始意见（' + items.length + '）'), originals(items));
@@ -89,6 +90,100 @@
     }
     if (history.childElementCount > 1) box.append(history);
     return box;
+  }
+
+  function editResolution(row, options) {
+    const weekly = !!options.context;
+    const automatic = weekly && row.source !== 'manual';
+    const provisional = options.memoOnly || (automatic && !row.meeting_id);
+    const dialog = el('dialog', 'wm-dialog wm-resolution');
+    const title = options.title || '编辑周纪要';
+    dialog.setAttribute('aria-label', title);
+    dialog.append(el('h3', '', title));
+    if (weekly) {
+      const meta = [sources[row.source], row.status, row.majority && '多数意见为' + row.majority];
+      dialog.append(el('div', 'wm-meta', meta.filter(Boolean).join(' · ')));
+      if (options.context.items.length) {
+        const history = el('details', 'wm-history');
+        history.append(el('summary', '', '委员原始意见（' + options.context.items.length + '）'),
+          originals(options.context.items));
+        dialog.append(history);
+      }
+      if (row.source === 'carried' && row.decision) {
+        dialog.append(el('div', 'wm-text', '此前决议 · ' + [row.decision, row.budget, row.note].filter(Boolean).join(' · ')));
+      }
+      if (!provisional && row.memo) dialog.append(el('div', 'wm-text', '会中备注 · ' + row.memo));
+    }
+
+    const fields = el('div', 'wm-edit-fields');
+    function field(label, name, value, tag = 'input') {
+      const wrapper = el('label', 'wm-field-' + name, label);
+      const control = el(tag, 'wm-' + name);
+      control.value = value || '';
+      wrapper.append(control);
+      fields.append(wrapper);
+      return control;
+    }
+    const project = field('项目名称', 'project-input', row.project);
+    const decision = field('决议', 'decision', '', 'select');
+    const initial = provisional ? '' : row.decision || '';
+    const choices = typeof DECISIONS === 'undefined' ? ['通过','有条件通过','待定','拒绝','反馈','关闭','完成'] : DECISIONS;
+    if (!initial) decision.add(new Option(provisional ? '仅记备注，保留原状态' : '未决', ''));
+    if (!options.memoOnly && (!automatic || row.status !== '会议中')) {
+      for (const item of new Set([...choices, initial].filter(Boolean))) decision.add(new Option(item, item));
+    }
+    decision.value = initial;
+    const round = field('轮次', 'round', weekly && !automatic ? row.original_round : row.round);
+    if (!automatic && weekly && row.round) round.placeholder = '默认第 ' + row.round + ' 轮';
+    const budget = field('预算（美元）', 'budget', provisional ? row.memo_budget : row.budget);
+    const note = field('决议说明 / 备注', 'note', provisional ? row.memo : row.note, 'textarea');
+    const main = field('主帖链接', 'main', row.main_post_url);
+    const related = field('关联帖链接', 'talk', provisional ? row.memo_talk_url : row.talk_url);
+    main.readOnly = round.readOnly = automatic || !!options.memoOnly;
+    project.readOnly = !!options.memoOnly;
+    related.placeholder = main.placeholder = 'https://talk.nervos.org/t/…';
+    const hint = el('div', 'wm-meta wm-help');
+    const error = el('div', 'wm-hint');
+    error.setAttribute('role', 'alert');
+    const actions = el('div', 'wm-line wm-actions');
+    const cancel = button('wm-cancel', '取消', () => dialog.close());
+    const save = button('wm-save primary', '', async () => {
+      error.textContent = '';
+      if (!project.value.trim()) {
+        error.textContent = '请填写项目名称。';
+        project.focus();
+        return;
+      }
+      const controls = dialog.querySelectorAll('input, textarea, select, button');
+      controls.forEach(control => control.disabled = true);
+      try {
+        await options.onSave({project:project.value.trim(), decision:decision.value, round:round.value.trim(),
+          budget:budget.value.trim(), note:note.value.trim(), main_post_url:main.value.trim(), talk_url:related.value.trim()});
+        dialog.close();
+      } catch (err) {
+        error.textContent = err.message || '保存失败，请重试。';
+        controls.forEach(control => control.disabled = false);
+      }
+    });
+    function explain() {
+      save.textContent = options.saveText || (!automatic ? '保存修改' : decision.value ? '保存手动决议' : '保存备注');
+      if (!weekly) return;
+      hint.textContent = (!automatic && !options.memoOnly ? '只修改这条原始决议。' : decision.value ?
+        '此项将以手动决议为准，说明将用于起草。委员原话和原评审记录会保留。' :
+        '备注仅供内部查看，不确认决议，也不改变起草状态。') +
+        (['已起草', '已发布'].includes(row.status) ? '已有草稿和公开回复不会更改。' : '') +
+        (row.status === '会议中' ? '会中决议请由主持人确认。' : '');
+    }
+    decision.onchange = explain;
+    explain();
+    actions.append(cancel, save);
+    dialog.append(fields, hint, error, actions);
+    dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
+    dialog.onclose = () => { dialog.remove(); options.onDirty?.(false); };
+    document.body.append(dialog);
+    dialog.showModal();
+    options.onDirty?.(true);
+    return dialog;
   }
 
   function confirmDialog(row, context, options) {
@@ -237,8 +332,9 @@
         decision.append(el('span', 'wm-hint', '待核金额'));
       }
       if (context.split) decision.append(el('span', 'wm-hint', '表态有分歧'));
-      const note = el('div', 'wm-summary', row.note || row.reason || '—');
-      note.title = row.note || row.reason || '';
+      const summary = [row.note, row.memo && '备注 · ' + row.memo].filter(Boolean).join(' / ') || row.reason;
+      const note = el('div', 'wm-summary', summary || '—');
+      note.title = summary || '';
       const status = el('div', 'wm-state');
       const progress = {working:'起草中', success:'已起草', error:'起草失败'}[result?.status];
       const color = result?.status === 'error' ? 'wm-hint' : row.selectable ? 'wm-ready' : row.confirmable ? 'wm-hint' : '';
@@ -246,14 +342,24 @@
       if (row.reason) status.title = row.reason;
       if (result?.message) status.append(el('div', result.status === 'success' ? 'wm-ready' : 'wm-hint', result.message));
       const action = el('div', 'wm-action');
-      if (options.canEdit && row.confirmable) {
-        action.append(button('wm-edit', '核对', () => confirmDialog(row, context, options)));
-      } else if (options.canEdit && row.status === '历史记录' && options.onSupplement) {
-        action.append(button('wm-supplement', '补录', () => options.onSupplement(row)));
-      } else if (options.canManage && row.source === 'manual' && row.meeting_id) {
-        action.append(button('wm-manual', '编辑', () => options.onEditManual(row)));
+      if (row.source === 'manual' ? options.canManage : options.canEdit) {
+        const edit = button('wm-edit', '编辑', () => editResolution(row, {
+          context, onDirty:options.onDirty, onSave:fields => options.onEdit(row, fields)
+        }));
+        edit.setAttribute('aria-haspopup', 'dialog');
+        edit.title = '编辑纪要 · ' + row.project;
+        action.append(edit);
       }
-      if (action.firstChild) action.firstChild.disabled = busy;
+      if (options.canEdit && row.meeting_id && 'memo' in row) {
+        action.append(button('wm-edit-memo', '备注', () => editResolution(row, {
+          context, title:'编辑内部备注', memoOnly:true, saveText:'保存备注', onDirty:options.onDirty,
+          onSave:fields => options.onEdit(row, {...fields, memo_only:true})
+        })));
+      }
+      if (options.canEdit && row.confirmable) {
+        action.append(button('wm-confirm', '核对', () => confirmDialog(row, context, options)));
+      }
+      for (const control of action.children) control.disabled = busy;
       grid.append(select, project, decision, note, status, action);
       article.append(grid);
       function expand(show, historyOpen = false) {
@@ -271,5 +377,5 @@
     container.replaceChildren(list);
   }
 
-  window.MinutesTable = {render};
+  window.MinutesTable = {render, editResolution};
 })();
