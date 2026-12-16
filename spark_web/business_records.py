@@ -5,7 +5,8 @@ import hashlib
 import json
 import re
 
-from . import agenda_rounds, live_meeting, topic_titles, weekly_minutes
+from . import agenda_rounds, live_meeting, topic_titles, weekly_minutes, weekly_roster
+from .execution_decisions import FUNDING, INTERIM
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
 from .meeting_drafts import NO_REPLY, _topic_id
 from .review_basis import clean_basis_markers
@@ -29,12 +30,15 @@ def record(conn, topic, week, at, title="", basis=None):
     if not current or all(i.get("origin_week") for i in current["items"]):
         return
     earlier = json.loads(previous["opinions"]) if previous else {}
-    if earlier.get("confirmed_by"):
+    saved = (earlier.get("resolution") or {}).get("decision")
+    if earlier.get("confirmed_by") or saved == "反馈":
         # A new ballot must not silently replace an explicitly confirmed
         # amount or wording, even when all votes now point the same way.
         if previous["fingerprint"] == current["fingerprint"]:
             return
-        if info and not info.get("warning"):
+        # A receipt holds no committee verdict. Later opinions can still
+        # establish one, and the previous receipt stays in the history.
+        if saved != INTERIM and info and not info.get("warning"):
             info["warning"] = "委员意见已更新，请重新核对已确认的决议"
             agenda_rounds.write(conn, topic, week, info)
     outcome = current["decision"] if current["confirmed_majority"] else ""
@@ -104,7 +108,7 @@ def decision_fields(res):
     return tuple(" ".join(str(res.get(k) or "").split()) for k in ("decision","round","budget","note"))
 
 
-def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, board=None):
+def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, board=None, current_week=None):
     """One read snapshot, no writes on page load. Historical records need no data rewrite."""
     groups = {}
     def group(week, topic, title=""):
@@ -142,6 +146,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
     with (nullcontext(connection) if connection is not None else store.read_snapshot()) as conn:
         generated = {}
         published = agenda_rounds.publication_index(conn)
+        slots, order, waiting = weekly_roster.read(conn, board, current_week)
         for when, entries in weekly_minutes.by_week(conn, published=published).items():
             generated[when] = weekly_minutes.build(when, entries)
             meetings.append(generated[when])
@@ -155,6 +160,9 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             item = dict(r)
             opinions[(item.pop("week"), item.pop("topic_id"))].append(item)
         deferred, boundaries = {}, {}
+        previous = defaultdict(dict)
+        for when, topic in titles:
+            previous[topic][when] = dict(bucket="pre_review")
         for cycle in conn.execute("SELECT * FROM agenda_rounds"):
             key = (cycle["week"],cycle["topic_id"])
             info, post = agenda_rounds.project_carry(json.loads(cycle["data"]), key[0], published.get(key[1], ()))
@@ -162,6 +170,18 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             if post:
                 boundaries[key] = post
             prior = agenda_rounds.inactive_publication(info, key[0], post, effective)
+            revision = hashlib.sha256(cycle["data"].encode()).hexdigest()
+            if info["bucket"] in weekly_roster.RECURRING:
+                slots[key] = dict(phase=info["bucket"], title=info["title"], round_number=info["number"],
+                                  current_floor=info.get("floor"), agenda_revision=revision)
+            elif key in groups:
+                # A linked import can be on the pre-review panel even before
+                # anyone votes. Keep the original document's round labels.
+                groups[key]["phase"] = info["bucket"]
+            previous[key[1]][key[0]] = dict(bucket=info["bucket"], number=info["number"],
+                                             handled_posts=info.get("handled_posts", ()))
+            if "deferred_fingerprint" in info:
+                deferred[key] = info["deferred_fingerprint"]
             if prior or effective or info.get("since") or info["past"] or info.get("warning") or info.get("pre_week"):
                 row = group(*key,info["title"])
                 # A separate manual meeting is independent of the automatic carry.
@@ -169,15 +189,14 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                     row["prior_publication"] = prior
                 row.update(phase=info["bucket"],current_floor=info.get("floor"),past_rounds=info["past"],round_number=info["number"],
                            pre_week=info.get("pre_week",""),warning=info.get("warning",""),
-                           since=info.get("since",""), agenda_revision=hashlib.sha256(cycle["data"].encode()).hexdigest())
+                           since=info.get("since",""), agenda_revision=revision)
                 opinions[key] = effective
-                if info.get("deferred_fingerprint"):
-                    deferred[key] = info["deferred_fingerprint"]
                 if (info.get("carried_resolution") and not info.get("warning") and effective
                         and all(i.get("origin_week") for i in effective)):
                     row["origin_week"] = info["parent"]
                     row["carried_resolution"] = info["carried_resolution"]
         for r in conn.execute("SELECT * FROM async_minutes ORDER BY id"):
+            previous[r["topic_id"]].setdefault(r["week"], dict(bucket="pre_review"))
             row = group(r["week"], r["topic_id"], r["title"])
             saved = json.loads(r["opinions"])
             row["requires_discussion"] = bool(saved.get("requires_discussion"))
@@ -291,6 +310,29 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row["publications"].append(pub)
                 if actual != week:
                     group(actual, topic, draft["title"])["publications"].append(pub)
+        for (week, topic), card in slots.items():
+            row = group(week, topic, card["title"])
+            if not row.get("round_number") and "round_number" in card:
+                row.update({key: value for key, value in card.items() if key != "title"})
+            if not row.get("round_number"):
+                # Board refresh may precede the first agenda sync. Keep a stable
+                # memo key without manufacturing a ballot or opening a live round.
+                row["phase"] = card["phase"]
+                if not row["formal"]:
+                    row["round_number"] = weekly_roster.initial_number(
+                        week, card["phase"], previous[topic], published.get(topic, ()))
+            if row["phase"] in weekly_roster.RECURRING:
+                row["roster"] = True
+                if deferred.get((week, topic)) == "" and not row.get("opinion_fingerprint"):
+                    row["deferred"] = True
+                floor = waiting.get((week, topic), 0)
+                if (row["phase"] == "in_progress" and floor and not any(
+                        post["reply_week"] <= week and post["floor"] >= floor
+                        for post in published.get(topic, ()))):
+                    row["needs_reply"] = True
+        for key, rank in order.items():
+            if key in groups:
+                groups[key]["agenda_order"] = rank
         # Only the uncompleted items on the host's queue are awaiting a live decision.
         live = conn.execute("SELECT week,payload FROM live_meeting").fetchone()
         if live:
@@ -316,7 +358,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row["alerts"].append("原决议已失效，待复核")
             if row.get("requires_discussion") and not row["formal"]:
                 row["alerts"].append("本轮表态待会议确认")
-            if not row.get("origin_week") and not row.get("weekly_resolution") and row["outcome"] == "通过" and any(re.search(r"条件|预算|比例|分期|金额", i["note"])
+            if row.get("phase") != "in_progress" and not row.get("origin_week") and not row.get("weekly_resolution") and row["outcome"] == "通过" and any(re.search(r"条件|预算|比例|分期|金额", i["note"])
                                                for i in row.get("opinions", [])):
                 row["alerts"].append("请核对资助条件及预算，表态不代表付款")
             row["summary"] = row["history"][-1]["summary"]
@@ -342,12 +384,23 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row["tasks"].append("跟进付款并核对交易")
             if re.search(r"(请|要求|等待).{0,12}(提交|补充|提供)", note) and not row.get("new_floors"):
                 row["tasks"].append("跟踪申请人补充材料")
-        no_reply = any(NO_REPLY.search(str(f.get("note") or ""))
-                       for f in [*row["formal"], row.get("weekly_resolution") or {}])
-        if (active and not row.get("origin_week") and not row.get("prior_publication") and (row["formal"] or
-                row["outcome"] and not row.get("requires_discussion") and not row.get("warning"))
+        decisions = row["formal"] or [row.get("weekly_resolution") or {}]
+        outcomes = {item.get("outcome") or item.get("decision") for item in decisions}
+        no_reply = "暂无沟通" in outcomes or any(NO_REPLY.search(str(f.get("note") or "")) for f in decisions)
+        if active and outcomes & FUNDING and not row.get("prior_publication") and "跟进付款并核对交易" not in row["tasks"]:
+            row["tasks"].append("跟进付款并核对交易")
+        if row.get("phase") == "in_progress" and any(not o.get("origin_week") for o in row.get("opinions", [])):
+            row["needs_reply"] = True
+        if no_reply or row["drafts"] or row.get("prior_publication"):
+            row.pop("needs_reply", None)
+        if (active and not row.get("prior_publication") and (row["formal"] or
+                not row.get("origin_week") and row["outcome"] and not row.get("requires_discussion")
+                and not row.get("warning") and not row.get("deferred") and
+                (row.get("phase") != "in_progress" or row.get("weekly_resolution")))
                 and not row["drafts"] and not no_reply):
-            row["tasks"].append("起草正式回复")
+            row["tasks"].append("起草阶段性回复" if INTERIM in outcomes else "起草正式回复")
+        elif active and row.get("needs_reply"):
+            row["tasks"].append("核对并回复申请人")
         for draft in row["drafts"]:
             if draft["floor"]:
                 continue

@@ -9,6 +9,7 @@ import hashlib
 import json
 
 from . import agenda_rounds, approval_notice, business_records, committee_writing, meeting_agenda, meeting_drafts
+from . import execution_decisions, weekly_roster
 from .business_records import round_number
 from .topic_titles import usable_title
 
@@ -42,36 +43,44 @@ def _status(row, record, duplicate):
         return "此前已发布", f"{post['reply_week']} 周的回复已发布在第 {post['floor']} 楼，本周不重复起草"
     if record.get("live_pending"):
         return "会议中", "本项正等待会议主持人确认"
+    active = row["phase"] == "in_progress"
+    interim = active and row["majority"] in ("", "待定") and row["needs_reply"]
     row["confirmable"] = bool(row["source"] not in ("carried", "manual") and row["round"]
-                              and row["phase"] and row["majority"])
+                              and row["phase"] and (row["majority"] or interim))
     if record.get("warning"):
         return "待核对", record["warning"]
     if row["source"] == "carried":
         return "沿用", "沿用此前意见，本周未重新评审"
     if row["source"] != "manual":
-        if not row["round"] or not row["phase"]:
-            return "历史记录", "缺少原评审轮次或阶段，可点击「编辑」补录决议"
-        if not row["majority"]:
-            return "待表决", "尚未形成多数，请委员确认表态"
         if record.get("deferred"):
             return "已暂缓", "会议暂缓本项，请核对后再确认"
+        if (record.get("roster") and row["source"] == "pending" and not row["needs_reply"]
+                and not record.get("opinions") and not row["majority"] and not record.get("since")):
+            return "本周无更新", "可编辑本周备注或补录决议"
+        if not row["round"] or not row["phase"]:
+            return "历史记录", "缺少原评审轮次或阶段，可点击「编辑」补录决议"
+        if row["source"] == "pending" and interim:
+            return "待定论 · 需回复", "可核对后起草阶段性回复，或点击「编辑」记录本周决议"
+        communication = row["decision"] in (execution_decisions.INTERIM, "提醒更新", "暂无沟通")
+        if not row["majority"] and not (row["source"] == "host" and communication):
+            return "待表决", "尚未形成多数，请委员确认表态"
         if record.get("requires_discussion") or row["source"] == "pending":
             if row["majority"] == "通过" and row["phase"] != "in_progress":
                 return "待核对", "请确认立项条件及批准的美元金额"
             return "待核对", "已有多数表态，请核对意见并确认正式决议"
-        if record.get("saved_opinion_fingerprint") != row["opinion_fingerprint"]:
+        if record.get("saved_opinion_fingerprint", "") != row["opinion_fingerprint"]:
             return "待核对", "委员意见已变化，请重新确认决议"
     action, _, reason = meeting_drafts._template_choice(row)
     if action != "generate":
         return ("无需回复" if action == "skip" else "待核对"), reason
     if row["decision"] == "反馈" and not committee_writing.public_text(row["note"]):
         return "待核对", "请点击「编辑」补充进展反馈，若本轮不回复可填「暂无沟通」"
+    if row["phase"] == "in_progress" and row["decision"] in ("通过", "有条件通过", "拒绝", "待定"):
+        return "待核对", "请点击「编辑」核对评审结果，单独确认是否同意拨款"
     if row["decision"] in ("通过", "有条件通过") and not approval_notice._usd(row["budget"]):
-        if row["phase"] == "in_progress":
-            return "待核对", "如为进展评审，请核对原纪要中的决议是否应为反馈或完成"
         return "待核对", "请先核对批准的美元金额"
     row["selectable"] = True
-    return "可起草", ""
+    return "可起草", reason if row["decision"] == execution_decisions.INTERIM else ""
 
 
 def _row(week, topic, number, record, source, current, duplicate):
@@ -96,12 +105,15 @@ def _row(week, topic, number, record, source, current, duplicate):
         resolution = record.get("carried_resolution") or {}
     else:
         kind = "pending"
+    if not phase and resolution.get("weekly_phase") in ("in_progress", "pending", "pre_review", "submitted"):
+        phase = resolution["weekly_phase"]
     identity = ["topic", topic, number] if topic else ["unlinked", mid, index]
     key = json.dumps([week, *identity], ensure_ascii=False, separators=(",", ":"))
     row = dict(key=key, topic_id=topic, round=number, source=kind, meeting_id=mid,
                resolution_index=index, resolution_fingerprint=fingerprint, phase=phase,
                past_round=number != current, legacy_pre_review=legacy and number == current,
                selectable=False, confirmable=False, majority=majority, opinion_fingerprint=opinion,
+               needs_reply=number == current and bool(record.get("needs_reply")),
                project=usable_title(resolution.get("project"), topic) or record.get("title") or "未命名项目",
                talk_url=str(resolution.get("talk_url") or ""),
                original_round=str(resolution.get("round") or ""),
@@ -149,12 +161,15 @@ def _rows(week, meetings, records):
                    for k in ("decision", "budget", "note")):
                 duplicates.add(key)
     for topic, record in records.items():
-        if any(record.get(k) for k in ("prior_publication", "history", "opinions", "past_rounds", "since", "warning", "live_pending", "drafts")):
+        if any(record.get(k) for k in ("roster", "prior_publication", "history", "opinions", "past_rounds", "since", "warning", "live_pending", "drafts")):
             sources.setdefault((topic, current[topic], None), None)
         for past in record.get("past_rounds", []):
             sources.setdefault((topic, str(past["number"]), None), None)
-    return [_row(week, key[0], key[1], records.get(key[0], {}), source,
+    rows = [_row(week, key[0], key[1], records.get(key[0], {}), source,
                  current.get(key[0], key[1]), key in duplicates) for key, source in sources.items()]
+    # Stable ordering preserves imported resolution indices and the relative
+    # order of older entries for which no weekly panel order survives.
+    return sorted(rows, key=lambda row: weekly_roster.order_key(row, records))
 
 
 def build(meetings, records, *, memos=None):
@@ -170,13 +185,36 @@ def build(meetings, records, *, memos=None):
     result = []
     for week in sorted(originals.keys() | reviews.keys(), reverse=True):
         rows = []
-        for row in _rows(week, originals[week], reviews[week]):
+        entries = _rows(week, originals[week], reviews[week])
+        occupied = {row["key"] for row in entries}
+        for row in entries:
+            topic = row["topic_id"]
+            record = reviews[week].get(topic, {})
+            if row.get("prior_publication") and record.get("roster"):
+                # A late publication closes the inherited round. Keep a distinct
+                # memo-only seat; never attach an obsolete supplement to it.
+                bare = dict(phase=row["phase"], title=record.get("title"), roster=True,
+                            agenda_revision=record.get("agenda_revision"))
+                seat = _row(week, topic, row["round"], bare, None, row["round"], False)
+                # Reserve a private memo for the next actual round. An imported
+                # future resolution, if present, keeps its own identity and memo.
+                next_round = str(int(row["round"]) + 1)
+                memo_key = json.dumps([week, "topic", topic, next_round], separators=(",", ":"))
+                if memo_key in occupied:
+                    memo_key = json.dumps([week, "roster", topic, row["round"]], separators=(",", ":"))
+                seat.update(key=memo_key,
+                            reopen_required=True, selectable=False, confirmable=False, status="需重新评审",
+                            reason="此前回复已发布，可保存本周备注。如需新决议，请先在上会项目开启新一轮评审")
+                seat["revision"] = hashlib.sha256(json.dumps(seat, sort_keys=True).encode()).hexdigest()
+                rows.append(seat)
             memo = (memos or {}).get(row["key"])
             # A late link can invalidate a frozen row without another agenda sync.
             # Keep only genuine edits in the collapsed appendix.
             if row.get("prior_publication") and row["source"] != "manual" and not memo:
                 continue
             rows.append(row)
+        for row in rows:
+            memo = (memos or {}).get(row["key"])
             if memo:
                 row.update(memo=memo["note"], memo_budget=memo["budget"], memo_talk_url=memo["talk_url"],
                            memo_project=memo.get("project", ""))
