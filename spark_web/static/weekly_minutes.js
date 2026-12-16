@@ -9,14 +9,18 @@
   let dirty=false,progress='',queue=Promise.resolve(),outstanding=0,sessionId='';
   let complete=0,attention=0,skipped=0;
   const pending=new Set();
-  const pane=$('#view-meetings .editor-pane');
+  const pane=$('#meetingEditor');
   const onEdit=e=>{
-    if(e.target.closest('.asr-panel,#asyncMinutes'))return;
+    if(e.target.closest('#meetingSource')||dirty)return;
     dirty=true;
+    if(currentWeek()){
+      message.textContent='原纪要有未保存的修改，请先保存或放弃修改。';
+      draw();
+    }
   };
   pane.addEventListener('input',onEdit);
   pane.addEventListener('change',onEdit);
-  $('#addResolution').addEventListener('click',()=>{dirty=true});
+  $('#addResolution').addEventListener('click',onEdit);
   function status(){
     const pieces=['已起草 '+complete+' 项'];
     if(skipped)pieces.push('已跳过 '+skipped+' 项');
@@ -72,6 +76,241 @@
       .finally(()=>{outstanding--;status()});
     return queue;
   }
+  const selected=new Map(),results=new Map();
+  const editor=$('#meetingEditor'),source=$('#meetingSource');
+  const message=$('#weeklyMessage'),generateButton=$('#weeklyGenerate');
+  let activeWeek='',busy=false,checking=false,editNext=false,editorId='',supplement=null;
+  const canManage=()=>state.session?.role!=='viewer';
+  const currentWeek=()=>state?.weeks?.find(w=>w.week===activeWeek);
+  const eligible=row=>row.selectable&&results.get(row.key)?.status!=='success';
+  const identity=row=>({key:row.key,revision:row.revision});
+  const meetingById=id=>(state.meetings||[]).find(m=>String(m.id)===String(id));
+
+  function controls(){
+    const week=currentWeek();
+    if(!week)return;
+    const count=week.rows.filter(eligible).length;
+    $('#weeklyAll').textContent=count&&count===selected.size?'取消全选':'全选可起草';
+    $('#weeklyAll').disabled=!canManage()||busy||!count||dirty;
+    generateButton.textContent=busy?'正在起草…':'批量生成草稿（'+selected.size+'）';
+    generateButton.disabled=!canManage()||busy||!selected.size||dirty;
+    $('#weeklyRefresh').disabled=busy;
+    $('#weeklyReview').disabled=busy;
+    $('#weeklyCounts').textContent=week.rows.length+' 项 · '+count+' 项可起草 · '+
+      week.rows.filter(r=>r.status==='待核对').length+' 项待核对';
+    for(const item of $('#meetingList').querySelectorAll('button'))item.disabled=busy;
+    for(const id of ['newMeeting','importMeetings','importMeetingText'])$('#'+id).disabled=busy||!canManage();
+    editor.inert=busy;
+    $('#discardMeeting').hidden=!dirty;
+    $('#addResolution').disabled=!!supplement;
+    if(supplement){
+      $('#saveMeeting').textContent='保存补录决议';
+      $('#deleteMeeting').disabled=$('#refreshResPosts').disabled=true;
+    }
+  }
+
+  function draw(){
+    const week=currentWeek();
+    if(!week)return;
+    controls();
+    MinutesTable.render($('#weeklyTable'),week,state.records||[],{
+      canEdit:!!state.can_confirm_week,canManage:canManage(),canDraft:canManage(),
+      busy:busy||dirty,selected,results,
+      onSelect(row,checked){
+        if(checked)selected.set(row.key,row.revision);
+        else selected.delete(row.key);
+        controls();
+      },
+      onDirty(value){checking=value},
+      onEditManual(row){editSource(row.meeting_id,row.resolution_index)},
+      onSupplement(row){
+        // A record with no verifiable phase may only become a manual source.
+        renderMeetingEditor({date:week.end,title:'补录 · '+row.project,automatic:true,
+          resolutions:[{project:row.project,main_post_url:row.main_post_url,decision:row.majority||'待定'}]});
+        if(!row.majority){
+          const choice=$('#resolutionRows .res-decision');
+          choice.add(new Option('请选决议',''),0);
+          choice.value='';
+        }
+        supplement=identity(row);
+        dirty=true;editor.hidden=false;editor.open=true;
+        $('#meetingSourceLabel').hidden=true;
+        message.textContent='请核对原始意见，保存后将新增手动纪要。';
+        draw();
+        $('#resolutionRows .res-decision').focus();
+      },
+      async onSuggest(row){
+        const result=await post('/api/weekly-minutes/suggest',{week:week.week,...identity(row)});
+        return result.text;
+      },
+      async onConfirm(row,fields){
+        await post('/api/weekly-minutes/confirm',{week:week.week,...identity(row),...fields});
+        selected.delete(row.key);results.delete(row.key);
+        message.textContent=row.project+' 的决议已确认，委员原话已保留。';
+        await refreshRecords('meetings');
+      }
+    });
+  }
+
+  function editSource(id,index){
+    const m=meetingById(id);
+    if(!m)return;
+    if(dirty&&editorId!==String(id)&&!confirm('原纪要有未保存的修改，仍要切换吗？')){
+      source.value=editorId;return;
+    }
+    const preserve=dirty&&editorId===String(id);
+    source.value=currentMeeting=editorId=String(id);
+    renderMeetingEditor(m,preserve);
+    editor.open=true;
+    draw();
+    const target=index!=null?$('#resolutionRows .res-row[data-i="'+index+'"] .res-note'):$('#meetingTitle');
+    target?.focus();target?.scrollIntoView({block:'nearest'});
+  }
+  source.onchange=()=>editSource(source.value);
+
+  function chooseWeek(week){
+    if(busy||checking)return;
+    if(week.week===activeWeek)return;
+    if(dirty&&!confirm('当前纪要有未保存的修改，仍要切换吗？'))return;
+    dirty=false;currentMeeting=week.meeting_ids[0]||'';
+    activeWeek='';render(false,week.week);
+  }
+
+  function render(preserve=false,requested=''){
+    const weeks=state.weeks;
+    const byId=weeks.find(w=>w.meeting_ids.includes(String(currentMeeting)));
+    const week=weeks.find(w=>w.week===requested)||byId||currentWeek()||weeks[0];
+    const changed=activeWeek!==week?.week;
+    if(changed){
+      selected.clear();results.clear();activeWeek=week?.week||'';
+      editor.open=false;message.textContent='';
+    }
+    const list=$('#meetingList');list.replaceChildren();
+    $('#weeklyPanel').hidden=!week;
+    if(!week){
+      list.innerHTML=empty('暂无会议');editor.hidden=true;currentMeeting=editorId='';dirty=false;return;
+    }
+    for(const w of weeks){
+      const btn=document.createElement('button');
+      btn.dataset.week=w.week;btn.classList.toggle('active',w===week);
+      btn.setAttribute('aria-pressed',String(w===week));
+      const heading=document.createElement('strong'),detail=document.createElement('small');
+      heading.textContent=reviewWeekLabel(w.week);
+      detail.textContent=w.rows.length+' 项 · '+w.rows.filter(r=>r.selectable).length+' 项可起草';
+      btn.append(heading,document.createElement('br'),detail);
+      btn.onclick=()=>chooseWeek(w);list.append(btn);
+    }
+    // A successful creation stays disabled while refreshing. A subsequent
+    // explicit deletion in the review queue makes the item selectable again.
+    for(const row of week.rows){
+      const previous=results.get(row.key);
+      if(previous?.status==='success'&&(!row.selectable||!busy))results.delete(row.key);
+    }
+    const before=selected.size;
+    const revisions=new Map(week.rows.filter(eligible).map(row=>[row.key,row.revision]));
+    for(const [key,revision] of selected)if(revisions.get(key)!==revision)selected.delete(key);
+    if(before!==selected.size&&!busy)message.textContent='已取消勾选发生变化的条目，请重新核对。';
+    $('#weeklyHeading').textContent='委员会周纪要 · '+reviewWeekLabel(week.week);
+    if(supplement&&!changed&&preserve){draw();return}
+    const raw=week.meeting_ids.map(meetingById).filter(Boolean);
+    const m=raw.find(x=>String(x.id)===String(currentMeeting))||raw[0];
+    editor.hidden=!m||!canManage();
+    currentMeeting=m?String(m.id):'';
+    if(m){
+      source.replaceChildren(...raw.map(x=>new Option((x.automatic?'自动汇总':'手动纪要')+' · '+x.date+' · '+x.title,x.id)));
+      source.value=currentMeeting;
+      $('#meetingSourceLabel').hidden=raw.length<2;
+      renderMeetingEditor(m,!changed&&preserve&&dirty&&editorId===currentMeeting);
+      editorId=currentMeeting;
+      if(editNext){editor.open=true;editNext=false;$('#meetingTitle').focus()}
+    }else{editorId='';dirty=false}
+    draw();
+  }
+
+  $('#discardMeeting').onclick=()=>{
+    if(!confirm('放弃尚未保存的修改？'))return;
+    dirty=false;supplement=null;message.textContent='';render(false);
+  };
+  $('#weeklyAll').onclick=()=>{
+    const rows=currentWeek().rows.filter(eligible);
+    if(selected.size===rows.length)selected.clear();
+    else for(const row of rows)selected.set(row.key,row.revision);
+    draw();
+  };
+  $('#weeklyRefresh').onclick=()=>{if(!dirty)message.textContent='';return refreshRecords('meetings')};
+  $('#weeklyReview').onclick=()=>{
+    reviewWeek=activeWeek;reviewCategory='';reviewQueueMode='pending';return openReviewQueue();
+  };
+
+  async function draftOne(week,row,options){
+    const selection={week:week.week,minutes_selection:[identity(row)]};
+    const plan=await post('/api/ai/meeting-drafts/plan',{
+      meeting_id:row.meeting_id,template:AUTO_ROLE_TEMPLATE,...selection
+    });
+    const item=plan.items[0];
+    if(plan.meeting_id!==row.meeting_id||plan.items.length!==1||item.resolution_index!==row.resolution_index||
+       item.resolution_fingerprint!==row.resolution_fingerprint)throw new Error('起草依据已变化，请刷新纪要');
+    if(item.action!=='generate'||!item.selected||item.requires_confirmation||item.needs_review){
+      throw new Error(item.error||item.warnings?.join(' · ')||item.match_reason||'请到 AI 起草页核对材料');
+    }
+    if(String(item.topic_id)!==row.topic_id)throw new Error('主帖与勾选项不一致');
+    const result=await requestReplyDraft({...meetingDraftPayload(item,options,plan),...selection});
+    if(!result)return null;
+    if(!result.content||!result.draft_id)throw new Error('未生成可入队草稿');
+    return result.draft_id;
+  }
+
+  generateButton.onclick=async()=>{
+    if(dirty||busy||!canManage())return;
+    if(meetingDraftBusy||$('#generateDraft').dataset.running||outstanding){
+      toast('另有起草任务进行中，请稍后再试。');return;
+    }
+    const week=currentWeek(),options=draftGenerationOptions();
+    const rows=week.rows.filter(row=>eligible(row)&&selected.get(row.key)===row.revision);
+    if(!rows.length)return;
+    busy=meetingDraftBusy=true;renderMeetingDraftPlan();
+    let done=0,failed=0,cancelled=0;
+    try{
+      // Plan each checked source separately. One stale item must not block the remaining week.
+      for(const [i,row] of rows.entries()){
+        message.textContent='正在生成 '+(i+1)+' / '+rows.length+' · '+row.project;
+        results.set(row.key,{status:'working',message:'生成中'});draw();
+        try{
+          const id=await draftOne(week,row,options);
+          if(id){
+            done++;selected.delete(row.key);
+            results.set(row.key,{status:'success',message:'已入队'});
+          }else{
+            cancelled++;results.set(row.key,{status:'cancelled',message:'已取消'});
+          }
+        }catch(error){
+          failed++;results.set(row.key,{status:'error',message:error.message||'起草失败'});
+        }
+      }
+      await refreshRecords('meetings');
+      message.textContent='已进入审阅队列 '+done+' 项 · 失败 '+failed+' 项 · 取消 '+cancelled+' 项';
+      if(done)await loadReviewBadge();
+    }finally{
+      busy=meetingDraftBusy=false;draw();renderMeetingDraftPlan();
+    }
+  };
+
+  function markdown(week){
+    const rows=week.rows.map(r=>({...r,decision:(r.decision||'未决')+'（'+r.status+'）'}));
+    const lines=[meetingMarkdown({title:'委员会周纪要 · '+reviewWeekLabel(week.week),date:week.end,resolutions:rows})];
+    for(const row of week.rows){
+      const rec=recordFor(row.topic_id,week.week);
+      const items=row.past_round?rec?.past_rounds?.find(r=>String(r.number)===row.round)?.items:rec?.opinions;
+      if(!items?.length)continue;
+      lines.push('','### '+row.project+' · 委员原始意见'+(row.round?' · 第 '+row.round+' 轮':''),'',
+        ...items.map(item=>describeCommitteeOpinion(item)+(item.origin_week?'（沿用 '+item.origin_week+'）':'')));
+    }
+    for(const id of week.meeting_ids){
+      const m=meetingById(id);
+      if(m&&!m.automatic)lines.push('',meetingMarkdown({...m,resolutions:[],async_entries:[]}));
+    }
+    return lines.join('\n');
+  }
   async function open(room,action){
     if(action==='prepare')return prepare(room);
     if(action==='drafts'&&(meetingDraftBusy||$('#generateDraft').dataset.running||outstanding)){
@@ -79,6 +318,21 @@
     }
     const selected=room.meeting_id;
     const data=await api('/api/business-records');
+    if(Array.isArray(data.weeks)&&window.MinutesTable){
+      const week=data.weeks.find(w=>w.week===room.week||w.meeting_ids.includes(selected));
+      if(!week){toast('本周尚无评审记录。');return}
+      const same=activeWeek===week.week;
+      if(busy||checking)return;
+      if(!same&&dirty&&!confirm('当前纪要有尚未保存的修改，仍要切换吗？'))return;
+      if(!switchView('meetings'))return;
+      Object.assign(state,data);
+      render(same,week.week);
+      if(action==='drafts'){
+        message.textContent='勾选本周需要回复的项目后，点击「批量生成草稿」。';
+        $('#weeklyPanel').scrollIntoView({block:'nearest'});
+      }
+      return;
+    }
     const meeting=data.meetings.find(m=>m.id===selected&&m.automatic);
     if(!meeting){toast('本周尚未形成可查看的决议。');return}
     if(action==='minutes'&&dirty&&currentMeeting!==selected&&
@@ -100,5 +354,13 @@
   }
   $('#draftWeeklyMinutes').onclick=()=>open({meeting_id:currentMeeting},'drafts')
     .catch(error=>toast(error.message,true));
-  window.SparkMinutes={open,progress:()=>progress,editing:()=>dirty,loaded:()=>{dirty=false}};
+  window.SparkMinutes={open,render,currentWeek,markdown,progress:()=>progress,editing:()=>dirty||checking||busy,
+    supplement:()=>{
+      if(supplement&&!currentWeek()?.rows.some(row=>row.key===supplement.key&&row.revision===supplement.revision))
+        throw new Error('原记录已更新，请放弃修改后重新核对');
+      return !!supplement;
+    },
+    editOnLoad:()=>{editNext=true},loaded:()=>{dirty=false;supplement=null}};
+  // Workbench data can arrive before this script has loaded.
+  if(state?.weeks&&window.MinutesTable)renderMeetings(true);
 })();

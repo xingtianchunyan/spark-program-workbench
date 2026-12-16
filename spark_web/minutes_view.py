@@ -1,0 +1,170 @@
+"""Read-only weekly index over original meetings and business_records.project.
+
+Every draftable row refers back to its unmodified source resolution.  A majority,
+a historical snapshot or an inherited vote is not in itself a new resolution.
+"""
+from collections import defaultdict, namedtuple
+from datetime import date, timedelta
+import hashlib
+import json
+
+from . import agenda_rounds, approval_notice, business_records, committee_writing, meeting_agenda, meeting_drafts
+from .business_records import round_number
+
+_Source = namedtuple("_Source", "meeting_id index resolution automatic")
+
+
+def prepare_legacy_round(conn, record, week):
+    """Only on explicit confirmation, inside the host's write transaction."""
+    topic, week = meeting_agenda.opinion_key(record["topic_id"], week)
+    if (not record.get("legacy_pre_review") or record.get("week", week) != week
+            or agenda_rounds.read(conn, topic, week)):
+        raise ValueError("预审记录或评审轮次已变化，请刷新周纪要")
+    agenda_rounds.write(conn, topic, week, dict(
+        bucket="pre_review", number=1, title=record.get("title") or record.get("project") or "#" + topic,
+        pre_week=week, inherited=[], past=[], warning=""))
+
+
+def _status(row, record, duplicate):
+    if row["past_round"]:
+        return "历史轮次", "已有新一轮评审，请查看当前轮次"
+    if not row["topic_id"]:
+        return "待关联", "请在原纪要中关联有效的 Nervos Talk 主帖"
+    if duplicate:
+        return "待核对", "同轮有不同人工决议，请在原纪要中核对"
+    if any(d.get("floor") for d in record.get("drafts", [])):
+        return "已发布", "本周已有公开回复，请到审阅队列查看"
+    if record.get("drafts"):
+        return "已起草", "本周已有草稿，请到审阅队列查看"
+    if record.get("live_pending"):
+        return "会议中", "本项正等待会议主持人确认"
+    row["confirmable"] = bool(row["source"] not in ("carried", "manual") and row["round"]
+                              and row["phase"] and row["majority"])
+    if record.get("warning"):
+        return "待核对", record["warning"]
+    if row["source"] == "carried":
+        return "沿用", "沿用此前意见，本周未重新评审"
+    if row["source"] != "manual":
+        if not row["round"] or not row["phase"]:
+            return "历史记录", "缺少原评审轮次或阶段，请在人工纪要中补充决议"
+        if not row["majority"]:
+            return "待表决", "尚未形成多数，请委员确认表态"
+        if record.get("deferred"):
+            return "已暂缓", "会议暂缓本项，请核对后再确认"
+        if record.get("requires_discussion") or row["source"] == "pending":
+            if row["majority"] == "通过" and row["phase"] != "in_progress":
+                return "待核对", "请确认立项条件及批准的美元金额"
+            return "待核对", "已有多数表态，请核对意见并确认正式决议"
+        if record.get("saved_opinion_fingerprint") != row["opinion_fingerprint"]:
+            return "待核对", "委员意见已变化，请重新确认决议"
+    action, _, reason = meeting_drafts._template_choice(row)
+    if action != "generate":
+        return ("无需回复" if action == "skip" else "待核对"), reason
+    if row["decision"] == "反馈" and not committee_writing.public_text(row["note"]):
+        return "待核对", "请在原纪要中补充进展反馈，若本轮不回复可填「暂无沟通」"
+    if row["decision"] in ("通过", "有条件通过") and not approval_notice._usd(row["budget"]):
+        if row["phase"] == "in_progress":
+            return "待核对", "如为进展评审，请核对原纪要中的决议是否应为反馈或完成"
+        return "待核对", "请先核对批准的美元金额"
+    row["selectable"] = True
+    return "可起草", ""
+
+
+def _row(week, topic, number, record, source, current, duplicate):
+    mid, index, resolution, automatic = source or ("", None, {}, False)
+    fingerprint = meeting_drafts.resolution_fingerprint(mid, index, resolution) if source else ""
+    past = next((p for p in record.get("past_rounds", []) if str(p["number"]) == number), None)
+    legacy = bool(record.get("legacy_pre_review"))
+    phase = "pre_review" if legacy else record.get("phase", "")
+    majority = record.get("majority", "")
+    opinion = record.get("opinion_fingerprint", "")
+    if number != current:
+        phase = past.get("bucket", "") if past else ""
+        snapshot = meeting_agenda.opinion_snapshot(week, past["items"]) if past else None
+        majority = snapshot["decision"] if snapshot and snapshot["confirmed_majority"] else ""
+        opinion = snapshot["fingerprint"] if snapshot else ""
+    if automatic:
+        kind = "host" if record.get("confirmed_by") else "async"
+    elif source:
+        kind = "manual"
+    elif number == current and record.get("opinions") and all(o.get("origin_week") for o in record["opinions"]):
+        kind = "carried"
+        resolution = record.get("carried_resolution") or {}
+    else:
+        kind = "pending"
+    identity = ["topic", topic, number] if topic else ["unlinked", mid, index]
+    key = json.dumps([week, *identity], ensure_ascii=False, separators=(",", ":"))
+    row = dict(key=key, topic_id=topic, round=number, source=kind, meeting_id=mid,
+               resolution_index=index, resolution_fingerprint=fingerprint, phase=phase,
+               past_round=number != current, legacy_pre_review=legacy and number == current,
+               selectable=False, confirmable=False, majority=majority, opinion_fingerprint=opinion,
+               project=str(resolution.get("project") or record.get("title") or "未命名项目"),
+               main_post_url=str(resolution.get("main_post_url") or ("https://talk.nervos.org/t/" + topic if topic else "")))
+    for name in ("decision", "budget", "note"):
+        row[name] = str(resolution.get(name) or "")
+    row["status"], row["reason"] = _status(row, record, duplicate)
+    raw = json.dumps([row, record.get("agenda_revision")], sort_keys=True)
+    row["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+    return row
+
+
+def _rows(week, meetings, records):
+    # Older imports sometimes have only a written round label and no agenda.
+    # Prefer the active agenda number. Otherwise map blank labels to the latest.
+    current = {topic: str(r.get("round_number") or "") for topic, r in records.items()}
+    entries = []
+    labels = defaultdict(list)
+    for meeting in sorted(meetings, key=lambda m: m["date"], reverse=True):
+        mid = str(meeting["id"])
+        for index, res in enumerate(meeting.get("resolutions") or []):
+            topic, number = business_records.meeting_topic(res), round_number(res.get("round"))
+            if topic and number:
+                labels[topic].append(number)
+            entries.append((topic, number, _Source(mid, index, res, bool(meeting.get("automatic")))))
+    for topic, choices in labels.items():
+        if not current.get(topic):
+            numeric = all(n.isdecimal() for n in choices)
+            current[topic] = max(choices, key=lambda n: (len(n), n)) if numeric else choices[0]
+    for topic, record in records.items():
+        if record.get("legacy_pre_review") and not current[topic]:
+            current[topic] = "1"
+
+    sources, duplicates = {}, set()
+    for topic, number, source in entries:
+        number = number or current.get(topic, "")
+        # Never deduplicate unlinked manual entries by title or by position alone.
+        key = (topic, number, None if topic else source[:2])
+        prior = sources.get(key)
+        if not prior or (prior.automatic and not source.automatic):
+            sources[key] = source
+        elif not prior.automatic and not source.automatic:
+            # Equivalent round labels are already grouped by the normalized key.
+            if any(prior.resolution.get(k, "") != source.resolution.get(k, "")
+                   for k in ("decision", "budget", "note")):
+                duplicates.add(key)
+    for topic, record in records.items():
+        if any(record.get(k) for k in ("history", "opinions", "past_rounds", "since", "warning", "live_pending", "drafts")):
+            sources.setdefault((topic, current[topic], None), None)
+        for past in record.get("past_rounds", []):
+            sources.setdefault((topic, str(past["number"]), None), None)
+    return [_row(week, key[0], key[1], records.get(key[0], {}), source,
+                 current.get(key[0], key[1]), key in duplicates) for key, source in sources.items()]
+
+
+def build(meetings, records):
+    """One Wednesday–Tuesday group per week, preserving every original meeting id."""
+    originals, reviews = defaultdict(list), defaultdict(dict)
+    for meeting in meetings:
+        week = business_records.date_week(meeting.get("date"))
+        if week:
+            originals[week].append(meeting)
+    for record in records:
+        if record.get("week") and business_records.date_week(record["week"]) == record["week"]:
+            reviews[record["week"]][str(record["topic_id"])] = record
+    result = []
+    for week in sorted(originals.keys() | reviews.keys(), reverse=True):
+        rows = _rows(week, originals[week], reviews[week])
+        if rows or originals[week]:
+            end = (date.fromisoformat(week) + timedelta(days=6)).isoformat()
+            result.append(dict(week=week, end=end, meeting_ids=[str(m["id"]) for m in originals[week]], rows=rows))
+    return result

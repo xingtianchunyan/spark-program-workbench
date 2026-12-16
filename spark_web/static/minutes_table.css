@@ -1,0 +1,144 @@
+/* Weekly minutes live beside the week picker, so use the panel's available width. */
+.wm-list {
+  container-type:inline-size;
+  border:1px solid var(--line);
+  border-radius:10px;
+  overflow:hidden;
+}
+.wm-list, .wm-dialog {
+  font-size:13px;
+  line-height:1.55;
+  overflow-wrap:anywhere;
+}
+.wm-grid {
+  display:grid;
+  grid-template-columns:20px minmax(0,1.25fr) 85px minmax(0,1fr) 88px 56px;
+  align-items:center;
+  gap:6px 12px;
+  padding:12px;
+}
+.wm-head, .wm-empty {
+  color:#aab4c5;
+  font-size:12px;
+  background:#10131a;
+  padding:9px 12px;
+}
+.wm-empty {padding:24px;text-align:center}
+.wm-row {border-top:1px solid var(--line)}
+.wm-row:hover > .wm-grid, .wm-row.is-open > .wm-grid {background:var(--panel2)}
+.wm-row:has(.wm-select:checked) > .wm-grid {background:#1c2a22;box-shadow:inset 3px 0 var(--green)}
+.wm-grid .wm-select {width:17px;height:17px;margin:0;accent-color:var(--green);cursor:pointer}
+.wm-grid .wm-select:disabled {cursor:default;opacity:.6}
+.wm-list button, .wm-dialog button {padding:6px 10px;font-size:13px}
+.wm-list button.wm-toggle {
+  display:flex;
+  width:100%;
+  align-items:baseline;
+  padding:0;
+  text-align:left;
+  border:none;
+  background:none;
+  color:var(--text);
+  line-height:1.45;
+}
+.wm-toggle::before {content:'▸';flex:0 0 15px;color:var(--blue)}
+.wm-toggle[aria-expanded=true]::before {content:'▾'}
+.wm-toggle:hover span {color:var(--blue)}
+.wm-toggle span, .wm-summary {
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2;
+  overflow:hidden;
+}
+.wm-summary {color:#cbd3e0;-webkit-line-clamp:3}
+.wm-list .wm-project .wm-meta {padding:4px 0 0 15px}
+.wm-meta {color:#a3adc0;font-size:12px}
+.wm-meta, .wm-line, .wm-opinion, .wm-choice {min-width:0}
+.wm-choice {display:grid;gap:2px}
+.wm-money, .wm-hint {color:var(--amber);font-size:12px}
+.wm-ready {color:var(--green)}
+.wm-state {font-size:12px;color:#b6c0d2}
+.wm-state > div {margin-top:4px}
+.wm-action {text-align:right}
+.wm-action button {width:100%}
+.wm-action .wm-edit {border-color:#526b95;color:#b9d3ff;background:#1e2d46}
+.wm-action .wm-edit:hover {border-color:var(--blue)}
+.wm-list :is(input, button, summary):focus-visible, .wm-dialog :focus-visible {
+  outline:2px solid var(--blue);
+  outline-offset:2px;
+}
+.wm-detail {padding:14px 18px 16px 44px;background:#10131a;border-top:1px solid var(--line)}
+.wm-line, .wm-opinion {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.wm-line + .wm-hint, .wm-line + .wm-text, .wm-hint + .wm-text {margin-top:8px}
+.wm-link, .wm-vote {font-size:12px;color:#98beff}
+.wm-link {white-space:nowrap}
+.wm-label {display:block;margin-top:14px}
+.wm-originals {margin-top:6px}
+.wm-opinion {border-left:2px solid #586b89;padding:4px 0 4px 12px;margin:8px 0}
+.wm-text {white-space:pre-wrap;color:#d6deec;flex-basis:100%}
+.wm-history {margin-top:12px;color:#b6c0d2;font-size:12px}
+.wm-history summary {color:#98beff;cursor:pointer}
+.wm-history > * + * {margin-top:6px}
+.wm-history > a {display:inline-block;margin-right:8px}
+dialog.wm-dialog {max-height:90dvh;overflow:auto;background:var(--panel)}
+.wm-dialog h3 {margin:0 0 8px;font-size:18px}
+.wm-dialog .wm-hint:not(:empty) {margin-top:8px}
+.wm-dialog .wm-originals {max-height:25vh;overflow:auto;margin:10px 0 14px}
+.wm-dialog .wm-fields {display:flex;gap:12px;flex-wrap:wrap}
+.wm-dialog label {color:#c1ccde;flex:1 1 160px;min-width:0}
+.wm-dialog input, .wm-dialog select, .wm-dialog textarea {font-size:14px}
+.wm-dialog textarea {min-height:112px}
+.wm-dialog .wm-preview:not([hidden]) {
+  display:grid;
+  gap:8px;
+  justify-items:start;
+  padding:12px;
+  margin-top:10px;
+  border-radius:8px;
+  background:#10131a;
+}
+.wm-dialog .wm-actions {justify-content:flex-end;margin-top:16px}
+.wm-dialog button.primary {background:var(--green);color:#10130b}
+.wm-dialog button:disabled, .wm-list button:disabled {cursor:default;opacity:.65}
+@container (max-width:720px) {
+  .wm-head {display:none}
+  .wm-row:first-of-type {border-top:0}
+  .wm-grid {
+    grid-template-columns:20px minmax(0,1fr) 85px 56px;
+    gap:7px;
+  }
+  .wm-project {grid-column:2 / -1}
+  .wm-choice {grid-column:2;display:flex;flex-wrap:wrap;gap:3px 8px;align-items:center}
+  .wm-state {grid-column:3}
+  .wm-summary {grid-row:3;grid-column:2 / -1}
+  .wm-detail {padding:12px 12px 12px 39px}
+}
+@container (max-width:390px) {
+  .wm-grid {grid-template-columns:20px minmax(0,1fr) 56px}
+  .wm-choice {grid-column:2 / -1}
+  .wm-state {grid-column:2;grid-row:4}
+  .wm-action {grid-column:3;grid-row:4}
+  .wm-detail {padding:12px}
+}
+@media (max-width:560px) {
+  dialog.wm-dialog {padding:14px}
+}
+
+#view-meetings .split {grid-template-columns:minmax(204px,23%) minmax(0,1fr);gap:16px}
+#meetingList {overflow:auto;max-height:calc(100vh - 210px);scrollbar-width:thin}
+#meetingList button {line-height:1.6;overflow-wrap:anywhere}
+#meetingList button small, #weeklyCounts {color:#b1b9c7;font-weight:400}
+#weeklyPanel .week-head {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#weeklyPanel h2 {font-size:17px;margin:0 0 5px}
+#weeklyPanel .week-actions {flex-wrap:wrap;gap:8px;margin:16px 0 12px}
+#weeklyMessage:not(:empty) {color:#cbd4e5;font-size:13px;margin:10px 0;overflow-wrap:anywhere}
+#weeklyPanel:not([hidden]) + #meetingEditor {margin-top:20px;padding-top:14px;border-top:1px solid var(--line)}
+#meetingEditor summary {color:#c2cbd8;cursor:pointer;font-size:13px}
+#meetingEditor[open] summary {margin-bottom:12px}
+#meetingEditor .actions {flex-wrap:wrap}
+#meetingEditor .res-remove {padding:4px 7px}
+#meetingEditor #meetingSource {max-width:100%}
+@media(max-width:1000px){
+  #view-meetings .split {grid-template-columns:minmax(0,1fr)}
+  #meetingList {max-height:150px}
+}

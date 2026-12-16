@@ -560,7 +560,8 @@ class Store:
     def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
                           content: str, analysis: str = "", basis: dict | None = None,
                           replace_untouched: bool = True, *, reply_week: str = "",
-                          target_id: int | None = None, target_revision: str = "", target_round_token: str = "") -> int:
+                          target_id: int | None = None, target_revision: str = "", target_round_token: str = "",
+                          minutes_guard=None) -> int:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
         content = _visible_draft(content)
         if not content.strip():
@@ -572,13 +573,24 @@ class Store:
         week = opinions.get("week", "")
         now = utcnow()
         reply_week = reply_week or week_start(basis.get("meeting_date") or week or now)
+        minutes_batch = bool(basis.get("minutes_batch") or minutes_guard)
+        automatic = basis.get("meeting_id") == "async-" + reply_week and target_id is None
         with self.transaction() as conn:
-            if basis.get("meeting_id") == "async-" + reply_week and target_id is None:
-                # Two hosts/tabs can finish the same background AI request simultaneously.
-                from . import weekly_minutes
+            if minutes_batch and target_id is not None:
+                raise ReviewConflict("周纪要批量起草不能覆盖已有草稿")
+            if automatic or minutes_batch:
+                # Check inside BEGIN IMMEDIATE. A live host and a second tab can
+                # finish requests for the same topic at the same time.
+                replace_untouched = False
                 if conn.execute("SELECT 1 FROM review_drafts WHERE topic_id=? AND reply_week=? LIMIT 1",
                                 (topic_id, reply_week)).fetchone():
                     raise ReviewConflict("该项目本周已有草稿，请在审阅队列中核对")
+                if live_meeting.pending(conn, topic_id, reply_week):
+                    raise ReviewConflict("该项目尚未完成会议评审，请等待主持人确认")
+            if minutes_guard is not None:
+                minutes_guard(conn)
+            if automatic:
+                from . import weekly_minutes
                 entries = weekly_minutes.resolutions(conn, reply_week)
                 if not basis.get("resolution") or basis["resolution"] not in entries:
                     raise ReviewConflict("本周决议已更新，请重新读取后起草")

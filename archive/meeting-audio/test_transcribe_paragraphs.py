@@ -1,14 +1,8 @@
 from __future__ import annotations
 
-import importlib.util
 import unittest
-from pathlib import Path
 
-from spark_web.config import ROOT
-
-_spec = importlib.util.spec_from_file_location("transcribe_tool", ROOT / "tools" / "transcribe.py")
-transcribe_tool = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(transcribe_tool)
+import transcribe as transcribe_tool
 
 
 class ParagraphGroupingTests(unittest.TestCase):

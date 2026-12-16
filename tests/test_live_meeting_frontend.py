@@ -48,6 +48,81 @@ class MeetingUI(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
+    def test_weekly_copy_and_legacy_minutes_share_the_compact_editor(self):
+        p = self.page
+        row = dict(project="CellCat", decision="有条件通过", budget="400", note="按里程碑拨付",
+                   weekly_phase="pending", main_post_url="https://talk.nervos.org/t/11308",
+                   talk_url="https://talk.nervos.org/t/11308/9", talk_file="saved.txt", round="2")
+        auto = dict(id="async-" + WEEK, date=WEEK, title="周纪要", automatic=True, resolutions=[row])
+        old = dict(id="old", date="2026-12-08", title="旧会议", resolutions=[row],
+                   meet_link="https://meet.google.com/example", talk_topic_url="https://talk.nervos.org/t/11308",
+                   transcript="旧转写", ai_summary="旧摘要")
+        p.add_script_tag(path=STATIC / "weekly_minutes.js")
+        p.evaluate("""meetings=>{
+          state={session:{role:'operator'},meetings};
+          $('#view-overview').classList.remove('active');
+          $('#view-meetings').classList.add('active');
+          renderMeetings();
+          load=async()=>{};
+        }""", [auto, old])
+        self.assertEqual(p.locator('#meetingLink,#meetingTalk,#meetingTranscript,#meetingSummary,'
+                                   '#summarizeMeeting,#settingHfToken,.asr-panel').count(), 0)
+        self.assertTrue(p.locator("#draftWeeklyMinutes").is_visible())
+        self.assertTrue(p.locator("#deleteMeeting").is_disabled())
+        self.assertIn("另存", p.locator("#saveMeeting").inner_text())
+        exported = p.evaluate("meetingMarkdown(state.meetings[0])")
+        self.assertIn("按里程碑拨付", exported)
+        for empty in ("Meet：", "Talk：", "## AI 总结", "## 转写文本"):
+            self.assertNotIn(empty, exported)
+        p.locator("#meetingTitle").fill("人工核对")
+        p.evaluate("renderMeetings(true)")
+        with p.expect_request("**/api/meetings") as request:
+            p.locator("#saveMeeting").click()
+        self.assertEqual(request.value.post_data_json, dict(date=WEEK, title="人工核对", resolutions=[row]))
+        p.wait_for_function("$('#toast').textContent==='会议已保存'")
+        p.locator('[data-meeting=old]').click()
+        self.assertTrue(p.locator("#draftWeeklyMinutes").is_hidden())
+        self.assertTrue(p.locator("#deleteMeeting").is_enabled())
+        with p.expect_download() as downloaded:
+            p.locator("#exportMeetingMd").click()
+        exported = downloaded.value.path().read_text("utf-8")
+        for field in ("transcript", "ai_summary", "meet_link", "talk_topic_url"):
+            self.assertIn(old[field], exported)
+        p.locator(".res-talk-url").fill("https://talk.nervos.org/t/11308/10")
+        with p.expect_request("**/api/meetings/old/update") as request:
+            p.locator("#saveMeeting").click()
+        self.assertEqual(set(request.value.post_data_json), {"title", "date", "resolutions"})
+        self.assertNotIn("talk_file", request.value.post_data_json["resolutions"][0])
+
+    def test_review_matches_draft_basis_then_topic_and_week_and_keeps_old_transcripts(self):
+        p = self.page
+        p.evaluate("""week=>{
+          state={session:{role:'operator'},meetings:[
+            {id:'old',title:'旧会议',transcript:'CellCat 原文\\n\\n其他材料',talk_topic_url:'https://talk.nervos.org/t/slug/11308/9'}
+          ],records:[
+            {topic_id:'11308',week:'2026-12-09',opinions:[{username:'上周'}]},
+            {topic_id:'11308',week,opinions:[{username:'本周',note:'新意见'}],weekly_resolution:{decision:'待定'}}
+          ]};
+          window.sample={topic_id:'11308',title:'CellCat',reply_week:week};
+          renderReviewMeetings({...sample,basis:{resolution:{decision:'有条件通过',budget:'400'},
+            committee_opinions:{week,items:[{username:'委员',note:'原始意见'}]}}});
+        }""", WEEK)
+        box = p.locator("#reviewMeeting")
+        self.assertIn("预算：400", box.text_content())
+        self.assertIn("原始意见", box.text_content())
+        self.assertNotIn("新意见", box.text_content())
+        self.assertEqual(p.locator("#reviewTranscript").text_content(), "CellCat 原文")
+        p.evaluate("renderReviewMeetings(sample)")
+        self.assertIn("待定", box.text_content())
+        self.assertIn("新意见", box.text_content())
+        self.assertNotIn("上周", box.text_content())
+        p.evaluate("renderReviewMeetings({...sample,topic_id:'1130'})")
+        self.assertIn("暂无", box.text_content())
+        self.assertEqual(p.locator("#reviewMeetingSel").input_value(), "")
+        self.assertEqual(p.locator("#reviewTranscript").text_content(), "")
+        p.evaluate("state.meetings=[];renderReviewMeetings(sample)")
+        self.assertTrue(p.locator("#reviewArchive").evaluate("el=>el.hidden"))
+
     def serve(self, route):
         url = urlsplit(route.request.url)
         path = url.path
@@ -143,7 +218,7 @@ class MeetingUI(unittest.TestCase):
         js = (STATIC / "app.js").read_text("utf-8")
         p.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
         p.evaluate("""() => {
-          render=loadForumSettings=loadReviewBadge=loadAsrStatus=()=>{};
+          render=loadForumSettings=loadReviewBadge=()=>{};
           teamLogin=()=>new Promise(resolve=>window.unlock=resolve);
           window.boot=loadInitialWorkbench();
         }""")

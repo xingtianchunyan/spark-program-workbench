@@ -88,7 +88,8 @@ class MeetingDraftPlanningTests(unittest.TestCase):
     def test_skip_does_not_read_topic_or_match_post(self):
         def unusable(_):
             raise AssertionError("无需回复项目不得读取或匹配主帖")
-        for note in ("本次无需回复", "暂不回复", "No reply needed"):
+        for note in ("本次无需回复", "暂不回复", "No reply needed", "本周暂无沟通，无需回复。",
+                     "项目暂无更新，本轮无需回复。", "内部记录：暂不回复"):
             with self.subTest(note=note):
                 row = plan_one(linked_resolution(note=note), topic_loader=unusable,
                                post_matcher=unusable)["items"][0]

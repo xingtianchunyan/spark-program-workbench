@@ -1,6 +1,6 @@
-/* global api, asrBlob, asrFileName, asrMediaRecorder, currentMeeting, reviewDocument,
+/* global api, reviewDocument,
    reviewEditor, reviewBusy, reviewSelectedRange, reviewSelectionPoints, reviewSelection,
-   reviewEditingCommentId, reviewStatus, showReviewCommentDialog, toast */
+   reviewEditingCommentId, reviewStatus, showReviewCommentDialog */
 (() => {
   'use strict';
 
@@ -9,7 +9,7 @@
     method:'POST', body:JSON.stringify(data),
     ...(typeof AbortSignal.timeout === 'function' ? {signal:AbortSignal.timeout(timeout)} : {})
   });
-  const voice = data => post('/api/voice', data, data.action === 'file' ? 150000 : 18000);
+  const voice = data => post('/api/voice', data, 18000);
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const icon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></svg>';
   const histories = new Map(); // this page only, indexed by member/week/topic/round
@@ -19,7 +19,7 @@
   function status() {
     if (!capabilities) capabilities = api('/api/voice').catch(() => {
       capabilities = null;
-      return {live:false, file:false};
+      return {live:false};
     });
     return capabilities;
   }
@@ -451,7 +451,7 @@
           <p class="sv-reason"></p>
           <details class="sv-key-help" hidden>
             <summary>如何配置 Gemini 转写？</summary>
-            <p>请管理员在 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> 创建 API 密钥。实时和录音转写共用一个密钥。</p>
+            <p>请管理员在 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> 创建 API 密钥。</p>
             <p>在 Railway 工作台服务的 Variables 中添加 <code>SPARK_GEMINI_TRANSCRIBE_KEY</code>，部署后刷新页面。本地版请写入 .env 并重启。请勿把密钥贴进意见或批注。</p>
             <p>音频和术语会发送给 Google。请先核对<a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener noreferrer">项目额度</a>和<a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">数据使用条款</a>。免费服务请勿上传个人信息或保密内容。</p>
           </details>
@@ -536,7 +536,7 @@
       this.showHistory();
       if (this.history.blocked) this.message('有未能追加的内容，请核对「原话」。',true);
       this.initialized = status().then(config => {
-        this.find('key-help').hidden = !(config.provider === 'gemini' && config.file === false);
+        this.find('key-help').hidden = !(config.provider === 'gemini' && config.key_configured === false);
         const available = new Set(['keyboard']);
         if (Recognition) available.add('browser');
         if (config.live && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) available.add('gemini');
@@ -751,60 +751,11 @@
     update();
   }
 
-  function installFileTranscription() {
-    const local = byId('asrTranscribeBtn');
-    const panel = local.closest('.asr-panel');
-    panel.querySelector('h2').textContent = '录音转写';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.id = 'sv-file';
-    button.textContent = 'Gemini 转写';
-    button.title = '将音频发送至 Google Gemini · 最大 8 MB';
-    local.after(button);
-    const note = document.createElement('p');
-    note.className = 'muted';
-    note.textContent = '「转写」使用工作台本地模型。「Gemini 转写」将音频和热词发送至 Google，不含说话人分离，可能产生费用。';
-    panel.querySelector('.toolbar').after(note);
-    const recovered = document.createElement('textarea');
-    recovered.readOnly = recovered.hidden = true;
-    recovered.setAttribute('aria-label','其他会议的转写结果，请手动复制');
-    note.after(recovered);
-    button.onclick = async () => {
-      const audio = asrBlob, name = asrFileName, id = currentMeeting;
-      if (!id) return toast('请先选择会议。',true);
-      if (asrMediaRecorder?.state === 'recording') return toast('请先停止录音。',true);
-      if (!audio?.size) return toast('请先录音或选择音频文件。',true);
-      const vocabulary = byId('asrGlossary').value.split(/\n/).map(term=>term.trim()).filter(Boolean);
-      if (vocabulary.length > 100) return toast('Gemini 额外热词最多 100 个，请精简后重试。',true);
-      button.disabled = true;
-      try {
-        const config = await status();
-        if (!config.file) return toast(config.reason || '未启用 Gemini 转写，请选择其他转写方式。',true);
-        if (audio.size > config.max_file_bytes) return toast('Gemini 音频上限 8 MB，请分段或使用本地转写。',true);
-        if (id !== currentMeeting || audio !== asrBlob) return;
-        if (!confirm('将「'+name+'」和热词发送至 Google Gemini 转写，可能产生费用。已取得参会人同意并继续？')) return;
-        button.textContent = '转写中…';
-        const mime = audio.type || 'audio/'+(name.split('.').pop() || 'webm').toLowerCase();
-        const result = await voice({action:'file',mime_type:mime.replace(/^video\/webm/,'audio/webm'),
-          vocabulary,audio:bytesToBase64(new Uint8Array(await audio.arrayBuffer()))});
-        if (id !== currentMeeting) {
-          recovered.hidden = false;
-          recovered.value += '〔'+name+'〕\n'+result.text+'\n';
-          return toast('已切换会议，结果保留在录音转写区，请复制到原会议。',true);
-        }
-        append(byId('meetingTranscript'),result.text);
-        toast('已追加到转写文本，核对后请保存会议。');
-      } catch (error) { toast(error.message,true); }
-      finally { button.disabled = false; button.textContent = 'Gemini 转写'; }
-    };
-  }
-
   window.SparkVoice = {
     attachOpinion, stop, busy:()=>Boolean(pending.size),
     session(value) { meeting = value; synchronize(); }
   };
   installComments();
-  installFileTranscription();
   window.addEventListener('pagehide',stop);
   byId('logout').addEventListener('click',stop,true);
 })();

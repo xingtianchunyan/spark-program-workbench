@@ -11,14 +11,25 @@ from decimal import Decimal
 import json
 import re
 
-from . import agenda_rounds, committee_writing, meeting_agenda
+from . import agenda_rounds, committee_writing, meeting_agenda, meeting_drafts
 
 # Financial suggestions, scope changes and completion require explicit discussion.
+FINANCIAL = re.compile(
+    r"[$＄¥￥%％]|\d\s*(?:元|刀|u(?![a-z])|CKB)|CKB\s*\d|"
+    r"(?<![a-z])(?:usd[tc]?|ckb\s*payments?|budget|pay(?:ment|out)?|paid|funding|disburs\w*)(?![a-z])|"
+    r"(?:^|建议|改为|降至|调整为)\s*\d[\d,.]*\s*(?:[kw万千])?(?:[。；;，,]|$)|"
+    r"预算|金额|资金|拨付|打款|拨款|付款|放款|支付|资助|美元|美金|美刀|人民币|首款|尾款|分期|百分之", re.I)
 _CHECK = re.compile(
-    r"[$＄%％]|[0-9]+\s*(?:元|刀|USD|CKB)|\b(?:usd|usdt|ckb\s*payments?|budget|pay(?:ment|out)?|funding|"
-    r"milestones?|conditional|scope|disagree|hold off)\b|"
-    r"预算|金额|拨付|打款|拨款|付款|放款|资助|美元|美金|条件|结项|关停|终止|延期|"
-    r"验收|分期|里程碑|缩减|保留|移除|去掉|分歧|异议|待核|待确认|不同意|需讨论|上会讨论", re.I)
+    r"(?<![a-z])(?:milestones?|conditional|scope|disagree|hold off|exclude[ds]?|remove[ds]?)(?![a-z])|"
+    r"条件|结项|关停|关闭项目|终止|延期|验收|里程碑|交付范围|范围(?:变更|调整)|"
+    r"(?:变更|调整|扩大|缩小).{0,10}范围|缩减|保留|移除|去掉|删[去除掉]|排除|仅限|"
+    r"分歧|异议|待核|待确认|不同意|需讨论|上会讨论|再议|反对|改票|撤回|\[\[", re.I)
+_QUALIFIER = re.compile(
+    r"无需|不必|不要|不需|不应|不用|不建议|不支持|没必要|暂不|不再|暂无沟通|"
+    r"(?<![a-z])(?:no|not|never|without)(?![a-z])", re.I)
+_BALLOT_ONLY = re.compile(
+    r"我?(?:建议|同意|支持)?(?:通过|拒绝|待定|approve|reject|pending)|"
+    r"我?(?:同意|支持|赞成)|无意见|没(?:有)?意见|没问题|ok|lgtm", re.I)
 _USD = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,2})?")
 
 
@@ -31,22 +42,66 @@ def _snapshot(conn, topic, week):
     return meeting_agenda.opinion_snapshot(week, agenda_rounds.effective(conn, topic, week))
 
 
+def _sentences(note, choice):
+    """Compare whole sentences only. A shared substring can reverse a negation."""
+    sentences = {}
+    for part in re.split(r"(?<=[。；;！？!?])|(?<=\.)\s+|\n+", note):
+        part = part.strip()
+        hint = committee_writing.CONFLICT.match(part)
+        if hint and {"reject": "拒绝", "approve": "通过", "pending": "待定"}.get(
+                hint[1].lower(), hint[1]) != choice:
+            return None
+        key = " ".join(part.rstrip("。；;！!.").split()).casefold()
+        key = re.sub(r"(?<=[一-鿿]) | (?=[一-鿿])", "", key)
+        key = re.sub(r"^(?:请|建议)(?=补充|提供|更新|继续|提交|说明)", "", key)
+        if key and not _BALLOT_ONLY.fullmatch(key):
+            sentences.setdefault(key, part)
+    return sentences
+
+
 def _common_note(snapshot):
-    """Only pre-fill a shared, public reason. Never concatenate conflicting requests."""
-    if not snapshot or not snapshot["confirmed_majority"]:
+    """None requires review. An empty string records only the shared vote."""
+    from .live_meeting import MEMBERS
+
+    if not snapshot or not snapshot["confirmed_majority"] or len(snapshot["votes"]) != 1:
+        return None
+    notes = []
+    for item in snapshot["items"]:
+        raw = item["note"]
+        if not raw:
+            continue
+        if (item["username"] not in meeting_agenda.VOTING_MEMBERS
+                or meeting_agenda.OPINION_GROUP.get(item["decision"]) != snapshot["decision"]
+                or FINANCIAL.search(raw) or _CHECK.search(raw)):
+            return None
+        text = committee_writing.public_text(raw)
+        if not text or any(member in text.casefold() for member in MEMBERS):
+            return None
+        notes.append(text)
+    if not notes:
         return ""
-    notes = {committee_writing.public_text(i["note"]) for i in snapshot["items"]
-             if i["username"] in meeting_agenda.VOTING_MEMBERS
-             and meeting_agenda.OPINION_GROUP.get(i["decision"]) == snapshot["decision"]}
-    notes.discard("")
-    if len(notes) != 1:
+    parts = [_sentences(note, snapshot["decision"]) for note in notes]
+    if None in parts:
+        return None
+    # Never discard a qualification or a request to withhold a reply.
+    if len(notes) < 2 or any(s.keys() != parts[0].keys() for s in parts):
+        if any(_QUALIFIER.search(n) or meeting_drafts.NO_REPLY.search(n) for n in notes):
+            return None
+    # A silent second vote endorses the direction, not a single member's wording.
+    if len(notes) < 2:
         return ""
-    return notes.pop()
+    if len(set(notes)) == 1 and parts[0]:
+        return notes[0]
+    common = []
+    for key in parts[0]:
+        if all(key in s for s in parts):
+            # Keep a recommendation tentative even where another voter said "please".
+            common.append(next((s[key] for s in parts if s[key].startswith("建议")), parts[0][key]))
+    return "\n".join(common)
 
 
 def suggested_note(conn, topic, week):
-    note = _common_note(_snapshot(conn, topic, week))
-    return "" if _CHECK.search(note) else note
+    return _common_note(_snapshot(conn, topic, week)) or ""
 
 
 def _resolution(topic, info, decision, note, budget=""):
@@ -63,8 +118,6 @@ def automatic(topic, info, snapshot):
             or len(snapshot["votes"]) != 1):
         return None
     items = snapshot["items"]
-    if any(_CHECK.search(i["note"]) or (not i["decision"] and i["note"]) for i in items):
-        return None
     choice = snapshot["decision"]
     if any(i.get("origin_week") for i in items):
         # A fresh minority must not re-open an inherited result for auto-drafting.
@@ -72,12 +125,7 @@ def automatic(topic, info, snapshot):
                for i in items) < 2:
             return None
     note = _common_note(snapshot)
-    hint = committee_writing.CONFLICT.match(note)
-    if hint and {"reject": "拒绝", "approve": "通过", "pending": "待定"}.get(
-            hint[1].lower(), hint[1]) != choice:
-        return None
-    if not note and any(i["note"] for i in items):
-        # A common vote can still conceal disagreement on conditions or reasons.
+    if note is None:
         return None
     if info["bucket"] == "in_progress":
         if not note:
