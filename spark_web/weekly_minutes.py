@@ -11,7 +11,7 @@ from decimal import Decimal
 import json
 import re
 
-from . import agenda_rounds, committee_writing, meeting_agenda, meeting_drafts
+from . import agenda_rounds, committee_writing, execution_decisions, meeting_agenda, meeting_drafts
 
 # Financial suggestions, scope changes and completion require explicit discussion.
 FINANCIAL = re.compile(
@@ -31,6 +31,11 @@ _BALLOT_ONLY = re.compile(
     r"我?(?:建议|同意|支持)?(?:通过|拒绝|待定|approve|reject|pending)|"
     r"我?(?:同意|支持|赞成)|无意见|没(?:有)?意见|没问题|ok|lgtm", re.I)
 _USD = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,2})?")
+# A shared "通过" ballot alone may refer to either payment or review. Promote
+# only an unqualified, explicit milestone result agreed in the public notes.
+_MILESTONE_PASS = re.compile(
+    r"(?:(?:第?[0-9一二三四五六七八九十]+[个期]?)?里程碑(?:[0-9一二三四五六七八九十]+)?|"
+    r"milestone[0-9]*|m[0-9]+)(?:通过(?:评审|验收)?|(?:评审|验收)通过|passed)", re.I)
 
 
 def latest(conn, topic, week):
@@ -111,6 +116,23 @@ def _resolution(topic, info, decision, note, budget=""):
                 main_post_url="https://talk.nervos.org/t/" + topic, talk_url="")
 
 
+def _milestone_pass(snapshot):
+    if snapshot["decision"] != "通过":
+        return ""
+    agreements = {}
+    for item in snapshot["items"]:
+        text = item["note"].strip()
+        if not text:
+            continue
+        key = "".join(text.rstrip("。！!.").split()).casefold()
+        if item["decision"] != "通过" or not _MILESTONE_PASS.fullmatch(key):
+            return ""
+        agreements[item["username"]] = (key, text)
+    if len(agreements) >= 2 and len({key for key, _ in agreements.values()}) == 1:
+        return next(iter(agreements.values()))[1]
+    return ""
+
+
 def automatic(topic, info, snapshot):
     """A quick vote records a direction, never a grant amount or payout."""
     if (not info or info.get("warning") or not snapshot or not snapshot["confirmed_majority"]
@@ -124,20 +146,17 @@ def automatic(topic, info, snapshot):
         if sum(not i.get("origin_week") and meeting_agenda.OPINION_GROUP.get(i["decision"]) == choice
                for i in items) < 2:
             return None
-    note = _common_note(snapshot)
-    if note is None:
-        return None
     if info["bucket"] == "in_progress":
-        if not note:
-            return None
-        choice = "反馈"
-    elif choice == "通过":
+        note = _milestone_pass(snapshot)
+        return _resolution(topic, info, "通过评审", note) if note else None
+    note = _common_note(snapshot)
+    if note is None or choice == "通过":
         return None
     return _resolution(topic, info, choice, note)
 
 
 def _current(info, snapshot, row):
-    if not snapshot or not row or not row["outcome"] or row["fingerprint"] != snapshot["fingerprint"]:
+    if not row or not row["outcome"] or row["fingerprint"] != (snapshot or {}).get("fingerprint", ""):
         return None
     saved = json.loads(row["opinions"])
     return _active(info, saved)
@@ -158,8 +177,9 @@ def settled(conn, topic, week):
     if agenda_rounds.closed(conn, topic, week, info):
         return True
     snapshot = _snapshot(conn, topic, week)
-    if _current(info, snapshot, latest(conn, topic, week)):
-        return True
+    current = _current(info, snapshot, latest(conn, topic, week))
+    if current:
+        return current["decision"] != execution_decisions.INTERIM
     if not snapshot or info.get("warning"):
         return False
     if all(i.get("origin_week") for i in snapshot["items"]):
@@ -169,6 +189,8 @@ def settled(conn, topic, week):
 
 def carry(conn, topic, prior, old):
     """Return only an effective prior resolution with unchanged supporting votes."""
+    if old.get("bucket") == "in_progress":
+        return None  # A new execution week always starts a fresh review.
     snapshot = _snapshot(conn, topic, prior)
     if not snapshot or old.get("warning") or old.get("deferred_fingerprint") == snapshot["fingerprint"]:
         return None
@@ -181,8 +203,8 @@ def defer(conn, topic, week):
     """Keep the vote history, but do not treat it as a finished discussion."""
     info = agenda_rounds.read(conn, topic, week)
     snapshot = _snapshot(conn, topic, week)
-    if info and snapshot:
-        info["deferred_fingerprint"] = snapshot["fingerprint"]
+    if info and (snapshot or info["bucket"] in ("in_progress", "pending")):
+        info["deferred_fingerprint"] = snapshot["fingerprint"] if snapshot else ""
         agenda_rounds.write(conn, topic, week, info)
 
 
@@ -193,34 +215,43 @@ def confirm(conn, topic, week, member, data, now):
     if not info or agenda_rounds.closed(conn, topic, week, info):
         raise ValueError("本轮已发布或议项已变更，请刷新会议")
     snapshot = _snapshot(conn, topic, week)
-    if not snapshot or not snapshot["confirmed_majority"]:
-        raise ValueError("尚未形成多数，请委员确认表态或暂缓本项")
-    majority = snapshot["decision"]
-    decision = data.get("decision") or ("反馈" if info["bucket"] == "in_progress" else majority)
+    majority = snapshot["decision"] if snapshot and snapshot["confirmed_majority"] else ""
+    phase = info["bucket"]
+    decision = data.get("decision", "" if phase == "in_progress" else majority)
     budget = data.get("budget", "")
     note = data.get("note", "")
     if not all(isinstance(value, str) for value in (note, budget, decision)) or len(note) > meeting_agenda.OPINION_LIMIT:
         raise ValueError("请核对决议内容、预算和备注长度")
     note, budget = note.strip(), budget.strip()
-    if info["bucket"] == "in_progress":
-        if decision != "反馈" and (decision, majority) not in (("完成", "通过"), ("关闭", "拒绝")):
-            raise ValueError("进行中项目请确认与表态一致的反馈、完成或关闭")
-        if not committee_writing.public_text(note):
+    if not majority and not decision:
+        raise ValueError("尚未形成多数，请委员确认表态或暂缓本项")
+    execution_decisions.check_vote(phase, decision, majority)
+    if phase == "in_progress":
+        execution_decisions.check_execution(decision, budget, note)
+        if decision == execution_decisions.INTERIM:
+            # Only acknowledge receipt. The submitted opinions stay in the
+            # snapshot, but an old form's private notes are not a resolution.
+            note = ""
+        if decision == "反馈" and not committee_writing.public_text(note):
             raise ValueError("请记录进展反馈或结论，本轮不回复可填「暂无沟通」")
-    elif ("通过" if decision == "有条件通过" else decision) != majority:
-        raise ValueError("决议与多数表态不一致，请先核对或暂缓本项")
-    if decision in ("通过", "有条件通过"):
+    elif decision in ("通过", "有条件通过"):
         if not _USD.fullmatch(budget) or Decimal(budget) <= 0:
             raise ValueError("请手动确认批准的美元金额，最多两位小数")
     elif budget:
         raise ValueError("仅立项通过时填写批准预算")
     resolution = _resolution(topic, info, decision, note, budget)
-    if info.pop("deferred_fingerprint", None) or info.get("warning"):
+    if "deferred_fingerprint" in info or info.get("warning"):
         # The host has explicitly checked this version of the applicant material.
+        info.pop("deferred_fingerprint", None)
         info["warning"] = ""
         agenda_rounds.write(conn, topic, week, info)
     old = latest(conn, topic, week)
     if not (_current(info, snapshot, old) == resolution and json.loads(old["opinions"]).get("confirmed_by")):
+        # Preserve an explicitly empty ballot set. No fabricated member, vote,
+        # or majority, and the fingerprint matches the weekly row without votes.
+        if not snapshot:
+            snapshot = dict(week=week, items=[], votes={}, leaning_votes={}, decision="",
+                            confirmed_majority=False, suggested_decision="", conflict=False, fingerprint="")
         snapshot.update(resolution=resolution, confirmed_by=member)
         conn.execute("""INSERT INTO async_minutes
             (topic_id,week,title,at,fingerprint,outcome,summary,opinions) VALUES(?,?,?,?,?,?,?,?)""",

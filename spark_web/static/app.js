@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.26.2";
+const CLIENT_BUILD="2.27.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -1043,7 +1043,11 @@ async function loadChunk(id){try{const v=await api(`/api/knowledge/chunks?id=${e
 async function rebuildIndex(){try{const v=await api('/api/knowledge/rebuild',{method:'POST',body:'{}'});kbChunks=[];await ensureKbChunks();toast(v.returncode===0?`索引重建完成\n${v.stdout||''}`:`索引重建失败\n${v.stderr||''}`,v.returncode!==0)}catch(e){toast(e.message,true)}}
 
 /* ============================== 会议纪要 ============================== */
-const DECISIONS=['通过','有条件通过','待定','拒绝','反馈','关闭','完成'];
+function resolutionChoices(phase){
+  const options=MinutesTable.decisionOptions(phase);
+  if(options.includes('通过评审'))options.push('通过评审 + 同意拨款');
+  return options;
+}
 let recordRequest=0,agendaFilter='';
 function recordFor(topic,week){
   return (state?.records||[]).find(row=>row.topic_id===String(topic)&&row.week===week);
@@ -1075,7 +1079,10 @@ function recordStatus(r){
   if(r.new_floors?.length)tags.push('申请人新回复');
   if(r.publications.length||r.prior_publication)tags.push('已发布');
   for(const d of r.drafts)if(!d.floor&&!tags.includes(draftProgress(d)))tags.push(draftProgress(d));
-  if(r.requires_discussion&&!r.formal.length)tags.push('待讨论');
+  const result=r.formal[0]?.outcome||r.weekly_resolution?.decision;
+  if(result==='暂无沟通')tags.push('无需回复');
+  else if(!r.drafts.length&&(result==='待定论'||r.needs_reply&&!result))tags.push('待回复');
+  else if(r.requires_discussion&&!r.formal.length)tags.push('待讨论');
   else if(r.since&&['pending','in_progress'].includes(r.phase)&&!r.drafts.some(d=>d.created_at>=r.since))
     tags.push(r.majority?'多数意见 · '+r.majority:Object.keys(r.votes).length>1?'待讨论':'待评审');
   else if(!r.drafts.length&&!r.publications.length&&!r.prior_publication)
@@ -1177,7 +1184,7 @@ function renderMeetings(preserveEditor=false){
   renderMeetingEditor(m,preserveEditor&&m.id!=null&&String(selected)===String(m.id)&&
     (!m.automatic||globalThis.SparkMinutes?.editing()));
 }
-function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRows").innerHTML=rows.map((r,i)=>`<div class="res-row" data-i="${i}"><button type="button" class="res-remove danger" title="从原纪要移除本条，保存后生效" aria-label="移除第 ${i+1} 条决议">×</button><input class="res-project" data-i="${i}" value="${esc(r.project||'')}" placeholder="项目名称"><select class="res-decision" data-i="${i}">${[...new Set([r.decision||'',...DECISIONS])].map(d=>`<option value="${esc(d)}">${esc(d||'未决')}</option>`).join('')}</select><input class="res-round" data-i="${i}" value="${esc(r.round||'')}" placeholder="轮次" title="轮次"><input class="res-budget" data-i="${i}" value="${esc(r.budget||'')}" placeholder="预算" title="预算"><input class="res-note" data-i="${i}" value="${esc(r.note||'')}" placeholder="备注" title="备注"><input class="res-main" data-i="${i}" value="${esc(r.main_post_url||'')}" placeholder="主帖 URL" title="主帖 URL"><span class="res-talk"><input class="res-talk-url" data-i="${i}" value="${esc(r.talk_url||'')}" placeholder="关联帖 URL" title="关联帖 URL"><button class="res-fetch" data-i="${i}" title="获取 Talk 帖子内容并保存到本地">📎</button>${r.talk_file?`<small class="muted" title="${esc(r.talk_file)}">已存</small>`:''}</span></div>`).join('')||'<p class="muted">暂无决议，点击「➕ 添加决议」或「📥 导入纪要文本」</p>';
+function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRows").innerHTML=rows.map((r,i)=>`<div class="res-row" data-i="${i}"><button type="button" class="res-remove danger" title="从原纪要移除本条，保存后生效" aria-label="移除第 ${i+1} 条决议">×</button><input class="res-project" data-i="${i}" value="${esc(r.project||'')}" placeholder="项目名称"><select class="res-decision" data-i="${i}">${[...new Set([r.decision||'',...resolutionChoices(r.weekly_phase)])].map(d=>`<option value="${esc(d)}">${esc(d||'未决')}</option>`).join('')}</select><input class="res-round" data-i="${i}" value="${esc(r.round||'')}" placeholder="轮次" title="轮次"><input class="res-budget" data-i="${i}" value="${esc(r.budget||'')}" placeholder="预算" title="预算"><input class="res-note" data-i="${i}" value="${esc(r.note||'')}" placeholder="备注" title="备注"><input class="res-main" data-i="${i}" value="${esc(r.main_post_url||'')}" placeholder="主帖 URL" title="主帖 URL"><span class="res-talk"><input class="res-talk-url" data-i="${i}" value="${esc(r.talk_url||'')}" placeholder="关联帖 URL" title="关联帖 URL"><button class="res-fetch" data-i="${i}" title="获取 Talk 帖子内容并保存到本地">📎</button>${r.talk_file?`<small class="muted" title="${esc(r.talk_file)}">已存</small>`:''}</span></div>`).join('')||'<p class="muted">暂无决议，点击「➕ 添加决议」或「📥 导入纪要文本」</p>';
   // Keep the provenance of the row shown in this editor, even after a background refresh.
   $$('#resolutionRows .res-row').forEach((row,i)=>{
     row.originalResolution=rows[i];
@@ -1195,7 +1202,7 @@ function collectResolutions(){
     const read=key=>row.querySelector('.res-'+key).value.trim();
     const r={project:read('project'),decision:read('decision'),round:read('round'),budget:read('budget'),
       note:read('note'),main_post_url:read('main'),talk_url:read('talk-url')};
-    if(original?.weekly_phase&&r.main_post_url===original.main_post_url)r.weekly_phase=original.weekly_phase;
+    if(original?.weekly_phase&&r.main_post_url===(original.main_post_url||''))r.weekly_phase=original.weekly_phase;
     if(original?.talk_file&&r.talk_url===original.talk_url)r.talk_file=original.talk_file;
     return r;
   }).filter(r=>r.project);
@@ -1215,18 +1222,20 @@ async function refreshResPosts(){
 function meetingPayload(){
   return {date:$("#meetingDate").value,title:$("#meetingTitle").value,resolutions:collectResolutions()};
 }
+function resolutionMarkdown(rows){
+  const lines=['| 项目 | 决议 | 轮次 | 预算 | 备注 |','| --- | --- | --- | --- | --- |'];
+  for(const row of rows){
+    const cells=[row.project,row.decision,row.round,row.budget,row.note]
+      .map(v=>String(v??'').replace(/\|/g,'/').replace(/\r?\n/g,'<br>'));
+    lines.push('| '+cells.join(' | ')+' |');
+  }
+  return lines.join('\n');
+}
 function meetingMarkdown(m){
   const lines=['# '+(m.title||'委员会会议'),'','日期：'+(m.date||'')];
   if(m.meet_link)lines.push('Meet：'+m.meet_link);
   if(m.talk_topic_url)lines.push('Talk：'+m.talk_topic_url);
-  if(m.resolutions?.length){
-    lines.push('','## 决议','','| 项目 | 决议 | 轮次 | 预算 | 备注 |','| --- | --- | --- | --- | --- |');
-    for(const row of m.resolutions){
-      const cells=[row.project,row.decision,row.round,row.budget,row.note]
-        .map(v=>String(v??'').replace(/\|/g,'/').replace(/\r?\n/g,'<br>'));
-      lines.push('| '+cells.join(' | ')+' |');
-    }
-  }
+  if(m.resolutions?.length)lines.push('','## 决议','',resolutionMarkdown(m.resolutions));
   if(m.async_entries?.length){
     lines.push('','## 委员评审记录');
     for(const r of m.async_entries)lines.push('','### '+r.title,'',r.outcome||'待复核','',r.summary||'详见工作台内部评审记录');
@@ -1293,10 +1302,14 @@ function openMeetingDialog(manual=false){
     try{
       const {parsed}=await api('/api/meetings/parse',{method:'POST',body:JSON.stringify({text,mode})});
       if(request!==version||!dialog.open)return;
-      // Text and model output cannot establish a stored Talk file or a verified agenda phase.
+      // Only deterministic section headings supply phase hints. Never import stored file paths.
       const keys=['project','decision','round','budget','note','main_post_url','talk_url'];
-      const resolutions=(parsed.resolutions||[]).map(row=>
-        Object.fromEntries(keys.map(key=>[key,String(row[key]??'')])));
+      const resolutions=(parsed.resolutions||[]).map(row=>{
+        const value=Object.fromEntries(keys.map(key=>[key,String(row[key]??'')]));
+        if(mode==='regex'&&['in_progress','pending','pre_review','submitted'].includes(row.weekly_phase))
+          value.weekly_phase=row.weekly_phase;
+        return value;
+      });
       list.replaceChildren(...resolutions.map(previewRow));
       date.value=parsed.date||today;
       title.value=parsed.title||'导入的会议';

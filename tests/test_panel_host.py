@@ -69,6 +69,29 @@ class PanelHostTest(unittest.TestCase):
     def click(self, label):
         self.page.get_by_role("button", name=label, exact=True).click()
 
+    def test_sidebar_matches_workbench_decision_choices_in_each_phase(self):
+        room = self.start()
+        self.page.add_script_tag(path=PANEL.parents[1] / "spark_web" / "static" / "minutes_table.js")
+        snapshots = self.page.evaluate("""async room => {
+          const rows = [];
+          for (const bucket of ['in_progress', 'pending', 'pre_review']) {
+            for (const majority of ['通过', '待定', '拒绝', '']) {
+              const response = PanelHost.confirm({...room, majority, current:{...room.current, bucket, majority}});
+              const panel = [...document.querySelectorAll('.host-dialog option')]
+                .map(o => o.value).filter(v => v && v !== 'defer');
+              rows.push({bucket, majority, panel, web:MinutesTable.confirmOptions(bucket, majority)});
+              PanelHost.sync(null);
+              await response;
+            }
+          }
+          return rows;
+        }""", room)
+        for item in snapshots:
+            with self.subTest(bucket=item["bucket"], majority=item["majority"]):
+                self.assertEqual(item["panel"], item["web"])
+                if item["bucket"] == "pre_review":
+                    self.assertNotIn("暂无沟通", item["panel"])
+
     def test_grant_amount_and_busy_ack_bound_to_snapshot(self):
         s = self.start()
         live_meeting.action(self.store, A, WEEK, dict(action="heartbeat", session_id=s["session_id"],
@@ -101,12 +124,14 @@ class PanelHostTest(unittest.TestCase):
         with self.store.read_snapshot() as conn:
             self.assertEqual(weekly_minutes.resolutions(conn, WEEK)[0]["budget"], "400.00")
 
-    def test_no_majority_or_changed_round_only_allows_deferral(self):
+    def test_pending_no_majority_can_record_silence_and_stale_round_can_only_defer(self):
         room = self.start(votes=("通过", "待定", "拒绝"))
         p = self.page
         for snapshot in (dict(room, stale=True, majority="通过"), room):
             self.show(snapshot)
-            self.assertEqual(p.locator("option").all_text_contents(), ["暂缓本项，不起草"])
+            choices = [] if snapshot.get("stale") else ["暂无沟通"]
+            self.assertEqual(p.locator("option").all_text_contents(), choices + ["暂缓本项，不起草"])
+            self.assertEqual(p.locator("select").input_value(), "defer")
             self.assertFalse(p.locator("textarea").is_visible())
             self.assertFalse(p.locator("input[name=budget]").is_visible())
             self.click("暂缓并继续")
@@ -118,12 +143,13 @@ class PanelHostTest(unittest.TestCase):
         with self.store.read_snapshot() as conn:
             self.assertEqual(weekly_minutes.resolutions(conn, WEEK), [])
 
-    def test_progress_requires_note_and_ai_is_preview_only(self):
+    def test_failed_review_requires_public_reason_and_ai_is_preview_only(self):
         room = self.start("102", ("拒绝", "待定 · 偏拒绝", "通过"))
         self.show(room)
         p = self.page
-        self.assertEqual(p.locator("option").all_text_contents(), ["反馈", "关闭", "暂缓本项，不起草"])
-        p.locator("select").select_option("关闭")
+        self.assertEqual(p.locator("option").all_text_contents(),
+                         ["请选择本次处理方式", "未通过评审", "关闭", "提醒更新", "暂无沟通", "暂缓本项，不起草"])
+        p.locator("select").select_option("未通过评审")
         p.locator("textarea").fill("   ")
         self.click("写入纪要并继续")
         self.assertIn("纪要", p.get_by_role("alert").inner_text())
@@ -141,7 +167,72 @@ class PanelHostTest(unittest.TestCase):
         p.locator("textarea").fill("已停止维护")
         self.click("写入纪要并继续")
         data = p.evaluate("result")
-        self.assertEqual((data["decision"], data["budget"]), ("关闭", ""))
+        self.assertEqual((data["decision"], data["budget"]), ("未通过评审", ""))
+        self.assertEqual(live_meeting.action(self.store, HOST, WEEK, data)["phase"], "review")
+
+    def test_combined_payment_is_explicit_and_cleared_when_changing_choice(self):
+        room = self.start("102", ("通过", "通过", "拒绝"))
+        self.show(room)
+        p = self.page
+        choice = p.locator("select")
+        self.assertEqual(choice.input_value(), "")
+        self.assertEqual(p.locator("option").all_text_contents(),
+                         ["请选择本次处理方式", "通过评审", "同意拨款", "完成", "提醒更新", "暂无沟通", "暂缓本项，不起草"])
+        self.click("写入纪要并继续")
+        self.assertIn("请选择", p.get_by_role("alert").inner_text())
+        choice.select_option("通过评审")
+        check = p.locator("input[name=payout]")
+        amount = p.locator("input[name=budget]")
+        self.assertFalse(check.is_checked())
+        self.assertTrue(amount.is_hidden())
+        check.check()
+        self.assertTrue(p.locator(".host-dialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        amount.fill("400 USD")
+        choice.select_option("同意拨款")
+        self.assertFalse(check.is_checked())
+        self.assertTrue(check.is_hidden())
+        self.assertEqual(amount.input_value(), "")
+        choice.select_option("通过评审")
+        self.assertTrue(amount.is_hidden())
+        check.check()
+        for invalid in ("", "0%", "100.01%", "30.333%", "300 CKB", "-4", "400 或 200"):
+            amount.fill(invalid)
+            self.click("写入纪要并继续")
+            self.assertIn("100%", p.get_by_role("alert").inner_text())
+        amount.fill("40%")
+        self.click("写入纪要并继续")
+        data = p.evaluate("result")
+        self.assertEqual((data["decision"], data["budget"]), ("通过评审 + 同意拨款", "40%"))
+        self.assertEqual(live_meeting.action(self.store, HOST, WEEK, data)["phase"], "review")
+        with self.store.read_snapshot() as conn:
+            resolution = weekly_minutes.resolutions(conn, WEEK)[0]
+            self.assertEqual((resolution["decision"], resolution["budget"]), ("通过评审 + 同意拨款", "40%"))
+
+    def test_payment_alone_accepts_usd_and_never_adds_milestone_approval(self):
+        self.show(self.start("102", ("通过", "通过", "通过")))
+        p = self.page
+        p.locator("select").select_option("同意拨款")
+        self.assertTrue(p.locator("input[name=payout]").is_hidden())
+        p.locator("input[name=budget]").fill("400 USD")
+        self.click("写入纪要并继续")
+        data = p.evaluate("result")
+        self.assertEqual((data["decision"], data["budget"]), ("同意拨款", "400 USD"))
+        self.assertEqual(live_meeting.action(self.store, HOST, WEEK, data)["phase"], "review")
+
+    def test_no_votes_allow_neutral_reply_only_after_missing_voter_check(self):
+        self.show(self.start("102", ("", "", "")))
+        p = self.page
+        self.assertEqual(p.locator("option").all_text_contents(),
+                         ["请选择本次处理方式", "待定论 · 需回复", "提醒更新", "暂无沟通", "暂缓本项，不起草"])
+        p.locator("select").select_option("待定论")
+        self.assertTrue(p.locator("input[name=budget]").is_hidden())
+        self.assertTrue(p.locator("textarea").is_hidden())
+        self.click("写入纪要并继续")
+        self.assertIn("未完成", p.get_by_role("alert").inner_text())
+        p.locator("input[name=force]").check()
+        self.click("写入纪要并继续")
+        data = p.evaluate("result")
+        self.assertEqual((data["decision"], data["budget"], data["note"], data["force"]), ("待定论", "", "", True))
         self.assertEqual(live_meeting.action(self.store, HOST, WEEK, data)["phase"], "review")
 
     def test_invalidate_stale_decision_and_cancel_on_session_change(self):

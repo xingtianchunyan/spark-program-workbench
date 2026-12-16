@@ -209,7 +209,9 @@
     if(decisionDialog?.open&&(!isHost()||decisionDialog.dataset.token!==room.token)){
       const err=decisionDialog.querySelector('[role=alert]');
       err.textContent='评审信息已变化。请关闭后重新核对。';
-      decisionDialog.querySelector('button[type=submit]').disabled=true;
+      for(const el of decisionDialog.querySelectorAll('select,input,button[type=submit]'))el.disabled=true;
+      decisionDialog.querySelector('textarea').readOnly=true;
+      decisionDialog.querySelector('.live-summary').hidden=true;
     }
     window.SparkVoice?.session(room);
     draw();
@@ -290,17 +292,11 @@
     try{
       const result=await post({...guard(action,s),...extra});
       accept(result);
-      if(action==='next'&&automatic&&!extra.defer&&isHost())prepare(result,s.current.topic_id);
+      if(action==='next'&&automatic&&!extra.defer&&extra.decision!=='暂无沟通'&&isHost())prepare(result,s.current.topic_id);
       return true;
     }catch(error){
       warned=error.message;draw();return false;
     }finally{navigating=false;draw();schedule(600)}
-  }
-  function options(s){
-    const majority=s.majority||s.current.majority;
-    if(!majority||s.stale)return [];
-    if(s.current.bucket!=='in_progress')return majority==='通过'?['通过','有条件通过']:[majority];
-    return ['反馈',...(majority==='通过'?['完成']:majority==='拒绝'?['关闭']:[])];
   }
   function modal(doc,heading){
     const dialog=doc.createElement('dialog');dialog.className='comment-dialog live-dialog';
@@ -349,7 +345,7 @@
       }
     };
     use.onclick=()=>{
-      if(!current()||fields.decision.value==='defer'||!output.textContent)return;
+      if(!current()||ui.hidden||!output.textContent)return;
       fields.note.value=output.textContent;
       use.hidden=true;status.textContent='已填入纪要说明，请核对后再提交。';
       fields.note.focus();
@@ -357,47 +353,72 @@
   }
   function confirmCard(doc,s){
     if(decisionDialog?.open)return;
-    const choices=options(s), waiting=s.missing||[], writing=s.busy||[], danger=waiting.length||writing.length;
+    const phase=s.current.bucket, progress=phase==='in_progress', majority=s.majority??s.current.majority;
+    const choices=s.stale?[]:window.MinutesTable.confirmOptions(phase,majority);
+    const waiting=s.missing||[], writing=s.busy||[], danger=waiting.length||writing.length;
     const box=modal(doc,'确认评审完毕');
     decisionDialog=box;box.dataset.token=s.token;
     const notes=(s.opinions||[]).map(o=>'<p><b>'+esc(memberName(o.username))+' · '+esc(o.decision||'留言')+'</b> '+esc(o.note)+'</p>').join('');
     const warning=[waiting.length?'尚未提交表决的委员有 '+names(waiting)+'。':'',
       writing.length?names(writing)+' 仍在输入或等待转写。':'',s.warning,
-      s.stale?'本轮已有变化，只能暂缓。':!choices.length?'尚未形成多数意见，只能暂缓。':''].filter(Boolean).join(' ');
+      s.stale?'本轮已有变化，只能暂缓。':!majority?
+        (choices.length?'尚未形成多数意见。':'尚未形成多数意见，只能暂缓。'):''].filter(Boolean).join(' ');
     box.insertAdjacentHTML('beforeend','<form><strong>#'+esc(s.current.topic_id)+' '+esc(s.current.title)+'</strong>'+
       (notes?'<div class="live-opinions">'+notes+'</div>':'')+
       '<div class="live-warning">'+esc(warning)+'</div>'+
-      '<label>决议<select name="decision">'+choices.map(v=>'<option>'+esc(v)+'</option>').join('')+
+      '<label>决议<select name="decision" required>'+
+      (progress&&choices.length?'<option value="">请选择本次处理方式</option>':'')+
+      choices.map(v=>'<option value="'+esc(v)+'">'+esc(v==='待定论'?'待定论 · 需回复':v)+'</option>').join('')+
       '<option value="defer">暂缓本项，不起草</option></select></label>'+
-      '<label>确认立项金额（美元）<input name="budget" inputmode="decimal" autocomplete="off" placeholder="请按会议最终结论填写"></label>'+
+      '<label class="live-opt"><input type="checkbox" class="check" name="payout">同时同意拨款</label>'+
+      '<div class="comment-hint" aria-live="polite"></div>'+
+      '<label>'+(progress?'拨款比例或金额（美元）':'确认立项金额（美元）')+
+      '<input name="budget" autocomplete="off" inputmode="'+(progress?'text':'decimal')+
+      '" placeholder="'+(progress?'例如 40% 或 400 USD':'请按会议最终结论填写')+'"></label>'+
       '<div class="live-summary"></div>'+
       '<label>纪要说明<textarea name="note" rows="3" maxlength="4000" placeholder="仅填写已达成共识的内容"></textarea></label>'+
       (danger?'<label class="live-opt"><input type="checkbox" class="check" name="force" required>已核对未完成项，仍要继续</label>':'')+
       '<p role="alert"></p><div class="actions"><button type="button" class="live-cancel">返回讨论</button><button class="primary" type="submit">写入纪要并继续</button></div></form>');
     const form=box.querySelector('form'), fields=form.elements;
     fields.note.value=s.current.suggested_note||'';
-    if(choices.length)offerSummary(box,s,form);
+    if(!progress&&!majority)fields.decision.value='defer';
+    if(choices.length&&majority)offerSummary(box,s,form);
     const submit=form.querySelector('button[type=submit]'), err=form.querySelector('[role=alert]');
     function update(){
-      const value=fields.decision.value, defer=value==='defer', funding=['通过','有条件通过'].includes(value);
+      const value=fields.decision.value, defer=value==='defer', interim=value==='待定论';
+      fields.payout.parentElement.hidden=value!=='通过评审';
+      if(value!=='通过评审')fields.payout.checked=false;
+      const payout=value==='同意拨款'||fields.payout.checked;
+      const funding=payout||['通过','有条件通过'].includes(value);
       fields.budget.parentElement.hidden=!funding;fields.budget.required=funding;
-      form.querySelector('.live-summary').hidden=defer;
-      fields.note.parentElement.hidden=defer;fields.note.required=!defer&&s.current.bucket==='in_progress';
+      if(!funding||progress)fields.budget.value='';
+      text(form.querySelector('.comment-hint'),interim?'告知申请人评审仍在进行，不作结论或拨款承诺。':
+        value==='暂无沟通'?'仅记录纪要，不生成回复。':payout?'只记录拨款决议，不会执行付款。':
+        value==='通过评审'?'仅通过本次评审。如需一并拨款，请勾选并填写比例或金额。':'');
+      fields.note.parentElement.hidden=!value||defer||interim;
+      form.querySelector('.live-summary').hidden=fields.note.parentElement.hidden||value==='暂无沟通';
+      fields.note.required=value==='未通过评审';
+      fields.note.placeholder=fields.note.required?'请填写可向申请人说明的未通过原因（必填）':'仅填写已达成共识的内容';
+      err.textContent='';
       text(submit,defer?'暂缓并继续':'写入纪要并继续');
     }
-    fields.decision.onchange=update;update();
+    fields.decision.onchange=fields.payout.onchange=update;update();
+    fields.budget.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
     form.querySelector('.live-cancel').onclick=()=>box.close();
     form.onsubmit=async e=>{
       e.preventDefault();
       if(navigating||submit.disabled)return;
       if(room?.token!==s.token||!isHost()){err.textContent='评审信息已变化，请重新核对。';return}
-      const decision=fields.decision.value,defer=decision==='defer';
+      const decision=fields.payout.checked?'通过评审 + 同意拨款':fields.decision.value,defer=decision==='defer';
       const budget=fields.budget.required?fields.budget.value.trim():'';
-      if(fields.budget.required&&(!/^\d+(?:\.\d{1,2})?$/.test(budget)||Number(budget)<=0)){
-        err.textContent='请填写大于零的美元金额，最多保留两位小数。';fields.budget.focus();return;
+      if(fields.budget.required&&!(progress?window.MinutesTable.validFunding(budget):
+          /^\d{1,9}(?:\.\d{1,2})?$/.test(budget)&&Number(budget)>0)){
+        err.textContent=progress?'请填写正数美元金额或不超过 100% 的正比例，最多两位小数。':
+          '请填写大于零的美元金额，整数最多九位，最多两位小数。';
+        fields.budget.focus();return;
       }
-      const note=fields.note.value.trim();
-      if(fields.note.required&&!note){err.textContent='请填写纪要说明。';return}
+      const note=fields.note.parentElement.hidden?'':fields.note.value.trim();
+      if(fields.note.required&&!note){err.textContent='请在纪要说明中填写未通过原因。';fields.note.focus();return}
       submit.disabled=true;
       const ok=await change('next',{decision:defer?'':decision,budget,note:defer?'':note,
         token:s.token,defer,force:fields.force?.checked===true},s);

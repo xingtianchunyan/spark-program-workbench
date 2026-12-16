@@ -14,6 +14,7 @@ from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
 from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
+from .execution_decisions import COMBINED, FUNDING, INTERIM, check_execution, valid_funding
 
 
 _LOCK = threading.RLock()
@@ -539,8 +540,9 @@ def format_resolution_info(meeting: dict | None) -> tuple[str, str]:
         lines.append(f"项目: {r.get('project', '')}")
         lines.append(f"决议: {r.get('decision', '')}")
         lines.append(f"轮次: {r.get('round', '')}")
-        lines.append(f"预算: {r.get('budget', '')}")
-        lines.append(f"备注: {r.get('note', '')}")
+        label = "本期批准拨款" if r.get("decision") in FUNDING else "预算"
+        lines.append(f"{label}: {r.get('budget', '')}")
+        lines.append(f"备注: {committee_writing.public_text(str(r.get('note') or ''))}")
         lines.append("---")
     return "\n".join(lines), str(meeting.get("date", ""))
 
@@ -668,7 +670,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     # Keep the complete vote snapshot in draft_basis for review and stale-data
     # checks. Only a confirmed weekly resolution may supply applicant-facing terms.
-    resolution_only = bool(resolution and (resolution.get("weekly_phase") or payload.get("minutes_batch")))
+    execution = (resolution or {}).get("decision") in draft_situations.EXECUTION
+    interim = (resolution or {}).get("decision") == INTERIM
+    resolution_only = bool(resolution and (execution or resolution.get("weekly_phase") or payload.get("minutes_batch")))
     opinion_material = None if resolution_only else committee_opinions
     choice = meeting_drafts.resolve_draft_inputs(
         templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
@@ -682,6 +686,20 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     template_text, structure = template["template"], template["structure"]
     basis, applicant_reply = choice["draft_situation"], choice["applicant_reply"]
     payment = choice.get("payment")
+    if execution:
+        weekly_material = None
+        supplement_content = ""
+    if interim:
+        recent = draft_templates.latest_applicant_reply(topic_full, history)
+        sample = str((recent or {}).get("text") or post.get("content") or post.get("title") or "")
+        chinese = len(re.findall(r"[\u4e00-\u9fff]", sample)) > len(re.findall(r"[A-Za-z]+", sample))
+        language = "zh" if chinese else "en"
+        structure = dict(structure, opening=language, ending_language=language)
+    elif (resolution or {}).get("decision") == COMBINED:
+        funding = draft_templates.defaults("拨款审批", builtin=True)["sections"]
+        structure = {**structure, "sections": {
+            **structure["sections"],
+            "format": "在同一份回复中，里程碑评审结论之后明确本期拨款获批。" + funding["reasons"]}}
     if payload.get("opinion_batch") and structure["kind"] != "reply":
         raise ValueError("会前意见批量起草请使用项目回帖模板")
 
@@ -696,12 +714,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             and structure["sections"].get("closing") == draft_templates.LIAISON_SIGNATURE):
         structure = {**structure, "sections": {**structure["sections"], "closing": draft_templates.ZZ_SIGNATURE}}
     kind = structure["kind"]
-    mode = "off" if payment else str(payload.get("knowledge_mode") or structure["knowledge"])
+    mode = "off" if payment or interim else str(payload.get("knowledge_mode") or structure["knowledge"])
     if mode not in draft_templates.KNOWLEDGE_MODES:
         raise ValueError("知识检索方式无效")
     profile = drafting_characters.public_profile(character)
     formal = choice.get("formal_decision") or (resolution or {}).get("decision")
-    liaison = (kind == "reply" and not payment and
+    liaison = (kind == "reply" and not payment and not interim and
                (profile["id"] == "xingtianchunyan" or template_name == approval_notice.ROLE))
     approval = None
     # A confirmed application carries the same financial terms regardless of the
@@ -723,7 +741,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     elif payload.get("approval_terms") is not None:
         raise ValueError("立项结论或材料已变化，请重新核对后起草")
     writing = None
-    if formal and kind == "reply" and not payment:
+    if formal and kind == "reply" and not payment and not interim:
         opinion_material, writing = committee_writing.prepare(
             opinion_material or {"items": [], "votes": {}}, formal, payload, signer, profile,
             choice.get("formal_wording", ""), recorded=bool(resolution))
@@ -735,16 +753,17 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                 str(resolution.get("note") or ""), re.I))
         if writing["mode"] == "edit" and mode == "auto":
             mode = "off"
-    elif payload.get("writing_mode") or payload.get("writing_base"):
+    elif not interim and (payload.get("writing_mode") or payload.get("writing_base")):
         raise ValueError("当前议项已变化，请重新核对起草方式")
     if approval:
         writing["warnings"].extend(approval["warnings"])
     reasons_only = bool(writing and formal == "拒绝" and not writing["invitation"])
     opinion_notes = "\n".join(item["note"] for item in (opinion_material or {}).get("items", []))
-    notes = f"{opinion_notes}\n{(resolution or {}).get('note', '')}\n{supplement_content}"
+    public_note = committee_writing.public_text(str((resolution or {}).get("note") or ""))
+    notes = f"{opinion_notes}\n{public_note}\n{supplement_content}"
     if writing and writing["mode"] == "brief" and mode == "auto":
         mode = "off"
-    sources = draft_templates.select_knowledge(tracker, mode, kind, post, notes, scopes=knowledge_scopes())
+    sources = [] if interim else draft_templates.select_knowledge(tracker, mode, kind, post, notes, scopes=knowledge_scopes())
     if writing and mode != "off":
         technical = set(re.findall(r"\b[A-Z][A-Z0-9]{2,}\b", notes)) - {"CKB", "USD"}
         evidence = " ".join(x["content"] for x in sources).casefold()
@@ -788,11 +807,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     direct_progress = (template_name.startswith("周报互动-")
                        or template.get("role_template", {}).get("matter") == "progress")
     opening = draft_templates.opening_text(structure, history, post.get("author") or "",
-                                          greeting_only=direct_progress or first_rejection or bool(pending))
+                                          greeting_only=execution or direct_progress or first_rejection or bool(pending))
     if first_rejection:
         opening = "\n\n".join(filter(None, (opening, rejection["first"])))
     ending_key, ending = draft_templates.reply_ending(structure, history)
-    if pending:
+    if pending or execution:
         ending_key = ending = ""
     if approval:
         opening = draft_templates.opening_text(structure, history, post.get("author") or "", greeting_only=True)
@@ -813,6 +832,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             if language not in ("en", "zh"):
                 language = structure["opening"]
             signature = drafting_characters.reply_signature(signer, language, signature, kind)
+    if interim:
+        signature = drafting_characters.reply_signature(
+            signer, language, draft_templates.LIAISON_SIGNATURE, "reply") if signer else ""
     if payment:
         opening = first_payment.greeting(post.get("author") or "")
         ending_key = ending = ""
@@ -885,7 +907,13 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             context["liaison_style"] = reference_style
             style += " " + reference_style["guide"]
     fixed_body = ""
-    if approval:
+    interim_text = ""
+    if interim:
+        body = ("谢谢你提交材料。委员会已收到，目前仍在评审中。" if language == "zh" else
+                "Thank you for the update. The committee has received it and is still reviewing it.")
+        interim_text = "\n\n".join(filter(None, (opening, body, signature)))
+        stages = []
+    elif approval:
         context["approval"] = approval
         stages = ([{"name": "整理立项条件", "prompt": approval_notice.prompt(
             approval, context.get("liaison_style", {}).get("guide", ""))}]
@@ -913,7 +941,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             applicant_reply=materials.get("applicant_reply"),
             situation=({**basis, "matched_clauses": []} if writing else basis), writing=writing, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection),
             proposal_pending=bool(pending), rejection_reasons_only=reasons_only)}]
-    if (not approval and committee_opinions and kind=="reply" and not payment and
+    if (stages and not execution and not approval and committee_opinions and kind=="reply" and not payment and
             (writing or {}).get("mode") not in ("brief","edit") and
             (committee_opinions.get("last_reply_floor") or committee_opinions.get("review_warning")
              or any(item.get("origin_week") for item in committee_opinions["items"]))):
@@ -938,7 +966,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         stages[0]["prompt"] += "\n\n" + weekly_report.prompt_material(weekly_material)
 
     return {
-        "provider": provider, "model": model, "stages": stages,
+        "provider": provider, "model": model, "stages": stages, "interim_text": interim_text,
         "template_name": template_name, "template_text": reference,
         "fixed_body": fixed_body, "proposal_rejection": rejection, "proposal_pending": pending,
         "writing": writing, "rejection_reasons_only": reasons_only, "opinion_material": opinion_material,
@@ -1169,7 +1197,21 @@ def _project_match_score(project_name: str, post: dict) -> float:
 _HISTORICAL_MEETING_FIELDS = ("talk_topic_url", "transcript", "ai_summary", "meet_link")
 
 
+def _validate_execution_rows(rows):
+    # Validate the original editor and text imports as well as weekly edits.
+    for index, row in enumerate(rows or [], 1):
+        if not isinstance(row, dict) or not isinstance(row.get("decision", ""), str):
+            raise ValueError(f"第 {index} 条决议格式无效")
+        decision = row.get("decision")
+        if decision in draft_situations.EXECUTION or decision == "暂无沟通":
+            try:
+                check_execution(decision, row.get("budget") or "", str(row.get("note") or ""))
+            except ValueError as exc:
+                raise ValueError(f"第 {index} 条决议需核对，{exc}") from exc
+
+
 def new_meeting(payload: dict) -> dict:
+    _validate_execution_rows(payload.get("resolutions"))
     with _LOCK:
         data = load_data()
         meeting = {
@@ -1188,6 +1230,7 @@ def new_meeting(payload: dict) -> dict:
 
 
 def update_meeting(meeting_id: str, payload: dict) -> dict:
+    _validate_execution_rows(payload.get("resolutions"))
     with _LOCK:
         data = load_data()
         for meeting in data.get("meetings", []):
@@ -1215,17 +1258,40 @@ def delete_meeting(meeting_id: str) -> dict:
 # 会议纪要文本解析（移植自桌面版 _parse_meeting_text / _parse_meeting_numbered_format）
 # ---------------------------------------------------------------------------
 
+_EXECUTION_LABEL = r"通过评审[ \t]*[+＋][ \t]*同意拨款|未通过评审|不通过评审|通过评审|提醒更新|同意拨款|暂无沟通|待定论"
+_TABLE_LABEL = _EXECUTION_LABEL + r"|[有无附]条件通过|通过|拒绝|待定|关闭|完成|延期|补充材料|否决|不通过|未通过"
+
+
 def standardize_decision(raw: str) -> str:
-    """标准化决议为5种：通过/待定/拒绝/关闭/完成。"""
+    """Keep execution decisions distinct from application outcomes."""
+    value = re.sub(r"\s*[+＋]\s*", " + ", (raw or "").strip().lower())
+    if value in draft_situations.EXECUTION or value == "暂无沟通":
+        return value
     mapping = {
         "通过": "通过", "approved": "通过", "pass": "通过", "approve": "通过",
         "拒绝": "拒绝", "rejected": "拒绝", "reject": "拒绝", "否决": "拒绝",
-        "不通过": "拒绝", "fail": "拒绝",
+        "不通过": "拒绝", "未通过": "拒绝", "不通过评审": "未通过评审", "fail": "拒绝",
         "待定": "待定", "pending": "待定", "延期": "待定", "补充材料": "待定",
         "关闭": "关闭", "close": "关闭", "closed": "关闭",
         "完成": "完成", "completed": "完成", "done": "完成", "finish": "完成",
     }
-    return mapping.get((raw or "").strip().lower(), "待定")
+    return mapping.get(value, "待定")
+
+
+def _execution_budget(decision, rest):
+    """Only a funding action followed directly by a single amount can set it."""
+    if decision not in FUNDING:
+        return ""
+    # Never truncate a comma-grouped amount such as "$1,000" to "$1".
+    value = re.split(r"[，。；;\n]|,(?!\s*\d)", rest.lstrip(" \t:：，,"), maxsplit=1)[0].strip()
+    return value if valid_funding(value) else ""
+
+
+def _imported_resolution(project, decision, budget, note, in_progress=False):
+    row = dict(project=project, decision=decision, budget=budget, note=note)
+    if in_progress or decision in draft_situations.EXECUTION:
+        row["weekly_phase"] = "in_progress"
+    return row
 
 
 _MONEY = re.compile(
@@ -1266,11 +1332,10 @@ def parse_meeting_numbered_format(text: str) -> list[dict]:
     """
     SECTION_WORDS = {"in-progress", "in progress", "inprogress", "pending",
                      "submitted", "rejection", "completion", "closure",
-                     "进行中", "待定", "已提交", "拒绝", "完成", "关闭"}
+                     "进行中", "待定", "已提交", "预审项目", "拒绝", "完成", "关闭"}
     SECTION_DEFAULT_DECISION = {"pending": "待定", "待定": "待定"}
     DECISION_PATTERNS = [
-        (re.compile(r'拒绝|否决|不通过|reject', re.IGNORECASE), "拒绝"),
-        (re.compile(r'中期打款|里程碑打款|打款'), "通过"),
+        (re.compile(r'拒绝|否决|[未不]通过|reject', re.IGNORECASE), "拒绝"),
         (re.compile(r'通过|(?:有条件|附条件|无条件)批准|approved|pass|conditional approval', re.IGNORECASE), "通过"),
         (re.compile(r'完成结项|结项|完成|complet|done|finish', re.IGNORECASE), "完成"),
         (re.compile(r'关闭|close', re.IGNORECASE), "关闭"),
@@ -1317,37 +1382,36 @@ def parse_meeting_numbered_format(text: str) -> list[dict]:
         body_lines = it["body"]
         full_text = "\n".join([head] + body_lines).strip()
 
-        decision = ""
-        for pat, std in DECISION_PATTERNS:
-            if pat.search(head):
-                decision = std
-                break
-        if not decision and body_lines:
-            for pat, std in DECISION_PATTERNS:
-                if pat.search(body_lines[0]):
-                    decision = std
-                    break
+        in_progress = it["section"] in {"in-progress", "in progress", "inprogress", "进行中"}
+        action = re.match(rf"(?:{_EXECUTION_LABEL})", full_text)
+        decision = standardize_decision(action[0]) if action else ""
+        if not decision and not in_progress:
+            decision = next((std for line in [head, *body_lines[:1]] for pat, std in DECISION_PATTERNS
+                             if pat.search(line)), "")
+        elif in_progress and not decision:
+            # An unqualified pass is not authority to release funds. Preserve
+            # unrecognized wording for the operator to confirm in the dialog.
+            match = re.match(r"(?:完成结项|结项|完成|关闭)(?=[\s,，。:：；;]|$)", head)
+            if match:
+                decision = "关闭" if match[0] == "关闭" else "完成"
         if not decision:
             decision = SECTION_DEFAULT_DECISION.get(it["section"], "")
 
-        budget = _meeting_budget(full_text)
+        budget = (_execution_budget(decision, full_text[action.end():]) if action else
+                  "" if in_progress else _meeting_budget(full_text))
 
-        note_parts = []
-        # Preserve conditional language, scope exclusions and all amount labels.
-        # Stripping every decision token broke "有条件通过" and payment stage names.
-        head_rest = re.sub(r'^(?:通过|拒绝|待定|关闭|完成|approved|rejected|pending)(?=[\s:：,，。$]|$)',
-                           '', head, flags=re.I)
-        head_rest = head_rest.strip(' \t-—:：,，')
-        if head_rest and head_rest != budget:
-            note_parts.append(head_rest)
-        note_parts.extend(body_lines)
-
-        resolutions.append({
-            "project": project,
-            "decision": decision,
-            "budget": budget,
-            "note": "\n".join(note_parts).strip(),
-        })
+        if action:
+            note = full_text[action.end():].strip(" \t\n:：，,。；;")
+            if budget and note.startswith(budget):
+                note = note[len(budget):].strip(" \t\n:：，,。；;")
+        elif in_progress and not decision:
+            note = full_text
+        else:
+            # Preserve conditional language, scope exclusions and all amount labels.
+            head_rest = re.sub(r'^(?:通过|拒绝|待定|关闭|完成|approved|rejected|pending)(?=[\s:：,，。$]|$)',
+                               '', head, flags=re.I).strip(' \t-—:：,，')
+            note = "\n".join(([head_rest] if head_rest and head_rest != budget else []) + body_lines).strip()
+        resolutions.append(_imported_resolution(project, decision, budget, note, in_progress))
 
     return resolutions
 
@@ -1382,48 +1446,50 @@ def parse_meeting_text(text: str) -> dict:
         return result
 
     pattern1 = re.compile(
-        r'(?:^|\n)\s*(?:\d+[\.、]\s*)?'
-        r'([^|\n]+?)\s*[|\t]\s*'
-        r'([有无附]条件通过|通过|拒绝|待定|关闭|完成|延期|补充材料|否决|不通过|approved|rejected|pending|close|completed|pass|fail|done|finish)\s*[|\t]\s*'
-        r'([^|\n\t]*)\s*(?:[|\t]\s*(.*))?',
+        r'(?:^|\n)[ ]*\|?[ ]*(?:\d+[\.、][ ]*)?'
+        r'([^|\n\t]+?)[ ]*[|\t][ ]*'
+        rf'({_TABLE_LABEL}|approved|rejected|pending|close|completed|pass|fail|done|finish)[ ]*[|\t][ ]*'
+        r'([^|\n\t]*)[ ]*(?:[|\t][ ]*(.*))?',
         re.IGNORECASE
     )
 
     for m in pattern1.finditer(text):
         project = m.group(1).strip()
         budget = m.group(3).strip() if m.group(3) else ""
-        note = m.group(4).strip() if m.group(4) else ""
+        note = (m.group(4) or "").strip().removesuffix("|").strip()
         decision = standardize_decision(m.group(2))
         if m.group(2).endswith("条件通过"):
             decision, note = "通过", (m.group(2) + "。" + note).strip()
         project = re.sub(r'^[\s\-]*(?:项目|Project)[\s:：]+', '', project, flags=re.IGNORECASE).strip()
-        result["resolutions"].append({
-            "project": project,
-            "decision": decision,
-            "budget": budget,
-            "note": note
-        })
+        result["resolutions"].append(_imported_resolution(project, decision, budget, note))
 
     if not result["resolutions"]:
         for line in lines:
             m = re.search(
                 r'(?:项目|Project)[\s:：]+([^|]+)\s*[|\t]\s*'
-                r'(?:决议|Decision)[\s:：]+([有无附]条件通过|通过|拒绝|待定|关闭|完成|延期|补充材料)\s*[|\t]\s*'
+                rf'(?:决议|Decision)[\s:：]+({_TABLE_LABEL})\s*[|\t]\s*'
                 r'(?:预算|Budget)[\s:：]+([^|]*)\s*(?:[|\t]\s*(?:备注|Note)[\s:：]+(.*))?',
                 line, re.IGNORECASE
             )
             if m:
                 conditional = m.group(2).endswith("条件通过")
-                result["resolutions"].append({
-                    "project": m.group(1).strip(),
-                    "decision": "通过" if conditional else standardize_decision(m.group(2).strip()),
-                    "budget": m.group(3).strip(),
-                    "note": (m.group(2) + "。" if conditional else "") + (m.group(4) or "").strip()
-                })
+                decision = "通过" if conditional else standardize_decision(m.group(2).strip())
+                note = (m.group(2) + "。" if conditional else "") + (m.group(4) or "").strip()
+                result["resolutions"].append(_imported_resolution(
+                    m.group(1).strip(), decision, m.group(3).strip(), note))
 
     if not result["resolutions"]:
         for line in lines[1:]:
-            decision_keywords = {"不通过": "拒绝", "有条件通过": "通过", "无条件通过": "通过", "附条件通过": "通过",
+            action = re.search(rf"(?:^|[\s:：])({_EXECUTION_LABEL})", line)
+            if action:
+                project = re.sub(r"^[\s\-\d.、]+", "", line[:action.start()]).strip()
+                decision = standardize_decision(action[1])
+                note = line[action.end():].strip(" \t:：，,")
+                if project:
+                    result["resolutions"].append(_imported_resolution(
+                        project, decision, _execution_budget(decision, note), note))
+                continue
+            decision_keywords = {"不通过": "拒绝", "未通过": "拒绝", "有条件通过": "通过", "无条件通过": "通过", "附条件通过": "通过",
                                  "通过": "通过", "拒绝": "拒绝", "待定": "待定",
                                  "关闭": "关闭", "完成": "完成",
                                  "延期": "待定", "补充材料": "待定",
