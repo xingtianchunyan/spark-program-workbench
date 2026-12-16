@@ -449,6 +449,12 @@
             <option value="keyboard">系统听写 · Win + H</option>
           </select></label>
           <p class="sv-reason"></p>
+          <details class="sv-key-help" hidden>
+            <summary>如何配置 Gemini 转写？</summary>
+            <p>请管理员在 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> 创建 API 密钥。实时和录音转写共用一个密钥。</p>
+            <p>在 Railway 工作台服务的 Variables 中添加 <code>SPARK_GEMINI_TRANSCRIBE_KEY</code>，部署后刷新页面。本地版请写入 .env 并重启。请勿把密钥贴进意见或批注。</p>
+            <p>音频和术语会发送给 Google。请先核对<a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener noreferrer">项目额度</a>和<a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">数据使用条款</a>。免费服务请勿上传个人信息或保密内容。</p>
+          </details>
           <p>只用本人的麦克风，请戴耳机以免录入其他人。Windows 也可点击输入框，按 Win + H 听写。</p>
           <details>
             <summary class="sv-count">当前项目术语</summary>
@@ -530,6 +536,7 @@
       this.showHistory();
       if (this.history.blocked) this.message('有未能追加的内容，请核对「原话」。',true);
       this.initialized = status().then(config => {
+        this.find('key-help').hidden = !(config.provider === 'gemini' && config.file === false);
         const available = new Set(['keyboard']);
         if (Recognition) available.add('browser');
         if (config.live && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode) available.add('gemini');

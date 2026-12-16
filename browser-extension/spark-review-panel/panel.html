@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spark 委员会评审</title>
+<link href="panel.css" rel="stylesheet">
+<link href="voice.css" rel="stylesheet">
+<link href="host.css" rel="stylesheet">
+<script defer src="talk.js"></script>
+<script defer src="voice.js"></script>
+<script defer src="host.js"></script>
+<script defer src="meeting.js"></script>
+<script defer src="panel.js"></script>
+</head>
+<body>
+<header>
+  <div class="row">
+    <button class="flat" id="home">我的待办</button>
+    <span class="space"></span>
+    <button id="follow" class="flat" aria-pressed="true">跟随 Talk</button>
+    <button id="reload" class="flat">刷新</button>
+  </div>
+  <div class="row meta" id="member" hidden>
+    <span id="who"></span><span class="space" id="place"></span>
+    <button id="logout" class="flat">退出</button>
+  </div>
+  <section id="room" hidden aria-label="委员会会议">
+    <div class="row">
+      <button id="meet" class="primary">会议模式</button>
+      <span id="chair"></span>
+      <label id="linkLabel"><input id="link" type="checkbox" checked>联动原帖</label>
+      <button id="leave" class="flat" hidden>退出会议模式</button>
+    </div>
+    <progress id="progress" aria-label="评审进度" hidden></progress>
+    <div id="tally" role="status" hidden></div>
+    <div class="row" id="chairActions" hidden>
+      <button id="advance" class="primary" hidden>确认评审完毕</button>
+      <button id="takeover" hidden>接替主持</button>
+      <button id="end" class="flat" hidden>结束会议</button>
+    </div>
+    <p id="syncError" role="alert" hidden></p>
+  </section>
+</header>
+<details id="saved" hidden><summary>已保留未提交意见 · 仅本次侧栏</summary><div id="previous"></div></details>
+<div id="notice" role="status" hidden></div>
+<main id="main">正在连接工作台…</main>
+<footer id="actions" hidden></footer>
+<dialog id="confirm">
+  <form method="dialog">
+    <h2 id="question"></h2>
+    <p id="info"></p>
+    <div class="row"><button value="cancel" autofocus>取消</button><button class="primary" value="yes">确认</button></div>
+  </form>
+</dialog>
+</body>
+</html>

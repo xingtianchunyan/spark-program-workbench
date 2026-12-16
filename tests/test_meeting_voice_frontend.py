@@ -119,9 +119,51 @@ class MeetingVoiceTests(unittest.TestCase):
         self.page.evaluate("id=>pick(id)", topic)
         self.page.locator(".sv-mic:enabled").wait_for()
 
+    def assert_control_contrast(self, controls):
+        # Check rendered text against the nearest painted surface, including
+        # transparent buttons and the stylesheet copied into the floating card.
+        colors = controls.evaluate_all("""els => els.map(el => {
+            let surface = el;
+            while (getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)')
+                surface = surface.parentElement;
+            const text = getComputedStyle(el, el.matches(':placeholder-shown') ? '::placeholder' : null);
+            return [el.placeholder || el.innerText, text.webkitTextFillColor,
+                    getComputedStyle(surface).backgroundColor];
+        })""")
+        self.assertTrue(colors)
+
+        def luminance(rgb):
+            self.assertTrue(rgb.startswith("rgb("), rgb)
+            channels = (int(v) / 255 for v in re.findall(r"\d+", rgb))
+            r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in channels)
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        for label, ink, surface in colors:
+            with self.subTest(control=label, text=ink, background=surface):
+                low, high = sorted((luminance(ink), luminance(surface)))
+                self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5)
+
+    def test_key_help_only_when_server_reports_no_key(self):
+        p = self.page
+        p.route("**/api/voice", lambda route: route.fulfill(json=dict(
+            provider="gemini", file=False, live=False, reason="未配置 Gemini 转写密钥")))
+        self.select("100")
+        p.locator(".sv-toggle").click()
+        help_box = p.locator(".sv-key-help")
+        help_box.locator("summary").click()
+        self.assertEqual(help_box.get_by_role("link", name="Google AI Studio").get_attribute("href"),
+                         "https://aistudio.google.com/apikey")
+        self.assertIn("SPARK_GEMINI_TRANSCRIBE_KEY", help_box.inner_text())
+        self.assertEqual(help_box.locator("input,textarea").count(), 0)
+        self.assertEqual(p.locator('.sv-engine option[value="gemini"]:disabled').count(), 1)
+        self.assertNotEqual(p.locator('.sv-engine').input_value(), "gemini")
+        self.assertFalse(p.evaluate("!!window.worklet"))
+        self.assertEqual(self.calls, [])
+
     def test_mic_off_by_default_and_late_final_staged_for_original_card(self):
         p = self.page
         self.select("100")
+        self.assertTrue(p.locator(".sv-key-help").evaluate("e=>e.hidden"))
         self.assertEqual(self.calls, [])
         p.locator(".sv-mic").click()
         p.locator(".sv-cancel").click()
@@ -190,6 +232,7 @@ class MeetingVoiceTests(unittest.TestCase):
           applyReviewDocument(d);
         }""", draft)
         p.locator(".sv-paragraph").nth(1).click()
+        self.assert_control_contrast(p.locator("#reviewCommentDialog button:visible"))
         p.locator(".sv-begin").click()
         p.wait_for_function("!!window.recognizer")
         p.evaluate("recognizer.say('删除这段。',true)")
@@ -222,6 +265,7 @@ class MeetingVoiceTests(unittest.TestCase):
           $('#meetingTranscript').value='手写';
         }""")
         self.approve=False
+        self.assert_control_contrast(p.locator("#sv-file"))
         p.locator('#sv-file').click()
         p.locator('#sv-file:enabled').wait_for()
         self.assertEqual(self.calls,[])
@@ -270,12 +314,40 @@ class MeetingVoiceTests(unittest.TestCase):
         p.wait_for_function("!!window.worklet?.port.onmessage")
         p.evaluate("pcm(12)")
         floating.locator(".sv-preview").wait_for()
+        self.assert_control_contrast(floating.locator(".spark-voice button:visible, .sv-status:visible"))
         floating.locator(".sv-mic").click()
         p.wait_for_function("!SparkVoice.busy()")
         self.assertTrue(p.evaluate("track.closed"))
         self.assertEqual(floating.locator(".mi-own-opinion").input_value(), "这个 PR 还没 merge，先别打款。")
         self.assertTrue(floating.evaluate("document.documentElement.scrollWidth <= innerWidth"))
         floating.close()
+
+    def test_voice_confirmations_and_polish_preview_contrast_in_card_and_popup(self):
+        self.select("100")
+        card = self.page
+        for detached in (False, True):
+            if detached:
+                with self.page.expect_popup() as window:
+                    self.page.evaluate("async()=>{miPreferPictureInPicture=false;await openMiDetailWindow()}")
+                card = window.value
+                card.set_viewport_size(dict(width=440, height=680))
+            else:
+                card.locator(".sv-toggle").click()
+                card.locator(".sv-count").click()
+                self.assert_control_contrast(card.locator(".sv-settings input:placeholder-shown"))
+            controls = card.locator("#miDetail button:visible, #miDetail [role=status]:visible")
+            card.locator(".sv-mic").click()
+            card.locator(".sv-begin").wait_for()
+            self.assert_control_contrast(controls)
+            card.locator(".sv-cancel").click()
+            card.locator(".mi-own-opinion").fill("同意，请先提供测试。")
+            card.locator(".sv-polish").click()
+            self.assert_control_contrast(controls)
+            card.locator(".sv-begin").click()
+            card.locator(".sv-accept").hover()
+            self.assert_control_contrast(controls)
+            card.locator(".sv-dismiss").click()
+        card.close()
 
     def test_quota_failure_does_not_upload_to_another_engine(self):
         p = self.page

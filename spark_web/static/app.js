@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.25.0";
+const CLIENT_BUILD="2.25.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -118,6 +118,8 @@ function askTeamLogin(message='', walletNetworks=[], allowAccessCode=true){
     (walletButton||input)?.focus();
   });
 }
+// Capture only the panel's navigation intent before clearing the login fragment.
+const panelReviewLink=/^#(?:meeting-review|review(?:-draft-[1-9]\d{0,14})?)$/.exec(window.location.hash)?.[0];
 function takeAccessCodeFromUrl(){const params=new URLSearchParams(window.location.hash.replace(/^#/,''));const code=(params.get('access_code')||'').trim();if(window.location.hash){history.replaceState(null,'',window.location.pathname+window.location.search)}return code}
 async function load(){
   const aiRequest=new URLSearchParams(location.hash.slice(1)).get("ai_authorize");
@@ -134,6 +136,7 @@ async function load(){
   render();
   window.committeeAI?.(state,aiRequest);
   if(!isGuest()){loadForumSettings();loadReviewBadge();loadAsrStatus()}
+  if(panelReviewLink)window.dispatchEvent(new Event('spark-review-ready'));
 }
 async function teamLogin({autoCode,walletNetworks=[],walletOnly=false}){
   requirePasswordTransport();
@@ -1196,9 +1199,36 @@ let miDetailWindow=null,miPreferPictureInPicture=typeof window.documentPictureIn
 const miFollowControl=$('#miFollowControl'),miFollowToggle=$('#miFollowTalk'),miFollowStatus=$('#miFollowStatus');
 const miFollowInstall=$('#miFollowInstall'),reviewFloat=$('#reviewFloat');
 const miDetailFloors=$('#miDetailFloors'),miDetailsByTopic=new Map();
-let miFollowAvailable=false,miFollowTopic=null,miDetailSelection='';
+let miFollowAvailable=false,miFollowTopic=null,miDetailSelection='',miPanelVersion='';
 let miKnownFloors=[];
 const TALK_ORIGIN='https://talk.nervos.org';
+
+const extensionGuide=$('#extensionGuide'), extensionManager=$('#extensionManager');
+const copyExtensionManager=$('#copyExtensionManager');
+if(/\bEdg\//.test(navigator.userAgent))extensionManager.textContent='edge://extensions';
+function renderExtensionStatus(){
+  // Older bridges report only availability. The panel reports its manifest version.
+  const status=$('#extensionGuideStatus');
+  status.textContent=miPanelVersion?'评审侧栏 v'+miPanelVersion+' 已连接':
+    miFollowAvailable?'已连接 · 版本请在浏览器查看':'未检测到连接';
+  $('#panelDownload').hidden=state?.session?.auth_method!=='wallet'||isGuest();
+  status.classList.toggle('connected',miFollowAvailable);
+}
+function openExtensionGuide(){
+  copyExtensionManager.textContent='复制地址';
+  renderExtensionStatus();
+  extensionGuide.showModal();
+}
+$('#extensionGuideOpen').onclick=$('#extensionGuideSettings').onclick=openExtensionGuide;
+copyExtensionManager.onclick=async()=>{
+  try{
+    await navigator.clipboard.writeText(extensionManager.textContent);
+    copyExtensionManager.textContent='已复制';
+  }catch{
+    window.getSelection()?.selectAllChildren(extensionManager);
+    copyExtensionManager.textContent='请手动复制';
+  }
+};
 
 function talkFollowMessage(type,details={}){
   window.postMessage({source:'spark-workbench',type,...details},window.location.origin);
@@ -1208,6 +1238,7 @@ function miFollowingTalk(){
   return Boolean(miDetailWindow&&miFollowAvailable&&miFollowToggle.checked);
 }
 function updateMiFollow(){
+  if(extensionGuide.open)renderExtensionStatus();
   miFollowControl.hidden=!miDetailWindow;
   miFollowToggle.disabled=!miFollowAvailable;
   miFollowInstall.hidden=miFollowAvailable;
@@ -1224,7 +1255,11 @@ window.addEventListener('message',event=>{
     event.data?.source!=='spark-talk-extension')return;
   const {type,topic,request}=event.data;
   if(type==='available'||type==='unavailable'){
-    miFollowAvailable=type==='available';updateMiFollow();followReviewDraft();return;
+    miFollowAvailable=type==='available';
+    if(!miFollowAvailable)miPanelVersion='';
+    else if(event.data.kind==='review-panel' && typeof event.data.version==='string' &&
+        /^\d{1,5}(?:\.\d{1,5}){1,3}$/.test(event.data.version))miPanelVersion=event.data.version;
+    updateMiFollow();followReviewDraft();return;
   }
   if(type==='failed'&&request==='open-topic'){
     setMiDetailWindowStatus('浏览器未能打开新标签页，请重试。');return;
@@ -3500,7 +3535,7 @@ $$('[data-review-queue]').forEach(button=>button.onclick=()=>selectReviewQueue(b
 $('#reviewClose').onclick=closeReview;
 window.addEventListener('beforeunload',e=>{if(reviewDirty()||reviewBusy){e.preventDefault();e.returnValue=''}});
 document.addEventListener('keydown',e=>{
-  if(!$('#view-review').classList.contains('active')||e.isComposing||$('#reviewCommentDialog').open||$('#reviewApplyDialog').open||$('#manualDraftDialog').open||$('#reviewSharedBasisDialog').open||$('#reviewPublicationDialog').open||$('#approvalDialog').open)return;
+  if(!$('#view-review').classList.contains('active')||e.isComposing||extensionGuide.open||$('#reviewCommentDialog').open||$('#reviewApplyDialog').open||$('#manualDraftDialog').open||$('#reviewSharedBasisDialog').open||$('#reviewPublicationDialog').open||$('#approvalDialog').open)return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();saveReviewEdit();return}
   if(e.key==='Escape'){closeReview();return}
   if(e.target.closest?.('input,textarea,select,button,a,[contenteditable]'))return;

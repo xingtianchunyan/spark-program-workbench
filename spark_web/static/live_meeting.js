@@ -172,7 +172,7 @@
     }
     markCurrent();updateMiFollow();followReviewDraft();draw();
   }
-  function accept(value){
+  function accept(value,followDraft=true){
     const previous=room, wasTalking=discussing();
     room=value;
     if(joined&&!joinedHere()){detach();toast('本次会议已结束。');return}
@@ -201,7 +201,7 @@
         decisionDialog?.close();markCurrent();
         refreshRecords('meeting-items');
       }
-      if(!isHost()&&room.draft_id&&draftShared!==room.draft_id&&!draftFollowing){
+      if(followDraft&&!isHost()&&room.draft_id&&draftShared!==room.draft_id&&!draftFollowing){
         if(!canFollowReview())followPause=true;
         else if(!followPause)openReview(true);
       }
@@ -406,33 +406,39 @@
     };
     box.showModal();
   }
-  async function openReview(sync=false){
+  async function showQueue(drafts,week,target){
+    reviewQueues={pending:[],reviewed:[],published:[]};
+    for(const draft of drafts)reviewQueues[draft.viewer_status]?.push(draft);
+    scope=reviewing();reviewWeek=week;reviewCategory='';reviewQueueMode=target?.viewer_status||'pending';
+    applyReviewWeekFilter();updateReviewBadge(reviewQueues.pending.length);
+    const index=target?reviewList.findIndex(d=>d.id===target.id):0;
+    if(index<0||!switchView('review'))return;
+    setReviewMode('draft');
+    await selectReviewQueue(reviewQueueMode,index);
+  }
+  async function openReview(sync=false,initialDrafts=null){
     if(!reviewing()||draftFollowing)return;
     if(!canFollowReview()){followPause=true;warned='请先保存修改并完成当前批注。';draw();return}
     draftFollowing=true;
-    const id=!isHost()?room.draft_id:0, session=joined;
+    const id=(!isHost()||initialDrafts)?room.draft_id:0, session=joined;
     try{
-      const result=await api('/api/drafts');
+      const drafts=initialDrafts||(await api('/api/drafts')).drafts||[];
       if(!reviewing()||session!==joined||(sync&&room.draft_id!==id))return;
       if(!canFollowReview()){followPause=true;return}
-      const rows=(result.drafts||[]).filter(d=>(d.reply_week||reviewWeekKey(d.created_at))===room.week&&
-        room.review_topics?.includes(String(d.topic_id))&&d.viewer_status!=='published');
-      const target=id?rows.find(d=>d.id===id):rows.find(d=>d.viewer_status==='pending')||rows[0];
+      const rows=drafts.filter(d=>(d.reply_week||reviewWeekKey(d.created_at))===room.week&&
+        room.review_topics?.includes(String(d.topic_id))&&['pending','reviewed'].includes(d.viewer_status));
+      const selected=id&&rows.find(d=>d.id===id);
+      const target=selected||((!id||initialDrafts)&&(rows.find(d=>d.viewer_status==='pending')||rows[0]));
       if(!target){warned='本次会议暂未找到可审阅的草稿，起草完成后请重试。';followPause=!!id;return}
-      reviewQueues={pending:[],reviewed:[],published:[]};
-      for(const draft of result.drafts)reviewQueues[draft.viewer_status]?.push(draft);
-      scope=true;reviewWeek=room.week;reviewCategory='';reviewQueueMode=target.viewer_status;
-      applyReviewWeekFilter();updateReviewBadge(reviewQueues.pending.length);
-      const index=reviewList.findIndex(d=>d.id===target.id);
-      if(index<0||!switchView('review'))return;
-      setReviewMode('draft');followPause=false;draftShared=target.id;warned='';
-      await selectReviewQueue(target.viewer_status,index);
+      followPause=false;draftShared=id||target.id;
+      warned=id&&!selected?'主持人选中的草稿已不可用，已打开本次会议的其他草稿。':'';
+      await showQueue(drafts,room.week,target);
       if(!sync)window.focus();
     }catch(error){warned=error.message;followPause=true}
     finally{draftFollowing=false;draw()}
   }
   async function draftChanged(draft){
-    if(!reviewing()||!isHost()||!draft?.id||draft.id===room.draft_id||
+    if(opening||!reviewing()||!isHost()||!draft?.id||draft.id===room.draft_id||
        !room.review_topics?.includes(String(draft.topic_id))||draft.viewer_status==='published'||
        (draft.reply_week||reviewWeekKey(draft.created_at))!==room.week)return;
     await change('draft',{draft_id:draft.id});
@@ -498,6 +504,46 @@
     if(onBoard()){toolbar.after(strip);unbound=false;if(!joinedHere())schedule(0)}
     else if(joinedHere())target.prepend(strip);
   }
+  // A handoff opens an authorised queue only. It cannot start a meeting, elect
+  // a host, select a shared draft on the host's behalf, or turn on automatic drafting.
+  async function panelHandoff(){
+    if(!signedIn()){toast('请使用已绑定委员会身份的账号审阅草稿。',true);return}
+    if(opening||joinedHere()||!canFollowReview())return;
+    const session=state.session, view=$('.view.active'), ticket=reviewTicket;
+    const current=()=>state?.session===session&&signedIn()&&ticket===reviewTicket&&
+      view===$('.view.active')&&canFollowReview();
+    opening=true;epoch++;
+    try{
+      if(panelReviewLink==='#meeting-review'){
+        const start=await api(endpoint);
+        if(!start.active||start.phase!=='review'||!start.session_id){
+          toast(start.active?'会议尚在讨论中，请在决议结束后进入审阅。':'当前没有正在审阅的会议。');return;
+        }
+        const {drafts=[]}=await api('/api/drafts');
+        // The chair can end or replace a meeting while the draft list loads.
+        const latest=await api(endpoint);
+        if(!current())return;
+        if(!latest.active||latest.phase!=='review'||latest.session_id!==start.session_id||
+           latest.member!==start.member||latest.week!==start.week){
+          toast('会议已结束或发生变化，请从评审侧栏重新进入。');return;
+        }
+        joined=latest.session_id;
+        accept(latest,false);place();
+        await openReview(false,drafts);
+      }else{
+        const {drafts=[]}=await api('/api/drafts');
+        if(!current())return;
+        const pending=drafts.filter(d=>d.viewer_status==='pending');
+        const id=panelReviewLink==='#review'?0:Number(panelReviewLink.slice('#review-draft-'.length));
+        const weekOf=d=>d.reply_week||reviewWeekKey(d.created_at);
+        const week=reviewWeekKey(new Date().toISOString());
+        const target=id?pending.find(d=>d.id===id):pending.find(d=>weekOf(d)===week)||pending[0];
+        if(id&&!target){toast('这份草稿已不在你的待审队列中，请刷新评审侧栏。');return}
+        await showQueue(drafts,target?weekOf(target):week,target);
+      }
+    }catch(error){toast('无法进入草稿审阅。'+error.message,true)}
+    finally{opening=false;draw();schedule()}
+  }
   const views=new MutationObserver(place);
   for(const view of $$('.view'))views.observe(view,{attributes:true,attributeFilter:['class']});
   window.addEventListener('spark-draft-progress',e=>{
@@ -508,4 +554,8 @@
   enter.onclick=enterMeeting;
   window.SparkMeeting={locked,busyChanged,draftChanged,includesDraft};
   place();
+  if(panelReviewLink){
+    if(state?.session)panelHandoff();
+    else window.addEventListener('spark-review-ready',panelHandoff,{once:true});
+  }
 })();
