@@ -10,6 +10,7 @@ import json
 
 from . import agenda_rounds, approval_notice, business_records, committee_writing, meeting_agenda, meeting_drafts
 from .business_records import round_number
+from .topic_titles import usable_title
 
 _Source = namedtuple("_Source", "meeting_id index resolution automatic")
 
@@ -29,7 +30,7 @@ def _status(row, record, duplicate):
     if row["past_round"]:
         return "历史轮次", "已有新一轮评审，请查看当前轮次"
     if not row["topic_id"]:
-        return "待关联", "请在原纪要中关联有效的 Nervos Talk 主帖"
+        return "待关联", "请点击「编辑」关联有效的 Nervos Talk 主帖"
     if duplicate:
         return "待核对", "同轮有不同人工决议，请在原纪要中核对"
     if any(d.get("floor") for d in record.get("drafts", [])):
@@ -46,7 +47,7 @@ def _status(row, record, duplicate):
         return "沿用", "沿用此前意见，本周未重新评审"
     if row["source"] != "manual":
         if not row["round"] or not row["phase"]:
-            return "历史记录", "缺少原评审轮次或阶段，请在人工纪要中补充决议"
+            return "历史记录", "缺少原评审轮次或阶段，可点击「编辑」补录决议"
         if not row["majority"]:
             return "待表决", "尚未形成多数，请委员确认表态"
         if record.get("deferred"):
@@ -61,7 +62,7 @@ def _status(row, record, duplicate):
     if action != "generate":
         return ("无需回复" if action == "skip" else "待核对"), reason
     if row["decision"] == "反馈" and not committee_writing.public_text(row["note"]):
-        return "待核对", "请在原纪要中补充进展反馈，若本轮不回复可填「暂无沟通」"
+        return "待核对", "请点击「编辑」补充进展反馈，若本轮不回复可填「暂无沟通」"
     if row["decision"] in ("通过", "有条件通过") and not approval_notice._usd(row["budget"]):
         if row["phase"] == "in_progress":
             return "待核对", "如为进展评审，请核对原纪要中的决议是否应为反馈或完成"
@@ -98,7 +99,9 @@ def _row(week, topic, number, record, source, current, duplicate):
                resolution_index=index, resolution_fingerprint=fingerprint, phase=phase,
                past_round=number != current, legacy_pre_review=legacy and number == current,
                selectable=False, confirmable=False, majority=majority, opinion_fingerprint=opinion,
-               project=str(resolution.get("project") or record.get("title") or "未命名项目"),
+               project=usable_title(resolution.get("project"), topic) or record.get("title") or "未命名项目",
+               talk_url=str(resolution.get("talk_url") or ""),
+               original_round=str(resolution.get("round") or ""),
                main_post_url=str(resolution.get("main_post_url") or ("https://talk.nervos.org/t/" + topic if topic else "")))
     for name in ("decision", "budget", "note"):
         row[name] = str(resolution.get(name) or "")
@@ -151,7 +154,7 @@ def _rows(week, meetings, records):
                  current.get(key[0], key[1]), key in duplicates) for key, source in sources.items()]
 
 
-def build(meetings, records):
+def build(meetings, records, *, memos=None):
     """One Wednesday–Tuesday group per week, preserving every original meeting id."""
     originals, reviews = defaultdict(list), defaultdict(dict)
     for meeting in meetings:
@@ -164,6 +167,14 @@ def build(meetings, records):
     result = []
     for week in sorted(originals.keys() | reviews.keys(), reverse=True):
         rows = _rows(week, originals[week], reviews[week])
+        for row in rows:
+            memo = (memos or {}).get(row["key"])
+            if memo:
+                row.update(memo=memo["note"], memo_budget=memo["budget"], memo_talk_url=memo["talk_url"],
+                           memo_project=memo.get("project", ""))
+                if row["memo_project"] and row["source"] != "manual":
+                    row["project"] = row["memo_project"]
+                row["revision"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
         if rows or originals[week]:
             end = (date.fromisoformat(week) + timedelta(days=6)).isoformat()
             result.append(dict(week=week, end=end, meeting_ids=[str(m["id"]) for m in originals[week]], rows=rows))

@@ -30,7 +30,7 @@ from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracki
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records
 from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
-from . import minute_suggestion, minutes_view
+from . import minute_suggestion, minutes_edit, minutes_view, topic_titles
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -262,8 +262,7 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: s
                                    minutes_guard=minutes_guard)
 
 
-def _cached_review_topic_tags(drafts: list[dict]) -> dict[str, list[str]]:
-    board = legacy.load_cache()
+def _cached_review_topic_tags(drafts: list[dict], board: dict) -> dict[str, list[str]]:
     topic_ids = {str(draft["topic_id"]) for draft in drafts}
     raw_groups = board.get("all_posts") or {}
     # The manually added board rows used an empty tag list even when the original was tagged.
@@ -629,15 +628,19 @@ def _can_confirm_week(session):
 
 
 def _include_weeks(value, session):
-    value["weeks"] = minutes_view.build(value["meetings"], value["records"])
+    with STORE.read_snapshot() as conn:
+        value["weeks"] = minutes_view.build(value["meetings"], value["records"], memos=minutes_edit.memos(conn))
     value["can_confirm_week"] = _can_confirm_week(session)
     return value
 
 
 def _weekly_rows(data, *, connection=None):
     week = meeting_agenda.validate_week(str(data.get("week") or ""))
+    if connection is None:
+        with STORE.read_snapshot() as conn:
+            return _weekly_rows(data, connection=conn)
     value = _records(connection=connection)
-    weeks = minutes_view.build(value["meetings"], value["records"])
+    weeks = minutes_view.build(value["meetings"], value["records"], memos=minutes_edit.memos(connection))
     rows = next((w["rows"] for w in weeks if w["week"] == week), [])
     return week, {row["key"]: row for row in rows}, value["records"]
 
@@ -649,6 +652,21 @@ def _checked_week_row(rows, item):
     if not row or not row["revision"] or row["revision"] != item.get("revision"):
         raise ReviewConflict("周纪要已更新，请刷新后重新核对该项")
     return row
+
+
+def _edit_week_row(session, data):
+    if session["role"] == "viewer":
+        raise PermissionError("只读用户不能编辑纪要")
+    # Serialize the source check and the single-item update with other edits.
+    with STORE.transaction() as conn, legacy._LOCK:
+        week, rows, _ = _weekly_rows(data, connection=conn)
+        row = _checked_week_row(rows, data)
+        if (row["source"] != "manual" or data.get("memo_only") is True) and not _can_confirm_week(session):
+            raise PermissionError("请由联络员编辑自动汇总的周纪要")
+        result = minutes_edit.save(conn, week, row, data)
+    STORE.audit(session["username"], "weekly_minutes_edited", row["topic_id"],
+                {"week": week, "source": row["source"], "round": row["round"], **result})
+    return result
 
 
 def _week_action(session, data, *, preview):
@@ -715,8 +733,11 @@ def _minutes_selection(session, data, *, topic_id=None, meeting=None, connection
 
 
 def _review_context(draft, session=None, *, connection=None):
-    item = next((d for r in _records(connection=connection)["records"] if r["topic_id"] == draft["topic_id"]
-                 and r["week"] == draft["reply_week"] for d in r["drafts"] if d["id"] == draft["id"]), {})
+    record = next((r for r in _records(connection=connection)["records"] if r["topic_id"] == draft["topic_id"]
+                   and r["week"] == draft["reply_week"]), {})
+    if not topic_titles.usable_title(draft.get("title"), draft["topic_id"]):
+        draft["title"] = record.get("title") or "#" + draft["topic_id"]
+    item = next((d for d in record.get("drafts", []) if d["id"] == draft["id"]), {})
     draft.update(record_alerts=item.get("reasons", []), record_notices=item.get("notices", []),
                  decision_stamp=item.get("decision_stamp"))
     if session and draft["comments"]:
@@ -1858,7 +1879,8 @@ class Handler(BaseHTTPRequestHandler):
             value["timeline"] = legacy.timeline(value.get("board") or {})
             value["project_tracking"] = project_tracking.load()
             value["records"] = business_records.project(STORE, value.setdefault("meetings", []),
-                                                       _pre_review_decisions(), value["project_tracking"])
+                                                       _pre_review_decisions(), value["project_tracking"],
+                                                       board=value.get("board"))
             _include_weeks(value, session)
             value["draft_situation_options"] = {
                 "matters": {key: label for key, label in draft_situations.MATTERS.items()
@@ -2023,7 +2045,11 @@ class Handler(BaseHTTPRequestHandler):
             status = (query.get("status") or [None])[0]
             drafts = STORE.review_drafts(status or None, session["username"])
             if drafts:
-                board_tags = _cached_review_topic_tags(drafts)
+                board = legacy.load_cache()
+                board_tags = _cached_review_topic_tags(drafts, board)
+                if any(not topic_titles.usable_title(d.get("title"), d["topic_id"]) for d in drafts):
+                    with STORE.read_snapshot() as conn:
+                        topic_titles.fill(drafts, conn, board=board, pre_reviews=_pre_review_decisions())
                 for item in drafts:
                     tags = board_tags.get(str(item["topic_id"]))
                     if tags is not None:
@@ -2240,6 +2266,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             session = self.require_auth()
             self.require_csrf(session)
+            if path == "/api/weekly-minutes/edit":
+                self.json(200, _edit_week_row(session, self.body_json(max_bytes=256000)))
+                return
             if path in {"/api/weekly-minutes/confirm", "/api/weekly-minutes/suggest"}:
                 self.json(200, _week_action(session, self.body_json(max_bytes=64000),
                                             preview=path.endswith("/suggest")))

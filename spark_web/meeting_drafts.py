@@ -10,6 +10,7 @@ from typing import Callable
 
 from . import committee_writing, draft_situations, first_payment, meeting_agenda, role_reply_templates
 from .draft_templates import latest_applicant_reply, reply_history
+from .forum import TALK_TOPIC_PATH
 
 
 SIMPLE_TEMPLATE = "简洁决议通知"
@@ -107,9 +108,9 @@ def _topic_id(value: str) -> str:
     if text.isdigit():
         return text
     match = re.fullmatch(
-        r"https?://talk\.nervos\.org/t/(?:[^/?#]+/)?(\d+)(?:[/?#].*)?",
+        r"https?://talk\.nervos\.org" + TALK_TOPIC_PATH + r"(?:[/?#].*)?",
         text, re.IGNORECASE)
-    return match.group(1) if match else ""
+    return match["topic"] if match else ""
 
 
 def resolution_fingerprint(meeting_id: str, index: int, resolution: dict) -> str:
