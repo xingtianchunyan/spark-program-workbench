@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.26.0";
+const CLIENT_BUILD="2.26.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -1177,7 +1177,7 @@ function renderMeetings(preserveEditor=false){
   renderMeetingEditor(m,preserveEditor&&m.id!=null&&String(selected)===String(m.id)&&
     (!m.automatic||globalThis.SparkMinutes?.editing()));
 }
-function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRows").innerHTML=rows.map((r,i)=>`<div class="res-row" data-i="${i}"><button type="button" class="res-remove danger" title="从原纪要移除本条，保存后生效" aria-label="移除第 ${i+1} 条决议">×</button><input class="res-project" data-i="${i}" value="${esc(r.project||'')}" placeholder="项目名称"><select class="res-decision" data-i="${i}">${DECISIONS.map(d=>`<option ${d===r.decision?'selected':''}>${d}</option>`).join('')}</select><input class="res-round" data-i="${i}" value="${esc(r.round||'')}" placeholder="轮次" title="轮次"><input class="res-budget" data-i="${i}" value="${esc(r.budget||'')}" placeholder="预算" title="预算"><input class="res-note" data-i="${i}" value="${esc(r.note||'')}" placeholder="备注" title="备注"><input class="res-main" data-i="${i}" value="${esc(r.main_post_url||'')}" placeholder="主帖 URL" title="主帖 URL"><span class="res-talk"><input class="res-talk-url" data-i="${i}" value="${esc(r.talk_url||'')}" placeholder="关联帖 URL" title="关联帖 URL"><button class="res-fetch" data-i="${i}" title="获取 Talk 帖子内容并保存到本地">📎</button>${r.talk_file?`<small class="muted" title="${esc(r.talk_file)}">已存</small>`:''}</span></div>`).join('')||'<p class="muted">暂无决议，点击「➕ 添加决议」或「📥 导入纪要文本」</p>';
+function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRows").innerHTML=rows.map((r,i)=>`<div class="res-row" data-i="${i}"><button type="button" class="res-remove danger" title="从原纪要移除本条，保存后生效" aria-label="移除第 ${i+1} 条决议">×</button><input class="res-project" data-i="${i}" value="${esc(r.project||'')}" placeholder="项目名称"><select class="res-decision" data-i="${i}">${[...new Set([r.decision||'',...DECISIONS])].map(d=>`<option value="${esc(d)}">${esc(d||'未决')}</option>`).join('')}</select><input class="res-round" data-i="${i}" value="${esc(r.round||'')}" placeholder="轮次" title="轮次"><input class="res-budget" data-i="${i}" value="${esc(r.budget||'')}" placeholder="预算" title="预算"><input class="res-note" data-i="${i}" value="${esc(r.note||'')}" placeholder="备注" title="备注"><input class="res-main" data-i="${i}" value="${esc(r.main_post_url||'')}" placeholder="主帖 URL" title="主帖 URL"><span class="res-talk"><input class="res-talk-url" data-i="${i}" value="${esc(r.talk_url||'')}" placeholder="关联帖 URL" title="关联帖 URL"><button class="res-fetch" data-i="${i}" title="获取 Talk 帖子内容并保存到本地">📎</button>${r.talk_file?`<small class="muted" title="${esc(r.talk_file)}">已存</small>`:''}</span></div>`).join('')||'<p class="muted">暂无决议，点击「➕ 添加决议」或「📥 导入纪要文本」</p>';
   // Keep the provenance of the row shown in this editor, even after a background refresh.
   $$('#resolutionRows .res-row').forEach((row,i)=>{
     row.originalResolution=rows[i];
@@ -1244,9 +1244,111 @@ function exportMeetingMd(){
   a.download='internal-meeting-'+(week?.end||m?.date||'unknown')+'.md';
   a.click();URL.revokeObjectURL(a.href);
 }
-let importParsed=null;
-async function parseMeetingText(mode){const text=$("#importMeetingRaw").value.trim();if(!text){$("#importStatus").textContent='❌ 请先粘贴会议纪要文本';return}$("#importStatus").textContent='解析中…';try{const v=await api('/api/meetings/parse',{method:'POST',body:JSON.stringify({text,mode})});importParsed=v.parsed;$("#importPreview").value=`日期: ${importParsed.date||''}\n标题: ${importParsed.title||''}\n\n`+(importParsed.resolutions||[]).map((r,i)=>`${i+1}. ${r.project||''} | ${r.decision||''} | ${r.budget||''} | ${(r.note||'').slice(0,80)}`).join('\n');$("#importStatus").textContent=`✅ 解析完成：${(importParsed.resolutions||[]).length} 条决议`}catch(e){$("#importStatus").textContent=`❌ ${e.message}`}}
-async function confirmImportMeeting(){if(!importParsed||(!importParsed.date&&!importParsed.title&&!(importParsed.resolutions||[]).length))return toast('请先解析内容',true);try{const m=await api('/api/meetings',{method:'POST',body:JSON.stringify({date:importParsed.date||new Date().toISOString().slice(0,10),title:importParsed.title||'导入的会议',resolutions:importParsed.resolutions||[]})});currentMeeting=m.id;globalThis.SparkMinutes?.editOnLoad();$("#importMeetingDialog").close();$("#importStatus").textContent='';await load();toast(`已导入会议纪要：${m.title}，共 ${(m.resolutions||[]).length} 条决议`)}catch(e){toast(e.message,true)}}
+function openMeetingDialog(manual=false){
+  if(globalThis.SparkMinutes?.editing())return toast('请先保存或放弃原纪要的修改。',true);
+  const dialog=$('#importMeetingDialog'),fields=dialog.querySelector('fieldset');
+  const raw=$('#importMeetingRaw'),status=$('#importStatus'),preview=$('#importPreview');
+  const date=$('#importDate'),title=$('#importTitle'),list=$('#importResolutions');
+  const save=$('#confirmImportMeeting'),regex=$('#parseRegex'),ai=$('#parseAi');
+  $('#importHeading').textContent=manual?'新建手动纪要':'导入会议纪要文本';
+  $('#importTextFields').hidden=manual;
+  save.textContent=manual?'保存纪要':'确认导入';
+  const today=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
+  let version=0,rows=null;
+  function clearPreview(){
+    // A late AI result must belong to the text still in the open dialog.
+    version++;
+    rows=null;
+    preview.hidden=save.disabled=true;
+    regex.disabled=ai.disabled=false;
+    status.textContent=date.value=title.value='';
+    list.replaceChildren();
+  }
+  function previewRow(row,index){
+    const item=document.createElement('div'),summary=document.createElement('div');
+    const edit=document.createElement('button');
+    edit.type='button';
+    edit.textContent='编辑';
+    edit.setAttribute('aria-haspopup','dialog');
+    function update(){
+      const label=[row.project||'未命名项目',row.decision||'未决',row.budget].filter(Boolean).join(' · ');
+      edit.setAttribute('aria-label','编辑第 '+(index+1)+' 条决议 · '+(row.project||'未命名项目'));
+      summary.innerHTML='<strong>'+esc(index+1+'. '+label)+'</strong><div class="wm-summary">'+esc(row.note)+'</div>';
+    }
+    update();
+    edit.onclick=()=>MinutesTable.editResolution(row,{
+      title:manual?'编辑手动决议':'编辑导入决议',saveText:'暂存修改',
+      onSave:async changes=>{Object.assign(row,changes);update()}
+    });
+    item.append(summary,edit);
+    return item;
+  }
+  async function parse(mode){
+    const text=raw.value.trim();
+    clearPreview();
+    if(!text){status.textContent='请先粘贴会议纪要文本。';raw.focus();return}
+    const request=version;
+    regex.disabled=ai.disabled=true;
+    status.textContent='解析中…';
+    try{
+      const {parsed}=await api('/api/meetings/parse',{method:'POST',body:JSON.stringify({text,mode})});
+      if(request!==version||!dialog.open)return;
+      // Text and model output cannot establish a stored Talk file or a verified agenda phase.
+      const keys=['project','decision','round','budget','note','main_post_url','talk_url'];
+      const resolutions=(parsed.resolutions||[]).map(row=>
+        Object.fromEntries(keys.map(key=>[key,String(row[key]??'')])));
+      list.replaceChildren(...resolutions.map(previewRow));
+      date.value=parsed.date||today;
+      title.value=parsed.title||'导入的会议';
+      rows=resolutions;
+      preview.hidden=save.disabled=false;
+      status.textContent=rows.length?'共 '+rows.length+' 条决议，可逐条编辑，确认导入后保存。':'未识别出决议，确认后仅导入日期和标题。';
+    }catch(e){
+      if(request===version)status.textContent='解析失败，'+e.message;
+    }finally{
+      if(request===version)regex.disabled=ai.disabled=false;
+    }
+  }
+  $('#stageResolution').onclick=()=>MinutesTable.editResolution({},{
+    title:'添加决议',saveText:'暂存决议',
+    onSave:async row=>{
+      list.append(previewRow(row,rows.length));
+      rows.push(row);
+      status.textContent='共 '+rows.length+' 条决议，点击「'+save.textContent+'」后保存。';
+    }
+  });
+  save.onclick=async()=>{
+    if(!rows||fields.disabled||!date.reportValidity()||!title.reportValidity())return;
+    if(!title.value.trim()){status.textContent='请填写会议标题。';title.focus();return}
+    fields.disabled=true;
+    const data={date:date.value,title:title.value.trim(),resolutions:rows};
+    try{
+      const m=await api('/api/meetings',{method:'POST',body:JSON.stringify(data)});
+      currentMeeting=m.id;
+    }catch(e){
+      status.textContent='保存失败，'+e.message;
+      return;
+    }finally{fields.disabled=false}
+    dialog.close();
+    try{
+      await load();
+      toast((manual?'已保存手动纪要「':'已导入会议纪要「')+data.title+'」，共 '+data.resolutions.length+' 条决议');
+    }catch(e){toast('会议已保存，请刷新纪要。'+e.message,true)}
+  };
+  regex.onclick=()=>parse('regex');
+  ai.onclick=()=>parse('ai');
+  raw.oninput=clearPreview;
+  $('#cancelImportMeeting').onclick=()=>dialog.close();
+  dialog.oncancel=event=>{if(fields.disabled)event.preventDefault()};
+  dialog.onclose=()=>{raw.value='';clearPreview()};
+  clearPreview();
+  if(manual){
+    date.value=today;title.value='委员会会议';
+    rows=[];preview.hidden=save.disabled=false;
+  }
+  dialog.showModal();
+  if(manual)title.select();
+}
 
 /* ============================== 上会项目 ============================== */
 let forumWeeklyAgenda=[],forumWeeklyRequest=0,meetingItemsRequest=0;
@@ -2195,18 +2297,14 @@ $("#saveTone").onclick=async()=>{await api('/api/tone',{method:'POST',body:JSON.
 $("#generateTone").onclick=async()=>{const b=$("#generateTone");try{b.disabled=true;b.textContent='AI 分析中…';const v=await api('/api/tone/generate',{method:'POST',body:'{}'});$("#toneContent").value=v.content;await load();toast('措辞知识库已更新（已综合分析主帖与关联帖）')}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='🤖 AI 分析生成'}};
 $("#saveCharacters").onclick=async()=>{const v=structuredClone(state.characters||[]);$$('.character-enabled').forEach(x=>v[x.dataset.i].enabled=x.checked);$$('.character-content').forEach(x=>v[x.dataset.i].content=x.value);await api('/api/legacy/section',{method:'POST',body:JSON.stringify({section:'characters',value:v})});await load();toast('人物角色已保存')};
 $("#resetCharacters").onclick=async()=>{if(!confirm('确定重置人物角色为默认？当前修改将丢失。'))return;try{await api('/api/characters/reset',{method:'POST',body:'{}'});await load();toast('人物角色已重置为默认')}catch(e){toast(e.message,true)}};
-$("#newMeeting").onclick=async()=>{try{
-  if(globalThis.SparkMinutes?.editing()&&!confirm('当前修改尚未保存，仍要新建吗？'))return;
-  const m=await api('/api/meetings',{method:'POST',body:JSON.stringify({date:new Date().toISOString().slice(0,10),title:'委员会会议'})});currentMeeting=m.id;globalThis.SparkMinutes?.editOnLoad();await load()}catch(e){toast(e.message,true)}};
+$("#newMeeting").onclick=()=>openMeetingDialog(true);
 $("#saveMeeting").onclick=async()=>{
   const button=$('#saveMeeting');
   try{
     button.disabled=true;
-    const supplement=globalThis.SparkMinutes?.supplement?.();
-    if(!currentMeeting&&!supplement)throw new Error('请先新建或选择会议');
-    const create=supplement||String(currentMeeting).startsWith('async-');
+    if(!currentMeeting)throw new Error('请先新建或选择会议');
+    const create=String(currentMeeting).startsWith('async-');
     const data=meetingPayload();
-    if(supplement&&(!data.resolutions.length||!data.resolutions[0].decision))throw new Error('请填写正式决议');
     const saved=await api(create?'/api/meetings':'/api/meetings/'+currentMeeting+'/update',
       {method:'POST',body:JSON.stringify(data)});
     currentMeeting=saved.id;globalThis.SparkMinutes?.loaded();
@@ -2218,9 +2316,7 @@ $("#deleteMeeting").onclick=async()=>{if(!currentMeeting||!confirm('确定删除
 $("#addResolution").onclick=addResolutionRow;
 $("#importMeetings").onclick=()=>$("#meetingFile").click();$("#meetingFile").onchange=async e=>{try{const value=JSON.parse(await e.target.files[0].text());if(!Array.isArray(value))throw new Error('JSON 顶层必须是会议数组');await api('/api/legacy/section',{method:'POST',body:JSON.stringify({section:'meetings',value})});await load();toast(`已导入 ${value.length} 场会议`)}catch(err){toast(err.message,true)}finally{e.target.value=''}};
 $("#exportMeetings").onclick=()=>{const blob=new Blob([JSON.stringify(state.meetings||[],null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='spark-meetings.json';a.click();URL.revokeObjectURL(a.href)};
-/* importMeetingText 通过 commandfor/command="show-modal" 声明式打开对话框 */
-$("#parseRegex").onclick=()=>parseMeetingText('regex');$("#parseAi").onclick=()=>parseMeetingText('ai');
-$("#confirmImportMeeting").onclick=confirmImportMeeting;
+$("#importMeetingText").onclick=()=>openMeetingDialog();
 $("#exportMeetingMd").onclick=exportMeetingMd;
 $("#refreshResPosts").onclick=refreshResPosts;
 $("#miRefresh").onclick=refreshMeetingItems;

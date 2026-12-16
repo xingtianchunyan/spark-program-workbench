@@ -142,3 +142,27 @@ dialog.wm-dialog {max-height:90dvh;overflow:auto;background:var(--panel)}
   #view-meetings .split {grid-template-columns:minmax(0,1fr)}
   #meetingList {max-height:150px}
 }
+
+.wm-action {display:grid;gap:5px}
+.wm-action .wm-confirm {color:#d5e9ba;border-color:#516241}
+dialog.wm-resolution {width:min(650px,calc(100vw - 26px));padding:22px;border-color:#45526a}
+.wm-resolution .wm-history {margin:8px 0}
+.wm-resolution .wm-text {margin-top:8px}
+.wm-edit-fields {
+  display:grid;
+  grid-template-columns:minmax(0,1.6fr) minmax(0,.8fr) minmax(0,1fr);
+  gap:12px;
+  margin-top:16px;
+}
+.wm-edit-fields label {display:grid;gap:5px;margin:0}
+.wm-edit-fields :is(.wm-field-project-input,.wm-field-note,.wm-field-main,.wm-field-talk) {grid-column:1/-1}
+.wm-edit-fields :is(input,select,textarea) {min-width:0;width:100%;margin:0}
+.wm-edit-fields input[readonly] {background:#161c26;color:#b1bfd4}
+.wm-resolution .wm-help:not(:empty) {margin-top:14px;line-height:1.6;color:#bac9dd}
+.wm-resolution .wm-actions {gap:10px}
+.wm-resolution .wm-actions button {padding:8px 16px}
+@media(max-width:520px) {
+  dialog.wm-resolution {padding:14px}
+  .wm-edit-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wm-edit-fields .wm-field-decision {grid-column:1/-1}
+}

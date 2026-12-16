@@ -15,6 +15,10 @@ from .config import setting
 
 
 TALK_ORIGIN = "https://talk.nervos.org"
+# Discourse accepts /t/<id>/<floor> as well as /t/<slug>/<id>/<floor>.
+# A numeric first segment is the topic itself, never a slug.
+TALK_TOPIC_PREFIX = r"/t/(?:(?!\d+/)(?P<slug>[^/?#]+)/)?"
+TALK_TOPIC_PATH = TALK_TOPIC_PREFIX + r"(?P<topic>\d+)"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

@@ -107,7 +107,7 @@
 <section class="view" id="view-meetings">
   <div class="toolbar">
     <button id="newMeeting">＋ 新建手动纪要</button>
-    <button id="importMeetingText" commandfor="importMeetingDialog" command="show-modal">📥 导入纪要文本</button>
+    <button id="importMeetingText" type="button" aria-haspopup="dialog">📥 导入纪要文本</button>
     <button id="importMeetings">导入 JSON</button>
     <input id="meetingFile" type="file" accept="application/json" hidden>
     <button id="exportMeetings">导出 JSON</button>
@@ -367,7 +367,31 @@
 </dialog>
 <dialog id="reviewSharedBasisDialog"><form method="dialog"><div class="panel-head"><h2>整稿起草材料</h2><button>关闭</button></div><p class="muted">以下材料用于整份草稿，当前段落没有单独记录出处。</p><div id="reviewSharedBasis"></div></form></dialog>
 <dialog id="taskDialog"><form method="dialog"><h2 id="taskDialogTitle">任务</h2><input type="hidden" id="taskId"><label>任务名称<input id="taskTitle" required></label><div class="form-row"><label>类型<input id="taskType"></label><label>项目<input id="taskProject"></label></div><label>截止日期<input id="taskDeadline" type="date"></label><label>链接<input id="taskLink"></label><label>备注<textarea id="taskNote" class="short"></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="saveTask" class="primary">保存</button></div></form></dialog>
-<dialog id="importMeetingDialog"><form method="dialog"><h2>导入会议纪要文本</h2><label>粘贴会议纪要<textarea id="importMeetingRaw" class="medium"></textarea></label><div class="actions"><button type="button" id="parseRegex">⚡ 正则解析</button><button type="button" id="parseAi">🤖 AI 智能解析</button><span id="importStatus" class="muted"></span></div><label>解析预览<textarea id="importPreview" class="medium mono" readonly></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="confirmImportMeeting" class="primary">💾 确认导入</button></div></form></dialog>
+<dialog id="importMeetingDialog" aria-labelledby="importHeading">
+  <h2 id="importHeading">导入会议纪要文本</h2>
+  <fieldset>
+    <div id="importTextFields">
+    <label>粘贴会议纪要<textarea id="importMeetingRaw" class="short" autofocus></textarea></label>
+    <div class="actions">
+      <button type="button" id="parseRegex">正则解析</button>
+      <button type="button" id="parseAi">AI 智能解析</button>
+    </div>
+    </div>
+    <p id="importStatus" role="status"></p>
+    <div id="importPreview" hidden>
+      <div class="actions">
+        <label>日期<input type="date" id="importDate" required></label>
+        <label>标题<input id="importTitle" required></label>
+      </div>
+      <div id="importResolutions"></div>
+      <button type="button" id="stageResolution" aria-haspopup="dialog">＋ 添加决议</button>
+    </div>
+    <div class="actions wm-actions">
+      <button type="button" id="cancelImportMeeting">取消</button>
+      <button type="button" id="confirmImportMeeting" class="primary" disabled>确认导入</button>
+    </div>
+  </fieldset>
+</dialog>
 <dialog id="importTrackingDialog"><form method="dialog"><h2>导入旧项目表</h2><p class="muted">支持制表符表格、CSV 或 Markdown 表格。可用表头：名称、提案链接、申请人信息、开始日期、计划结项日期、实际结项日期、约定更新、约定更新日期、仓库链接、Demo链接。</p><label>粘贴包含表头的数据<textarea id="importTrackingRaw" class="medium mono"></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="confirmImportTracking" class="primary">解析并导入</button></div></form></dialog>
 <dialog id="reviewCommentDialog" class="comment-dialog" aria-labelledby="reviewCommentTitle">
   <form id="reviewCommentForm">

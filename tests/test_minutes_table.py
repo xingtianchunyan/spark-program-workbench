@@ -62,7 +62,7 @@ class MinutesTableTests(unittest.TestCase):
             canEdit:true, canManage:true, canDraft:true, busy:false,
             selected:new Set(), results:new Map(),
             onSelect:(row,checked)=>calls.push(['select',row.key,checked]),
-            onEditManual:row=>calls.push(['manual',row.key]),
+            onEdit:(row, fields)=>calls.push(['edit',row.key,fields]),
             onConfirm:async(row,fields)=>calls.push(['confirm',row.key,fields]),
             onSuggest:async row=>{calls.push(['suggest',row.key]);return '核对预算 $500 <b>建议</b>'},
             onDirty:value=>calls.push(['dirty',value])
@@ -78,16 +78,20 @@ class MinutesTableTests(unittest.TestCase):
         p = self.page
         self.assertEqual(p.locator(".wm-select:enabled").count(), 1)
         p.locator('[data-key="ok"].wm-select').check()
-        p.locator(".wm-manual").click()
-        self.assertEqual(p.evaluate("calls"), [["select", "ok", True], ["manual", "edit"]])
+        self.assertEqual(p.locator(".wm-edit:enabled").count(), 5)
+        p.locator('.wm-row[data-key="edit"] .wm-edit').click()
+        self.assertIn("已有草稿", p.locator(".wm-dialog").inner_text())
+        p.keyboard.press("Escape")
+        p.wait_for_selector(".wm-dialog", state="detached")
+        self.assertEqual(p.evaluate("calls"), [["select", "ok", True], ["dirty", True], ["dirty", False]])
         p.evaluate("opts.selected.add('ok');opts.busy=true;render()")
         self.assertTrue(p.locator(".wm-select:checked").is_disabled())
-        self.assertTrue(p.locator(".wm-edit").is_disabled())
+        self.assertEqual(p.locator(".wm-edit:disabled").count(), 5)
         p.evaluate("opts.busy=false;opts.results.set('ok',{status:'success',message:'已入队'});render()")
         self.assertEqual(p.locator(".wm-select:enabled,.wm-select:checked").count(), 0)
         self.assertIn("已入队", p.locator(".wm-list").inner_text())
         p.evaluate("opts.canManage=opts.canDraft=opts.canEdit=false; opts.results.clear();render()")
-        self.assertEqual(p.locator(".wm-select:enabled,.wm-manual,.wm-edit").count(), 0)
+        self.assertEqual(p.locator(".wm-select:enabled,.wm-confirm,.wm-edit").count(), 0)
         self.assertTrue(p.locator(".wm-toggle").first.is_enabled())
 
     def test_preserve_original_text_and_distinguish_topic_week_and_round(self):
@@ -114,7 +118,7 @@ class MinutesTableTests(unittest.TestCase):
 
     def test_ai_preview_explicit_approval_and_amount(self):
         p = self.page
-        p.locator(".wm-edit").click()
+        p.locator(".wm-confirm").click()
         p.locator(".wm-save").click()
         self.assertIn("美元", p.locator('[role="alert"]').inner_text())
         p.locator(".wm-decision").select_option("有条件通过")
@@ -142,7 +146,7 @@ class MinutesTableTests(unittest.TestCase):
           opts.onConfirm=async()=>{throw Error('决议已更新')};
           render();
         }""")
-        p.locator(".wm-edit").click()
+        p.locator(".wm-confirm").click()
         self.assertEqual(p.locator(".wm-suggest,.wm-budget").count(), 0)
         self.assertEqual(p.locator(".wm-decision option").all_text_contents(), ["反馈", "完成"])
         p.locator(".wm-save").click()
@@ -162,12 +166,12 @@ class MinutesTableTests(unittest.TestCase):
           Object.assign(week.rows[1], {key:'["topic","11","2"]', majority:'待定'});
           render();
         }""")
-        p.locator(".wm-edit").click()
+        p.locator(".wm-confirm").click()
         p.locator(".wm-suggest").click()
         self.assertTrue(p.locator(".wm-save").is_disabled())
         p.locator(".wm-cancel").click()
         p.wait_for_selector(".wm-dialog", state="detached")
-        p.locator(".wm-edit").click()
+        p.locator(".wm-confirm").click()
         p.evaluate("complete('上一弹窗的建议')")
         self.assertTrue(p.locator(".wm-preview").is_hidden())
         self.assertEqual(p.locator(".wm-note").input_value(), "原始说明")
@@ -176,6 +180,23 @@ class MinutesTableTests(unittest.TestCase):
         p.wait_for_selector(".wm-dialog", state="detached")
         self.assertEqual(p.evaluate("calls.slice(-2)"), [
             ["confirm", '["topic","11","2"]', dict(decision="待定", budget="", note="原始说明")], ["dirty", False]])
+
+    def test_weekly_edit_cancel_and_failure_preserve_notes(self):
+        p = self.page
+        p.evaluate("opts.onEdit=async()=>{throw Error('条目已更新')};render()")
+        p.locator('.wm-row[data-key="carry"] .wm-edit').click()
+        self.assertEqual(p.locator('.wm-decision').input_value(), '')
+        self.assertTrue(p.locator('.wm-main').evaluate("el=>el.readOnly"))
+        p.locator('.wm-note').fill('原始意见不变')
+        p.locator('.wm-save').click()
+        self.assertIn('条目已更新', p.locator('.wm-dialog [role="alert"]').inner_text())
+        self.assertEqual(p.locator('.wm-note').input_value(), '原始意见不变')
+        for width in (320, 480, 800):
+            p.set_viewport_size(dict(width=width, height=650))
+            self.assertTrue(p.locator(".wm-dialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        p.locator('.wm-cancel').click()
+        p.wait_for_selector(".wm-dialog", state="detached")
+        self.assertEqual(p.evaluate('calls'), [['dirty', True], ['dirty', False]])
 
     def test_narrow_panel_long_title_and_text(self):
         p = self.page

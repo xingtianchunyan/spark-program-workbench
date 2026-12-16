@@ -583,3 +583,17 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
   .approval-quote,#approvalPrevious:not([hidden]){gap:8px;padding:9px}
   .approval-quote button{font-size:12px;padding:8px}
 }
+
+#importMeetingDialog{max-height:92dvh;padding-bottom:0;overflow:auto;overflow-wrap:anywhere;scroll-padding-bottom:76px}
+#importMeetingDialog h2{margin:0 0 14px;font-size:18px}
+#importMeetingDialog fieldset{padding:0;margin:0;border:0;min-width:0}
+#importMeetingDialog .actions{flex-wrap:wrap}
+#importMeetingDialog .wm-actions{position:sticky;bottom:0;justify-content:flex-end;padding:14px 0;background:var(--panel);border-top:1px solid var(--line)}
+#importMeetingDialog label,#importStatus{color:#c1ccde}
+#importMeetingDialog textarea,#importMeetingDialog input{font-size:14px;min-width:0}
+#importMeetingDialog button:disabled{cursor:default;opacity:.6}
+#importPreview label{flex:1 1 160px;min-width:0}
+#importPreview label:last-child{flex-grow:3}
+#importResolutions>div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:9px 4px;border-top:1px solid var(--line);font-size:13px}
+#importResolutions .wm-summary{white-space:pre-wrap}
+#importResolutions button{padding:6px 10px}

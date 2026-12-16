@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
-from .forum import clean_html, fetch_topic, fetch_topic_posts
+from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
 from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
 
@@ -117,12 +117,13 @@ def set_forum_password(password: str) -> None:
 
 
 def replace_section(name: str, value: Any) -> dict:
-    if name not in _EDITABLE_SECTIONS:
-        raise ValueError("不允许修改该数据区")
-    data = load_data()
-    data[name] = value
-    save_data(data)
-    return {"ok": True, "section": name}
+    with _LOCK:
+        if name not in _EDITABLE_SECTIONS:
+            raise ValueError("不允许修改该数据区")
+        data = load_data()
+        data[name] = value
+        save_data(data)
+        return {"ok": True, "section": name}
 
 
 def save_tone(value: str) -> dict:
@@ -1061,12 +1062,12 @@ def _standard_prompt(template_name: str, template_text: str,
 
 
 def topic_id_from_url(value: str) -> str:
-    match = re.search(r"/t/(?:[^/]+/)?(\d+)", value or "")
+    match = re.search(TALK_TOPIC_PATH, value or "", re.IGNORECASE)
     if not match and str(value).isdigit():
         return str(value)
     if not match:
         raise ValueError("请输入有效的 Nervos Talk 帖子 URL 或 topic ID")
-    return match.group(1)
+    return match["topic"]
 
 
 def topic_text(value: str) -> dict:
@@ -1149,9 +1150,9 @@ def _project_words(value: str) -> list[str]:
 
 
 def _project_match_score(project_name: str, post: dict) -> float:
-    explicit = re.search(r"(?:/t/(?:[^/]+/)?|#)(\d{3,})", project_name or "")
+    explicit = re.search("(?:" + TALK_TOPIC_PREFIX + r"|#)(?P<topic>\d{3,})", project_name or "")
     if explicit:
-        return 100.0 if str(post.get("id")) == explicit.group(1) else -1.0
+        return 100.0 if str(post.get("id")) == explicit["topic"] else -1.0
     wanted, title = _project_words(project_name), _project_words(post.get("title", ""))
     if not wanted or not title:
         return 0.0
@@ -1169,42 +1170,45 @@ _HISTORICAL_MEETING_FIELDS = ("talk_topic_url", "transcript", "ai_summary", "mee
 
 
 def new_meeting(payload: dict) -> dict:
-    data = load_data()
-    meeting = {
-        "id": os.urandom(4).hex(),
-        "date": str(payload.get("date") or dt.date.today().isoformat()),
-        "title": str(payload.get("title") or "委员会会议"),
-        "resolutions": payload.get("resolutions") or [],
-        "created": dt.date.today().isoformat(),
-    }
-    for key in _HISTORICAL_MEETING_FIELDS:
-        if payload.get(key):
-            meeting[key] = str(payload[key])
-    data.setdefault("meetings", []).append(meeting)
-    save_data(data)
-    return meeting
+    with _LOCK:
+        data = load_data()
+        meeting = {
+            "id": os.urandom(4).hex(),
+            "date": str(payload.get("date") or dt.date.today().isoformat()),
+            "title": str(payload.get("title") or "委员会会议"),
+            "resolutions": payload.get("resolutions") or [],
+            "created": dt.date.today().isoformat(),
+        }
+        for key in _HISTORICAL_MEETING_FIELDS:
+            if payload.get(key):
+                meeting[key] = str(payload[key])
+        data.setdefault("meetings", []).append(meeting)
+        save_data(data)
+        return meeting
 
 
 def update_meeting(meeting_id: str, payload: dict) -> dict:
-    data = load_data()
-    for meeting in data.get("meetings", []):
-        if str(meeting.get("id")) == str(meeting_id):
-            for key in ("date", "title", "resolutions", *_HISTORICAL_MEETING_FIELDS):
-                if key in payload:
-                    meeting[key] = payload[key]
-            save_data(data)
-            return meeting
-    raise KeyError("会议不存在")
+    with _LOCK:
+        data = load_data()
+        for meeting in data.get("meetings", []):
+            if str(meeting.get("id")) == str(meeting_id):
+                for key in ("date", "title", "resolutions", *_HISTORICAL_MEETING_FIELDS):
+                    if key in payload:
+                        meeting[key] = payload[key]
+                save_data(data)
+                return meeting
+        raise KeyError("会议不存在")
 
 
 def delete_meeting(meeting_id: str) -> dict:
-    data = load_data()
-    before = len(data.get("meetings", []))
-    data["meetings"] = [x for x in data.get("meetings", []) if str(x.get("id")) != str(meeting_id)]
-    if len(data["meetings"]) == before:
-        raise KeyError("会议不存在")
-    save_data(data)
-    return {"ok": True}
+    with _LOCK:
+        data = load_data()
+        before = len(data.get("meetings", []))
+        data["meetings"] = [x for x in data.get("meetings", []) if str(x.get("id")) != str(meeting_id)]
+        if len(data["meetings"]) == before:
+            raise KeyError("会议不存在")
+        save_data(data)
+        return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -1507,10 +1511,11 @@ def _talk_content_from_url(url: str, limit: int = 1500) -> str:
 def link_talk(meeting_id: str, index: int, url: str) -> dict:
     """获取 Talk 帖子内容并保存到本地，关联到指定决议项。"""
     url = (url or "").strip()
-    m = re.search(r"/t/([^/]+)/(\d+)", url)
+    m = re.search(TALK_TOPIC_PATH + r"(?=[/?#]|$)", url, re.IGNORECASE)
     if not m:
-        raise ValueError("URL 格式不正确，应为 https://talk.nervos.org/t/slug/1234")
-    slug, post_id = m.group(1), m.group(2)
+        raise ValueError("URL 格式不正确，应为 https://talk.nervos.org/t/1234")
+    slug = re.sub(r'[\\/:*?"<>|]', '_', m["slug"] or "topic")
+    post_id = m["topic"]
     json_topic = fetch_topic(post_id)
     posts = json_topic.get("post_stream", {}).get("posts", [])
     if not posts:
