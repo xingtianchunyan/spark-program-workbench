@@ -108,6 +108,8 @@ def save(conn, week, row, payload):
         # A private working note must not displace a future automatic decision,
         # authorize a draft, or change the committee's tally.
         memo = {key: fields[key] for key in ("note", "budget", "talk_url")}
+        if "ai_suggestion" in payload and row.get("memo"):
+            memo["note"] = row["memo"] + "\n" + memo["note"]
         if fields["project"] != row["project"] or row.get("memo_project"):
             memo["project"] = fields["project"]
         if any(memo.values()):
@@ -122,6 +124,6 @@ def save(conn, week, row, payload):
     meetings = data.setdefault("meetings", [])
     source = _replace(meetings, row, fields) if manual else _supplement(meetings, week, row, fields)
     legacy.save_data(data)
-    if not manual and not row["meeting_id"] and "memo" in row:
+    if not manual and not row["meeting_id"] and "memo" in row and "ai_suggestion" not in payload:
         conn.execute("DELETE FROM meta WHERE key=?", (memo_key,))
     return {"meeting_id": source["id"], "memo": False}
