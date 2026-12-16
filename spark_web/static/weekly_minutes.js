@@ -80,7 +80,8 @@
   const selected=new Map(),results=new Map();
   const editor=$('#meetingEditor'),source=$('#meetingSource');
   const message=$('#weeklyMessage'),generateButton=$('#weeklyGenerate');
-  let activeWeek='',busy=false,checking=false,editorId='';
+  const exportButton=$('#exportMeetingMd');
+  let activeWeek='',busy=false,checking=false,exporting=false,editorId='';
   const canManage=()=>state.session?.role!=='viewer';
   const currentWeek=()=>state?.weeks?.find(w=>w.week===activeWeek);
   const mainRows=week=>week.rows.filter(row=>!MinutesTable.isPrior(row));
@@ -97,6 +98,10 @@
     generateButton.textContent=busy?'正在起草…':'批量生成草稿（'+selected.size+'）';
     generateButton.disabled=!canManage()||busy||!selected.size||dirty;
     $('#weeklyRefresh').disabled=busy;
+    exportButton.disabled=dirty||busy||exporting;
+    exportButton.textContent=exporting?'正在导出…':'导出整周纪要 (.md)';
+    exportButton.title=dirty?'请先保存或放弃原纪要的修改':
+      '导出 '+reviewWeekLabel(week.week)+' 的全部已保存纪要，含委员原话和内部备注，无需勾选';
     $('#weeklyReview').disabled=busy;
     const replies=rows.filter(r=>r.needs_reply).length;
     $('#weeklyCounts').textContent=rows.length+' 项 · '+count+' 项可起草 · '+
@@ -175,6 +180,8 @@
     }
     const list=$('#meetingList');list.replaceChildren();
     $('#weeklyPanel').hidden=!week;
+    const tools=$('#weeklyPanel .week-tools');
+    if(exportButton.parentElement!==tools)tools.append(exportButton);
     if(!week){
       list.innerHTML=empty('暂无会议');editor.hidden=true;currentMeeting=editorId='';dirty=false;return;
     }
@@ -282,17 +289,55 @@
     }
   };
 
-  function markdown(week){
+  async function exportWeek(selectedWeek){
+    if(exporting||busy||checking||dirty)return;
+    exporting=true;
+    controls();
+    try{
+      // Retrieve the latest saved version without replacing the editor, selection
+      // or active week while a download is in flight.
+      const data=await api('/api/business-records');
+      const week=data.weeks?.find(w=>w.week===selectedWeek.week);
+      if(!week)throw new Error('所选周已无纪要，请刷新后再试。');
+      downloadMinutes(markdown(week,data),'spark-minutes-'+week.week+'_'+week.end+'.md');
+    }catch(error){
+      toast('整周纪要导出失败，'+error.message,true);
+    }finally{
+      exporting=false;
+      controls();
+    }
+  }
+
+  function markdown(week,data=state){
     const current=mainRows(week),prior=week.rows.filter(MinutesTable.isPrior);
-    const lines=[meetingMarkdown({title:'委员会周纪要 · '+reviewWeekLabel(week.week),date:week.end})];
+    const records=new Map(data.records.filter(r=>r.week===week.week).map(r=>[String(r.topic_id),r]));
+    // The visible table merges matching topic/round pairs. Keep every original
+    // document in its own appendix, including conflicting or unlinked entries.
+    const ids=new Set(week.meeting_ids);
+    const originals=data.meetings.filter(m=>!m.automatic&&ids.has(String(m.id))&&reviewWeekKey(m.date)===week.week)
+      .sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+    const lines=['# 委员会周纪要 · '+reviewWeekLabel(week.week),'',
+      '> 仅供委员会内部使用。含委员原话和内部备注。','',
+      '本周共 '+current.length+' 项，另附 '+originals.length+' 份原始纪要。'];
+    const opinions=items=>{
+      for(const item of items){
+        const label=[item.username,voteLabel(item,'仅具体意见'),item.origin_week&&'沿用自 '+item.origin_week].filter(Boolean);
+        lines.push('', '**'+minutesCell(label.join(' · '))+'**');
+        if(item.note)lines.push('',minutesCell(item.note));
+      }
+    };
     function appendNotes(row){
-      const rec=recordFor(row.topic_id,week.week);
-      const items=row.past_round?rec?.past_rounds?.find(r=>String(r.number)===row.round)?.items:rec?.opinions;
-      if('memo' in row)lines.push('', '### '+row.project+' · 内部备注',
-        [row.memo, row.memo_budget && '待核预算 '+row.memo_budget, row.memo_talk_url].filter(Boolean).join(' · '));
-      if(!items?.length)return;
-      lines.push('','### '+row.project+' · 委员原始意见'+(row.round?' · 第 '+row.round+' 轮':''),'',
-        ...items.map(item=>describeCommitteeOpinion(item)+(item.origin_week?'（沿用 '+item.origin_week+'）':'')));
+      const rec=records.get(String(row.topic_id));
+      const items=row.reopen_required?[]:row.past_round?
+        rec?.past_rounds?.find(r=>String(r.number)===row.round)?.items:rec?.opinions;
+      const name=minutesCell(row.project)+(row.round?' · 第 '+minutesCell(row.round)+' 轮':'');
+      if('memo' in row)lines.push('', '### '+name+' · 内部备注','',
+        [minutesCell(row.memo),row.memo_budget&&'待核预算 '+minutesCell(row.memo_budget),
+         minutesLink(row.memo_talk_url)].filter(Boolean).join(' · '));
+      if(items?.length){
+        lines.push('','### '+name+' · 委员原始意见');
+        opinions(items);
+      }
     }
     for(const group of MinutesTable.groups(current)){
       const rows=group.rows.map(r=>{
@@ -305,14 +350,36 @@
     if(prior.length)lines.push('', '## 此前已发布的补录与备注（'+prior.length+'）');
     for(const row of prior){
       const pub=row.prior_publication;
-      lines.push('', '### '+row.project, [pub.reply_week+' 当周',row.round&&'轮次 '+row.round,
-        row.decision,row.budget&&'预算 '+row.budget,row.note].filter(Boolean).join(' · '));
-      if(/^\d+$/.test(row.topic_id)&&/^\d+$/.test(pub.floor))lines.push('https://talk.nervos.org/t/'+row.topic_id+'/'+pub.floor);
+      lines.push('', '### '+minutesCell(row.project),'',pub.reply_week+' 当周','',resolutionMarkdown([row]));
+      if(/^\d+$/.test(row.topic_id)&&/^\d+$/.test(pub.floor))lines.push('','https://talk.nervos.org/t/'+row.topic_id+'/'+pub.floor);
       appendNotes(row);
     }
-    for(const id of week.meeting_ids){
-      const m=meetingById(id);
-      if(m&&!m.automatic)lines.push('',meetingMarkdown({...m,resolutions:[],async_entries:[]}));
+    // A manual resolution can supersede a recorded ballot. Retain earlier
+    // versions once per topic without presenting them as current decisions.
+    const seen=new Set();
+    let wroteHistory=false;
+    for(const row of [...current,...prior]){
+      const id=String(row.topic_id),rec=records.get(id);
+      if(!rec?.history?.length||seen.has(id)||row.reopen_required)continue;
+      seen.add(id);
+      const known=[rec.opinions,...(rec.past_rounds||[]).map(r=>r.items)].map(items=>JSON.stringify(items));
+      const history=rec.history.filter(h=>h.summary||h.confirmed_by||rec.history.length>1||
+        (h.opinions?.length&&!known.includes(JSON.stringify(h.opinions))));
+      if(!history.length)continue;
+      if(!wroteHistory){
+        lines.push('','## 本周评审历史','','以下为评审时的记录，最终决议以汇总表为准。');
+        wroteHistory=true;
+      }
+      lines.push('','### '+minutesCell(rec.title||row.project));
+      for(const h of history){
+        const details=[h.at,h.outcome||'待复核',h.budget,h.confirmed_by&&'确认人 '+h.confirmed_by,h.summary];
+        lines.push('',details.filter(Boolean).map(minutesCell).join(' · '));
+        if(h.opinions?.length&&!known.includes(JSON.stringify(h.opinions)))opinions(h.opinions);
+      }
+    }
+    if(originals.length){
+      lines.push('','## 原始纪要','', '以下按日期收录手动及导入的原始记录，不重复计入本周项目数。');
+      for(const m of originals)lines.push('',meetingMarkdown({...m,async_entries:[]},3));
     }
     return lines.join('\n');
   }
@@ -359,7 +426,7 @@
   }
   $('#draftWeeklyMinutes').onclick=()=>open({meeting_id:currentMeeting},'drafts')
     .catch(error=>toast(error.message,true));
-  window.SparkMinutes={open,render,currentWeek,markdown,progress:()=>progress,editing:()=>dirty||checking||busy,
+  window.SparkMinutes={open,render,currentWeek,markdown,exportWeek,progress:()=>progress,editing:()=>dirty||checking||busy,
     loaded:()=>{dirty=false}};
   // Workbench data can arrive before this script has loaded.
   if(state?.weeks&&window.MinutesTable)renderMeetings(true);
