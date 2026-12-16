@@ -5,7 +5,8 @@ import json
 import re
 from decimal import Decimal
 
-from . import ai_usage, committee_writing, legacy
+from . import ai_usage, committee_writing, decision_guard, legacy
+from .execution_decisions import FUNDING
 
 _INTERNAL = re.compile(r"\[\[\s*(?:/\s*)?(?:basis|minutes|decision|review|thanks|closing|grant)\b|"
                        r"</?think\b|[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", re.I)
@@ -60,8 +61,10 @@ def _payment_facts(text, protect_shares):
 
 def usd_change(document: dict, comment: dict) -> dict | None:
     """Preview a single standalone USD correction, preserving the draft's formatting."""
-    context = (document.get("basis") or {}).get("draft_context") or {}
-    if context.get("approval") or (context.get("materials") or {}).get("payment"):
+    basis = document.get("basis") or {}
+    context, row = basis.get("draft_context") or {}, basis.get("resolution") or {}
+    if (context.get("fixed_decision") or context.get("approval") or (context.get("materials") or {}).get("payment")
+            or row.get("decision") in FUNDING and row.get("weekly_phase")):
         return None
     try:
         left, quote, _ = _selection(document, comment)
@@ -122,6 +125,7 @@ def validate_replacement(document: dict, comment: dict, replacement: str, *, ai=
         if change and replacement == change["replacement"]:
             return replacement
         raise ValueError("不能通过批注改动金额、单价、比例、地址或交易哈希，请核对原始记录后重新起草。")
+    decision_guard.validate_edit(document, after)
     return replacement
 
 

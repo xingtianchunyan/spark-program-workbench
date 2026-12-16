@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from . import execution_replies
 from .forum import _simplify_project_name, clean_html
 
 
@@ -75,7 +76,8 @@ PROPOSAL_REJECTION_TEMPLATES = {"立项 · 拒绝", "Rejection (拒绝通知)", 
 PROPOSAL_PENDING_FIRST = (
     "After review by the Spark Program committee, your proposal has been assigned a status of **Pending**."
 )
-PROPOSAL_PENDING_AGAIN = (
+PROPOSAL_PENDING_AGAIN = "Your proposal remains **Pending**."
+PROPOSAL_PENDING_LEGACY = (
     "After review by the Spark Program committee, your proposal still assigned a status of **Pending**."
 )
 PROPOSAL_PENDING_UNCERTAIN = "The status of your proposal is **Pending**."
@@ -117,6 +119,7 @@ def proposal_rejection_lines(title: str) -> dict:
 # These are instructions for individual sections; decisions and arrangements
 # are supplied separately for each draft.
 BUILTIN_REPLIES = {
+    **execution_replies.TEMPLATES,
     "Pending (打回待完善)": (
         "写明本轮待核的对象。只有本次明确决定进入或保留 Pending 时才说明项目标签。立项待定可用 “This is not a rejection” 澄清。",
         "把有依据的修改项写成「具体问题 + 建议」，有多个实际问题时可用 Main Revision Recommendations。",

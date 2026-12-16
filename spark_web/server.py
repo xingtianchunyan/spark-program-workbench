@@ -30,7 +30,7 @@ from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracki
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records
 from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
-from . import minute_suggestion, minutes_edit, minutes_view, topic_titles, weekly_roster
+from . import execution_decisions, minute_suggestion, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -748,7 +748,9 @@ def _minutes_selection(session, data, *, topic_id=None, meeting=None, connection
                 or row["resolution_fingerprint"] != data.get("resolution_fingerprint")
                 or (row.get("opinion_fingerprint") or "") != data.get("opinion_fingerprint", "")):
             raise ReviewConflict("起草依据与勾选项不一致，请重新核对")
-    return [row["resolution_index"] for row in selected]
+    # Imported minutes can lack a phase. Bind the checked agenda stage beside
+    # the stored source without changing its fingerprint or accepting client hints.
+    return {row["resolution_index"]: row["phase"] for row in selected}
 
 
 def _review_context(draft, session=None, *, connection=None):
@@ -2635,8 +2637,8 @@ class Handler(BaseHTTPRequestHandler):
                 meeting_id = str(data.get("meeting_id") or "")
                 meeting = _find_meeting(meeting_id)
                 if meeting and "minutes_selection" in data:
-                    indices = _minutes_selection(session, data, meeting=meeting)
-                    meeting = dict(meeting, only_indices=indices, minutes_batch=True)
+                    phases = _minutes_selection(session, data, meeting=meeting)
+                    meeting = dict(meeting, only_indices=list(phases), minutes_phases=phases, minutes_batch=True)
                 elif meeting and meeting.get("automatic") and "only_topics" in data:
                     topics = data["only_topics"]
                     if not isinstance(topics, list) or not 0 < len(topics) <= 1000:
@@ -2716,6 +2718,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ai/draft":
                 data = self.body_json()
                 data.pop("minutes_batch", None)
+                data.pop("minutes_phase", None)
                 forum_username = session.get("forum_username")
                 try:
                     if data.get("weekly_pre_review") or data.get("pre_review_decision_id"):
@@ -2727,10 +2730,11 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("请根据最新的委员意见确认本次结论")
                     topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
                     if "minutes_selection" in data:
-                        _minutes_selection(session, data, topic_id=topic_id)
+                        phases = _minutes_selection(session, data, topic_id=topic_id)
                         if data.get("week") != week:
                             raise ReviewConflict("起草周次不一致，请刷新周纪要")
                         data["minutes_batch"] = True
+                        data["minutes_phase"] = phases[data["resolution_index"]]
                     target = None
                     if "target_id" in data:
                         if type(data["target_id"]) is not int or not isinstance(data.get("target_revision"), str):
@@ -2765,6 +2769,9 @@ class Handler(BaseHTTPRequestHandler):
                     elif approval and not plan["stages"]:
                         prompt = "按已核对的范围和金额分段生成立项通知，未调用模型。"
                         content = ""
+                    elif plan["draft_context"].get("fixed_decision") and not plan["stages"]:
+                        prompt = "按本轮已确认的执行决议生成通知，未调用模型。"
+                        content = ""
                     elif plan.get("fixed_body"):
                         prompt = f"按「{plan['template_name']}」固定模板填入本次付款记录。"
                         content = plan["fixed_body"]
@@ -2781,7 +2788,8 @@ class Handler(BaseHTTPRequestHandler):
                         content = business_records.take_minutes(plan, content or "")
                     source = plan.get("draft_basis") or {}
                     if (not data.get("minutes_batch") and source.get("meeting_id")
-                            and (approval or source["meeting_id"].startswith("async-"))):
+                            and (approval or source["meeting_id"].startswith("async-")
+                                 or plan["draft_context"].get("draft_situation", {}).get("recorded_decision"))):
                         current = _find_meeting(source["meeting_id"]) or {}
                         fingerprint = meeting_drafts.resolution_fingerprint(
                             source["meeting_id"], source["resolution_index"], source["resolution"])
@@ -3354,8 +3362,8 @@ class Handler(BaseHTTPRequestHandler):
                     parsed = json.loads(match.group())
                     for res in parsed.get("resolutions", []):
                         raw = str(res.get("decision") or "").strip()
-                        res.pop("weekly_phase", None)
-                        res.pop("talk_file", None)
+                        for key in ("phase", "weekly_phase", "talk_file", *execution_decisions.REPLY_FIELDS):
+                            res.pop(key, None)
                         if raw in ("有条件通过", "附条件通过", "无条件通过"):
                             note = str(res.get("note") or "")
                             if not note.startswith(raw):

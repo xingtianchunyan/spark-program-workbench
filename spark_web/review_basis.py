@@ -4,10 +4,11 @@ import datetime as dt
 import re
 from collections import Counter
 
+from . import decision_guard, execution_replies
 from .committee_writing import public_text
 from .execution_decisions import FUNDING
 from .draft_templates import (
-    PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN,
+    PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN, PROPOSAL_PENDING_LEGACY,
     PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply,
 )
 from .meeting_agenda import OPINION_GROUP
@@ -203,7 +204,10 @@ def generation_sources(plan, analysis=""):
                 "\n".join(filter(None, (amount, payment["wallet"], payment["tx_hash"], payment.get("update_date")))),
                 f"https://explorer.nervos.org/en/transaction/{payment['tx_hash']}")
         if decision:
-            budget_label = "本期批准拨款" if decision.get("decision") in FUNDING else "预算"
+            situation = context.get("draft_situation") or {}
+            if situation.get("reply_options") and situation.get("recorded_decision"):
+                decision = {**decision, "decision": execution_replies.decision_summary(situation)}
+            budget_label = "本期批准拨款" if (situation.get("recorded_decision") or decision.get("decision")) in FUNDING else "预算"
             add("D", "会议决议", "\n".join(
                 f"{label}：{decision[key]}" for key, label in
                 (("decision", "结论"), ("round", "轮次"), ("budget", budget_label)) if decision.get(key)),
@@ -254,12 +258,20 @@ def finish_draft(plan, content, sources):
     content = _postfix_paired_sources(content.replace("\r\n", "\n").replace("\r", "\n"))
     writing = plan.get("writing")
     if "[[review]]" in content:
+        if (plan.get("draft_context") or {}).get("draft_situation", {}).get("recorded_decision"):
+            raise ValueError("草稿待核对，生成内容存在冲突或公开范围不清，请核对周纪要")
         if writing:
             writing["warnings"].append("有冲突或公开范围不明，请核对原始意见")
         content = content.replace("[[review]]", "")
     rejection = plan.get("proposal_rejection") or {}
     pending = plan.get("proposal_pending", "")
-    fixed_decision = pending or rejection.get("decision", "")
+    context = plan.get("draft_context") or {}
+    resolution = (plan.get("draft_basis") or {}).get("resolution") or {}
+    situation = context.get("draft_situation") or {}
+    execution_line = context.get("fixed_decision", "")
+    fixed_decision = execution_line or pending or rejection.get("decision", "")
+    if execution_line:
+        content = content.replace("[[decision_only]]", "")
     # Reuse a single unambiguous decline from a prepared letter. Keep the
     # template if the marked section is missing, mixed or inconsistent.
     if writing and rejection and "[[decision]]" in content:
@@ -276,10 +288,10 @@ def finish_draft(plan, content, sources):
         content = re.sub(r"(?ms)^\s*\[\[decision\]\]\s*(.*?)(?=\n\s*\n|\Z)", decision_part, content)
     content = content.replace("[[decision]]", "")
     if fixed_decision:
-        lines = tuple(rejection.values())
+        lines = (execution_line,) if execution_line else tuple(rejection.values())
         if pending:
             content = _PENDING_HEADINGS.sub("", content)
-            notices = (PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_UNCERTAIN)
+            notices = (PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_UNCERTAIN, PROPOSAL_PENDING_LEGACY)
             lines = (*notices, *(line.replace("**", "") for line in notices))
         patterns = [r"(?:\*\*)?" + r"\s+".join(map(re.escape, line.split())) + r"(?:\*\*)?"
                     for line in lines]
@@ -329,6 +341,18 @@ def finish_draft(plan, content, sources):
         ending = extras["closing"]
     elif writing and re.search(r"(?i)(?:encourage|contribut|建议|贡献).{0,180}$", clean_body.strip()):
         ending = ""
+    if fixed_decision:
+        context["fixed_decision"] = fixed_decision
+    if situation.get("recorded_decision") or pending or rejection:
+        # Check generated prose before adding any trusted decision or signature.
+        verified = {"decision": "待定" if pending else "拒绝"} if pending or rejection else resolution
+        decision_guard.validate_body("\n".join([clean_body, *extras.values()]), verified)
+    if execution_line and context.get("kind") == "report" and clean_body.startswith("# "):
+        # Keep the Markdown title first without moving the decision into a generated section.
+        opening, _, clean_body = clean_body.partition("\n")
+        clean_body = clean_body.strip()
+    if execution_replies.requires_explanation(situation) and not clean_body.strip():
+        raise ValueError("草稿待核对，缺少本次决定的公开理由或核验材料")
     last = writing and writing["position"] == "last"
     formatted = clean_basis_markers(format_reply(clean_body, opening, ending, plan["signature"],
                                                 fixed_decision=fixed_decision, decision_last=last))
