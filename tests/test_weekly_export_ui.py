@@ -43,7 +43,7 @@ class WeeklyExportPage(unittest.TestCase):
         p.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=self.workbench.base)
         p.evaluate("navigator.clipboard.writeText('先前的内容')")
         before = len(self.downloads)
-        with p.expect_response("**/api/business-records") as refreshed:
+        with p.expect_response("**/api/weekly-minutes/brief?week=*") as refreshed:
             self.copy.click()
         self.assertEqual(refreshed.value.request.method, "GET")
         p.wait_for_function("async () => await navigator.clipboard.readText() !== '先前的内容'")
@@ -84,7 +84,10 @@ class WeeklyExportPage(unittest.TestCase):
         # No manual meeting exists in the other week.
         p.locator(f'#meetingList [data-week="{first}"]').click()
         text = self.download(first)
-        self.assertEqual(self.copy_text(), self.downloads[-1].path().read_text("utf-8"))
+        brief = self.copy_text()
+        self.assertIn("2026.12.08 委员会决议纪要：", brief)
+        self.assertNotIn("请补充集成记录", brief)
+        self.assertNotIn("委员原始意见", brief)
         self.assertIn("仅属于上周的意见", text)
         for part in ("周三补充会", "请补充集成记录", "请补充演示", "Quiet"):
             self.assertNotIn(part, text)
@@ -128,7 +131,7 @@ class WeeklyExportPage(unittest.TestCase):
         self.assertTrue(self.export.is_enabled())
         self.assertIn("请补充演示", self.download(ui.api.WEEK))
 
-    def test_copy_fetches_the_whole_week_and_matches_download_without_side_effects(self):
+    def test_copy_fetches_the_whole_week_with_no_internal_appendix_or_side_effects(self):
         p, f = self.page, self.workbench.fixture
         selected = self.workbench.row("Alpha").locator(".wm-select")
         writes = []
@@ -146,11 +149,15 @@ class WeeklyExportPage(unittest.TestCase):
             f.manual["resolutions"][1]["note"] = note
             copied = self.copy_text()
             self.assertEqual(selected.is_checked(), checked)
-            self.assertIn(note.replace("|", r"\|"), copied)
-            self.assertIn("预算应当调整为 500 USD", copied)
+            self.assertIn(note, copied)
+            self.assertTrue(copied.startswith("2026.12.15 委员会决议纪要："))
+            for term in ("仍需保留委员原话", "本周评审历史", "内部备注", "http", "可起草", "委员原始意见", "原始纪要"):
+                self.assertNotIn(term, copied)
+            for project in ("Alpha", "Beta", "Project 303", "Project 404"):
+                self.assertIn(project, copied)
             self.assertTrue(copied.endswith("\n"))
             self.download(ui.api.WEEK)
-            self.assertEqual(copied, self.downloads[-1].path().read_text("utf-8"))
+            self.assertIn("仍需保留委员原话", self.downloads[-1].path().read_text("utf-8"))
         self.assertFalse(writes)
 
     def test_failed_read_keeps_clipboard_and_allows_copy_retry(self):
@@ -163,20 +170,21 @@ class WeeklyExportPage(unittest.TestCase):
             self.assertTrue(self.export.is_disabled())
             route.fulfill(status=503, json={"error": "暂时不可用"})
 
-        p.route("**/api/business-records", unavailable, times=1)
+        p.route("**/api/weekly-minutes/brief?week=*", unavailable, times=1)
         self.copy.click()
         p.locator("#toast", has_text="暂时不可用").wait_for()
         self.assertEqual(p.evaluate("navigator.clipboard.readText()"), "其他内容")
         self.assertFalse(p.locator("#weekCopyDialog").is_visible())
         self.assertTrue(self.copy.is_enabled())
         self.assertTrue(self.export.is_enabled())
-        self.assertIn("仍需保留委员原话", self.copy_text())
+        self.assertIn("请补充集成记录", self.copy_text())
         self.assertFalse(self.downloads)
 
     def test_blocked_clipboard_offers_selected_readonly_markdown_and_restores_focus(self):
         p = self.page
         self.download(ui.api.WEEK)
-        expected = self.downloads[-1].path().read_text("utf-8")
+        expected = self.copy_text()
+        self.assertNotIn("仍需保留委员原话", expected)
         p.evaluate("""() => {
             navigator.clipboard.writeText = async () => { throw new DOMException('Blocked', 'NotAllowedError') };
         }""")

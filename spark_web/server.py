@@ -30,7 +30,7 @@ from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracki
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records
 from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
-from . import execution_decisions, minute_suggestion, minutes_edit, minutes_view, topic_titles, weekly_roster
+from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -677,6 +677,11 @@ def _edit_week_row(session, data):
         row = _checked_week_row(rows, data)
         if (row["source"] != "manual" or data.get("memo_only") is True) and not _can_confirm_week(session):
             raise PermissionError("请由联络员编辑自动汇总的周纪要")
+        if "ai_suggestion" in data:
+            if not (mcp_access.enabled() and session.get("auth_method") == "wallet" and _can_confirm_week(session)):
+                raise PermissionError("请由联络员使用绑定钱包核对建议")
+            from .mcp_tools import consume_minutes
+            consume_minutes(conn, session["username"], str(data["ai_suggestion"]), WALLET_BINDINGS, week, row)
         result = minutes_edit.save(conn, week, row, data)
         if week == _meeting_week(None) and row["phase"] in weekly_roster.RECURRING:
             # A note can be the week's first edit, before the first agenda sync.
@@ -2160,6 +2165,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(401, {"error": "请先登录"})
                 return
             self.json(200, {"current_week": _meeting_week(None), "weeks": STORE.meeting_opinion_weeks()})
+            return
+        if path == "/api/weekly-minutes/brief":
+            if not self._session():
+                self.json(401, {"error": "请先登录"})
+                return
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            try:
+                week = meeting_agenda.validate_week(query.get("week", [""])[0])
+            except ValueError as exc:
+                self.json(400, {"error": str(exc)})
+                return
+            with STORE.read_snapshot() as conn:
+                value = _records(connection=conn)
+                groups = minutes_view.build(value["meetings"], value["records"], memos=minutes_edit.memos(conn))
+            group = next((w for w in groups if w["week"] == week), None)
+            if not group:
+                self.json(404, {"error": "所选周已无纪要，请刷新后再试。"})
+                return
+            self.json(200, {"week": week, "markdown": minutes_brief.markdown(group, value["records"])})
             return
         if path == "/api/business-records":
             session = self._session()

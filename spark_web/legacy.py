@@ -1400,7 +1400,7 @@ def parse_meeting_numbered_format(text: str) -> list[dict]:
         stripped = raw.strip()
         if not stripped:
             continue
-        sec_key = stripped.lower().rstrip(':：')
+        sec_key = stripped.lower().rstrip(':：').strip()
         if sec_key in SECTION_WORDS and len(stripped) < 20:
             flush()
             current_section = sec_key
@@ -1427,6 +1427,12 @@ def parse_meeting_numbered_format(text: str) -> list[dict]:
         in_progress = it["section"] in {"in-progress", "in progress", "inprogress", "进行中"}
         action = re.match(rf"(?:{_EXECUTION_LABEL})", full_text)
         decision = standardize_decision(action[0]) if action else ""
+        # Only explicit proposal sections have a structured phase. Older free-form
+        # imports preserve conditional wording verbatim for existing template routing.
+        scoped_conditional = (it["section"] in ("pending", "待定", "submitted", "已提交", "预审项目")
+                              and re.match(r"^[有附]条件(?:通过|批准)(?=[\s:：,，。$]|$)", head))
+        if scoped_conditional:
+            decision = "有条件通过"
         if not decision and not in_progress:
             decision = next((std for line in [head, *body_lines[:1]] for pat, std in DECISION_PATTERNS
                              if pat.search(line)), "")
@@ -1450,10 +1456,17 @@ def parse_meeting_numbered_format(text: str) -> list[dict]:
             note = full_text
         else:
             # Preserve conditional language, scope exclusions and all amount labels.
+            if scoped_conditional:
+                head = head[scoped_conditional.end():]
             head_rest = re.sub(r'^(?:通过|拒绝|待定|关闭|完成|approved|rejected|pending)(?=[\s:：,，。$]|$)',
                                '', head, flags=re.I).strip(' \t-—:：,，')
             note = "\n".join(([head_rest] if head_rest and head_rest != budget else []) + body_lines).strip()
-        resolutions.append(_imported_resolution(project, decision, budget, note, in_progress))
+        entry = _imported_resolution(project, decision, budget, note, in_progress)
+        if it["section"] in ("pending", "待定"):
+            entry["weekly_phase"] = "pending"
+        elif it["section"] in ("submitted", "已提交", "预审项目"):
+            entry["weekly_phase"] = "pre_review"
+        resolutions.append(entry)
 
     return resolutions
 

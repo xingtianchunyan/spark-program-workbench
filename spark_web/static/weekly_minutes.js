@@ -101,10 +101,10 @@
     $('#weeklyRefresh').disabled=busy;
     copyButton.disabled=exportButton.disabled=dirty||busy||!!exporting;
     copyButton.textContent=exporting==='copy'?'正在复制…':'复制整周纪要 (MD)';
-    exportButton.textContent=exporting==='download'?'正在下载…':'下载 .md';
+    exportButton.textContent=exporting==='download'?'正在下载…':'下载完整 .md';
     const range=reviewWeekLabel(week.week)+' 的全部已保存纪要，含委员原话和内部备注，无需勾选';
     const warning='请先保存或放弃原纪要的修改';
-    copyButton.title=dirty?warning:'复制 '+range;
+    copyButton.title=dirty?warning:'复制 '+reviewWeekLabel(week.week)+' 的简版决议纪要，仅含项目、决议与说明，不含链接、委员原话和内部备注';
     exportButton.title=dirty?warning:'下载 '+range;
     $('#weeklyReview').disabled=busy;
     const replies=rows.filter(r=>r.needs_reply).length;
@@ -311,7 +311,7 @@
     if(navigator.clipboard?.writeText){
       try{
         await navigator.clipboard.writeText(text);
-        toast('已复制 '+label+' 的整周纪要（Markdown），仅供委员会内部使用。');
+        toast('已复制 '+label+' 的简版决议纪要（Markdown）。');
         return;
       }catch{
         // Keep the user-selected text available when clipboard access is denied.
@@ -330,12 +330,17 @@
     try{
       // Retrieve the latest saved version without replacing the editor, selection
       // or active week while a copy or download is in flight.
-      const data=await api('/api/business-records');
-      const week=data.weeks?.find(w=>w.week===selectedWeek.week);
-      if(!week)throw new Error('所选周已无纪要，请刷新后再试。');
-      const text=markdown(week,data)+'\n';
-      if(mode==='copy')await copyMinutes(text,reviewWeekLabel(week.week));
-      else downloadMinutes(text,'spark-minutes-'+week.week+'_'+week.end+'.md');
+      if(mode==='copy'){
+        const data=await api('/api/weekly-minutes/brief?week='+encodeURIComponent(selectedWeek.week));
+        if(data.week!==selectedWeek.week||typeof data.markdown!=='string'||!data.markdown.trim())
+          throw new Error('未取得所选周的简版纪要，请刷新后再试。');
+        await copyMinutes(data.markdown,reviewWeekLabel(data.week));
+      }else{
+        const data=await api('/api/business-records');
+        const week=data.weeks?.find(w=>w.week===selectedWeek.week);
+        if(!week)throw new Error('所选周已无纪要，请刷新后再试。');
+        downloadMinutes(markdown(week,data)+'\n','spark-minutes-'+week.week+'_'+week.end+'.md');
+      }
     }catch(error){
       toast((mode==='copy'?'整周纪要复制失败，':'整周纪要导出失败，')+error.message,true);
     }finally{
@@ -462,7 +467,29 @@
   }
   $('#draftWeeklyMinutes').onclick=()=>open({meeting_id:currentMeeting},'drafts')
     .catch(error=>toast(error.message,true));
-  window.SparkMinutes={open,render,currentWeek,markdown,exportWeek,progress:()=>progress,editing:()=>dirty||checking||busy,
+  async function reviewSuggestion(item,onSaved){
+    if(dirty||checking||busy||exporting)throw Error('请先完成当前纪要操作。');
+    const data=await api('/api/business-records');
+    const week=data.weeks.find(w=>w.week===item.week);
+    const row=week?.rows.find(r=>r.topic_id===item.topic_id&&r.revision===item.version);
+    if(!data.can_confirm_week||!row)throw Error('权限或纪要已变化，请重新读取后准备建议。');
+    const record=data.records.find(r=>r.week===week.week&&String(r.topic_id)===row.topic_id);
+    MinutesTable.editResolution(row,{
+      title:'核对 AI 纪要建议 · '+reviewWeekLabel(week.week),
+      context:{items:record?.opinions||[]},suggestedNote:item.note,
+      onDirty:flag=>{checking=flag},
+      async onSave(fields){
+        const result=await post('/api/weekly-minutes/edit',{
+          week:week.week,...identity(row),...fields,ai_suggestion:item.id
+        });
+        selected.delete(row.key);results.delete(row.key);
+        onSaved();
+        toast(result.memo?'已保存为内部备注，决议未变。':'已保存周纪要，原始表决和现有草稿未变。');
+        await refreshRecords('meetings');
+      }
+    });
+  }
+  window.SparkMinutes={open,render,currentWeek,markdown,exportWeek,reviewSuggestion,progress:()=>progress,editing:()=>dirty||checking||busy,
     loaded:()=>{dirty=false}};
   // Workbench data can arrive before this script has loaded.
   if(state?.weeks&&window.MinutesTable)renderMeetings(true);

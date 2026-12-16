@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.28.0";
+const CLIENT_BUILD="2.29.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -118,11 +118,12 @@ function askTeamLogin(message='', walletNetworks=[], allowAccessCode=true){
     (walletButton||input)?.focus();
   });
 }
-// Capture only the panel's navigation intent before clearing the login fragment.
+// Capture pending navigation before the login fragment is cleared. A retry
+// of the workbench read must not discard the OAuth approval request.
 const panelReviewLink=/^#(?:meeting-review|review(?:-draft-[1-9]\d{0,14})?)$/.exec(window.location.hash)?.[0];
+let pendingAIRequest=new URLSearchParams(window.location.hash.slice(1)).get("ai_authorize");
 function takeAccessCodeFromUrl(){const params=new URLSearchParams(window.location.hash.replace(/^#/,''));const code=(params.get('access_code')||'').trim();if(window.location.hash){history.replaceState(null,'',window.location.pathname+window.location.search)}return code}
 async function load(){
-  const aiRequest=new URLSearchParams(location.hash.slice(1)).get("ai_authorize");
   let autoCode=takeAccessCodeFromUrl();
   try{state=await api('/api/workbench')}
   catch(error){
@@ -134,7 +135,10 @@ async function load(){
   }
   csrf=state.session.csrf_token;
   render();
-  window.committeeAI?.(state,aiRequest);
+  if(window.committeeAI){
+    window.committeeAI(state,pendingAIRequest);
+    pendingAIRequest=null;
+  }
   if(!isGuest()){loadForumSettings();loadReviewBadge()}
   if(panelReviewLink)window.dispatchEvent(new Event('spark-review-ready'));
 }
