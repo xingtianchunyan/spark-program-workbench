@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Spark Committee · 评审侧栏",
+  "description": "在 Nervos Talk 旁跟随主持人评审项目、快速表决、用文字或语音提交个人意见。决议后可前往工作台审阅草稿。仅供 Spark 委员会使用。",
+  "version": "2.1.0",
+  "permissions": [
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://talk.nervos.org/*",
+    "https://spark-workbench-pilot-production.up.railway.app/*"
+  ],
+  "action": {
+    "default_title": "打开 Spark 评审侧栏"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://spark-workbench-pilot-production.up.railway.app/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "minimum_chrome_version": "116",
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src https://spark-workbench-pilot-production.up.railway.app; base-uri 'none'; frame-src 'none'"
+  }
+}
