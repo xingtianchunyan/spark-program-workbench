@@ -1,4 +1,5 @@
 """Offline browser tests of the real meeting controls and the existing project card."""
+import json
 import os
 from pathlib import Path
 import re
@@ -113,6 +114,206 @@ class MeetingUI(unittest.TestCase):
     def step(self, name):
         self.page.locator(f".live-main [data-live-action={name}]").click()
 
+    def review_room(self):
+        self.start()
+        self.advance()
+        self.advance()
+        self.drafts = [
+            dict(id=i, topic_id=topic, title="Project " + topic, revision="r1", round_token="t1",
+                 decision_stamp="d1", reply_week=WEEK, viewer_status="pending", draft_content="Hi!",
+                 round_number=1, history=[], reviewers=[], other_reviews=[], approvals=[], comments=[])
+            for i, topic in enumerate(["88", "11", "32"], 1)]
+
+    def handoff(self, fragment, *, delayed_login=False, guest=False):
+        """Boot with a URL fragment and the real startup/login path but no external services."""
+        p = self.page
+        p.goto("about:blank")  # A new panel tab, not an in-page hash change.
+        p.goto("https://workbench.invalid/#" + fragment)
+        session = dict(role="guest" if guest else "operator", username=self.room["member"], csrf_token="demo")
+        self.authenticated = not delayed_login
+        requests = []
+
+        def login(route):
+            if not self.authenticated:
+                return route.fulfill(status=401, json=dict(error="请登录"))
+            return route.fulfill(json=dict(session=session, records=[]))
+
+        p.route("**/api/workbench", login)
+        p.on("request", lambda req: requests.append(urlsplit(req.url).path))
+        js = (STATIC / "app.js").read_text("utf-8")
+        p.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
+        p.evaluate("""() => {
+          render=loadForumSettings=loadReviewBadge=loadAsrStatus=()=>{};
+          teamLogin=()=>new Promise(resolve=>window.unlock=resolve);
+          window.boot=loadInitialWorkbench();
+        }""")
+        if delayed_login:
+            p.wait_for_function("!!window.unlock")
+            p.add_script_tag(path=STATIC / "live_meeting.js")
+            self.assertNotIn("/api/live-meeting", requests)
+            self.assertNotIn("/api/drafts", requests)
+            self.authenticated = True
+            p.evaluate("window.unlock(); window.boot")
+        else:
+            p.evaluate("window.boot")
+            p.add_script_tag(path=STATIC / "live_meeting.js")
+        self.assertEqual(p.evaluate("location.hash"), "")
+        return requests
+
+    def test_panel_handoff_waits_for_login_follows_host_and_scopes_queue(self):
+        self.review_room()
+        self.room.update(member="hanssen", draft_id=3)
+        p = self.page
+        self.handoff("meeting-review", delayed_login=True)
+        p.wait_for_function("reviewDocument?.id===3")
+        self.assertEqual(p.evaluate("reviewList.map(d=>d.id)"), [2, 3])
+        self.assertTrue(p.locator("#view-review.active .live-main").is_visible())
+        self.assertEqual(len(p.context.pages), 1)
+        self.room.update(draft_id=2, revision=4)
+        p.evaluate("window.dispatchEvent(new Event('pageshow'))")
+        p.wait_for_function("reviewDocument?.id===2")
+        self.assertTrue(all(c["action"] == "heartbeat" for c in self.calls))
+
+    def test_panel_handoff_host_does_not_broadcast_a_draft_by_opening_link(self):
+        self.review_room()
+        self.handoff("meeting-review")
+        p = self.page
+        p.wait_for_function("reviewDocument?.id===2")
+        self.assertEqual(self.room["draft_id"], 0)
+        self.assertFalse(self.calls)
+        p.locator("#reviewNext").click()
+        p.wait_for_function("reviewDocument?.id===3")
+        p.locator(".live-main [data-live-action=review]:enabled").wait_for()
+        self.assertEqual(self.room["draft_id"], 3)
+
+    def test_panel_link_cannot_start_a_meeting_or_join_during_discussion(self):
+        for active in (False, True):
+            if active:
+                self.start()
+            requests = self.handoff("meeting-review")
+            self.page.locator("#toast").filter(has_text="会议").wait_for()
+            self.assertNotIn("/api/drafts", requests)
+            self.assertFalse(self.page.evaluate("SparkMeeting.locked()"))
+            self.assertFalse(self.calls)
+
+    def test_panel_link_is_rejected_if_meeting_changes_during_queue_load(self):
+        self.review_room()
+
+        def replace_room(route):
+            self.room.update(session_id="new-session")
+            route.fulfill(json=dict(drafts=self.drafts))
+
+        self.page.route("**/api/drafts", replace_room)
+        requests = self.handoff("meeting-review")
+        self.page.locator("#toast").filter(has_text="会议已结束或发生变化").wait_for()
+        self.assertNotIn("/api/drafts/item", requests)
+        self.assertFalse(self.calls)
+
+    def test_panel_handoff_without_eligible_drafts_keeps_meeting_controls(self):
+        self.review_room()
+        self.drafts = self.drafts[:1]
+        requests = self.handoff("meeting-review")
+        self.page.locator(".live-main").filter(has_text="暂未找到可审阅").wait_for()
+        self.assertTrue(self.page.locator(".live-main [data-live-action=drafts]").is_visible())
+        self.assertNotIn("/api/drafts/item", requests)
+        self.assertFalse(self.calls)
+
+    def test_panel_single_pending_draft_and_general_queue(self):
+        self.review_room()
+        self.drafts[1].update(reply_week="2026-12-09")
+        requests = self.handoff("review-draft-2")
+        p = self.page
+        p.wait_for_function("reviewDocument?.id===2")
+        self.assertEqual(p.evaluate("reviewWeek"), "2026-12-09")
+        self.assertNotIn("/api/live-meeting", requests)
+        self.drafts = []
+        self.handoff("review")
+        p.locator("#view-review.active #reviewEmpty").wait_for()
+        self.assertFalse(self.calls)
+
+    def test_panel_link_refuses_guest_and_stale_draft_without_opening_a_different_one(self):
+        self.review_room()
+        requests = self.handoff("meeting-review", guest=True)
+        p = self.page
+        p.locator("#toast").filter(has_text="账号审阅").wait_for()
+        self.assertNotIn("/api/live-meeting", requests)
+        self.drafts[1].update(viewer_status="published")
+        requests = self.handoff("review-draft-2")
+        p.locator("#toast").filter(has_text="不在你的待审队列").wait_for()
+        self.assertNotIn("/api/drafts/item", requests)
+        self.assertFalse(self.calls)
+
+    def test_extension_guide_keeps_store_and_manual_install_separate(self):
+        p = self.page
+        downloads = []
+        p.on("download", lambda item: downloads.append(item.suggested_filename))
+        p.on("request", lambda req: downloads.append(req.url)
+             if req.url.endswith(("/api/talk-follow.zip", "/api/review-panel.zip")) else None)
+        p.locator(".topbar #extensionGuideOpen[data-committee-only]").click()
+        guide = p.locator("dialog#extensionGuide[open]")
+        guide.wait_for()
+        self.assertIn("安装/更新扩展", guide.inner_text())
+        store = "https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca"
+        self.assertEqual(guide.locator(f'a[href="{store}"]:not([download])').count(), 1)
+        package = guide.locator('a[href="/api/talk-follow.zip"][download]')
+        manifest = STATIC.parents[1] / "browser-extension" / "spark-talk-follow" / "manifest.json"
+        version = json.loads(manifest.read_text("utf-8"))["version"]
+        self.assertIn("v" + version, package.inner_text())
+        p.evaluate("""() => {
+          window.copied = [];
+          Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>copied.push(text)}});
+        }""")
+        guide.locator("#copyExtensionManager").click()
+        self.assertEqual(p.evaluate("copied"), ["chrome://extensions"])
+        status = guide.locator("#extensionGuideStatus")
+        self.assertIn("未检测到", status.inner_text())
+        # Older Talk bridges only announce availability, not the installed version.
+        p.evaluate("window.postMessage({source:'spark-talk-extension',type:'available'},location.origin)")
+        status.filter(has_text="已连接").wait_for()
+        self.assertNotIn(version, status.inner_text())
+        self.assertNotIn("最新版", status.inner_text())
+        side_panel = guide.locator('a[href="/api/review-panel.zip"][download]')
+        self.assertFalse(side_panel.is_visible())
+        p.set_viewport_size(dict(width=360, height=630))
+        self.assertTrue(guide.evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        p.keyboard.press("Escape")
+        guide.wait_for(state="hidden")
+        p.evaluate("""() => {
+          state = {session:{role:'operator', forum_username:'hanssen', auth_method:'wallet'}};
+          $('#view-overview').classList.remove('active');
+          $('#view-settings').classList.add('active');
+          const panel = $('#extensionGuideSettings').closest('details');
+          if (panel) panel.open = true;
+        }""")
+        p.locator("#extensionGuideSettings").click()
+        guide.wait_for()
+        side_panel.wait_for()
+        panel_manifest = STATIC.parents[1] / "browser-extension" / "spark-review-panel" / "manifest.json"
+        panel_version = json.loads(panel_manifest.read_text("utf-8"))["version"]
+        self.assertIn("v" + panel_version, side_panel.inner_text())
+        p.evaluate("""version=>window.postMessage({source:'spark-talk-extension',type:'available',
+                      kind:'review-panel',version}, location.origin)""", panel_version)
+        status.filter(has_text=f"评审侧栏 v{panel_version} 已连接").wait_for()
+        self.assertTrue(guide.evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        self.assertEqual(downloads, [])
+
+    def test_extension_guide_escape_only_dismisses_dialog_in_review(self):
+        p = self.page
+        p.evaluate("""() => {
+          $('#view-overview').classList.remove('active');
+          $('#view-review').classList.add('active');
+          window.reviewCloseCalls = 0;
+          closeReview = () => { window.reviewCloseCalls++ };
+        }""")
+        p.locator("#extensionGuideOpen").click()
+        guide = p.locator("#extensionGuide")
+        guide.wait_for()
+        p.keyboard.press("Escape")
+        guide.wait_for(state="hidden")
+        self.assertEqual(p.evaluate("reviewCloseCalls"), 0)
+        p.keyboard.press("Escape")
+        self.assertEqual(p.evaluate("reviewCloseCalls"), 1)
+
     def test_host_approval_requires_fresh_confirmation_and_named_exceptions(self):
         self.show()
         p = self.page
@@ -202,14 +403,7 @@ class MeetingUI(unittest.TestCase):
         self.assertFalse([o for o in self.calls if o["action"] == "next"])
 
     def test_active_review_scopes_navigation_and_restores_all_drafts_on_end(self):
-        self.start()
-        self.advance()
-        self.advance()
-        self.drafts = [
-            dict(id=i, topic_id=topic, title="Project " + topic, revision="r1", round_token="t1",
-                 decision_stamp="d1", reply_week=WEEK, viewer_status="pending", draft_content="Hi!",
-                 round_number=1, history=[], reviewers=[], other_reviews=[], approvals=[], comments=[])
-            for i, topic in enumerate(["88", "11", "32"], 1)]
+        self.review_room()
         self.show()
         p = self.page
         p.locator("#liveEnter").click()
