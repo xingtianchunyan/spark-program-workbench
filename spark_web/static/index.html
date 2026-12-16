@@ -230,11 +230,35 @@
 <p><button id="extensionGuideSettings" type="button" aria-haspopup="dialog" aria-controls="extensionGuide">安装/更新扩展</button></p>
 <p>刷新工作台，在上会项目或审阅队列打开浮窗。保持工作台标签页开启，在同一浏览器切换 Talk 帖子即可跟随。切换草稿无需安装扩展。</p></details>
 <section class="panel settings-panel" id="aiAccess" hidden>
-<h2>委员 AI 助手 · MCP</h2>
-<p>连接后，获准的 AI 客户端可读取委员会内部意见、项目资料与未发布草稿。仅使用获准处理这些内容的客户端。</p>
-<p>服务器地址 <code id="aiEndpoint"></code></p>
-<p>支持 OAuth 的 ChatGPT 客户端可从客户端发起授权。使用自定义请求头的客户端可创建独立令牌，有效期 30 天。</p>
-<div class="aiRow"><button id="aiIssue" type="button">创建个人令牌</button><button id="aiReload" type="button">刷新授权</button></div>
+<div class="aiRow aiHeading">
+  <h2>委员 AI 助手 · MCP</h2>
+  <label>连接到<select id="aiClient">
+    <option value="chatgpt">ChatGPT</option>
+    <option value="claude">Claude</option>
+    <option value="gemini">Gemini CLI</option>
+    <option value="codex">Codex</option>
+    <option value="vscode">VS Code</option>
+    <option value="http">其他 HTTP 客户端</option>
+  </select></label>
+</div>
+<div class="aiRow aiAddress">
+  <code id="aiEndpoint" class="mono" aria-label="MCP 服务器地址"></code>
+  <button id="aiCopyUrl" type="button" class="primary">复制地址</button>
+</div>
+<p id="aiSteps" aria-live="polite"></p>
+<div id="aiTokenSetup" hidden>
+  <details id="aiExample"><summary>查看配置示例</summary><pre id="aiConfig" class="mono"></pre></details>
+  <div class="aiRow">
+    <button id="aiCopyConfig" type="button">复制配置示例</button>
+    <button id="aiIssue" type="button">创建个人令牌</button>
+  </div>
+</div>
+<p class="aiPrivacy">即使只读，客户端也能读取内部评审和未发布的草稿。仅授权可信客户端，切勿把令牌发到对话中。</p>
+<div class="aiRow aiStarter">
+  <p id="aiPrompt">请用 Spark 工作台的 my_profile 核对我的权限，用 list_meeting_weeks 查找最近一周，再用 weekly_brief 整理该周纪要，并用 check_weekly_minutes 列出需要处理的项目。只读取，不提交。</p>
+  <button id="aiCopyPrompt" type="button">复制试用指令</button>
+</div>
+<div class="aiRow aiHeading"><h3>我的授权</h3><button id="aiReload" type="button">刷新授权</button></div>
 <div id="aiGrants"></div></section><section class="panel settings-panel"><h2>AI 服务</h2><label>服务商<select id="settingProvider"><option value="siliconflow">Silicon Flow</option><option value="kimi">Kimi</option></select></label><label>模型<input id="settingModel"></label><label>API Key<input id="settingKey" type="password" placeholder="留空则保留现有 Key"></label><button id="saveSettings" class="primary">保存设置</button><h2>Nervos Talk 发布</h2><label>用户名<input id="settingTalkUsername" placeholder="你的 Nervos Talk 用户名，如 xingtianchunyan"></label><button id="saveForumSettings" class="primary">保存 Talk 绑定</button><p id="forumSettingsHint" class="muted"></p><h2>运行开关</h2><label class="inline-check"><input id="settingAutoNotion" class="check" type="checkbox"> Notion 自动写入（关闭后看板刷新只提取数据，需到 Notion 同步页手动执行）</label><label class="inline-check"><input id="settingTeamMode" class="check" type="checkbox"> 团队模式（多用户登录与权限控制，保存后需重启本地服务生效）</label><button id="saveLocalSettings" class="primary">保存开关</button><p id="localSettingsHint" class="muted"></p><h2>本地服务</h2><div id="systemFacts" class="facts"></div><div id="dataExportPanel" hidden><h2>数据导出</h2><button id="exportAllData" type="button">导出全部数据</button><p id="exportAllDataStatus" class="muted" role="status">下载业务数据 ZIP，不含 API Key、账号凭据或登录会话。</p></div></section></section>
 <section class="view" id="view-review">
   <div class="review-queue-tabs subtabs">
@@ -394,8 +418,8 @@
 <dialog id="taskDialog"><form method="dialog"><h2 id="taskDialogTitle">任务</h2><input type="hidden" id="taskId"><label>任务名称<input id="taskTitle" required></label><div class="form-row"><label>类型<input id="taskType"></label><label>项目<input id="taskProject"></label></div><label>截止日期<input id="taskDeadline" type="date"></label><label>链接<input id="taskLink"></label><label>备注<textarea id="taskNote" class="short"></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="saveTask" class="primary">保存</button></div></form></dialog>
 <dialog id="weekCopyDialog" class="comment-dialog" aria-labelledby="weekCopyTitle" aria-describedby="weekCopyHint">
   <form method="dialog">
-    <h3 id="weekCopyTitle">手动复制整周纪要</h3>
-    <p id="weekCopyHint">浏览器无法自动复制。已选中全部 Markdown，请按 Ctrl+C 或 ⌘C，也可长按复制。内容仅供委员会内部使用。</p>
+    <h3 id="weekCopyTitle">手动复制简版决议纪要</h3>
+    <p id="weekCopyHint">已选中简版 Markdown，请按 Ctrl+C 或 ⌘C，也可长按复制。委员原话和内部备注仅保留在完整下载中。</p>
     <textarea id="weekCopyText" readonly spellcheck="false" aria-label="整周纪要 Markdown"></textarea>
     <div class="actions"><button type="button" id="selectWeekText">全选</button><button>关闭</button></div>
   </form>
