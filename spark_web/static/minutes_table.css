@@ -24,6 +24,10 @@
   padding:9px 12px;
 }
 .wm-empty {padding:24px;text-align:center}
+.wm-prior {margin-top:12px}
+.wm-prior > summary {cursor:pointer;font-size:13px;color:#b9d3ff;padding:8px 0}
+.wm-prior .wm-select {visibility:hidden}
+.wm-prior .wm-state > a {display:block;white-space:normal}
 .wm-row {border-top:1px solid var(--line)}
 .wm-row:hover > .wm-grid, .wm-row.is-open > .wm-grid {background:var(--panel2)}
 .wm-row:has(.wm-select:checked) > .wm-grid {background:#1c2a22;box-shadow:inset 3px 0 var(--green)}
@@ -63,7 +67,7 @@
 .wm-action button {width:100%}
 .wm-action .wm-edit {border-color:#526b95;color:#b9d3ff;background:#1e2d46}
 .wm-action .wm-edit:hover {border-color:var(--blue)}
-.wm-list :is(input, button, summary):focus-visible, .wm-dialog :focus-visible {
+.wm-list :is(input, button, summary):focus-visible, .wm-dialog :focus-visible, .wm-prior > summary:focus-visible {
   outline:2px solid var(--blue);
   outline-offset:2px;
 }

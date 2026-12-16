@@ -82,22 +82,23 @@
   let activeWeek='',busy=false,checking=false,editorId='';
   const canManage=()=>state.session?.role!=='viewer';
   const currentWeek=()=>state?.weeks?.find(w=>w.week===activeWeek);
-  const eligible=row=>row.selectable&&results.get(row.key)?.status!=='success';
+  const mainRows=week=>week.rows.filter(row=>!MinutesTable.isPrior(row));
+  const eligible=row=>row.selectable&&!MinutesTable.isPrior(row)&&results.get(row.key)?.status!=='success';
   const identity=row=>({key:row.key,revision:row.revision});
   const meetingById=id=>(state.meetings||[]).find(m=>String(m.id)===String(id));
 
   function controls(){
     const week=currentWeek();
     if(!week)return;
-    const count=week.rows.filter(eligible).length;
+    const rows=mainRows(week),count=rows.filter(eligible).length;
     $('#weeklyAll').textContent=count&&count===selected.size?'取消全选':'全选可起草';
     $('#weeklyAll').disabled=!canManage()||busy||!count||dirty;
     generateButton.textContent=busy?'正在起草…':'批量生成草稿（'+selected.size+'）';
     generateButton.disabled=!canManage()||busy||!selected.size||dirty;
     $('#weeklyRefresh').disabled=busy;
     $('#weeklyReview').disabled=busy;
-    $('#weeklyCounts').textContent=week.rows.length+' 项 · '+count+' 项可起草 · '+
-      week.rows.filter(r=>r.status==='待核对').length+' 项待核对';
+    $('#weeklyCounts').textContent=rows.length+' 项 · '+count+' 项可起草 · '+
+      rows.filter(r=>r.status==='待核对').length+' 项待核对';
     for(const item of $('#meetingList').querySelectorAll('button'))item.disabled=busy;
     for(const id of ['newMeeting','importMeetings','importMeetingText'])$('#'+id).disabled=busy||!canManage();
     editor.inert=busy;
@@ -181,7 +182,8 @@
       btn.setAttribute('aria-pressed',String(w===week));
       const heading=document.createElement('strong'),detail=document.createElement('small');
       heading.textContent=reviewWeekLabel(w.week);
-      detail.textContent=w.rows.length+' 项 · '+w.rows.filter(r=>r.selectable).length+' 项可起草';
+      const rows=mainRows(w);
+      detail.textContent=rows.length+' 项 · '+rows.filter(r=>r.selectable).length+' 项可起草';
       btn.append(heading,document.createElement('br'),detail);
       btn.onclick=()=>chooseWeek(w);list.append(btn);
     }
@@ -189,7 +191,7 @@
     // explicit deletion in the review queue makes the item selectable again.
     for(const row of week.rows){
       const previous=results.get(row.key);
-      if(previous?.status==='success'&&(!row.selectable||!busy))results.delete(row.key);
+      if(MinutesTable.isPrior(row)||(previous?.status==='success'&&(!row.selectable||!busy)))results.delete(row.key);
     }
     const before=selected.size;
     const revisions=new Map(week.rows.filter(eligible).map(row=>[row.key,row.revision]));
@@ -279,16 +281,26 @@
   };
 
   function markdown(week){
-    const rows=week.rows.map(r=>({...r,decision:(r.decision||'未决')+'（'+r.status+'）'}));
+    const current=mainRows(week),prior=week.rows.filter(MinutesTable.isPrior);
+    const rows=current.map(r=>({...r,decision:(r.decision||'未决')+'（'+r.status+'）'}));
     const lines=[meetingMarkdown({title:'委员会周纪要 · '+reviewWeekLabel(week.week),date:week.end,resolutions:rows})];
-    for(const row of week.rows){
+    function appendNotes(row){
       const rec=recordFor(row.topic_id,week.week);
       const items=row.past_round?rec?.past_rounds?.find(r=>String(r.number)===row.round)?.items:rec?.opinions;
       if('memo' in row)lines.push('', '### '+row.project+' · 内部备注',
         [row.memo, row.memo_budget && '待核预算 '+row.memo_budget, row.memo_talk_url].filter(Boolean).join(' · '));
-      if(!items?.length)continue;
+      if(!items?.length)return;
       lines.push('','### '+row.project+' · 委员原始意见'+(row.round?' · 第 '+row.round+' 轮':''),'',
         ...items.map(item=>describeCommitteeOpinion(item)+(item.origin_week?'（沿用 '+item.origin_week+'）':'')));
+    }
+    current.forEach(appendNotes);
+    if(prior.length)lines.push('', '## 此前已发布的补录与备注（'+prior.length+'）');
+    for(const row of prior){
+      const pub=row.prior_publication;
+      lines.push('', '### '+row.project, [pub.reply_week+' 当周',row.round&&'轮次 '+row.round,
+        row.decision,row.budget&&'预算 '+row.budget,row.note].filter(Boolean).join(' · '));
+      if(/^\d+$/.test(row.topic_id)&&/^\d+$/.test(pub.floor))lines.push('https://talk.nervos.org/t/'+row.topic_id+'/'+pub.floor);
+      appendNotes(row);
     }
     for(const id of week.meeting_ids){
       const m=meetingById(id);

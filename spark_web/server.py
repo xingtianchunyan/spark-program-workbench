@@ -346,9 +346,14 @@ def _find_meeting(meeting_id):
                                                if str(m.get("id")) == meeting_id), None)
 
 
-def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
+def _weekly_source(meeting):
+    return bool(meeting and (meeting.get("automatic") or meeting.get("supplement_week")))
+
+
+def _draft_opinions(payload: dict) -> tuple[dict | None, str, dict | None]:
     topic_id = legacy.topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
     meeting_id = str(payload.get("meeting_id") or "")
+    meeting = None
     if meeting_id:
         meeting = _find_meeting(meeting_id)
         week = _meeting_week(meeting)
@@ -356,7 +361,13 @@ def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
         week = str(payload.get("opinion_week") or _meeting_week(None))
     meeting_agenda.opinion_key(topic_id, week)
     context = STORE.agenda_context(topic_id,week)
-    snapshot = None if context["closed"] else meeting_agenda.opinion_snapshot(week,context["items"])
+    prior = context.get("prior_publication")
+    from_opinions = not meeting_id and (payload.get("opinion_batch") or payload.get("opinion_fingerprint")
+                                        or (payload.get("opinion_week") and "target_id" not in payload))
+    if prior and (_weekly_source(meeting) or from_opinions):
+        raise ReviewConflict("此前评审已发布，请开启新一轮评审后再起草")
+    # A separate imported resolution may stand on its own, without stale votes.
+    snapshot = None if prior or context["closed"] else meeting_agenda.opinion_snapshot(week,context["items"])
     if snapshot and context.get("bucket"):
         previous = STORE.query("""SELECT published_floor FROM review_drafts WHERE topic_id=? AND reply_week<=?
                                  AND published_floor IS NOT NULL ORDER BY published_floor DESC LIMIT 1""",
@@ -370,7 +381,7 @@ def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
         raise ValueError("请先读取会前意见批量清单，再选中项目起草")
     if fingerprint is not None and (snapshot or {}).get("fingerprint", "") != fingerprint:
         raise ReviewConflict("会前意见已更新，请重新读取清单")
-    return snapshot, week
+    return snapshot, week, meeting
 
 
 def _pre_topics(week):
@@ -383,10 +394,13 @@ def _pre_topics(week):
     return topics
 
 
-def _draft_choice_hint(topic_id: str, week: str) -> dict:
+def _draft_choice_hint(topic_id: str, week: str, meeting=None) -> dict:
     existing = STORE.query("""SELECT id FROM review_drafts WHERE topic_id=? AND reply_week=?
         AND published_post_id IS NULL LIMIT 1""", (topic_id, week))
-    warning = STORE.agenda_context(topic_id,week).get("warning")
+    context = STORE.agenda_context(topic_id,week)
+    if _weekly_source(meeting) and context.get("prior_publication"):
+        return {"selected": False, "blocked": "此前评审已发布，请开启新一轮评审后再起草"}
+    warning = context.get("warning")
     warnings = ["生成前可选择新建回复或重新生成已有草稿"] if existing else []
     if warning:
         warnings.append(warning)
@@ -855,7 +869,7 @@ def _panel_topics(conn, week, cached, weekly, decisions, rounds, automatic, opin
         if topic not in importing:
             append(topic, row["bucket"])
     for topic, info in rounds.items():
-        if info["bucket"] == "pre_review" and (
+        if info["bucket"] == "pre_review" and not info.get("prior_publication") and (
                 topic not in importing or opinions.get(topic) or info.get("since") or info.get("past")
                 or info.get("pre_week") or info.get("warning")):
             append(topic, "pre_review")
@@ -896,9 +910,7 @@ def _review_panel(session):
     decisions = {(row["week"], str(row["topic_id"])): row for row in _pre_review_decisions()}
     visible = {str(row["post_id"]): row for rows in (cached.get("items") or {}).values() for row in rows}
     with STORE.read_snapshot() as conn:
-        opinions = agenda_rounds.weekly(conn, week)
-        rounds = {row["topic_id"]: json.loads(row["data"]) for row in conn.execute(
-            "SELECT topic_id,data FROM agenda_rounds WHERE week=? ORDER BY rowid", (week,))}
+        opinions, rounds = agenda_rounds.weekly_context(conn, week)
         topics = _panel_topics(conn, week, cached, weekly, decisions, rounds,
                                (report or {}).get("agenda_week"), opinions)
         for topic in topics:
@@ -2627,7 +2639,7 @@ class Handler(BaseHTTPRequestHandler):
                     meeting, templates=templates,
                     topic_loader=legacy.fetch_topic,
                     post_matcher=legacy.find_post_by_project_name,
-                    draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week),
+                    draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week, meeting),
                     committee_members=legacy.COMMITTEE_MEMBERS,
                     role_author=signer["account"] if signer and (requested or data.get("use_role_templates") is True) else "",
                     pre_review_topics=_pre_topics(week),
@@ -2656,7 +2668,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ai/drafts/choices":
                 data = self.body_json()
                 topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
-                _, week = _draft_opinions(data)
+                _, week, _ = _draft_opinions(data)
                 drafts = STORE.draft_generation_choices(topic_id, week, session["username"])
                 self.json(200, {"week": week, "drafts": drafts})
                 return
@@ -2666,8 +2678,8 @@ class Handler(BaseHTTPRequestHandler):
                 if template not in legacy.merged_templates():
                     raise ValueError("请选择有效模板")
                 topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
-                _, week = _draft_opinions(data)
-                self.json(200, _draft_choice_hint(topic_id, week))
+                _, week, meeting = _draft_opinions(data)
+                self.json(200, _draft_choice_hint(topic_id, week, meeting))
                 return
             if path == "/api/ai/weekly-pre-review/plan":
                 self.json(200, _weekly_pre_review_plan(_current_forum_weekly()))
@@ -2693,7 +2705,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if data.get("weekly_pre_review") or data.get("pre_review_decision_id"):
                         raise ValueError("AI 预审为内部材料，请从上会项目按委员会立项评审起草。")
-                    opinions, week = _draft_opinions(data)
+                    opinions, week, meeting = _draft_opinions(data)
                     if data.get("confirm_formal_review") is True and (
                             not opinions or not data.get("opinion_fingerprint")
                             or data.get("draft_outcome") not in {"approved", "deferred", "rejected"}):
@@ -2714,7 +2726,9 @@ class Handler(BaseHTTPRequestHandler):
                         data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
                         forum_username=forum_username, committee_opinions=opinions, target=target,
                         internal_pre_review=_active_pre_review(topic_id,week),
-                        weekly_meeting=_weekly_meeting(str(data.get("meeting_id") or "")))
+                        weekly_meeting=meeting if meeting and meeting.get("automatic") else None)
+                    if meeting and meeting.get("supplement_week"):
+                        plan["draft_basis"]["supplement_week"] = meeting["supplement_week"]
                     if plan["is_pre_review"]:
                         raise ValueError("此模板用于生成内部预审决议，委员会评审请使用立项回帖模板。")
                     env = load_env()
