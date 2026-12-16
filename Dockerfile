@@ -11,6 +11,8 @@ FROM python:3.13-slim-trixie AS mcp
 COPY deploy/railway/requirements-mcp.txt /tmp/
 RUN python -m pip install --no-cache-dir --only-binary=:all: --target=/opt/mcp -r /tmp/requirements-mcp.txt
 
+RUN python -m pip install --no-cache-dir --only-binary=:all: --target=/opt/voice websockets==16.0
+
 FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates python3 python3-tk \
@@ -18,6 +20,8 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=mcp /opt/mcp /opt/mcp
+COPY --from=mcp /opt/voice /opt/voice
+ENV PYTHONPATH=/opt/voice
 COPY --from=proxy /usr/bin/caddy /usr/bin/caddy
 COPY spark_web ./spark_web
 COPY browser-extension/spark-talk-follow ./browser-extension/spark-talk-follow
