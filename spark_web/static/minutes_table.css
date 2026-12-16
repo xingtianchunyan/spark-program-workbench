@@ -143,6 +143,9 @@ dialog.wm-dialog {max-height:90dvh;overflow:auto;background:var(--panel)}
 #meetingList button {line-height:1.6;overflow-wrap:anywhere}
 #meetingList button small, #weeklyCounts {color:#b1b9c7;font-weight:400}
 #weeklyPanel .week-head {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#weeklyPanel .week-tools {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#weeklyPanel #exportMeetingMd {background:#203545;color:#e0f4ff;border-color:#416981}
+#weeklyPanel #exportMeetingMd:hover:not(:disabled) {background:#2a495e}
 #weeklyPanel h2 {font-size:17px;margin:0 0 5px}
 #weeklyPanel .week-actions {flex-wrap:wrap;gap:8px;margin:16px 0 12px}
 #weeklyMessage:not(:empty) {color:#cbd4e5;font-size:13px;margin:10px 0;overflow-wrap:anywhere}
