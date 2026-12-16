@@ -2,7 +2,8 @@
 .spark-voice { min-width:0; margin:8px 0; font-size:12px; line-height:1.55; color:var(--text); overflow-wrap:anywhere }
 .spark-voice [hidden], .sv-paragraph[hidden], #sv-review[hidden] {display:none!important}
 .spark-voice .sv-row { display:flex;align-items:center;flex-wrap:wrap;gap:6px }
-.spark-voice button,.sv-paragraph { font-size:12px; padding:5px 9px; line-height:1.5; color:var(--text) }
+/* Keep the foreground/background pair from button.primary on confirmation actions. */
+.spark-voice button,.sv-paragraph { font-size:12px; padding:5px 9px; line-height:1.5 }
 .spark-voice .sv-mic,#sv-review,.sv-paragraph {display:inline-flex;align-items:center;justify-content:center;gap:5px}
 .spark-voice .sv-mic {border-color:#45679e;color:#c0d6ff;background:#1a2b45}
 .spark-voice[data-state="on"] .sv-mic {border-color:#63904e;color:var(--green);background:#1d301f}
@@ -16,6 +17,7 @@
 .spark-voice .sv-box > * + * {margin-top:7px}
 .spark-voice .sv-box label { display:grid; gap:4px; margin:0; color:#c4cedf;font-size:12px }
 .spark-voice .sv-box select,.spark-voice .sv-box input { min-width:0; max-width:100%; width:100%; padding:6px; font-size:12px }
+.spark-voice input::placeholder { color:var(--muted); opacity:1 }
 .spark-voice .sv-box .sv-row label { flex:1 1 86px; min-width:0 }
 .spark-voice .sv-box textarea { font-size:13px; width:100%; margin:0; min-height:76px }
 .spark-voice .sv-box p { margin:6px 0 0; color:#b9c2d4 }

@@ -38,6 +38,9 @@ from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, 
 REQUIRED_WEEKLY = ("topic_id", "project_name", "update_key", "date", "progress")
 REQUIRED_COMPLETION = ("topic_id", "project_name", "team", "start_date", "completion_date",
                        "funding_amount", "wallet", "total_funding", "expected_completion", "status")
+REVIEW_PANEL_FILES = ("manifest.json", "icon32.png", "icon48.png", "icon128.png",
+                      "talk.js", "panel.html", "panel.js", "panel.css", "host.js", "host.css",
+                      "voice.js", "voice.css", "voice-worklet.js", "background.js", "bridge.js", "meeting.js")
 
 
 def _call_ai(operation: str, *args, **kwargs):
@@ -658,6 +661,12 @@ def _agenda_title(topic_id, week):
     return ""
 
 
+def _visible_order(cached):
+    items = cached.get("items") or {}
+    return {bucket: [str(row["post_id"]) for row in items.get(bucket, [])]
+            for bucket in live_meeting.BUCKETS}
+
+
 def _sync_agenda(refreshed):
     week = _meeting_week(None)
     pre = _pre_review_decisions()
@@ -689,6 +698,11 @@ def _sync_agenda(refreshed):
             if old["topic_id"] in cards:
                 cards[old["topic_id"]]["previous_floor"] = max(json.loads(old["floors"]),default=0)
         agenda_rounds.sync(conn,week,cards,pre,utcnow())
+        if refreshed.get("updated_at"):
+            # _MEETING_ITEMS is in memory. Keep just the visible, ordered IDs
+            # across deploys, never treating the whole project tracker as due.
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('panel_agenda',?)",
+                         (json.dumps(dict(week=week, order=_visible_order(refreshed))),))
         if mcp_access.enabled():
             from .mcp_tools import save_agenda
             save_agenda(conn, refreshed, legacy.applicant_snapshot())
@@ -706,26 +720,85 @@ def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
             "username": _meeting_opinion_identity(session), "can_vote": _meeting_opinion_can_vote(session)}
 
 
+def _panel_topics(conn, week, cached, weekly, decisions, rounds, automatic, opinions):
+    """Full meeting order before any personal filters, mirroring renderMeetingItems."""
+    order = _visible_order(cached)
+    if not cached.get("updated_at") and not any(order.values()):
+        saved = conn.execute("SELECT value FROM meta WHERE key='panel_agenda'").fetchone()
+        snapshot = json.loads(saved[0]) if saved else {}
+        if snapshot.get("week") == week:
+            order = snapshot["order"]
+    report = {str(row["topic_id"]): row for row in weekly if row["bucket"] in live_meeting.BUCKETS}
+    importing = {topic for topic, row in report.items()
+                 if automatic and row["bucket"] == "pre_review" and row.get("new_main")}
+    grouped = {bucket: [] for bucket in live_meeting.BUCKETS}
+    seen = set()
+
+    def append(topic, bucket):
+        if topic in seen or not re.fullmatch(r"[1-9][0-9]{0,14}", topic):
+            return
+        bucket = rounds.get(topic, {}).get("bucket", bucket)
+        if bucket in grouped:
+            grouped[bucket].append(topic)
+            seen.add(topic)
+
+    for bucket, topics in order.items():
+        for topic in topics:
+            if topic not in importing and (topic not in report or report[topic]["bucket"] == bucket):
+                append(topic, bucket)
+    for topic, row in report.items():
+        if topic not in importing:
+            append(topic, row["bucket"])
+    for topic, info in rounds.items():
+        if info["bucket"] == "pre_review" and (
+                topic not in importing or opinions.get(topic) or info.get("since") or info.get("past")
+                or info.get("pre_week") or info.get("warning")):
+            append(topic, "pre_review")
+    for when, topic in decisions:
+        if when == week:
+            append(topic, "pre_review")
+    for topic in live_meeting.queued_topics(conn, week):
+        append(topic, None)
+
+    # Same outcome groups and newest-first ordering as the website. Unclassified
+    # projects retain their source order. Never revive a pre-review after restart.
+    groups = {key: [] for key in (*pre_review.OUTCOMES, "")}
+    for topic in grouped["pre_review"]:
+        info = rounds.get(topic, {})
+        decision = decisions.get((week, topic))
+        if not decision or decision.get("created_at", "") < info.get("since", ""):
+            decision = decisions.get((info.get("pre_week"), topic)) or {}
+        outcome = decision.get("outcome", "")
+        groups.get(outcome, groups[""]).append((topic, decision.get("created_at", "")))
+    for outcome, group in groups.items():
+        if outcome:
+            group.sort(key=lambda pair: pair[1], reverse=True)
+    return grouped["in_progress"] + grouped["pending"] + [
+        topic for group in groups.values() for topic, _ in group]
+
+
 def _review_panel(session):
     """Current, visible committee work only. No dashboard, settings, or credentials for other services."""
     member = _meeting_opinion_identity(session)
     week = _meeting_week(None)
     cards = []
     cached = legacy.meeting_items_get(refresh_if_empty=False) or {}
-    reports = _current_forum_weekly()
-    notes = {}
-    if reports and meeting_agenda.report_week(reports) == week:
-        for row in _forum_weekly_payload(reports)["agenda"]:
-            if row["bucket"] in agenda_rounds.BUCKETS:
-                notes[str(row["topic_id"])] = "\n".join(e["summary"] for e in row["entries"] if e.get("summary"))
+    report = _current_forum_weekly()
+    weekly = (_forum_weekly_payload(report)["agenda"]
+              if report and meeting_agenda.report_week(report) == week else [])
+    notes = {str(row["topic_id"]): "\n".join(e["summary"] for e in row["entries"] if e.get("summary"))
+             for row in weekly if row["bucket"] in live_meeting.BUCKETS}
+    decisions = {(row["week"], str(row["topic_id"])): row for row in _pre_review_decisions()}
     visible = {str(row["post_id"]): row for rows in (cached.get("items") or {}).values() for row in rows}
     with STORE.read_snapshot() as conn:
         opinions = agenda_rounds.weekly(conn, week)
-        for row in conn.execute("SELECT topic_id,data FROM agenda_rounds WHERE week=? ORDER BY topic_id", (week,)):
-            topic, info = row["topic_id"], json.loads(row["data"])
-            if info["bucket"] not in ("in_progress", "pending", "pre_review"):
-                continue
-            if topic not in visible and topic not in notes and info["bucket"] != "pre_review":
+        rounds = {row["topic_id"]: json.loads(row["data"]) for row in conn.execute(
+            "SELECT topic_id,data FROM agenda_rounds WHERE week=? ORDER BY rowid", (week,))}
+        topics = _panel_topics(conn, week, cached, weekly, decisions, rounds,
+                               (report or {}).get("agenda_week"), opinions)
+        for topic in topics:
+            info = rounds.get(topic)
+            if not info:  # POST start syncs new cards. GET must not create a round.
                 continue
             own = next((v for v in opinions.get(topic, []) if v["username"] == member), {})
             card = visible.get(topic, {})
@@ -736,7 +809,7 @@ def _review_panel(session):
                               number=info["number"], floor=info.get("floor"), warning=info.get("warning"),
                               inherited=bool(own.get("origin_week")), voted=bool(own.get("decision"))))
     return dict(member=member, can_vote=_meeting_opinion_can_vote(session), week=week,
-                csrf_token=session["csrf_token"], projects=cards)
+                csrf_token=session["csrf_token"], projects=cards, meeting_topics=topics, build_version=BUILD_VERSION)
 
 
 def _active_pre_review(topic,week):
@@ -1814,10 +1887,23 @@ class Handler(BaseHTTPRequestHandler):
                                "auto_notion": AUTO_NOTION}
             self.json(200, state)
             return
-        if path == "/api/review-panel":
+        if path in {"/api/review-panel", "/api/review-panel.zip"}:
             session = self._session()
             if not session or session.get("auth_method") != "wallet":
                 self.json(401, {"error": "请使用已绑定的委员会钱包登录工作台"})
+                return
+            if path == "/api/review-panel.zip":
+                root = ROOT / "browser-extension" / "spark-review-panel"
+                bundle = io.BytesIO()
+                try:
+                    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
+                        for name in REVIEW_PANEL_FILES:
+                            archive.write(root / name, name)
+                except OSError:
+                    self.json(503, {"error": "评审侧栏安装包不完整，请联系工作台管理员"})
+                    return
+                self._send(200, bundle.getvalue(), "application/zip",
+                           {"Content-Disposition": 'attachment; filename="spark-review-panel.zip"'})
                 return
             self.json(200, _review_panel(session))
             return
@@ -2373,13 +2459,19 @@ class Handler(BaseHTTPRequestHandler):
                 if decision and not _meeting_opinion_can_vote(session):
                     raise PermissionError("当前账号可留言，快速表态仅开放给有投票权的委员")
                 username = _meeting_opinion_identity(session)
-                def preserve_legacy(conn):
-                    if not any(v["username"] == username and v["decision"] == decision
-                               for v in agenda_rounds.effective(conn, topic_id, week)):
+                def guard_opinion(conn):
+                    if "meeting" in data:
+                        if week != _meeting_week(None):
+                            raise ReviewConflict("会议周次已变化，请刷新后重试")
+                        live_meeting.guard_opinion(conn, _live_member(session), week, topic_id,
+                                                   data.get("number"), data["meeting"])
+                    if decision in meeting_agenda.LEGACY_BALLOTS and not any(
+                            v["username"] == username and v["decision"] == decision
+                            for v in agenda_rounds.effective(conn, topic_id, week)):
                         raise ValueError("该旧表态仅供历史记录使用，请刷新后重新选择")
                 STORE.save_meeting_opinion(topic_id, week, username, decision, note,
                                            agenda_title=_agenda_title(topic_id, week), round_number=data.get("number"),
-                                           guard=preserve_legacy if decision in meeting_agenda.LEGACY_BALLOTS else None)
+                                           guard=guard_opinion)
                 STORE.audit(username, "meeting_opinion_saved", topic_id, {
                     "week": week, "number": data.get("number"), "decision": decision,
                     "counted_as": meeting_agenda.OPINION_GROUP.get(decision, "")})

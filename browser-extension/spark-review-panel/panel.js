@@ -1,0 +1,426 @@
+'use strict';
+
+const BASE = 'https://spark-workbench-pilot-production.up.railway.app';
+const $ = id => document.getElementById(id);
+const main = $('main'), actions = $('actions');
+const labels = {pending:'Pending', in_progress:'In-Progress', pre_review:'预审项目'};
+const state = {
+  user:null, drafts:[], filter:'todo', view:'list', id:null, topic:null,
+  follow:true, dirty:false, busy:false, talk:null, pendingFollow:false
+};
+
+function add(parent, tag, text='', cls='') {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  el.textContent = text;
+  parent.append(el);
+  return el;
+}
+function button(parent, label, run, cls='') {
+  const el = add(parent, 'button', label, cls);
+  el.type = 'button';
+  el.onclick = () => task(run);
+  return el;
+}
+function fold(parent, label) {
+  const d = add(parent, 'details');
+  add(d, 'summary', label);
+  return d;
+}
+function status(text='', error=false) {
+  $('notice').className = error ? 'error' : '';
+  $('notice').textContent = text;
+  $('notice').hidden = !text;
+}
+function ask(title, text) {
+  const dialog = $('confirm');
+  $('question').textContent = title;
+  $('info').textContent = text;
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue === 'yes');
+    dialog.showModal();
+  });
+}
+async function task(fn) {
+  if (state.busy || PanelMeeting.switching()) return;
+  state.busy = true;
+  for (const el of [main, actions, $('room'), $('home'), $('reload'), $('follow'), $('logout')]) el.inert = true;
+  status();
+  try {
+    await fn();
+  } catch (e) {
+    if (e.signedOut) login();
+    status(e.message, true);
+  } finally {
+    for (const el of [main, actions, $('room'), $('home'), $('reload'), $('follow'), $('logout')]) el.inert = false;
+    state.busy = false;
+    if (state.pendingFollow) {
+      state.pendingFollow = false;
+      readTalk();
+    }
+  }
+}
+
+// Business requests originate here. Logout is sent from a dedicated same-origin workbench tab.
+const readable = new Set(['review-panel','drafts','meeting-items/opinions','live-meeting','voice','voice/vocabulary']);
+const writable = new Set(['meeting-items/opinions','meeting-items/refresh','live-meeting','live-meeting/suggest',
+                          'voice','voice/polish','voice/vocabulary']);
+async function api(path, body) {
+  if (!(body ? writable : readable).has(path.split('?')[0])) throw Error('未支持的操作');
+  const timeout=path==='meeting-items/refresh'?180000:['voice/polish','live-meeting/suggest'].includes(path)?75000:20000;
+  const options = {credentials:'include', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(timeout)};
+  if (body) {
+    options.method = 'POST';
+    options.body = JSON.stringify(body);
+    options.headers = {'Content-Type':'application/json', 'X-CSRF-Token':state.user.csrf_token};
+  }
+  const res = await fetch(BASE + '/api/' + path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = Error(data.error || '工作台请求失败，请刷新核对 · ' + res.status);
+    err.status = res.status;
+    err.signedOut = res.status === 401 || (res.status === 403 && /CSRF|请先登录|请先绑定委员会账号/.test(err.message));
+    throw err;
+  }
+  return data;
+}
+function header() {
+  const user = state.user;
+  $('member').hidden = !user;
+  $('home').textContent = !user ? 'Spark 委员会' : state.view === 'list' ? '我的待办' : '‹ 我的待办';
+  $('who').textContent = user ? user.member + (user.can_vote ? '' : ' · 联络员') : '';
+  const lock = state.dirty || PanelMeeting.joined() || PanelVoice.listening() || PanelVoice.busy();
+  $('home').disabled = PanelMeeting.joined();
+  $('home').textContent = PanelMeeting.joined() ? '会议模式' : $('home').textContent;
+  $('follow').hidden = !user || PanelMeeting.joined();
+  $('follow').textContent = lock ? '已锁定' : state.follow ? '跟随 Talk' : '已暂停跟随';
+  $('follow').disabled = lock;
+  $('follow').setAttribute('aria-pressed', String(state.follow && !lock));
+  const talk = state.talk;
+  $('place').textContent = user && talk && talk.topicId === state.topic ? '当前第 ' + talk.floor + ' 楼' :
+    state.dirty ? '尚未提交' : user ? user.week + ' 起' : '';
+}
+function page(view, id=null, topic=null) {
+  Object.assign(state, {view, id, topic, dirty:false});
+  main.replaceChildren();
+  actions.replaceChildren();
+  actions.hidden = true;
+  main.scrollTop = 0;
+  header();
+}
+function login() {
+  PanelMeeting.reset();
+  PanelVoice.reset();
+  state.user = null;
+  state.editor = null;
+  state.drafts = [];
+  page('login');
+  add(main,'h1','连接委员会工作台');
+  add(main,'p','请在工作台窗口中用已绑定的钱包签名。完成后可关闭窗口，直接在论坛旁评审。');
+  button(main,'打开钱包登录',async () => {
+    await chrome.windows.create({url:BASE+'/', type:'popup', width:660, height:800});
+    status('登录后点击刷新，或返回此侧栏。');
+  },'primary');
+  add(main,'p','侧栏使用当前 Chrome 的登录会话。若已登录仍无法连接，请确认使用同一浏览器配置并允许扩展访问工作台。','meta');
+}
+async function canLeave() {
+  if ((state.dirty || PanelVoice.listening() || PanelVoice.busy()) &&
+      !await ask('离开当前项目？','将停止语音并放弃当前未提交的内容。')) return false;
+  await PanelVoice.detach();
+  return true;
+}
+async function load() {
+  const user = await api('review-panel');
+  if (!user.member || !user.csrf_token || !Array.isArray(user.projects)) throw Error('工作台需要更新到 2.22.0 或以上');
+  if (state.user && (state.user.csrf_token !== user.csrf_token || state.user.member!==user.member)) login();
+  state.user = user;
+  state.drafts = [];
+  if (!PanelMeeting.joined()) {
+    // The meeting is usable even when draft retrieval is unavailable.
+    try { state.drafts = (await api('drafts?status=pending')).drafts || []; }
+    catch (err) { if (err.signedOut) throw err; status('待审稿暂时无法读取，仍可参会。',true); }
+  }
+}
+const project = topic => state.user.projects.find(p=>p.topic_id===topic);
+const needsVote = p => state.user.can_vote && !p.closed && (!p.voted || (p.warning && p.inherited));
+const reply = d => '回复 #' + (d.reply_number || d.id);
+function list() {
+  state.editor=null;
+  page('list');
+  const cards = state.user.projects;
+  const due = cards.filter(needsVote);
+  const nav = add(main,'nav');
+  for (const [value,title] of [['todo','待办 '+(due.length+state.drafts.length)],['all','全部项目'],['done','已处理']]) {
+    const tab = button(nav,title,()=>{state.filter=value;list()},'flat');
+    tab.setAttribute('aria-pressed', String(value===state.filter));
+  }
+  const items = state.filter==='todo' ? due : state.filter==='all' ? cards :
+    cards.filter(p=>p.closed || (p.voted && !needsVote(p)));
+  function card(topic,title,detail,open) {
+    const current = topic===state.talk?.topicId;
+    const el = button(main,title,open,'card'+(current?' current':''));
+    add(el,'small',(current?'当前帖子 · ':'') + detail);
+  }
+  if (items.length) {
+    add(main,'h2',(state.filter==='todo'?'待表决':'本周项目')+' · '+items.length);
+    for (const p of items) card(p.topic_id,p.title,
+      [labels[p.bucket], '第 '+p.number+' 轮', p.closed?'已发布':p.warning||(
+       p.voted?'已表决':p.floor?'申请人 #'+p.floor:'')].filter(Boolean).join(' · '),()=>openProject(p));
+  }
+  if (state.filter==='todo' && state.drafts.length) {
+    add(main,'h2','待审稿 · '+state.drafts.length);
+    for (const d of state.drafts) card(String(d.topic_id),d.title,
+      [d.reply_week,reply(d),d.my_approval?'已同意，待完成':'待审阅'].join(' · '),()=>openDraft(d.id));
+  }
+  if (!items.length && (state.filter!=='todo'||!state.drafts.length)) {
+    add(main,'h2',state.filter==='todo'?'暂时没有待办':'暂无项目');
+    if (state.filter==='todo') add(main,'p','从「全部项目」查看本周进展和委员意见。','meta');
+  }
+  const active = project(state.talk?.topicId);
+  if (active) {
+    actions.hidden=false;
+    button(actions,'继续当前帖子 →',()=>openProject(active),'primary');
+  }
+}
+function title(p, caption) {
+  add(main,'h1',p.title || '#'+p.topic_id);
+  const row=add(main,'div','','row meta');
+  add(row,'span',caption);
+  const topic = String(p.topic_id);
+  if (/^[1-9]\d{0,14}$/.test(topic)) {
+    const floor = Number.isSafeInteger(p.floor) && p.floor>0 ? '/'+p.floor : '';
+    button(row,'定位原帖 ↗',()=>chrome.tabs.create({url:'https://talk.nervos.org/t/'+topic+floor}),'flat link');
+  }
+}
+function opinions(parent,items) {
+  for (const v of items) {
+    const box=add(parent,'div','','box');
+    add(box,'strong',[v.username,v.decision||'留言',v.counted_as?'计入'+v.counted_as:'',v.origin_week?'沿用 '+v.origin_week:''].filter(Boolean).join(' · '));
+    if(v.note) add(box,'p',v.note);
+  }
+}
+function markDirty(value=true) {
+  state.dirty=value;
+  header();
+  PanelMeeting.busyChanged();
+}
+async function openProject(p,meeting=null) {
+  const week=meeting?.week || state.user.week, topic=p.topic_id;
+  const data=await api('meeting-items/opinions?'+new URLSearchParams({week,topic_id:topic}));
+  if (data.username!==state.user.member || data.bucket!==p.bucket || data.number!==p.number)
+    throw Error('身份或评审轮次已变，请刷新。');
+  if (state.editor) await PanelVoice.detach();
+  state.editor=null;
+  page('project',topic,topic);
+  title(p,labels[p.bucket]+' · 第 '+data.number+' 轮');
+  if (data.warning||data.change) add(main,'p',data.warning||data.change,'warn');
+  if (p.summary||p.update) {
+    const box=add(main,'div','','box');
+    if (p.summary) add(box,'p',p.summary);
+    if (p.update) add(fold(box,'申请人更新'+(p.floor?' · #'+p.floor:'')),'p',p.update);
+  }
+  const drafts=meeting ? [] : state.drafts.filter(d=>String(d.topic_id)===topic);
+  for (const draft of drafts) button(main,'审阅 '+draft.reply_week+' · '+reply(draft)+' →',async()=>{
+    await openDraft(draft.id);
+  },'flat link');
+  if (data.items.length && !meeting) {
+    const counts=Object.entries(data.votes).map(([k,v])=>k+' '+v+' 票').join(' · ');
+    opinions(fold(main,'本轮意见 · '+(counts||data.items.length+' 条')+(data.majority?' ｜ 多数 '+data.majority:'')),data.items);
+  }
+  if (meeting) {
+    const box=fold(main,'本轮意见');
+    box.id='roomOpinions';
+    PanelMeeting.opinions(meeting);
+  }
+  if (data.closed) {add(main,'h2','本轮已发布');return}
+  const {primary,options,counted_as}=data.ballot_rules;
+  let own=data.items.find(item=>item.username===data.username);
+  let choice=data.can_vote ? own?.decision||'' : '';
+  const getBase=()=>primary.find(k=>k===choice || options[k]?.choice===choice);
+  const buttons=[];
+  let lean, supplement, preview;
+  if (data.can_vote) {
+    add(main,'h2','我的表态');
+    const row=add(main,'div','','row split');
+    for (const k of primary) buttons.push(button(row,k,()=>{
+      choice=getBase()===k?'':k;
+      update();
+    }));
+    const second=add(main,'div','','row');
+    second.id='preview';
+    const label=add(second,'label');
+    lean=add(label,'input');
+    lean.type='checkbox';
+    supplement=add(label,'span');
+    preview=add(second,'strong','','accent');
+    preview.setAttribute('aria-live','polite');
+    lean.onchange=()=>{
+      const k=getBase();
+      choice=lean.checked?options[k].choice:k;
+      update();
+    };
+  }
+  add(main,'h2',data.can_vote?'我的具体意见':'联络员留言');
+  const note=add(main,'textarea');
+  note.rows=5;
+  note.maxLength=4000;
+  note.placeholder='记录理由、具体问题或建议';
+  note.value=own?.note||'';
+  note.oninput=update;
+  state.editor={topic,week,number:data.number,note,title:p.title,choice:()=>choice};
+  PanelVoice.attach({editor:note, member:data.username, week, topic, number:data.number,
+    onUnwritten:text=>PanelMeeting.preserve(topic,p.title,data.number,text),
+    sessionId:meeting?.session_id || '', onBusy:()=>{header();PanelMeeting.busyChanged()}});
+
+  actions.hidden=false;
+  const save=button(actions,'',async()=>{
+    if (PanelVoice.busy() || PanelVoice.listening()) {
+      const before=note.value;
+      await PanelVoice.stop({follow:!!meeting});
+      if (before!==note.value || PanelVoice.busy())
+        return status('请核对最后的语音输入后再提交。');
+    }
+    if (own?.decision && !choice && !await ask('改为仅留言？','这会撤回你的本轮表决。')) return;
+    const live=await api('review-panel');
+    const current=live.projects.find(item=>item.topic_id===topic);
+    if (live.csrf_token!==state.user.csrf_token || live.member!==data.username) {
+      login();
+      throw Error('登录身份已变化，请重新连接。');
+    }
+    if (live.week!==week || (!meeting&&!current) || (current&&(current.closed || current.bucket!==p.bucket || current.number!==data.number)))
+      throw Error('项目周次、状态或评审轮次已变化。请复制未提交意见，再刷新核对。');
+    const body={week,topic_id:topic,number:data.number,decision:choice,note:note.value};
+    if (meeting) body.meeting=await PanelMeeting.beforeVote(meeting,own);
+    const result=await api('meeting-items/opinions',body);
+    if (meeting) {
+      state.dirty=false;
+      own=result.items.find(item=>item.username===data.username);
+      if (own) note.value=own.note || '';
+      update();
+      PanelMeeting.afterVote();
+      return status('已提交 · '+p.title+(choice?' · 计入'+counted_as[choice]:' · 仅留言'));
+    }
+    await PanelVoice.detach();
+    state.editor=null;
+    page('list');
+    try { await refresh(false); }
+    catch (err) {
+      if (err.signedOut) login();
+      return status('已提交，但列表刷新失败。请刷新核对，勿重复提交。',true);
+    }
+    status('已提交 · '+p.title+(choice?' · 计入'+counted_as[choice]:' · 仅留言'));
+  },'primary');
+  function update() {
+    if(data.can_vote) {
+      const base=getBase(), opt=options[base];
+      buttons.forEach(b=>b.setAttribute('aria-pressed', String(b.textContent===base)));
+      lean.parentElement.hidden=!opt;
+      lean.checked=!!opt && choice===opt.choice;
+      supplement.textContent=opt?.label||'';
+      preview.textContent=choice?(base?'':'旧记录 · '+choice+'　')+'本票计为'+counted_as[choice]:'仅留言不计票';
+    }
+    save.disabled=(!choice&&!note.value.trim()) || (!!meeting && own && !own.origin_week &&
+      choice===(own.decision||'') && note.value===(own.note||''));
+    save.textContent=save.disabled && meeting && own && !own.origin_week && (choice||note.value.trim()) ?
+      '已提交 · 可继续修改' : choice?'提交第 '+data.number+' 轮评审':own?.decision?'改为仅留言':'提交留言';
+    markDirty(choice!==(own?.decision||'') || note.value!==(own?.note||''));
+  }
+  update();
+}
+
+async function openDraft(id) {
+  if(!Number.isSafeInteger(id)||id<=0)throw Error('草稿编号无效');
+  return PanelMeeting.review('review-draft-'+id);
+}
+
+async function refresh(resume=true) {
+  await load();
+  const active=project(state.talk?.topicId);
+  await PanelMeeting.discover();
+  if (resume && state.view==='project' && project(state.topic)) return openProject(project(state.topic));
+  if (resume && state.follow && active) return openProject(active);
+  list();
+}
+async function readTalk() {
+  if (state.busy) { state.pendingFollow=true; return; }
+  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+  if (state.busy) { state.pendingFollow=true; return; }
+  const prev=state.talk;
+  state.talk=parseTalkLocation(tab?.url);
+  header();
+  if(!state.user || state.talk?.topicId===prev?.topicId || PanelMeeting.switching()) return;
+  if(PanelMeeting.joined()) return;
+  if(state.dirty||PanelVoice.listening()||PanelVoice.busy()) {
+    if(state.talk && state.topic!==state.talk.topicId) status('已锁定当前内容，不会切换提交对象。');
+    return;
+  }
+  const active=project(state.talk?.topicId);
+  if(state.follow && active) task(()=>openProject(active));
+  else if(state.view==='list'||(state.follow && state.talk)) list();
+}
+$('home').onclick=()=>task(async()=>{
+  if (!await canLeave()) return;
+  if(state.user) await refresh(false);
+  else await refresh();
+});
+$('reload').onclick=()=>task(async()=>{
+  if(PanelMeeting.joined())return PanelMeeting.refresh();
+  if(await canLeave()) await refresh();
+});
+$('follow').onclick=()=>task(async()=>{
+  state.follow=!state.follow;
+  header();
+  const active=project(state.talk?.topicId);
+  if(state.follow && active) await openProject(active);
+});
+$('logout').onclick=()=>task(async()=>{
+  if(!await ask('退出钱包登录？','此浏览器里的工作台也将退出，未提交内容会丢失。')) return;
+  // The server requires the workbench HTTPS Origin for logout, including when the last
+  // web tab is closed. Use one new, inactive tab. Never close a user's existing tab.
+  await PanelVoice.detach();
+  const tab=await chrome.tabs.create({url:BASE+'/', active:false});
+  try {
+    const deadline=Date.now()+15000;
+    let ready=false;
+    while(Date.now()<deadline && !ready) {
+      await new Promise(resolve=>setTimeout(resolve,150));
+      const info=await chrome.tabs.get(tab.id);
+      if(info.url && info.url!==BASE+'/') break;
+      if(info.status!=='complete') continue;
+      const ack=await chrome.tabs.sendMessage(tab.id,{type:'check-logout'}, {frameId:0}).catch(()=>null);
+      ready=ack?.ok===true;
+    }
+    if(!ready) throw Error('工作台无法连接，请在工作台页面退出。');
+    const result=await chrome.tabs.sendMessage(tab.id,
+      {type:'wallet-logout',csrf:state.user.csrf_token},{frameId:0});
+    if(!result?.ok) throw Error('退出未完成，请刷新核对登录账号。');
+  } finally {
+    const info=await chrome.tabs.get(tab.id).catch(()=>null);
+    if(info && !info.active && info.url===BASE+'/') await chrome.tabs.remove(tab.id).catch(()=>{});
+  }
+  login();
+});
+PanelMeeting.setup();
+chrome.tabs.onActivated.addListener(readTalk);
+chrome.tabs.onUpdated.addListener((id,change,tab)=>{
+  if(tab.active && (change.url || change.status==='complete')) readTalk();
+});
+window.addEventListener('focus',()=>{
+  if(!state.user && !state.busy) task(()=>refresh());
+});
+// Clear the view when the wallet session expires or the browser switches accounts.
+setInterval(()=>{
+  if(!state.user || state.busy || document.hidden || PanelMeeting.joined()) return;
+  const token=state.user.csrf_token;
+  api('review-panel').then(user=>{
+    if(!state.busy && state.user?.csrf_token===token && user.csrf_token!==token) login();
+  }).catch(err=>{
+    if(err.signedOut && !state.busy && state.user?.csrf_token===token) login();
+  });
+},60000);
+task(async()=>{
+  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+  state.talk=parseTalkLocation(tab?.url);
+  await refresh();
+});

@@ -1,6 +1,10 @@
 # Spark Program Workbench（本地浏览器版）
 
-## 委员会会议模式 · v2.25.0
+## 评审侧栏 · 工作台 v2.25.2 / 扩展 v2.1.0
+
+委员可直接在 Chrome 侧栏参加会议、联动 Talk 帖子、提交表决和个人语音意见。首次或会话过期时通过钱包弹窗登录，决议阶段可以关闭工作台网页。侧栏与网页共享会议进度，主持人可在任一处主持。未提交的内容只留在当前侧栏。审阅阶段点击「到工作台审阅草稿」打开本次会议的审阅队列。详细步骤见[评审侧栏说明](browser-extension/spark-review-panel/README.md)。
+
+## 委员会会议模式 · 网页端
 
 1. 在「上会项目」刷新本周项目。xingtianchunyan 点击「会议模式」即可主持，其他委员也可在无人主持时举手。其余参会者在各自的工作台点击「加入会议」。主持人掉线 90 秒后，参会人可接管。
 2. 队列按 In-Progress、Pending、预审项目依次排列。同一列使用开会时的看板顺序，忽略个人搜索和筛选。已有明确异步决议的项目会跳过。会议中项目浮窗优先跟随主持人。允许工作台打开弹窗，或在浏览器拦截时使用「打开原帖」。Talk 跟随扩展 v1.2.0 支持复用会议标签页。
@@ -16,6 +20,8 @@
 - 可选的 Gemini 转写由服务器代理。仅在服务器环境或本地 .env 中设置 SPARK_GEMINI_TRANSCRIBE_KEY 后启用，密钥不要提交到仓库。本地实时输入还需要在运行工作台的 Python 中安装 websockets 16.0，Railway 镜像已包含。录音文件上限 8 MiB。音频和术语会发往 Google，使用前请取得参会人同意并检查额度。工作台不持久化转写音频，不会在转写失败后自动切换服务。
 - 识别热词取自 [CKB mBabel](spark_web/mbabel/SOURCE.md)、委员会术语与当前项目材料。个人纠错仅用于本账号的相应项目。没有接入 mBabel Cloud 的收费服务。整理意见、整理纪要和起草使用工作台已配置的文本模型。
 
+管理员可从 [Google AI Studio](https://aistudio.google.com/apikey) 为工作台项目创建一把 Gemini API 密钥，实时和录音转写共用。线上版在 Railway 的工作台服务中打开 Variables，添加 `SPARK_GEMINI_TRANSCRIBE_KEY` 并部署。刷新工作台后，在「语音设置」检查 Gemini 是否可选。请先确认所选项目的[额度](https://ai.google.dev/gemini-api/docs/rate-limits)和[数据使用条款](https://ai.google.dev/gemini-api/terms)，用无敏感信息的样本试录。
+
 ## 上会项目与预审
 
 在「上会项目 → 论坛巡查周报」导入每周汇总的 .docx，保留「优先级 1–4」标题与 Nervos Talk 超链接。周报导入后会自动读取候选主帖并生成预审决议，成功的项目会按「直接上会」「建议优化」「直接拒绝」出现在预审栏。其他周报动态按项目状态分栏，点击可查看摘要和原帖。
@@ -28,9 +34,12 @@
 
 ### 让浮窗跟随 Nervos Talk
 
-从工作台「设置 → 项目浮窗 · 跟随 Nervos Talk」下载并解压扩展。Chrome 打开 chrome://extensions，Edge 打开 edge://extensions，开启开发者模式，点击「加载已解压的扩展程序」，选择包含 manifest.json 的目录。也可使用仓库里的 browser-extension/spark-talk-follow。更新旧版时替换扩展目录文件并重新加载扩展，再刷新工作台。
+从工作台标题栏「安装/更新扩展」或「设置 → 项目浮窗 · 跟随 Nervos Talk」打开指引。
 
-扩展 v1.1 在 Railway 正式域名和本机 8765 端口的工作台自动连接。打开浮窗，保持「跟随 Talk」勾选，在同一浏览器切换 Nervos Talk 帖子或楼层即可跟随。只同步当前帖子的编号和楼层，不读取论坛正文、钱包或登录信息。清单外的帖子会显示可用历史记录或未找到提示。
+- **Talk 跟随（手动版）** 下载 ZIP 并解压到固定文件夹。Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`，开启开发者模式。首次安装时点击「加载已解压的扩展程序」，选择直接包含 manifest.json 的目录。更新时覆盖原目录中的同名文件，点击「Talk 跟随」卡片上的重新加载按钮，核对版本号，保存工作台中的修改后刷新。不要重复安装。连接状态只能说明当前页面是否收到扩展响应。
+- **Spark Committee · 评审侧栏** 委员可在钱包登录后下载侧栏的手动安装包，安装前停用旧的 Talk 跟随扩展。商店版发布后可从 [Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 安装，由 Chrome 自动更新。请勿使用 Talk 跟随的 ZIP 更新侧栏。
+
+Talk 跟随在 Railway 正式域名和本机 8765 端口的工作台自动连接。打开浮窗，保持「跟随 Talk」勾选，在同一浏览器切换 Nervos Talk 帖子或楼层即可跟随。只同步当前帖子的编号和楼层，不读取论坛正文、钱包或登录信息。清单外的帖子会显示可用历史记录或未找到提示。
 
 上会页只展示 In-Progress、Pending、预审项目三列。周报中的非 Spark 子区内容保留在原始记录。审阅队列中可直接打开「项目浮窗」，切换草稿时跟随对应项目和周次，无需安装扩展。历史周次只展示记录，避免误投。
 
