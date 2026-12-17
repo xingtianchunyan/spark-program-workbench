@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.31.1";
+const CLIENT_BUILD="2.31.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -849,17 +849,32 @@ async function chooseDraftGeneration(payload, title=''){
     box.innerHTML='<h2>选择起草操作</h2><p></p><form><label>已有草稿 <select required></select></label><div class="actions"><button type="button" data-new>新建一份回复</button><button type="submit" class="primary">重新生成所选草稿</button><button type="button" data-cancel>取消</button></div></form>';
     box.querySelector('p').textContent=(title?title+' · ':'')+reviewWeekLabel(result.week);
     const select=box.querySelector('select');
+    const labels=window.MinutesTable?.completionLabels||{};
+    const requested=payload.notice_format||{
+      '结项报告模板':'report','结项 · 确认完成':'short','结项 · 部分验收':'short'
+    }[payload.template];
+    const canReplace=draft=>!requested||!draft.notice_format||draft.notice_format===requested;
     select.add(new Option('请选择要重新生成的草稿',''));
     for(const draft of result.drafts){
       const label=draft.status==='reviewed'?'已审阅':'待审阅';
-      select.add(new Option(`回复 #${draft.reply_number} · ${label} · ${fmtDate(draft.created_at)}`,String(draft.id)));
+      const kind=labels[draft.notice_format]||'回复';
+      const option=new Option(`${kind} #${draft.reply_number} · ${label} · ${fmtDate(draft.created_at)}`,String(draft.id));
+      option.disabled=!canReplace(draft);
+      select.add(option);
     }
-    if(result.drafts.length===1)select.value=String(result.drafts[0].id);
+    if(labels[requested]&&result.drafts.some(d=>d.notice_format)){
+      box.querySelector('[data-new]').textContent='新建'+labels[requested];
+      if(!result.drafts.some(canReplace)){
+        select.options[0].textContent='已有其他类型的草稿，将保留原稿';
+        box.querySelector('[type=submit]').disabled=true;
+      }
+    }
+    if(result.drafts.length===1&&canReplace(result.drafts[0]))select.value=String(result.drafts[0].id);
     function finish(value){box.close();box.remove();resolve(value)}
     box.querySelector('form').onsubmit=event=>{
       event.preventDefault();
       const draft=result.drafts.find(row=>String(row.id)===select.value);
-      if(draft)finish({target_id:draft.id,target_revision:draft.revision});
+      if(draft&&canReplace(draft))finish({target_id:draft.id,target_revision:draft.revision});
     };
     box.querySelector('[data-new]').onclick=()=>finish({});
     box.querySelector('[data-cancel]').onclick=()=>finish(null);
@@ -1198,7 +1213,7 @@ async function generateDraft(){
     if(result.topic_id)original.href='https://talk.nervos.org/t/'+result.topic_id;
     $('#analysisDetails').hidden=!result.analysis;$('#draftAnalysis').value=result.analysis||'';
     showDraftContext(result.draft_context);
-    $('#draftStatus').textContent=result.companion_id?'结项短回复和正式报告均已进入待审队列':'生成完成，已进入待审队列';
+    $('#draftStatus').textContent='生成完成，已进入待审队列';
     if(result.draft_id)await loadReviewBadge();
   }catch(e){toast(e.message,true);$('#draftStatus').textContent=e.message}
   finally{delete button.dataset.running;button.disabled=meetingDraftBusy;updateDraftAction()}
@@ -3384,7 +3399,8 @@ function reviewMeetingSources(basis){
     const proof=basis.draft_context?.settlement_receipt;
     if(decision.budget)rows.push((proof?'本次已付 · ':decision.review_scene?'本次批准 · ':'预算：')+decision.budget);
     if(decision.review_scene){
-      rows.push(MinutesTable.sceneNames[decision.review_scene],MinutesTable.replyLabel({...decision,settlement_receipt:proof}));
+      rows.push(MinutesTable.sceneNames[decision.review_scene],
+        MinutesTable.replyLabel({...decision,settlement_receipt:proof},basis.notice_format || basis.draft_context?.notice_format));
       if(decision.grant_ckb)rows.push('立项总额 '+decision.grant_usd+' USD · 锁定 '+decision.grant_ckb+' CKB',
         (proof?'尾款前实付 ':'实付 ')+decision.paid_ckb+' CKB · 已批未付 '+decision.reserved_ckb+' CKB');
       if(proof && /^0x[a-f0-9]{64}$/.test(proof.tx_hash))add('尾款交易',proof.amount+' CKB','https://explorer.nervos.org/en/transaction/'+proof.tx_hash);

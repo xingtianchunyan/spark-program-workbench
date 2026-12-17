@@ -80,7 +80,7 @@ class ExecutionWorkflow(unittest.TestCase):
             self.assertEqual(execution_funds.snapshot(conn, "101")["reserved_ckb"], "175000")
         self.assertEqual(self.view["phase"], "review")
 
-    def test_approval_pair_atomic_independent_and_no_duplicate(self):
+    def test_completion_short_is_independent_of_reports_and_not_duplicated(self):
         self.act("scene", review_scene="final")
         for member in (A, B):
             self.vote(member, "final", "通过并结项")
@@ -99,29 +99,36 @@ class ExecutionWorkflow(unittest.TestCase):
         self.assertTrue(item["selected"], item)
         payload = {**self.api.draft_payload(item), **selected,
                    "opinion_fingerprint": entry["opinion_fingerprint"], "knowledge_mode": "off"}
-        with patch.object(server, "_call_ai", return_value=(None, "model unavailable")):
-            self.assertNotEqual(self.api.call("/api/ai/draft", payload)[0], 200)
-            self.assertFalse(self.store.review_drafts())
-        with patch.object(server, "_call_ai", return_value=("Recovery demo verified.\n[[basis:V1]]", None)) as model:
+        with patch.object(server, "_call_ai", side_effect=AssertionError("Unexpected AI call")) as model:
             status, drafted = self.api.call("/api/ai/draft", payload)
             self.assertEqual(status, 200, drafted)
-            self.assertEqual(model.call_count, 1)
-            self.assertNotIn("PRIVATE_OPINION", str(model.call_args))
+            model.assert_not_called()
+        self.assertNotIn("companion_id", drafted)
         short = self.store.review_document(drafted["draft_id"])
-        report = self.store.review_document(drafted["companion_id"])
-        self.assertEqual([short["basis"]["notice_format"], report["basis"]["notice_format"]], ["short", "report"])
+        self.assertEqual(short["basis"]["notice_format"], "short")
         self.assertIn("150,000 CKB", short["draft_content"])
-        self.assertNotIn("Recovery demo", short["draft_content"])
-        self.assertIn("Completion Report", report["draft_content"])
-        self.assertIn("Recovery demo verified", report["draft_content"])
-        self.assertNotIn("PRIVATE_OPINION", report["draft_content"])
+        self.assertNotRegex(short["draft_content"], "Completion Report|PRIVATE_OPINION|已核验恢复操作")
         with self.assertRaises(ValueError):
             self.store.edit_review_draft(short["id"], short["revision"],
                                          short["draft_content"].replace("150,000", "350,000"))
+        self.assertEqual(self.api.call("/api/ai/draft", payload)[0], 409)
+        self.assertEqual(len(self.store.review_drafts()), 1)
+
+        # An explicit request can later add a separate report for this exact decision.
+        report_payload = dict(payload, template="结项报告模板")
+        del report_payload["minutes_selection"]
+        with patch.object(server, "_call_ai", return_value=("Recovery demo verified.\n[[basis:V1]]", None)) as model:
+            status, drafted = self.api.call("/api/ai/draft", report_payload)
+            self.assertEqual(status, 200, drafted)
+            self.assertEqual(model.call_count, 1)
+            self.assertNotIn("PRIVATE_OPINION", str(model.call_args))
+        report = self.store.review_document(drafted["draft_id"])
+        self.assertEqual(report["basis"]["notice_format"], "report")
+        self.assertIn("Completion Report", report["draft_content"])
+        self.assertIn("Recovery demo verified", report["draft_content"])
         self.store.edit_review_draft(report["id"], report["revision"],
                                      report["draft_content"].replace("Recovery demo", "Recovery walkthrough"))
         self.assertEqual(short["revision"], self.store.review_document(short["id"])["revision"])
-        self.assertEqual(self.api.call("/api/ai/draft", payload)[0], 409)
         self.assertEqual(len(self.store.review_drafts()), 2)
 
     def test_scene_constraints_and_settings(self):

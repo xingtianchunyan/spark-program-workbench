@@ -165,9 +165,20 @@ class TemplateCompatibilityApiTests(unittest.TestCase):
         self.assertEqual(status, 200, result)
         store = self.api.store
         short = store.review_document(result["draft_id"])
-        report = store.review_document(result["companion_id"])
+        self.assertEqual(len(store.review_drafts()), 1)
+        status, separate = self.api.call("/api/ai/draft", dict(payload, template="结项报告模板"))
+        self.assertEqual(status, 200, separate)
+        report = store.review_document(separate["draft_id"])
         self.assertEqual(short["template"], "结项 · 部分验收")
         self.assertEqual(report["template"], "结项报告模板")
+        status, choices = self.api.call("/api/ai/drafts/choices", payload)
+        self.assertEqual(status, 200, choices)
+        self.assertEqual([d["notice_format"] for d in choices["drafts"]], ["short", "report"])
+        for target, other in [(short, report), (report, short)]:
+            status, conflict = self.api.call("/api/ai/draft", dict(
+                payload, template=other["template"], target_id=target["id"], target_revision=target["revision"]))
+            self.assertEqual(status, 409, conflict)
+            self.assertEqual(store.review_document(target["id"])["revision"], target["revision"])
         status, result = self.api.call("/api/ai/draft", dict(
             payload, template="结项 · 确认完成", target_id=short["id"], target_revision=short["revision"]))
         self.assertEqual(status, 200, result)
