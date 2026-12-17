@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.31.2";
+const CLIENT_BUILD="2.31.3";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -512,6 +512,8 @@ function templatePreview(item){
   const description=item.desc&&item.desc!==item.hints&&item.desc!==templateLabel(currentTemplate,item)?
     '<p class="template-desc">'+esc(item.desc)+'</p>':'';
   const blocks=[],fixed=[];
+  if(item.preview_text)blocks.push('<section><strong>通过并结项 · 尾款已付示例</strong>'+
+    '<div class="template-rule">'+esc(item.preview_text)+'</div></section>');
   for(const [key,[,label]] of Object.entries(templateSectionFields)){
     if(!sections[key])continue;
     const title=item.section_labels?.[key]||label;
