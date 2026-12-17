@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const endpoint='/api/live-meeting', liaison='xingtianchunyan';
-  const board=$('#view-meeting-items'), weekSelect=$('#miPreReviewWeek');
+  const board=$('#view-meeting-items');
   const toolbar=$('#miRefresh').parentElement;
   const entry=document.createElement('div');
   entry.className='live-entry';
@@ -80,7 +80,6 @@
     text(enter,!room?'会议模式':room.active?(room.host===room.member?'继续主持':'加入会议'):'会议模式');
     auto.parentElement.hidden=room?.member!==liaison||room?.active;
     text(hint,warned||(!room?'正在同步会议…':room.active?memberName(room.host)+' 正在主持':room.member===liaison?'本周 · 自动主持':'本周 · 举手主持'));
-    weekSelect.disabled=!!talk;
     board.classList.toggle('live-running',!!talk);
     miDetailPanel.classList.toggle('live-locked',!!active);
     text(miDetailDetached.querySelector('p'),talk?'浮窗正跟随会议项目。':'详情已在浮窗中。点击其他项目可切换浮窗内容。');
@@ -121,15 +120,13 @@
   }
   function displayCard(s,open=true){
     const card=s.current,id=String(card.topic_id),detail=miDetailsByTopic.get(id);
-    const label=MEETING_BUCKET_LABELS[card.bucket],record=recordFor(id,s.week);
-    const decision=card.bucket==='pre_review'?preReviewDecisions.find(d=>String(d.topic_id)===id&&d.week===s.week)
-      ||preReviewDecisions.find(d=>String(d.topic_id)===id&&d.week===record?.pre_week):null;
-    const weekly=weeklyAgendaWeek===s.week?detail?.weekly:null;
+    const label=MEETING_BUCKET_LABELS[card.bucket];
+    const weekly=currentAgendaWeek===s.week?detail?.weekly:null;
     const item={...detail?.item,post_id:id,detailWeek:s.week,archived:false,
       title:detail?.item?.title||card.title||'Topic #'+id,url:topicURL(id)};
     miFollowTopic=null;
     switching=true;
-    try{showMiDetail(item,label,weekly,decision)}finally{switching=false}
+    try{showMiDetail(item,label,weekly)}finally{switching=false}
     markCurrent();
     if(!miDetailWindow&&miLayout.dataset.focus!=='all')setMiFocus('detail');
     if(open&&link.checked)openTalk(id);
@@ -250,12 +247,12 @@
   }
   const busyChanged=()=>{if(joinedHere()&&lastBusy!==busy())schedule(0)};
   function startOrder(){
-    // Search and the remembered historical week must never shrink today's queue.
-    if(preReviewWeek!==room.week||agendaFilter||$('#forumWeeklySearch').value){
-      preReviewWeek=room.week;agendaFilter='';$('#forumWeeklySearch').value='';
+    // This index contains the full, deduplicated agenda before personal filters.
+    if(agendaFilter||$('#forumWeeklySearch').value){
+      agendaFilter='';$('#forumWeeklySearch').value='';
       renderMeetingItems();
     }
-    return [...new Set(Array.from(miLists.querySelectorAll('.mi-item[data-topic]'),el=>el.dataset.topic).filter(topicURL))];
+    return [...miDetailsByTopic.keys()].filter(topicURL);
   }
   async function enterMeeting(){
     if(opening||joinedHere()||!signedIn())return;
