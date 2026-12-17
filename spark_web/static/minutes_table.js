@@ -12,13 +12,20 @@
   const amountLabel = value => /^\d+(?:\.\d+)?$/.test(value) ? value + ' USD' : value;
   const sceneNames = {progress:'日常项目跟进', milestone:'阶段性交付评审', final:'最终交付评审'};
   const grantKeys = ['grant_usd','grant_ckb','paid_ckb','reserved_ckb','grant_source'];
+  const settlementKeys = ['settlement_status','settlement_ckb','settlement_tx'];
   const caseKeys = ['request_floor','request_summary','checklist','follow_up','internal_note'];
   const replyKeys = ['reply_matter','funding_action','milestone_id','reminder_level','notice_format','closure_scope',
-    'review_scene',...caseKeys,...grantKeys,'payout_ckb'];
+    'review_scene',...caseKeys,...grantKeys,...settlementKeys,'payout_ckb'];
   const fundingLabels = {defer:'暂缓拨款', decline:'本期不予拨款'};
   const reminderLabels = {gentle:'普通提醒', strong:'加强提醒', final:'最终通知'};
   const noticeLabels = {short:'简短通知', report:'公开报告'};
   const scopeLabels = {project:'终止项目', funding:'终止资助'};
+  const isCompletion = outcome => ['通过并结项', '部分通过并结项'].includes(outcome);
+  function paymentReceipt(row) {
+    const receipt=row.settlement_receipt;
+    if (row.review_scene==='final' && isCompletion(row.decision || row.outcome) &&
+        receipt?.amount && /^0x[a-f0-9]{64}$/i.test(receipt.tx_hash)) return receipt;
+  }
   function decisionLabel(row) {
     if (row.decision === '未通过评审') {
       if (row.reply_matter === 'funding' && fundingLabels[row.funding_action]) return fundingLabels[row.funding_action];
@@ -30,10 +37,14 @@
   }
   function replyLabel(row) {
     if (row.review_scene) {
-      const pay = {defer:'暂缓决定', all:'全部未批余额', stop:'不再拨款', approve:'批准拨款'};
+      const complete = row.review_scene === 'final' && isCompletion(row.decision || row.outcome);
+      const receipt = paymentReceipt(row);
+      const pay = {defer:'暂缓决定', all:'批准全部尾款', stop:'不再拨款', approve:complete?'批准部分尾款':'批准拨款'};
+      const amount = receipt?.amount || row.payout_ckb;
       return [row.milestone_id, row.reminder_level === 'first' ? '首次更新提醒' : reminderLabels[row.reminder_level],
-        pay[row.funding_action], row.payout_ckb && row.payout_ckb + ' CKB',
-        isCompletion(row.decision) ? '短回复及结项报告' : noticeLabels[row.notice_format]].filter(Boolean).join(' · ');
+        receipt ? '尾款已付' : complete && amount==='0' ? '无新增尾款' : pay[row.funding_action],
+        amount && amount!=='0' && amount + ' CKB',
+        complete ? '短回复及结项报告' : noticeLabels[row.notice_format]].filter(Boolean).join(' · ');
     }
     return [row.milestone_id, row.reply_matter !== 'funding' && fundingLabels[row.funding_action],
       reminderLabels[row.reminder_level], scopeLabels[row.closure_scope], noticeLabels[row.notice_format]]
@@ -193,7 +204,6 @@
     return amount > 0 && (!['%', '％'].includes(match[3]) || amount <= 100);
   }
 
-  const isCompletion = outcome => ['通过并结项', '部分通过并结项'].includes(outcome);
   function reviewCard(info, topic, onSettings) {
     const panel = el('div','execution-card');
     const line = el('div', 'wm-line');
@@ -221,39 +231,43 @@
     if (info.checklist) add(more, '交付核验\n' + info.checklist);
     if (info.evidence) add(more, '待核对材料\n' + info.evidence);
     add(more, info.grant_usd && info.grant_ckb ? '立项总额 ' + info.grant_usd + ' USD · ' + info.grant_ckb + ' CKB' : '立项总额待核对');
-    add(more, [info.paid_ckb && '实付 ' + info.paid_ckb + ' CKB',
-      info.reserved_ckb && '已批未付 ' + info.reserved_ckb + ' CKB', info.grant_source].filter(Boolean).join(' · '));
+    const receipt=paymentReceipt(info);
+    add(more, [info.paid_ckb && (receipt?'尾款前实付 ':'实付 ') + info.paid_ckb + ' CKB',
+      info.reserved_ckb && '已批未付 ' + info.reserved_ckb + ' CKB',
+      receipt && '本次实付 ' + receipt.amount + ' CKB', info.grant_source].filter(Boolean).join(' · '));
     panel.append(more);
     return panel;
   }
 
+  function units(value,places) {
+    if (!/^\d{1,21}(?:\.\d{1,8})?$/.test(value)) return null;
+    const [whole,part='']=value.split('.');
+    if (part.length>places) return null;
+    return BigInt(whole+part.padEnd(places,'0'));
+  }
+
   // Preview only. The service recalculates using the original USD / CKB grant on save.
-  function previewGrant(fields, amount, action, decision) {
-    const units=(value,places)=>{
-      if (!/^\d{1,21}(?:\.\d{1,8})?$/.test(value)) return null;
-      const [whole,part='']=value.split('.');
-      if (part.length>places) return null;
-      return BigInt(whole+part.padEnd(places,'0'));
-    };
+  function previewGrant(fields, amount, action, decision, settled) {
     const ckb=value=>{
       const digits=String(value).padStart(9,'0');
       return digits.slice(0,-8)+('.'+digits.slice(-8)).replace(/0+$/,'').replace(/\.$/,'')+' CKB';
     };
     const [usd,total,paid,reserved]=grantKeys.slice(0,4).map(k=>units(fields[k].value.trim(),k==='grant_usd'?2:8));
-    if (!usd || !total || paid==null || reserved==null) return '请补全立项总额、实付与已批未付记录。';
+    if (!usd || !total || paid==null || reserved==null) return {label:'请补全立项总额、实付与已批未付记录。'};
     const available=total-paid-reserved;
-    if (available<0n) return '已发放与已批准未付合计超过立项总量。';
-    const summary='未批准余额 '+ckb(available);
+    if (available<0n) return {label:'已发放与已批准未付合计超过立项总量。'};
+    const summary=(isCompletion(decision)?'结项前可用余额 ':'未批准余额 ')+ckb(available);
     let current=available;
     if(action==='approve') {
-      if (!validFunding(amount)) return summary;
+      if (!validFunding(amount)) return {label:summary};
       const numerator=units(amount.match(/[0-9.]+/)[0],2);
       current=total*numerator/(/[%％]$/.test(amount)?10000n:usd);
       if (current<=0n || current>available || (decision.includes('部分')&&current===available)) {
-        return summary+' · 请核对本次拨款额度';
+        return {label:summary+' · 请核对本次拨款额度'};
       }
     }
-    return summary+' · 预计本次新增批准 '+ckb(current);
+    const label=settled?'本次应核对尾款 ':'预计本次新增批准 ';
+    return {label:summary+' · '+label+ckb(current), payout:current};
   }
 
   function checklistEditor(raw) {
@@ -393,6 +407,18 @@
     }
     const preview=el('output','execution-wide execution-preview');
     options.append(preview);
+    const settlement=field('settlement_status','尾款状态',{'':'按纪要识别',approved:'仅批准，尚未发放',paid:'已发放'});
+    const actual=field('settlement_ckb','本次实付（CKB）');
+    actual.inputMode='decimal';
+    actual.placeholder='按本次交易填写';
+    const transaction=field('settlement_tx','本次付款凭证',null,true);
+    transaction.placeholder='粘贴完整交易哈希或 Nervos Explorer 交易链接';
+    transaction.spellcheck=false;
+    for (const input of [actual,transaction]) {
+      input.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault()});
+    }
+    const receiptHint=el('div','wm-reply-help');
+    options.append(receiptHint);
     field('request_floor','申请楼层').inputMode='numeric';
     field('request_summary','申请人的诉求','text',true);
     if (info.evidence) {
@@ -417,13 +443,30 @@
     })[decision.value] || 'none';
     function estimate(){
       preview.hidden=!['approve','all'].includes(action());
-      preview.textContent=preview.hidden?'':previewGrant(controls,budget.value.trim(),action(),decision.value);
+      const settled=settlement.value==='paid' || (!settlement.value && decision.value===initial && paymentReceipt(row));
+      const quote=preview.hidden?null:previewGrant(controls,budget.value.trim(),action(),decision.value,settled);
+      preview.textContent=quote?.label || '';
+      return quote;
     }
     budget.addEventListener('input',estimate);
     for (const key of grantKeys) controls[key].oninput=estimate;
     function refresh() {
       const value=decision.value, interim=value==='待定论', hidden=!value||value==='defer';
       const funding=action(), financial=['approve','all'].includes(funding);
+      const completion=scene==='final' && isCompletion(value);
+      const paid=completion && settlement.value==='paid';
+      controls.paid_ckb.parentElement.firstChild.textContent=completion?'尾款前已发放（CKB）':'已发放（CKB）';
+      controls.reserved_ckb.parentElement.firstChild.textContent=completion?'尾款前已批未付（CKB）':'已批准未付（CKB）';
+      settlement.parentElement.hidden=!completion;
+      settlement.parentElement.classList.toggle('execution-wide',!paid);
+      for (const input of [actual,transaction]) {
+        input.parentElement.hidden=!paid;
+        input.required=paid;
+      }
+      receiptHint.hidden=!completion;
+      receiptHint.textContent=paid?'请核对实付金额和交易，本次尾款请勿重复计入上方的已发放金额。':
+        settlement.value==='approved'?'回复中只写批准的尾款，不写已支付。':
+        '决议说明中写明尾款已付、对应 CKB 数量和完整交易哈希或链接时，可自动识别。';
       if(lastWasMemo!==hidden && !confirming && provisional) {
         if (hidden) publicText=note.value;
         else if (!suggestedNote) memo=note.value;
@@ -433,9 +476,9 @@
       const tips = [];
       if (isCompletion(value)) tips.push('结项短回复与正式报告分别生成，分别审阅。');
       if (value === '部分通过并结项') tips.push('未完成部分不再要求交付，余下未获批准的资助不再发放。');
-      if (funding==='all') tips.push('本次批准金额为立项锁定总量减去已发放及已批准未付的 CKB。');
+      if (funding==='all') tips.push('全部尾款按立项锁定总量扣除此前已发放和已批准未付的 CKB 计算。');
       if (funding==='approve') tips.push('比例只按立项总额计算。');
-      if (financial) tips.push('此处只记录批准，不会执行付款。');
+      if (financial) tips.push(completion?'保存纪要不会转账。':'此处只记录批准，不会执行付款。');
       estimate();
       if (value==='暂无沟通') tips.push('只保留纪要，无需起草。');
       if (interim) tips.push('仅确认收悉，不承诺验收结果或拨款。');
@@ -472,8 +515,13 @@
     }
     decision.addEventListener('change',()=>{
       payment.value='none';budget.value='';
+      settlement.value=actual.value=transaction.value='';
       refresh();
     });
+    settlement.onchange=()=>{
+      actual.value=transaction.value='';
+      refresh();
+    };
     payment.onchange=()=>{budget.value='';refresh()};
     select.onchange=()=>{
       scene=select.value;
@@ -495,6 +543,22 @@
       if (budget.required) {
         output.budget=budget.value.trim();
         if (!validFunding(output.budget)) return fail(budget,'请填写有效的美元金额或不超过 100% 的比例。');
+      }
+      if (actual.required) {
+        const value=actual.value.trim();
+        const amount=/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,8})?$/.test(value)
+          ? units(value.replaceAll(',',''),8) : null;
+        if (!amount) return fail(actual,'请填写本次实付的 CKB 数量，最多 8 位小数。');
+        const payout=estimate()?.payout;
+        if (payout!=null && amount!==payout) return fail(actual,'实付金额与本次尾款不一致，请核对本次交易和此前已发放金额。');
+        if (!/^(?:https:\/\/explorer\.nervos\.org\/(?:(?:en|zh|zh-CN)\/)?transaction\/)?0x[a-f0-9]{64}\/?$/i.test(transaction.value.trim())) {
+          return fail(transaction,'请粘贴完整交易哈希或 Nervos Explorer 交易链接。');
+        }
+      }
+      // A saved payment must be cleared explicitly on edits. Otherwise an
+      // omitted key would be restored from the previous version of the row.
+      for (const key of settlementKeys) {
+        if (saved[key] && controls[key].parentElement.hidden) output[key]='';
       }
       for (const [name,control] of Object.entries(controls)) {
         if (control.parentElement.hidden || name==='funding_action') continue;
@@ -961,6 +1025,14 @@
       decision.append(el('strong', '', decisionLabel(row)));
       const reply = replyLabel(row);
       if (reply) decision.append(el('span', 'wm-meta', reply));
+      const tx=paymentReceipt(row)?.tx_hash;
+      if (tx) {
+        const receipt=el('a','wm-link','查看尾款交易 ↗');
+        receipt.href='https://explorer.nervos.org/transaction/'+tx;
+        receipt.target='_blank';
+        receipt.rel='noopener noreferrer';
+        decision.append(receipt);
+      }
       if (row.budget) decision.append(el('span', 'wm-money', amountLabel(row.budget)));
       else if (row.confirmable && row.phase !== 'in_progress' && row.majority === '通过') {
         decision.append(el('span', 'wm-hint', '待核金额'));

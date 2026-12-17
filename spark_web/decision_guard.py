@@ -7,9 +7,9 @@ from .execution_decisions import COMBINED, FUNDING, allowed, reply_options, vali
 from .execution_replies import CLOSURES, COMPLETIONS
 
 # A grant, an authorization and an actual transfer are three different events.
-# Only the separate, transaction-backed payment workflow can announce the last one.
+# Only system-rendered, transaction-backed statements can announce the last one.
 _TRANSFER = re.compile(
-    r"已(?:经)?(?:完成|确认|成功|向[你您])?(?:支付|打款|拨付|发放|汇出|转账|付款|到账|转入|转出|拨款)"
+    r"已(?:经)?(?:完成|确认|成功|向[你您]|全额|全部)?(?:支付|打款|拨付|发放|汇出|转账|付款|到账|转入|转出|拨款|付清|付(?!出|诸))"
     r"|(?:款项|资金|尾款|拨款|首款|中期款)(?:已经?|均已)(?:发出|到账|转出|汇入|到帐)"
     r"|(?:支付|拨付|发放|转账|打款)(?:完毕|完成|成功)"
     r"|(?:请|烦请)(?:核对|确认|查收)(?:到账|收款|款项|付款)|\bconfirm receipt of (?:the )?(?:funds|payment)\b"

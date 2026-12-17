@@ -4,7 +4,7 @@ import datetime as dt
 import re
 from collections import Counter
 
-from . import decision_guard, execution_replies
+from . import decision_guard, execution_replies, settlement
 from .committee_writing import public_text
 from .execution_decisions import FUNDING
 from .draft_templates import (
@@ -18,6 +18,11 @@ _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
 _SOURCE_BREAK = re.compile(r"\n[ \t]*\n|\n(?=[ \t]*(?:[-*]\s|\d+[.)、]\s*|#{1,6}\s))")
 _MARKER = re.compile(r"\[\[[ \t]*(?:/[ \t]*basis|basis(?:[ \t]*[:：]([^\[\]\r\n]*))?)[ \t]*\]\]", re.I)
 _MARKER_RUN = re.compile(_MARKER.pattern + r"(?:[ \t]*" + _MARKER.pattern + r")*", re.I)
+_SETTLEMENT_FUNDS = "结项资金核对"
+_REPORT_HEADINGS = ("Project Overview", "Deliverables Checklist", "Verification & Testing",
+                    "Issues & Solutions", "Budget Utilization", "Next Steps / Future Plans",
+                    "Committee Assessment", "Spark Committee Insights")
+_REPORT_NAMES = {h.casefold(): h for h in _REPORT_HEADINGS}
 _PENDING_HEADINGS = re.compile(
     r"^[ \t]*(?:#{1,6} +)?(?:\*\*)?(?:Committee Decision|Reason\s*/\s*Review|"
     r"Main Revision Recommendations|Next Steps?)[ \t]*:?(?:\*\*)?:?[ \t]*(?:\n|$)", re.I | re.M,
@@ -204,6 +209,7 @@ def generation_sources(plan, analysis=""):
                 "\n".join(filter(None, (amount, payment["wallet"], payment["tx_hash"], payment.get("update_date")))),
                 f"https://explorer.nervos.org/en/transaction/{payment['tx_hash']}")
         if decision:
+            closing = settlement.applicable(decision)
             situation = context.get("draft_situation") or {}
             if situation.get("reply_options") and situation.get("recorded_decision"):
                 decision = {**decision, "decision": execution_replies.decision_summary(situation)}
@@ -214,15 +220,20 @@ def generation_sources(plan, analysis=""):
                 f"{label}：{decision[key]}" for key, label in
                 (("decision", "结论"), ("round", "轮次"), ("budget", budget_label)) if decision.get(key)),
                 decision.get("talk_url") or "")
-            add_parts("N", "本轮决议备注", public_text(str(decision.get("note") or "")))
+            note = str(decision.get("note") or "")
+            add_parts("N", "本轮决议备注", settlement.public_evidence(note) if closing else public_text(note))
             if options.get("review_scene"):
                 add_parts("R", "本次申请", options.get("request_summary"))
                 add_parts("V", "交付及核验记录", options.get("checklist"))
                 add_parts("T", "后续要求", options.get("follow_up"))
                 if options.get("payout_ckb"):
-                    add("G", "立项锁定总额与拨款核对",
-                        "立项 {grant_usd} USD / {grant_ckb} CKB，已付 {paid_ckb} CKB，"
-                        "此前已批未付 {reserved_ckb} CKB，本次批准 {payout_ckb} CKB".format(**options))
+                    funds = ("立项 {grant_usd} USD / {grant_ckb} CKB，此前已付 {paid_ckb} CKB，"
+                             "此前已批未付 {reserved_ckb} CKB，本次批准 {payout_ckb} CKB").format(**options)
+                    url = ""
+                    if closing and (receipt := context.get("settlement_receipt")):
+                        funds += f"\n本次已支付 {receipt['amount']} CKB · 交易哈希 {receipt['tx_hash']}"
+                        url = f"https://explorer.nervos.org/en/transaction/{receipt['tx_hash']}"
+                    add("G", _SETTLEMENT_FUNDS if closing else "立项锁定总额与拨款核对", funds, url)
         if price := materials.get("ckb_price_usd"):
             if grant := context.get("approval"):
                 stamp = dt.datetime.fromtimestamp(grant["rate_as_of"], dt.timezone.utc)
@@ -249,8 +260,13 @@ def generation_sources(plan, analysis=""):
 def annotate_prompt(prompt, sources):
     if not sources:
         return prompt
-    index = "\n".join(f"- {key} {item['label']}" if key.startswith("C") else f"- {key} {item['label']} · {' '.join(item['text'].split())[:100]}"
-                      for key, item in sources.items())
+    # The reviewer needs the amounts and transaction, the model only needs
+    # citation IDs for facts that the workbench inserts after generation.
+    fixed = {"D", "G"} if sources.get("G", {}).get("label") == _SETTLEMENT_FUNDS else set()
+    index = "\n".join(
+        f"- {key} {item['label']}" if key.startswith("C") or key in fixed
+        else f"- {key} {item['label']} · {' '.join(item['text'].split())[:100]}"
+        for key, item in sources.items())
     return (
         prompt + "\n\n## 草稿段落与依据标记\n"
         "保持规定的正文格式，用空行分隔段落。每个实质段落末另起一行写 "
@@ -260,31 +276,55 @@ def annotate_prompt(prompt, sources):
     )
 
 
+def _completion_prose(content):
+    """Drop only the model's title and system-owned budget before checking claims."""
+    kept = []
+    budget = False
+    for line in content.splitlines():
+        # Match an entire heading, never an incidental mention in the body.
+        raw = _MARKER.sub("", line).strip()
+        heading = re.match(r"^(#{1,6})\s+(.+)$", raw)
+        if heading and heading[1] == "#" and not kept:
+            continue
+        title = heading[2] if heading else raw
+        number = re.match(r"^(?:\*\*|__)?\d+[.)、]\s+", title)
+        if heading or number or "**" in title or "__" in title:
+            value = title.replace("[[review]]", "").strip("*_ :：")
+            value = re.sub(r"^\d+[.)、]?\s*", "", value).strip("*_ :：")
+            name = _REPORT_NAMES.get(value.casefold())
+            if name:
+                budget = name == "Budget Utilization"
+                if not budget:
+                    # Leave any conflict marker on retained sections for the usual guard.
+                    kept.extend(("", "## " + name + (" [[review]]" if "[[review]]" in raw else ""), ""))
+                continue
+            if ((heading and (budget or len(heading[1]) <= 2)) or
+                    (budget and number and title.rstrip(":：").endswith(("**", "__")))):
+                raise ValueError("草稿待核对，结项报告章节与公开模板不一致")
+        if not budget and (kept or line.strip()):
+            kept.append(line)
+    return "\n".join(kept).strip("\n")
+
+
 def _completion_report(title, body, context):
-    """Assemble sections around trusted funding and decision paragraphs."""
-    headings = ("Project Overview", "Deliverables Checklist", "Verification & Testing",
-                "Issues & Solutions", "Budget Utilization", "Next Steps / Future Plans",
-                "Committee Assessment", "Spark Committee Insights")
+    """Assemble the checked sections around trusted funding and decision paragraphs."""
     sections = {}
     current = "Committee Assessment"
     for line in body.splitlines():
-        if line.startswith("# "):
-            continue
         if line.startswith("## "):
-            value = re.sub(r"^##\s*(?:\d+[.)]?\s*)?", "", line).strip("* :")
-            current = next((h for h in headings if h.casefold() == value.casefold()), None)
-            if current is None:
+            current = line[3:]
+            if current not in _REPORT_HEADINGS:
                 raise ValueError("草稿待核对，结项报告章节与公开模板不一致")
         elif current != "Budget Utilization":
             sections.setdefault(current, []).append(line)
     if not any("".join(lines).strip() for lines in sections.values()):
         raise ValueError("草稿待核对，未生成结项报告正文")
     options = context["draft_situation"]["reply_options"]
-    context["fixed_funding"] = execution_replies.settlement_balance(options)
+    context["fixed_funding"] = execution_replies.settlement_balance(options, context.get("settlement_receipt"))
     name = reply_project_name(" ".join(title.split()))
     blocks = [f"# Spark Program | {name} Completion Report"]
     number = 0
-    for heading in headings:
+    for heading in _REPORT_HEADINGS:
         prose = "\n".join(sections.get(heading, [])).strip()
         if heading == "Budget Utilization":
             prose = context["fixed_funding"]
@@ -301,7 +341,13 @@ def finish_draft(plan, content, sources):
     if (plan.get("draft_context") or {}).get("approval"):
         from .approval_notice import render
         return clean_basis_markers(render(plan, clean_basis_markers(content), sources))
-    content = _postfix_paired_sources(content.replace("\r\n", "\n").replace("\r", "\n"))
+    context = plan.get("draft_context") or {}
+    resolution = (plan.get("draft_basis") or {}).get("resolution") or {}
+    closing = settlement.applicable(resolution)
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    if closing and context.get("kind") == "report":
+        content = _completion_prose(content)
+    content = _postfix_paired_sources(content)
     writing = plan.get("writing")
     if "[[review]]" in content:
         if (plan.get("draft_context") or {}).get("draft_situation", {}).get("recorded_decision"):
@@ -311,13 +357,9 @@ def finish_draft(plan, content, sources):
         content = content.replace("[[review]]", "")
     rejection = plan.get("proposal_rejection") or {}
     pending = plan.get("proposal_pending", "")
-    context = plan.get("draft_context") or {}
-    resolution = (plan.get("draft_basis") or {}).get("resolution") or {}
     situation = context.get("draft_situation") or {}
     execution_line = context.get("fixed_decision", "")
-    settlement = (resolution.get("review_scene") == "final" and
-                  resolution.get("decision") in execution_replies.COMPLETIONS)
-    if settlement and context.get("kind") == "reply":
+    if closing and context.get("kind") == "reply":
         # Only the confirmed outcome and funds belong in the short notice.
         content = ""
     fixed_decision = execution_line or pending or rejection.get("decision", "")
@@ -405,7 +447,7 @@ def finish_draft(plan, content, sources):
     if execution_replies.requires_explanation(situation) and not clean_body.strip():
         raise ValueError("草稿待核对，缺少本次决定的公开理由或核验材料")
     last = writing and writing["position"] == "last"
-    if settlement and context.get("kind") == "report":
+    if closing and context.get("kind") == "report":
         formatted = _completion_report(resolution.get("project") or plan["post"]["title"], clean_body, context)
     else:
         formatted = clean_basis_markers(format_reply(clean_body, opening, ending, plan["signature"],

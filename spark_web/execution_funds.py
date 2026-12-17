@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import re
 
+from . import settlement
+
 _SHANNONS = 100_000_000
 _PARTIAL = {"部分通过并结项", "关停并部分拨款"}
 _TERMINAL = _PARTIAL | {"通过并结项", "关停项目", "关停且不再拨款"}
@@ -112,6 +114,20 @@ def _terms(row):
                                          "milestone_id", "request_floor", "payout_ckb"))
 
 
+def _published_receipt(row, context, body):
+    # A legacy note may mention a transfer that the published response never confirmed.
+    # Only the separately recorded evidence for a published settlement counts as paid.
+    proof = context.get("settlement_receipt")
+    if not proof or not settlement.applicable(row):
+        return {}
+    if proof != settlement.receipt(row):
+        raise ValueError("交易凭据与结项记录不一致")
+    fixed = context.get("fixed_funding") or context.get("fixed_decision")
+    if fixed and (fixed not in body or proof["tx_hash"] not in fixed.lower()):
+        raise ValueError("已发布的结项资金段与交易凭据不一致")
+    return proof
+
+
 def _check_printed(text, usd, ckb):
     """An edited amount is cause to check the original, never a new source of authority."""
     for match in _PRINTED_AMOUNT.finditer(text.replace("*", "").replace("\u00a0", " ")):
@@ -131,6 +147,7 @@ def _published(conn, topic, warnings, errors):
     from .business_records import round_number as normalize_round
 
     published = {}
+    receipts = {}
     payments = {}
     locked = {}
 
@@ -165,12 +182,21 @@ def _published(conn, topic, warnings, errors):
             if row.get("review_scene") and (row.get("funding_action") in _APPROVING
                                             or row.get("decision") in _TERMINAL):
                 key = when, normalize_round(row.get("round"))
-                if key in published and _terms(row) != _terms(published[key]):
+                try:
+                    proof = _published_receipt(row, context, body)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    errors.append(f"第 {floor} 楼结项付款凭据与已发布内容或决议不一致，请核对交易")
+                    proof = {}
+                if key in published and (_terms(row) != _terms(published[key])
+                                         or proof != receipts.get(key, {})):
                     errors.append("同一轮已发布的拨款记录不一致，请核对楼层关联")
+                    continue
                 published[key] = row
+                if proof:
+                    receipts[key] = proof
         except (KeyError, AttributeError, TypeError, ValueError):
             warnings.append(f"第 {floor} 楼缺少可核验的资金依据，请人工核对")
-    return published, locked, sum(payments.values())
+    return published, locked, payments, receipts
 
 
 def _round_order(key):
@@ -185,8 +211,23 @@ def _ledger(conn, topic, week, round_number, meetings):
     current = week, normalize_round(round_number)
     records = confirmed_records(conn, topic, meetings)
     warnings, errors = [], []
-    published, locked, paid = _published(conn, topic, warnings, errors)
+    published, locked, payments, receipts = _published(conn, topic, warnings, errors)
     records.update(published)
+    # The short reply and report share a single (week, round). A transaction
+    # announced again is still one transfer. Do not add the edited round's own
+    # payment to its pre-review balances.
+    seen = set()
+    for key, proof in receipts.items():
+        tx = proof["tx_hash"]
+        amount = _units(proof["amount"], "结项实付", positive=True)
+        if tx in seen:
+            errors.append("同一笔结项交易关联了不同的评审轮次，请核对")
+        seen.add(tx)
+        if payments.get(tx, amount) != amount:
+            errors.append("同一笔交易关联了不同的已付金额，请核对付款通知")
+        if key != current:
+            payments.setdefault(tx, amount)
+    paid = sum(payments.values())
     committed = 0
     prior = []
     for key in sorted(records, key=_round_order):
@@ -205,7 +246,10 @@ def _ledger(conn, topic, week, round_number, meetings):
                 continue
             settled, held = _balances(row)
             payout = _units(calculate(row), "已确认的拨款")
-            paid = max(paid, settled)
+            # Manually verified prior transfers may not have separate published
+            # notices. The pre-review paid balance plus this receipt is a floor,
+            # not an extra installment on top of the transaction sum.
+            paid = max(paid, settled + (payout if key in receipts else 0))
             # Each confirmation carries the pre-approval balances. Previously
             # approved installments stay reserved until confirmed paid.
             committed = max(committed, settled + held) + payout
@@ -224,7 +268,7 @@ def _ledger(conn, topic, week, round_number, meetings):
     else:
         warnings.append("未找到已核对的立项通知，请按发布原文补录固定总额和累计发放情况")
     result["warning"] = "。".join(dict.fromkeys(errors + warnings))
-    return result, errors, prior, records.get(current), current in published
+    return result, errors, prior, records.get(current), current in published, payments, receipts.get(current, {})
 
 
 def snapshot(conn, topic, *, week="", round_number="", meetings=None):
@@ -244,7 +288,7 @@ def validate_snapshot(conn, topic, row, *, week="", meetings=None):
     from .business_records import round_number
 
     current = week, round_number(row.get("round"))
-    view, errors, prior, original, published = _ledger(conn, topic, *current, meetings)
+    view, errors, prior, original, published, payments, posted = _ledger(conn, topic, *current, meetings)
     later = any(before.get("funding_action") in _APPROVING and _round_order(key) > _round_order(current)
                 for key, before in prior) if week else False
     if row.get("funding_action") not in _APPROVING:
@@ -258,6 +302,11 @@ def validate_snapshot(conn, topic, row, *, week="", meetings=None):
         raise ValueError("USD 和 CKB 总额必须与已发布的立项通知一致")
     if row.get("payout_ckb") and row["payout_ckb"] != payout:
         raise ValueError("本次拨款计算结果已变化，请重新核对")
+    proof = settlement.receipt(row)
+    if published and proof != posted:
+        raise ValueError("已发布的结项付款凭据不可添加、撤销或更换，请核对原始记录")
+    if proof and not published and proof["tx_hash"] in payments:
+        raise ValueError("该交易已用于本项目的其他付款，请勿重复记录结项发放")
     # Editing last month's wording must not re-authorize that installment or
     # compare its historical balances against payments made since then.
     if original and original.get("review_scene") and _terms(original) == _terms(row) and (

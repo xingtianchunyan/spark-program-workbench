@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.31.0";
+const CLIENT_BUILD="2.31.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -3381,11 +3381,13 @@ function reviewMeetingSources(basis){
     if(Number.isInteger(basis.resolution_index))rows.push('第 '+(basis.resolution_index+1)+' 条决议');
     if(decision.decision)rows.push('结论：'+decision.decision);
     if(decision.round)rows.push('轮次：'+decision.round);
-    if(decision.budget)rows.push((decision.review_scene?'本次批准 · ':'预算：')+decision.budget);
+    const proof=basis.draft_context?.settlement_receipt;
+    if(decision.budget)rows.push((proof?'本次已付 · ':decision.review_scene?'本次批准 · ':'预算：')+decision.budget);
     if(decision.review_scene){
-      rows.push(MinutesTable.sceneNames[decision.review_scene],MinutesTable.replyLabel(decision));
+      rows.push(MinutesTable.sceneNames[decision.review_scene],MinutesTable.replyLabel({...decision,settlement_receipt:proof}));
       if(decision.grant_ckb)rows.push('立项总额 '+decision.grant_usd+' USD · 锁定 '+decision.grant_ckb+' CKB',
-        '实付 '+decision.paid_ckb+' CKB · 已批未付 '+decision.reserved_ckb+' CKB');
+        (proof?'尾款前实付 ':'实付 ')+decision.paid_ckb+' CKB · 已批未付 '+decision.reserved_ckb+' CKB');
+      if(proof && /^0x[a-f0-9]{64}$/.test(proof.tx_hash))add('尾款交易',proof.amount+' CKB','https://explorer.nervos.org/en/transaction/'+proof.tx_hash);
       add('申请人诉求'+(decision.request_floor?' · 第 '+decision.request_floor+' 楼':''),decision.request_summary);
       add('交付核验记录',decision.checklist);
       add('后续要求',decision.follow_up);

@@ -9,7 +9,7 @@ import hashlib
 import json
 
 from . import agenda_rounds, approval_notice, business_records, committee_writing, meeting_agenda, meeting_drafts
-from . import execution_decisions, weekly_roster
+from . import execution_decisions, weekly_roster, settlement
 from .business_records import round_number
 from .execution_scenes import COMMUNICATION, SCENES
 from .topic_titles import usable_title
@@ -152,6 +152,8 @@ def _row(week, topic, number, record, source, current, duplicate):
     for name in ("decision", "budget", "note"):
         row[name] = str(resolution.get(name) or "")
     row.update({k: resolution[k] for k in execution_decisions.REPLY_FIELDS if k in resolution})
+    if proof := settlement.recorded(resolution):
+        row["settlement_receipt"] = proof
     if phase == "in_progress":
         evidence = record.get("execution") if number == current else None
         info = dict(evidence or {}, scenes=SCENES)

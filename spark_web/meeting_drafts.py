@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Callable
 
 from . import committee_writing, decision_guard, draft_situations, execution_decisions, execution_replies
-from . import first_payment, meeting_agenda, role_reply_templates
+from . import first_payment, meeting_agenda, role_reply_templates, settlement
 from .draft_templates import latest_applicant_reply, reply_history
 from .execution_decisions import COMBINED, INTERIM, check_execution
 from .forum import TALK_TOPIC_PATH
@@ -230,12 +230,14 @@ _CURRENT_RULING = re.compile(
     r"(?:中期|首期|第.期)?(?:资金申请|拨款申请|尾款|中期款|拨款)|结项|终止|关闭)", re.I)
 
 
-def _recorded_conflict(row):
+def _recorded_conflict(row, receipt=None):
     """Only check explicit, current rulings. Background never supplies a decision."""
     decision = row["decision"]
     if decision == INTERIM:
         return ""
     note = committee_writing.public_text(str(row.get("note") or ""))
+    if receipt:
+        note = settlement.public_evidence(note)
     for clause in re.split(r"[。；;，\n]|,(?!\d)", note):
         text = clause.strip(" \t-*")
         if not text or text.endswith(("？", "?")):
@@ -279,6 +281,7 @@ def _template_choice(resolution: dict) -> tuple[str, str, str]:
         return "blocked", "", "执行决议缺少评审事项，请核对周纪要"
     try:
         options = execution_decisions.reply_options(resolution)
+        receipt = settlement.receipt(dict(resolution, **options))
         if decision in draft_situations.EXECUTION and not resolution.get("review_scene"):
             check_execution(decision, resolution.get("budget"), note)
     except ValueError as exc:
@@ -288,7 +291,7 @@ def _template_choice(resolution: dict) -> tuple[str, str, str]:
         if (resolution.get("phase") and not _same_phase(resolution["phase"], phase)
                 or phase and (not isinstance(phase, str) or not execution_decisions.allowed(phase, decision))):
             return "blocked", "", "决议与当前项目阶段不一致，请核对周纪要"
-        conflict = _recorded_conflict(resolution)
+        conflict = _recorded_conflict(resolution, receipt)
         if conflict:
             return "blocked", "", conflict
         template = _recorded_template(resolution, options)

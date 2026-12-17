@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 
-from . import agenda_rounds, live_meeting, topic_titles, weekly_minutes, weekly_roster
+from . import agenda_rounds, live_meeting, topic_titles, weekly_minutes, weekly_roster, settlement
 from .execution_decisions import FUNDING, INTERIM, REPLY_FIELDS, reply_options_key
 from .execution_scenes import SETTLEMENT
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
@@ -434,8 +434,10 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
         structured = any(f.get("review_scene") for f in decisions)
         no_reply = "暂无沟通" in outcomes or any(not f.get("review_scene") and
                     NO_REPLY.search(str(f.get("note") or "")) for f in decisions)
-        funds = bool(outcomes & FUNDING) or any(f.get("funding_action") in ("all", "approve")
-                                             and f.get("payout_ckb") not in (None, "", "0") for f in decisions)
+        funds = bool(outcomes & FUNDING) or any(
+            f.get("funding_action") in ("all", "approve") and f.get("payout_ckb") not in (None, "", "0")
+            and not settlement.recorded(dict(f, decision=f.get("outcome") or f.get("decision")))
+            for f in decisions)
         if active and funds and not row.get("prior_publication") and "跟进付款并核对交易" not in row["tasks"]:
             row["tasks"].append("跟进付款并核对交易")
         evidence = row.get("execution") or {}
