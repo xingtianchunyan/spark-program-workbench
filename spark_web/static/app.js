@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.29.0";
+const CLIENT_BUILD="2.29.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -1466,33 +1466,6 @@ let miFollowAvailable=false,miFollowTopic=null,miDetailSelection='',miPanelVersi
 let miKnownFloors=[];
 const TALK_ORIGIN='https://talk.nervos.org';
 
-const extensionGuide=$('#extensionGuide'), extensionManager=$('#extensionManager');
-const copyExtensionManager=$('#copyExtensionManager');
-if(/\bEdg\//.test(navigator.userAgent))extensionManager.textContent='edge://extensions';
-function renderExtensionStatus(){
-  // Older bridges report only availability. The panel reports its manifest version.
-  const status=$('#extensionGuideStatus');
-  status.textContent=miPanelVersion?'评审侧栏 v'+miPanelVersion+' 已连接':
-    miFollowAvailable?'已连接 · 版本请在浏览器查看':'未检测到连接';
-  $('#panelDownload').hidden=state?.session?.auth_method!=='wallet'||isGuest();
-  status.classList.toggle('connected',miFollowAvailable);
-}
-function openExtensionGuide(){
-  copyExtensionManager.textContent='复制地址';
-  renderExtensionStatus();
-  extensionGuide.showModal();
-}
-$('#extensionGuideOpen').onclick=$('#extensionGuideSettings').onclick=openExtensionGuide;
-copyExtensionManager.onclick=async()=>{
-  try{
-    await navigator.clipboard.writeText(extensionManager.textContent);
-    copyExtensionManager.textContent='已复制';
-  }catch{
-    window.getSelection()?.selectAllChildren(extensionManager);
-    copyExtensionManager.textContent='请手动复制';
-  }
-};
-
 function talkFollowMessage(type,details={}){
   window.postMessage({source:'spark-workbench',type,...details},window.location.origin);
 }
@@ -1501,7 +1474,11 @@ function miFollowingTalk(){
   return Boolean(miDetailWindow&&miFollowAvailable&&miFollowToggle.checked);
 }
 function updateMiFollow(){
-  if(extensionGuide.open)renderExtensionStatus();
+  // Older Talk bridges report availability only.
+  const status=$('#extensionStatus');
+  status.textContent=miPanelVersion?'评审侧栏 v'+miPanelVersion+' 已连接':
+    miFollowAvailable?'已连接 · 版本请在浏览器查看':'未检测到连接';
+  status.classList.toggle('connected',miFollowAvailable);
   miFollowControl.hidden=!miDetailWindow;
   miFollowToggle.disabled=!miFollowAvailable;
   miFollowInstall.hidden=miFollowAvailable;
@@ -3856,7 +3833,7 @@ $$('[data-review-queue]').forEach(button=>button.onclick=()=>selectReviewQueue(b
 $('#reviewClose').onclick=closeReview;
 window.addEventListener('beforeunload',e=>{if(reviewDirty()||reviewBusy){e.preventDefault();e.returnValue=''}});
 document.addEventListener('keydown',e=>{
-  if(!$('#view-review').classList.contains('active')||e.isComposing||extensionGuide.open||$('#reviewCommentDialog').open||$('#reviewApplyDialog').open||$('#manualDraftDialog').open||$('#reviewSharedBasisDialog').open||$('#reviewPublicationDialog').open||$('#approvalDialog').open)return;
+  if(!$('#view-review').classList.contains('active')||e.isComposing||$('#reviewCommentDialog').open||$('#reviewApplyDialog').open||$('#manualDraftDialog').open||$('#reviewSharedBasisDialog').open||$('#reviewPublicationDialog').open||$('#approvalDialog').open)return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();saveReviewEdit();return}
   if(e.key==='Escape'){closeReview();return}
   if(e.target.closest?.('input,textarea,select,button,a,[contenteditable]'))return;

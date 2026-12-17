@@ -13,7 +13,7 @@
 <nav id="nav">
 <button class="nav-item active" data-view="overview"><span>⌂</span>总览</button><button class="nav-item" data-view="tasks"><span>✓</span>任务</button><button class="nav-item" data-view="board"><span>▦</span>项目看板</button><button class="nav-item" data-view="timeline"><span>◷</span>时间线</button><button class="nav-item nav-priority" data-view="meeting-items"><span>♜</span>上会项目</button><button class="nav-item" data-view="meetings"><span>◫</span>会议纪要</button><button class="nav-item" data-view="draft"><span>✦</span>AI 起草</button><button class="nav-item nav-priority nav-review" data-view="review"><span>✉</span>审阅队列<i id="reviewNavBadge" class="nav-badge" hidden></i></button><button class="nav-item" data-view="templates"><span>▤</span>回复模板</button><button class="nav-item" data-view="links"><span>↗</span>常用链接</button><button class="nav-item" data-view="knowledge"><span>◇</span>知识库</button><button class="nav-item" data-view="notion"><span>Ｎ</span>Notion 同步</button><button class="nav-item" data-view="audit"><span>⌁</span>审计记录</button><button class="nav-item" data-view="settings"><span>⚙</span>设置</button>
 </nav><div class="sidebar-foot"><span id="userBadge">local-admin</span><small>仅本机访问</small></div></aside>
-<div class="shell"><header class="topbar"><div><p class="eyebrow" id="sectionEyebrow">WORKBENCH</p><h1 id="sectionTitle">工作台总览</h1></div><div class="top-actions"><span id="connection" class="badge">检查中</span><button id="extensionGuideOpen" type="button" aria-haspopup="dialog" aria-controls="extensionGuide" data-committee-only><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6V4a3 3 0 0 1 6 0v2h5v5h1a2.5 2.5 0 0 1 0 5h-1v5h-6v-1a2.5 2.5 0 0 0-5 0v1H3v-6h1a2.5 2.5 0 0 0 0-5H3V6z"/></svg>安装/更新扩展</button><button id="refresh" class="primary" data-committee-only>刷新并自动同步</button><button type="button" id="aiInbox" hidden>AI 待确认</button><button id="logout" type="button" hidden>退出钱包登录</button></div></header><main>
+<div class="shell"><header class="topbar"><div><p class="eyebrow" id="sectionEyebrow">WORKBENCH</p><h1 id="sectionTitle">工作台总览</h1></div><div class="top-actions"><span id="connection" class="badge">检查中</span><a id="extensionStoreOpen" class="button-link" href="https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca" target="_blank" rel="noopener noreferrer" aria-label="安装/更新扩展（在新标签页打开 Chrome 应用商店）" data-committee-only><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6V4a3 3 0 0 1 6 0v2h5v5h1a2.5 2.5 0 0 1 0 5h-1v5h-6v-1a2.5 2.5 0 0 0-5 0v1H3v-6h1a2.5 2.5 0 0 0 0-5H3V6z"/></svg>安装/更新扩展</a><button id="refresh" class="primary" data-committee-only>刷新并自动同步</button><button type="button" id="aiInbox" hidden>AI 待确认</button><button id="logout" type="button" hidden>退出钱包登录</button></div></header><main>
 <section class="view active" id="view-overview"><div class="metrics"><article data-committee-only><span>待处理任务</span><strong id="mOpen">—</strong></article><article><span>进行中项目</span><strong id="mProgress">—</strong></article><article data-committee-only><span>等待上会</span><strong id="mMeeting">—</strong></article><article data-committee-only><span>Notion 已核验</span><strong id="mVerified">—</strong></article></div><div class="grid-2"><section class="panel" data-committee-only><div class="panel-head"><h2>最近任务</h2><button data-jump="tasks">查看全部</button></div><div id="recentTasks" class="stack"></div></section><section class="panel"><div class="panel-head"><h2>最近项目动态</h2><button data-jump="timeline">打开时间线</button></div><div id="overviewTimeline" class="compact-table"></div></section></div><section class="panel" data-committee-only><div class="panel-head"><h2>同步状态</h2><button data-jump="notion">查看详情</button></div><div id="recentJobs" class="stack"></div></section></section>
 <section class="view" id="view-tasks"><details class="panel" id="recordTasks" hidden></details><div class="toolbar"><input id="taskSearch" placeholder="搜索任务、项目或类型"><select id="taskFilter"><option value="open">未完成</option><option value="all">全部</option><option value="done">已完成</option></select><button id="addTask" class="primary">新增任务</button></div><div id="quickAddBar" class="quick-add"></div><div class="batch-bar"><label class="inline-check"><input id="selectAllTasks" class="check" type="checkbox"> 全选</label><span id="selectedTaskCount" class="muted">已选 0 项</span><button id="batchComplete">批量完成</button><button id="batchDelete" class="danger">批量删除</button><span class="flex-spacer"></span><button id="exportTasksMd">导出 Markdown</button></div><section class="panel table-wrap"><table><thead><tr><th class="sel-col"></th><th>状态</th><th>任务</th><th>类型</th><th>项目</th><th>截止</th><th></th></tr></thead><tbody id="taskRows"></tbody></table></section><div id="taskDetail" class="task-detail panel" hidden></div></section>
 <section class="view" id="view-board"><div class="toolbar"><span id="boardUpdated" class="muted">尚未刷新</span><button id="manualProject" data-committee-only>手动添加项目</button></div><div id="boardStats" class="board-stats"></div><div class="wl-bar" data-committee-only><strong>白名单操作:</strong><span id="wlCount" class="muted">已选中 0 个帖子</span><select id="wlTarget"><option value="">选择目标分组…</option><option value="pre_review">Pre-review</option><option value="official">Official</option><option value="submitted">Submitted</option><option value="pending">Pending</option><option value="in_progress">In-Progress</option><option value="rejection">Rejection</option><option value="completion">Completion</option><option value="closure">Closure</option><option value="non_proposal">Non-proposal</option></select><button id="wlAdd" disabled>➕ 添加</button><span id="wlStatus" class="muted"></span></div><div id="boardTabs" class="subtabs"></div>
@@ -209,11 +209,11 @@
         <button id="miDetailFloat" type="button">浮窗查看</button>
       </div>
       <div id="miDetailFloors" class="mi-detail-floors" role="group" aria-label="相关楼层" hidden></div>
-      <label id="miFollowControl" class="inline-check mi-follow-control" hidden>
-        <input id="miFollowTalk" class="check" type="checkbox" checked> 跟随 Talk
+      <div id="miFollowControl" class="mi-follow-control" hidden>
+        <label class="inline-check"><input id="miFollowTalk" class="check" type="checkbox" checked> 跟随 Talk</label>
         <span id="miFollowStatus" role="status"></span>
-        <a id="miFollowInstall" href="/api/talk-follow.zip" download>仅下载浮窗跟随版</a>
-      </label>
+        <a id="miFollowInstall" href="https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca" target="_blank" rel="noopener noreferrer" aria-label="安装/更新扩展（在新标签页打开 Chrome 应用商店）">安装/更新扩展 ↗</a>
+      </div>
       <span id="miDetailWindowStatus" class="muted" role="status" hidden></span>
     </div>
     <div id="miDetailBody"><p class="muted">单击左侧条目查看详情，双击直接打开帖子</p></div>
@@ -227,8 +227,10 @@
 <section class="view" id="view-audit"><section class="panel table-wrap"><table><thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>详情</th></tr></thead><tbody id="auditRows"></tbody></table></section></section>
 <section class="view" id="view-settings">
 <details class="panel settings-panel" data-committee-only><summary>项目浮窗 · 跟随 Nervos Talk</summary>
-<p><button id="extensionGuideSettings" type="button" aria-haspopup="dialog" aria-controls="extensionGuide">安装/更新扩展</button></p>
-<p>刷新工作台，在上会项目或审阅队列打开浮窗。保持工作台标签页开启，在同一浏览器切换 Talk 帖子即可跟随。切换草稿无需安装扩展。</p></details>
+<p><a id="extensionStoreSettings" class="button-link" href="https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca" target="_blank" rel="noopener noreferrer" aria-label="安装/更新扩展（在新标签页打开 Chrome 应用商店）">安装/更新扩展 ↗</a> <span id="extensionStatus" role="status">未检测到连接</span></p>
+<p>首次安装请在 Chrome 应用商店点击「添加至 Chrome」并确认。商店版由 Chrome 自动更新。已手动安装评审侧栏或 Talk 跟随的用户，请先保存未提交的内容，再停用旧扩展。</p>
+<p>安装后刷新工作台。钱包登录后可直接在侧栏参会，审阅草稿时再回到工作台。侧栏主持人使用新版评审和拨款选项需要 v2.2.0 或更高版本，也可直接在工作台主持。</p>
+<p>要让项目浮窗跟随 Talk，请保持工作台标签页开启，在上会项目或审阅队列打开浮窗，再在同一浏览器切换 Talk 帖子。切换草稿无需安装扩展。</p></details>
 <section class="panel settings-panel" id="aiAccess" hidden>
 <div class="aiRow aiHeading">
   <h2>委员 AI 助手 · MCP</h2>
@@ -535,43 +537,7 @@
     <button id="phraseClose" type="button">收起</button>
   </div>
   <div id="phraseCards"></div>
-</div><dialog id="extensionGuide" aria-labelledby="extensionGuideTitle">
-  <form method="dialog" class="ext-heading">
-    <h2 id="extensionGuideTitle">安装/更新扩展</h2>
-    <button aria-label="关闭扩展指引" autofocus>×</button>
-  </form>
-  <section>
-    <div class="ext-heading">
-      <h3>Spark Committee · 评审侧栏</h3>
-      <span role="status" id="extensionGuideStatus"></span>
-    </div>
-    <p>委员用钱包登录后，可关闭工作台，在侧栏跟随主持人、投票和语音录入意见。审阅时再打开工作台。</p>
-    <div class="ext-heading">
-      <a id="panelDownload" class="ext-download" href="/api/review-panel.zip" download hidden>下载评审侧栏 v2.2.0 ↓</a>
-      <a href="https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca" target="_blank" rel="noopener noreferrer">查看 Chrome 商店 ↗</a>
-    </div>
-    <p>商店版由 Chrome 自动更新，新版评审和拨款选项需要 v2.2.0 或更高版本。手动包仅限钱包登录的委员下载。请只启用一个版本。</p>
-  </section>
-  <section>
-    <h3>手动安装或更新</h3>
-    <p class="ext-address">在浏览器地址栏打开 <code id="extensionManager">chrome://extensions</code>
-      <button type="button" id="copyExtensionManager">复制地址</button>
-    </p>
-    <dl>
-      <dt>首次安装</dt>
-      <dd>解压到独立文件夹，停用已有的 Talk 跟随或商店版。开启「开发者模式」，点击「加载已解压的扩展程序」，选择包含 <code>manifest.json</code> 的文件夹。</dd>
-      <dt>更新同款</dt>
-      <dd>解压并覆盖原文件夹中的同名文件，在对应扩展卡片点击「重新加载」⟳，再核对版本号。</dd>
-    </dl>
-    <p class="ext-note">先保存待提交的内容。重新加载后打开侧栏，工作台如已打开请刷新。</p>
-  </section>
-  <section>
-    <div class="ext-heading"><h3>仅需工作台浮窗跟随帖子</h3>
-      <a href="/api/talk-follow.zip" download>下载 Talk 跟随 v1.2.0 ↓</a>
-    </div>
-    <p>此轻量版需要保持工作台开启。请勿用它覆盖评审侧栏。</p>
-  </section>
-</dialog>
+</div>
 <section id="toast" class="toast" hidden></section><dialog id="aiDialog" aria-labelledby="aiTitle"></dialog><script src="/static/committee_ai.js"></script><script src="/static/app.js"></script><script src="/static/review_phrases.js"></script>
 <script src="/static/meeting_voice.js"></script>
 <script src="/static/minutes_table.js"></script>
