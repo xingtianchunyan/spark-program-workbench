@@ -130,6 +130,11 @@ def _check_sentences(block, writing):
     parts = []
     for sentence in re.split(r"(?<=[.!?])(?=\s)|(?<=[。！？])|\n(?=\[\[basis:)", block):
         reopen = _REOPEN.search(sentence)
+        if reopen and proposal_prose.external_submission(
+                proposal_prose.SECTION.sub("", clean_basis_markers(sentence).strip())):
+            # Keep it for the same committee source check as all other advice.
+            parts.append(sentence)
+            continue
         if reopen and _INVITE.search(sentence) and not re.search(
                 r"\b(?:not|cannot|never|no)\b|不(?:再|会|建议|邀请)", sentence, re.I):
             if not re.search(r"contribut|upstream|贡献", sentence, re.I):
@@ -195,7 +200,7 @@ def generation_sources(plan, analysis=""):
             if options.get("review_scene"):
                 add_parts("R", "本次申请", options.get("request_summary"))
                 add_parts("V", "交付及核验记录", options.get("checklist"))
-                add_parts("T", "后续要求", options.get("follow_up"))
+                add_parts("T", "后续要求", public_text(options.get("follow_up") or ""))
                 if options.get("payout_ckb"):
                     funds = ("立项 {grant_usd} USD / {grant_ckb} CKB，此前已付 {paid_ckb} CKB，"
                              "此前已批未付 {reserved_ckb} CKB，本次批准 {payout_ckb} CKB").format(**options)
@@ -455,7 +460,23 @@ def finish_draft(plan, content, sources):
             collected = clarification.shape(collected, context, sources)
         if any(reply_quality.has_review_echo(text, situation, project) for text, _, _ in collected):
             raise ValueError("草稿待核对，正文仍在重复本轮评审决定，请核对具体问题。")
+    recommendations = set()
     for text, ids, special in collected:
+        if outcome:
+            # Verify each recommendation against the public meeting sources,
+            # including closings. A citation to the applicant cannot authorize it.
+            support = proposal_prose.check_referral(text, sources)
+            if support:
+                sentences = proposal_prose.referral_sentences(text)
+                if text.strip() in recommendations:
+                    continue
+                recommendations.update(sentences)
+                # Preserve other citations on paragraphs with facts or reasons.
+                if sentences == [text.strip()] and re.match(
+                        r"(?:we (?:suggest|recommend|encourage)|consider|please|建议|推荐|鼓励)", text, re.I):
+                    ids[:] = support
+                else:
+                    ids[:] = list(dict.fromkeys([*support, *ids]))
         if special:
             extras[special] = text.strip()
         else:
@@ -463,7 +484,6 @@ def finish_draft(plan, content, sources):
         body_parts.append((text, ids))
     clean_body = "\n\n".join(kept)
     if outcome:
-        proposal_prose.check_referral("\n\n".join([clean_body, *extras.values()]), sources)
         if structured and has_basis and not any(
                 re.fullmatch(r"[NC]\d+", key) for _, keys, role in collected if not role for key in keys):
             raise ValueError("草稿待核对，评审正文未引用本轮决议备注或委员意见。")
@@ -505,6 +525,8 @@ def finish_draft(plan, content, sources):
             raise ValueError("草稿待核对，缺少本次决定的公开理由或核验材料")
     if fixed_decision:
         verify_assembled(formatted, context, resolution, project)
+        if outcome:
+            proposal_prose.check_referral(formatted, sources)
         if (outcome and clean_body and formatted == format_reply("", opening, ending, plan["signature"],
                                                                   fixed_decision=fixed_decision, decision_last=last)):
             raise ValueError("草稿待核对，去掉称呼和署名后未保留评审理由或问题。")
