@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from . import execution_replies
-from .forum import _simplify_project_name, clean_html
+from .forum import clean_html
 
 
 SECTIONS = {
@@ -106,9 +106,40 @@ def proposal_rejection_template(name: str, role: dict | None = None) -> bool:
         role and role["matter"] == "application" and role["outcomes"] == ["rejected"])
 
 
+_PROGRAM = r"(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*(?:proposal|申请|提案))?"
+_PROGRAM_PREFIX = re.compile(
+    rf"(?:\[\s*{_PROGRAM}\s*\]\s*(?:[|｜:：–—-]\s*)?|{_PROGRAM}\s*[|｜:：–—-]\s*)", re.I)
+_TITLE_HEADER = re.compile(rf"^title\s*[:：]\s*(?=\[?{_PROGRAM})", re.I)
+_SEPARATOR = re.compile(r"[:：|｜–—]|\s+-\s+")
+
+
+def _project_subject(title):
+    """Extract only a leading label or a clearly duplicated label, never a mention in a subtitle."""
+    value = re.sub(r"^[＃#]\d+\s+", "", " ".join(str(title or "").split()))
+    value = _TITLE_HEADER.sub("", value)
+    consumed, damaged = 0, False
+    for label in _PROGRAM_PREFIX.finditer(value):
+        fragment = value[consumed:label.start()]
+        # Imported titles can restart the program header partway through the name.
+        # Only discard a fragment if the complete name starts with that same text.
+        if fragment and value[label.end():label.end()+len(fragment)].casefold() != fragment.casefold():
+            break
+        if fragment or consumed:
+            damaged = True
+        consumed = label.end()
+    return value[consumed:], damaged
+
+
 def reply_project_name(title: str) -> str:
-    name = _simplify_project_name(re.sub(r"^\[Spark Program\]\s*", "", title, flags=re.I))
-    return re.split(r"[:：|｜–—]|\s+-\s+", name, maxsplit=1)[0].strip() or name
+    subject, _ = _project_subject(title)
+    name = _SEPARATOR.split(subject, maxsplit=1)[0].strip() or subject
+    return "" if re.fullmatch(_PROGRAM, name, re.I) else name
+
+
+def reply_display_title(title: str) -> str:
+    """Keep normal Talk titles verbatim. Show the recovered name for broken imports only."""
+    _, damaged = _project_subject(title)
+    return (reply_project_name(title) or title) if damaged else title
 
 
 def proposal_rejection_lines(title: str) -> dict:

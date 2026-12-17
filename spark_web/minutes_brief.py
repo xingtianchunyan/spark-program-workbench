@@ -15,19 +15,15 @@ from .execution_decisions import FUNDING
 _HEADINGS = {"in_progress": "In-progress", "pending": "Pending：",
              "pre_review": "预审项目：", "other": "其他纪要："}
 _PAYMENT = {"defer": "暂缓拨款", "decline": "本期不予拨款"}
-_PREFIX = re.compile(r"(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*(?:proposal|申请|提案))?\s*[|｜:：–—-]\s*", re.I)
 _BULLET = re.compile(r"^(?:[-+*]\s+|[•●]|[（(]\d+[）)]|\d{1,3}(?:[、）]|[.)．](?!\d)))\s*")
 _LINK = re.compile(r"!?\[((?:[^\[\]]|\[[^\[\]]*\])*)\](?:\((?:[^()]|\([^()]*\))*\)|\[\d+\])")
 _URL = re.compile(r"(?i)\(?(?:[a-z][a-z0-9+.-]{0,15}://|www\.|mailto:|(?:github\.com|talk\.nervos\.org)/)"
                   r"""[^\s<>"'`，。；：？！、（）【】《》“”‘’]*""")
-_PRIVATE = re.compile(r"(?im)(?:^[\t *#>【\[•●+\d.．、()（）-]*|[【\[])"
-                      r"(?:内部备注|内部记录|内部意见|私人备注|仅供?内部|内部讨论|"
-                      r"不对外公开|internal only|do not publish|private notes?)|\[\[\s*/?\s*minutes\b")
 
 
 def public_note(value):
     """Preserve the original wording before the first internal-only heading."""
-    return _PRIVATE.split(public_text(str(value or "")), maxsplit=1)[0].strip()
+    return public_text(str(value or ""))
 
 
 def _plain(value):
@@ -43,11 +39,7 @@ def _plain(value):
 
 
 def _name(row):
-    title = _plain(row.get("project"))
-    # Some imported Talk titles have a second prefix and a partial name before it.
-    title = _PREFIX.split(title)[-1]
-    title = re.sub(r"^(?:[＃#]\d+\s+|\[(?:Spark Program|CKB Eco Fund)\]\s*)", "", title, flags=re.I)
-    return reply_project_name(title) or "未命名项目"
+    return reply_project_name(_plain(row.get("project"))) or "未命名项目"
 
 
 def decision_label(row):
