@@ -4,8 +4,6 @@ import argparse
 import datetime as dt
 import errno
 import hashlib
-import io
-import zipfile
 import json
 import mimetypes
 import os
@@ -38,9 +36,6 @@ from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, 
 REQUIRED_WEEKLY = ("topic_id", "project_name", "update_key", "date", "progress")
 REQUIRED_COMPLETION = ("topic_id", "project_name", "team", "start_date", "completion_date",
                        "funding_amount", "wallet", "total_funding", "expected_completion", "status")
-REVIEW_PANEL_FILES = ("manifest.json", "icon32.png", "icon48.png", "icon128.png",
-                      "talk.js", "panel.html", "panel.js", "panel.css", "host.js", "host.css",
-                      "voice.js", "voice.css", "voice-worklet.js", "background.js", "bridge.js", "meeting.js")
 
 
 def _call_ai(operation: str, *args, **kwargs):
@@ -1850,17 +1845,10 @@ class Handler(BaseHTTPRequestHandler):
                             "team_mode": TEAM_MODE, "notion_configured": bool(NOTION_TOKEN),
                             "auto_notion": AUTO_NOTION})
             return
-        if path == "/api/talk-follow.zip":
-            if not self._session():
-                self.json(401, {"error": "请先登录工作台"})
-                return
-            root = ROOT / "browser-extension" / "spark-talk-follow"
-            bundle = io.BytesIO()
-            with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
-                for name in ("manifest.json", "background.js", "bridge.js"):
-                    archive.write(root / name, name)
-            self._send(200, bundle.getvalue(), "application/zip",
-                       {"Content-Disposition": 'attachment; filename="spark-talk-follow.zip"'})
+        if path in {"/api/talk-follow.zip", "/api/review-panel.zip"}:
+            # An older, already-open tab may still have a download link.
+            self.json(410, {"error": "扩展已迁移到 Chrome 应用商店，请刷新工作台后点击「安装/更新扩展」。",
+                            "store_url": "https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca"})
             return
         if path == "/api/state":
             session = self._session()
@@ -1874,23 +1862,10 @@ class Handler(BaseHTTPRequestHandler):
                                "auto_notion": AUTO_NOTION}
             self.json(200, state)
             return
-        if path in {"/api/review-panel", "/api/review-panel.zip"}:
+        if path == "/api/review-panel":
             session = self._session()
             if not session or session.get("auth_method") != "wallet":
                 self.json(401, {"error": "请使用已绑定的委员会钱包登录工作台"})
-                return
-            if path == "/api/review-panel.zip":
-                root = ROOT / "browser-extension" / "spark-review-panel"
-                bundle = io.BytesIO()
-                try:
-                    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
-                        for name in REVIEW_PANEL_FILES:
-                            archive.write(root / name, name)
-                except OSError:
-                    self.json(503, {"error": "评审侧栏安装包不完整，请联系工作台管理员"})
-                    return
-                self._send(200, bundle.getvalue(), "application/zip",
-                           {"Content-Disposition": 'attachment; filename="spark-review-panel.zip"'})
                 return
             self.json(200, _review_panel(session))
             return

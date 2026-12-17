@@ -1,11 +1,7 @@
 """Exercise the sidebar's guarded writes through real HTTP and temporary SQLite."""
 from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
-from pathlib import Path
 import unittest
 from unittest.mock import patch
-from urllib.request import Request, urlopen
-from zipfile import ZipFile
 
 import test_meeting_draft_api as fixture
 from spark_web import live_meeting, server
@@ -145,21 +141,19 @@ class PanelMeetingTests(unittest.TestCase):
                          self.store.agenda_context('900', self.week)['items'][0]['note'])
         self.assertEqual(len(self.store.query("SELECT * FROM audit_events WHERE action='meeting_opinion_saved'")), 2)
 
-    def test_packaged_panel_is_wallet_only_and_does_not_leak_other_files(self):
-        path = '/api/review-panel.zip'
+    def test_panel_data_is_still_wallet_only_after_store_migration(self):
+        path = '/api/review-panel'
         self.assertEqual(self.app.call(path, authenticated=False)[0], 401)
         self.assertEqual(self.app.call(path)[0], 401)
         self.assertEqual(self.app.call(path, token='ckb-guest.fake')[0], 401)
-        with patch.object(server, 'ROOT', Path(self.app.tmp.name)):
-            self.assertEqual(self.app.call(path, token=self.token)[0], 503)
-        req = Request(self.app.base + path, headers={'Cookie': 'spark_session=' + self.token})
-        with urlopen(req, timeout=5) as result:
-            self.assertEqual(result.headers.get_content_type(), 'application/zip')
-            self.assertEqual(result.headers.get_filename(), 'spark-review-panel.zip')
-            data = result.read()
-        root = server.ROOT / 'browser-extension' / 'spark-review-panel'
-        with ZipFile(BytesIO(data)) as zip_file:
-            self.assertEqual(set(zip_file.namelist()), set(server.REVIEW_PANEL_FILES))
-            self.assertNotIn('README.md', zip_file.namelist())
-            for name in zip_file.namelist():
-                self.assertEqual(zip_file.read(name), (root / name).read_bytes())
+        self.assertIn('projects', self.panel())
+
+    def test_retired_installer_links_never_serve_archives(self):
+        for name in ('talk-follow', 'review-panel'):
+            for token in (None, self.token):
+                with self.subTest(name=name, wallet=bool(token)):
+                    status, data = self.app.call('/api/' + name + '.zip',
+                                                 token=token, authenticated=bool(token))
+                    self.assertEqual(status, 410)
+                    self.assertEqual(data['store_url'],
+                                     'https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca')
