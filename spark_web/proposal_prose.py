@@ -126,21 +126,71 @@ def clean(text, outcome, *, fixed="", verify=False):
     return "".join(kept).strip() if not verify else text
 
 
-_DAO = re.compile(r"\b(?:community (?:fund|grants?) dao|ckb community fund|community dao)\b|社区(?:基金|资助)(?:\s*DAO)?", re.I)
-_REDIRECT = re.compile(r"\b(?:recommend|suggest|consider|encourage|apply|applying|approach|submit|better (?:fit|suited)|"
-                       r"more (?:appropriate|suitable)|bring|reach out|explore|seek)\b|建议|(?:可以|请)考虑|可(?:向|尝试)|更适合|转投|转向|推荐", re.I)
-_NEGATIVE = re.compile(r"\b(?:never|not|no|don[’']t|avoid|shouldn[’']t|applicant|they|their)\b|不(?:要|可|应|建议|适合|推荐)|禁止|勿|申请人|对方|待确认|是否|[?？]", re.I)
+# Chinese characters and Latin letters are both Unicode word characters.
+# Limit identifier boundaries to ASCII, and compare a copy only: the original
+# minutes, paragraph offsets and the text shown in the evidence panel are stable.
+_DAO = re.compile(r"(?<![a-z0-9_])(?:community *(?:fund|grants?) *dao|ckb community fund|community dao)"
+                  r"(?![a-z0-9_])|社区(?:基金|资助)(?: *dao)?", re.I)
+_REDIRECT = re.compile(r"\b(?:recommends?|suggests?|consider|encourages?|apply|applying|approach|submit|better (?:fit|suited)|"
+                       r"more (?:appropriate|suitable)|bring|reach out|explore|seek)\b|建议|(?:可以|请)考虑|可(?:向|尝试)|更适合|转投|转向|推荐|不妨|鼓励", re.I)
+_NEGATIVE = re.compile(r"\b(?:never|not|no|cannot|\w+n[’']t|avoid|whether|undecided|tbd)\b|"
+                       r"不(?:要|可|应|建议|适合|推荐|宜|鼓励|必|用)|禁止|勿|暂缓|待(?:确认|讨论|决定)|"
+                       r"未(?:确认|决定|建议)|是否|要不要|[?？]", re.I)
+_REPORTED = re.compile(r"\b(?:the applicant|applicants?|they|their|the team|the proposer)\b|申请人|申请方|对方|提案人|开发者|项目方", re.I)
+_ADDRESSEE = re.compile(r"(?:建议|请|推荐|鼓励) *(?:申请人|申请方|对方|提案人|开发者|项目方)|"
+                         r"\b(?:recommend|suggest|encourage)s? (?:that )?(?:the )?(?:applicants?|team|proposer|they)\b", re.I)
+_REFERRAL_MARKUP = str.maketrans("", "", "*`\u200b\ufeff")
+_EXTERNAL_SUBMISSION = re.compile(
+    r"(?:(?:we|the committee) (?:suggests?|recommends?|encourages?) (?:that )?(?:you )?|please )?"
+    r"(?:submit|submitting) (?:a|the|your) (?:new|updated|revised) (?:proposal|application) to (?:the )?"
+    rf"(?:{_DAO.pattern})[.!]?", re.I)
+
+
+def external_submission(text):
+    """A single explicit outside destination cannot reopen the Spark application."""
+    return bool(_EXTERNAL_SUBMISSION.fullmatch(_normal(text)))
+
+
+def _referral_lines(text):
+    # Split before normalization so full-width question marks retain their force.
+    for sentence in _sentences(text):
+        for part in re.split("[;；]", sentence):
+            value = unicodedata.normalize("NFKC", part).translate(_REFERRAL_MARKUP)
+            line = " ".join(value.split())
+            if _DAO.search(line) and _REDIRECT.search(line):
+                yield line
+
+
+def referral_sentences(text):
+    return [s.strip() for s in _sentences(text.strip()) if any(_referral_lines(s))]
 
 
 def check_referral(text, sources):
-    """An applicant, style example or external knowledge cannot authorize a referral."""
-    if not any(_DAO.search(s) and _REDIRECT.search(s) for s in _sentences(text)):
-        return
+    """Return the actual supporting IDs. Neither a citation nor a forum post is authority."""
+    if not any(_referral_lines(text)):
+        return []
+    matches = []
     for key, record in sources.items():
         if not re.fullmatch(r"[NCT]\d+", key):
             continue
-        for line in re.split(r"[。！？；;\n]|(?<=[.!?])\s+", public_text(record.get("text", ""))):
-            if (_DAO.search(line) and _REDIRECT.search(line) and not _NEGATIVE.search(line)
-                    and "仅供核对" not in line):
-                return
-    raise ValueError("草稿待核对，本轮未找到建议转向社区基金的委员会依据，请核对决议或委员意见。")
+        public = public_text(record.get("text", ""))
+        if "仅供核对" in public:
+            continue
+        for line in _referral_lines(public):
+            # A separate Spark rationale can be negative even when the advice
+            # after it is affirmative. Keep attribution and doubts intact.
+            reason, _, advice = line.rpartition(",")
+            if (re.search("spark", reason, re.I) and not _DAO.search(reason)
+                    and not _REPORTED.search(reason) and not re.search(r"是否|待确认|[?？]", reason)
+                    and re.match(r" *(?:建议|推荐|鼓励|we (?:suggest|recommend)\b)", advice, re.I)):
+                line = advice
+            if _REPORTED.search(_ADDRESSEE.sub("", line)):
+                continue
+            if _NEGATIVE.search(line):
+                if key.startswith("N"):
+                    raise ValueError("草稿待核对，本轮决议备注对转向社区基金有否定或疑问，请核对原文。")
+                continue
+            matches.append(key)
+    if not matches:
+        raise ValueError("草稿待核对，本轮未找到建议转向社区基金的委员会依据，请核对决议或委员意见。")
+    return list(dict.fromkeys(matches))
