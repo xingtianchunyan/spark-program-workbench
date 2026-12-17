@@ -4,7 +4,7 @@ import datetime as dt
 import re
 from collections import Counter
 
-from . import clarification, decision_guard, execution_replies, reply_quality, settlement
+from . import applicant_update, clarification, execution_echo, proposal_prose, decision_guard, execution_replies, reply_quality, settlement
 from .committee_writing import public_text
 from .execution_decisions import FUNDING
 from .draft_templates import (
@@ -34,24 +34,6 @@ _PENDING_BOILERPLATE = re.compile(
 )
 
 
-_REJECTION_ECHOES = tuple(
-    r"(?:\*\*)?" + re.escape(template).replace(re.escape("[project name]"), r"[^\n]+?")
-    .replace(r"\ ", r"\s+") + r"(?:\*\*)?"
-    for template in (PROPOSAL_REJECTION_FIRST, PROPOSAL_REJECTION_DECISION)
-)
-# The workbench already inserts the outcome. Strip a model-written decision
-# only at the start of a paragraph, keeping any reason attached to it.
-_REJECTION_DECISION_LEAD = re.compile(
-    r"^[ \t]*(?:\*\*)?"
-    r"(?:(?:after|following) (?:reviewing|(?:careful )?review of) [^,\n]+,\s*)?"
-    r"(?:the (?:spark program )?committee|we)\s+"
-    r"(?:(?:has|have)\s+)?(?:(?:decided|determined)\s+(?:that it would\s+|to\s+)?)?"
-    r"(?:not (?:to )?(?:approve|fund|support|proceed with)|"
-    r"(?:is|are) unable to (?:approve|fund|support)|declines? to (?:approve|fund|support)|"
-    r"reject(?:s|ed)?|decline(?:s|d)?)\s+"
-    r"(?:this|the|your)\s+(?=[^.?!\n]*\b(?:proposal|project|application|funding request)\b)[^.?!\n]+?"
-    r"(?:[,;]?\s+(?:because|due to)\s+|[.!?](?:\*\*)?(?:\s+|$))", re.I,
-)
 _REJECTION_REASON_LEAD = re.compile(
     r"^\s*(?:\*\*)?(?:(?:the|this|our) decision is based on (?:the )?following (?:reasons|points)|"
     r"(?:the )?(?:main |key )?reasons (?:are as follows|are)|for the following reasons)"
@@ -158,18 +140,6 @@ def _check_sentences(block, writing):
                 writing["warnings"].append(warning)
         parts.append(sentence)
     return "".join(parts).strip()
-
-
-def _without_rejection_lead(block):
-    if match := _REJECTION_DECISION_LEAD.match(block):
-        prefix = match.group().rstrip()
-        rest = block[match.end():]
-        if prefix.lower().endswith("because") and rest:
-            return rest[0].upper() + rest[1:]
-        if prefix.lower().endswith("due to") and rest:
-            return "The concern is " + rest
-        block = rest
-    return _REJECTION_REASON_LEAD.sub("", block)
 
 
 def generation_sources(plan, analysis=""):
@@ -337,11 +307,29 @@ def _completion_report(title, body, context):
     return "\n\n".join(blocks)
 
 
+def verify_assembled(formatted, context, resolution, project=""):
+    """Recheck the application-visible output, even if a template supplied extra prose."""
+    fixed = context["fixed_decision"].strip()
+    if re.search(r"\[\[\s*/?\s*(?:reason|ask|suggestion|decision|thanks|closing|point|offer|arrangement)\b", formatted, re.I):
+        raise ValueError("草稿待核对，正文仍有内部段落标记。")
+    if not fixed or formatted.count(fixed) != 1:
+        raise ValueError("草稿待核对，组装后未保留唯一的正式决定。")
+    outside = formatted.replace(fixed, "", 1)
+    if funding := context.get("fixed_funding"):
+        outside = outside.replace(funding, "", 1)
+    for part in _PARAGRAPH_BREAK.split(outside):
+        decision_guard.validate_prose(part, context, resolution, project)
+
+
 def finish_draft(plan, content, sources):
     """Strip internal markings and attach only exact, unambiguous paragraph matches."""
     if (plan.get("draft_context") or {}).get("approval"):
         from .approval_notice import render
-        return clean_basis_markers(render(plan, clean_basis_markers(content), sources))
+        context = plan["draft_context"]
+        resolution = (plan.get("draft_basis") or {}).get("resolution") or {}
+        result = clean_basis_markers(render(plan, clean_basis_markers(content), sources))
+        verify_assembled(result, context, resolution)
+        return result
     context = plan.get("draft_context") or {}
     resolution = (plan.get("draft_basis") or {}).get("resolution") or {}
     closing = settlement.applicable(resolution)
@@ -367,21 +355,11 @@ def finish_draft(plan, content, sources):
     fixed_decision = execution_line or pending or rejection.get("decision", "")
     if execution_line:
         content = content.replace("[[decision_only]]", "")
-    # Reuse a single unambiguous decline from a prepared letter. Keep the
-    # template if the marked section is missing, mixed or inconsistent.
-    if writing and rejection and "[[decision]]" in content:
-        def decision_part(match):
-            nonlocal fixed_decision
-            sentence = clean_basis_markers(match[1]).strip()
-            if re.fullmatch(r"(?:After careful consideration, )?(?:we|the committee) "
-                            r"(?:(?:have|has) )?(?:decided not to (?:fund|approve|support)|"
-                            r"(?:are|is) unable to (?:fund|approve|support)|declined to fund) "
-                            r"(?:this|your|the) (?:proposal|project|application)"
-                            r"(?: as a standalone project| in this round| at this time)?\.", sentence, re.I):
-                fixed_decision = sentence
-            return ""
-        content = re.sub(r"(?ms)^\s*\[\[decision\]\]\s*(.*?)(?=\n\s*\n|\Z)", decision_part, content)
-    content = content.replace("[[decision]]", "")
+    outcome = "拒绝" if rejection else "待定" if pending else ""
+    if outcome:
+        context["proposal_outcome"] = outcome
+    elif "[[decision]]" in content:
+        raise ValueError("草稿待核对，正文另含未确认的决议段。")
     if fixed_decision:
         lines = (execution_line,) if execution_line else tuple(rejection.values())
         if pending:
@@ -391,7 +369,12 @@ def finish_draft(plan, content, sources):
         patterns = [r"(?:\*\*)?" + r"\s+".join(map(re.escape, line.split())) + r"(?:\*\*)?"
                     for line in lines]
         if rejection:
-            patterns.extend(_REJECTION_ECHOES)
+            # Never wildcard across sentences: a submitted title can contain
+            # punctuation and an unbounded match can swallow a whole reason.
+            title = (plan.get("post") or {}).get("title")
+            if title:
+                patterns.extend(re.escape(line.replace("[project name]", title))
+                                for line in (PROPOSAL_REJECTION_FIRST, PROPOSAL_REJECTION_DECISION))
         echoes = re.compile("|".join(patterns), re.I)
         blocks = []
         dropped = False
@@ -402,20 +385,22 @@ def finish_draft(plan, content, sources):
             if pending:
                 block = _PENDING_BOILERPLATE.sub("", block.lstrip())
             elif rejection:
-                block = _without_rejection_lead(block.lstrip())
+                block = _REJECTION_REASON_LEAD.sub("", block.lstrip())
             if plan.get("rejection_reasons_only"):
                 block = _check_sentences(block, writing)
             if block == original or _MARKER.sub("", block).strip():
                 blocks.append(block)
                 dropped = False
             else:
-                dropped = check_prose
+                dropped = True
         content = "\n\n".join(blocks)
     body_parts = []
     extras = {}
+    has_basis = any(re.fullmatch(r"[NC]\d+", key) for key in sources)
+    structured = False
     kept = []
     project = ""
-    if check_prose and execution_line:
+    if execution_line:
         project = reply_project_name((plan.get("post") or {}).get("title") or resolution.get("project") or "")
     seen = {}
     citation_target = None
@@ -429,13 +414,30 @@ def finish_draft(plan, content, sources):
         )
         ids = [key for key in cited if key in sources]
         text = clean_basis_markers(block).strip("\n")
-        if check_prose and text.strip():
-            if execution_line:
-                text = reply_quality.without_echo(text, situation, project)
-                if not text.strip():
-                    # Never attach a removed decision's references to the prior reason.
-                    citation_target = None
-                    continue
+        if text.strip() and fixed_decision:
+            if outcome:
+                structured = structured or bool(proposal_prose.SECTION.search(text))
+                text = proposal_prose.SECTION.sub("", text)
+                text = proposal_prose.clean(text, outcome, fixed=fixed_decision)
+                if rejection:
+                    text = _REJECTION_REASON_LEAD.sub("", text)
+                text = applicant_update.shape(text, context)
+                ids = [k for k in ids if k != "D"]
+                if context.get("applicant_revision", {}).get("thanks") and special and special[1] == "thanks":
+                    # The verified revision replaces a generic or stale acknowledgement.
+                    if re.fullmatch(r"(?:thank you|thanks) for (?:your (?:reply|revision|update)|"
+                                    r"(?:revising|updating) (?:the|your) proposal)[.!]?", text, re.I):
+                        text = ""
+            elif execution_line:
+                if check_prose:
+                    text = reply_quality.without_echo(text, situation, project)
+                if text and not closing:
+                    decision_guard.validate_body(text, resolution)
+                    text = execution_echo.clean(text, context, resolution)
+            if not text.strip():
+                citation_target = None
+                continue
+        if (check_prose or outcome) and text.strip():
             key = (special[1] if special else "", text.strip())
             if key in seen:
                 citation_target = seen[key]
@@ -446,7 +448,7 @@ def finish_draft(plan, content, sources):
             collected.append((text, ids, special[1] if special else ""))
             citation_target = ids
         elif ids and citation_target is not None:
-            citation_target.extend(ids)
+            citation_target.extend(k for k in ids if not (outcome and k == "D"))
 
     if check_prose and execution_line:
         if context.get("clarification_body"):
@@ -460,6 +462,14 @@ def finish_draft(plan, content, sources):
             kept.append(text)
         body_parts.append((text, ids))
     clean_body = "\n\n".join(kept)
+    if outcome:
+        proposal_prose.check_referral("\n\n".join([clean_body, *extras.values()]), sources)
+        if structured and has_basis and not any(
+                re.fullmatch(r"[NC]\d+", key) for _, keys, role in collected if not role for key in keys):
+            raise ValueError("草稿待核对，评审正文未引用本轮决议备注或委员意见。")
+        if not clean_body.strip() and (any(re.fullmatch(r"N\d+", k) for k in sources)
+                                      or (writing or {}).get("candidates")):
+            raise ValueError("草稿待核对，正文缺少独立的评审理由或具体问题。")
     if writing and writing["candidates"] and not clean_body.strip() and not extras:
         raise ValueError("未生成可用的委员评审正文，请核对意见后再生成")
     opening, ending = plan["opening"], plan["ending"]
@@ -493,6 +503,11 @@ def finish_draft(plan, content, sources):
         if (check_prose and execution_line and execution_replies.requires_explanation(situation)
                 and formatted == format_reply("", opening, ending, plan["signature"], fixed_decision=fixed_decision)):
             raise ValueError("草稿待核对，缺少本次决定的公开理由或核验材料")
+    if fixed_decision:
+        verify_assembled(formatted, context, resolution, project)
+        if (outcome and clean_body and formatted == format_reply("", opening, ending, plan["signature"],
+                                                                  fixed_decision=fixed_decision, decision_last=last)):
+            raise ValueError("草稿待核对，去掉称呼和署名后未保留评审理由或问题。")
     if writing:
         context = (plan.get("draft_basis") or {}).get("draft_context", {})
         context.update(opening=opening, ending=ending)
@@ -509,6 +524,9 @@ def finish_draft(plan, content, sources):
         for text, ids in body_parts
         if ids and counts[text.strip()] == 1 and input_counts[text.strip()] == 1
     ]
+    thanks = (context.get("applicant_revision") or {}).get("thanks")
+    if thanks and "F" in sources and counts[thanks] == 1 and not input_counts[thanks]:
+        paragraphs.insert(0, {"text": thanks, "source_ids": ["F"]})
     if context.get("fixed_funding") and "G" in sources:
         paragraphs.insert(0, {"text": context["fixed_funding"], "source_ids": ["G"]})
     if fixed_decision:

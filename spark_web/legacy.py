@@ -990,7 +990,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     # use a short excerpt of the workspace-wide wording guidance.
     style = "" if payment else drafting_characters.prompt_style(character)
     if kind == "reply" and not payment:
-        style = drafting_characters.formal_guide(profile)
+        style = drafting_characters.formal_guide(
+            profile, body_only=bool(pending or rejection or approval or context.get("fixed_decision")))
     if not payment and not style and not any(key in structure["sections"] for key in ("decision", "reasons", "next_steps")):
         style = str(data.get("reply_tone_knowledge") or "").strip()[:800]
     if liaison:
@@ -1090,6 +1091,10 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         "resolution_index": resolution_index, "draft_basis": draft_basis,
         "draft_context": context, "opinion_guidance": opinion_guidance,
     }
+    if stages and (pending or rejection):
+        from . import applicant_update
+        context["proposal_outcome"] = "待定" if pending else "拒绝"
+        applicant_update.prepare(plan, topic_full)
     if liaison and stages and not approval and context.get("notice_format") != "report":
         brief = reply_brief.build(plan, topic_full)
         if brief["items"] or brief["thread"] or brief["warnings"]:
@@ -1107,6 +1112,19 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             guide = "\n".join(filter(None, (template_catalog.writing_guide(core_key, shared),
                                               draft_templates.section_outline(custom))))
             stages[0]["prompt"] = clarification.prepare(plan, brief, generation_sources(plan), guide)
+    if stages and (pending or rejection):
+        # Last instruction, after editable templates and historical material.
+        focus = ("写清还需要回答的具体问题，已答复的事项不要再问。" if pending else
+                 "先说具体差距，再写有依据的建议。"
+                 "不把范围不符推断成超预算。不套用其他项目的转介、鼓励或重提邀请。")
+        focus = ("回应申请人已提交的修订，说明修订后仍然存在的具体问题。" if context.get("applicant_revision")
+                 else "仅回应本轮有依据的内容，不假定对方已经修改。") + focus
+        stages[0]["prompt"] += (
+            "\n\n## 实际交给你写的段落\n工作台已负责称呼、正式决议和署名。只写理由及有依据的下一步。"
+            "每段只承担一个任务，以 [[reason]]、[[ask]] 或 [[suggestion]] 之一开头。"
+            "有本轮评审材料时，理由或问题请实际引用 N（决议备注）或 C（相容的委员意见）编号。"
+            "不写评审过程、状态、结论或其同义改写，不用 D 代替理由依据。"
+            "申请人自述只能核对进展。建议转介其他渠道必须有本轮决议或相容的委员意见支持。" + focus)
     return plan
 
 
@@ -1178,7 +1196,7 @@ def _standard_prompt(template_name: str, template_text: str,
                 if rejection_reasons_only else "简述已确认的理由和已授权的后续安排。")
         sections.append("工作台插入称呼、首次感谢和拒绝决定。直接从理由开始，不得换一种说法复述决定。" + body)
         if writing and writing["mode"] == "edit":
-            sections.append("仅当底稿有现成拒绝决定，才用 [[decision]] 单独标出该句供替换模板，理由另起段。")
+            sections.append("底稿内已有的正式决定由工作台统一提供。只润色其余文字，保留限定及理由。")
         if writing and writing["invitation"]:
             sections.append("本次已明确允许重提。可邀请重新申请，不承诺复审结果，不另加条件。")
     elif proposal_pending:

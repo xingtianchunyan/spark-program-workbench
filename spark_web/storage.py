@@ -870,7 +870,9 @@ class Store:
             before = document["draft_content"]
             if content == before:
                 return document
-            if ((document.get("basis") or {}).get("resolution") or {}).get("review_scene"):
+            saved = document.get("basis") or {}
+            ctx = saved.get("draft_context") or {}
+            if (saved.get("resolution") or {}).get("review_scene") or ctx.get("fixed_decision"):
                 from .decision_guard import validate_edit
                 revised = validate_edit(document, content, human_edit=True)
                 if revised:
@@ -882,7 +884,8 @@ class Store:
                     previous = context["fixed_decision"]
                     context["fixed_decision"] = revised
                     for entry in (basis.get("paragraph_evidence") or {}).get("paragraphs", []):
-                        if entry.get("text") == previous and "D" in entry.get("source_ids", []):
+                        if entry.get("text") == previous and any(
+                                key == "D" or key.startswith("C") for key in entry.get("source_ids", [])):
                             entry["text"] = revised
                     conn.execute("UPDATE review_drafts SET basis_json=? WHERE id=?",
                                  (json.dumps(basis, ensure_ascii=False, sort_keys=True), draft_id))
