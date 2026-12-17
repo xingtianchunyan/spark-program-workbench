@@ -1,17 +1,35 @@
 # Spark Committee · 浏览器扩展
 
-本分支维护评审侧栏，当前源码版本为 **v2.2.0**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
+本分支维护评审侧栏，当前源码版本为 **v2.3.1**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
 
 - [评审侧栏源码](spark-review-panel/) · [使用说明](spark-review-panel/README.md) · [隐私说明](spark-review-panel/PRIVACY.md)
+- [v2.3.1 开发包](spark-review-panel-v2.3.1.zip) 配合工作台 v2.31.0，新增「提案详情」。开会时可以在「跟随主持人」与「个人浏览」间切换，保留当前表态、文字和听写。
+- [v2.3.0 开发包](spark-review-panel-v2.3.0.zip) 配合工作台 v2.30.0，支持主持人调整评审事项、委员分场景表决、交付依据核对和固定总额拨款预览。
 - [v2.2.0 开发者原包](spark-review-panel-v2.2.0.zip) 支持独立记录评审、拨款或二者同时通过，增加阶段性回复与暂无沟通。
 - [v2.1.0 开发者原包](spark-review-panel-v2.1.0.zip) 是首个上架的会议侧栏版本。保留了主持、跟随、表决和语音输入。使用该版本时建议从网页确认新版决议。
 - [完整版本归档](spark-extension-versions-v2.2.0.zip) 保存评审侧栏 2.0.0、2.0.1、2.1.0、2.2.0 和 Talk 跟随 1.0.0、1.1.0、1.2.0 的源码、安装包、来源提交及核验说明。前述两个开发者原包逐字节保留，其余安装包由相应历史源码重建。
 
 | 文件 | SHA-256 |
 | --- | --- |
+| spark-review-panel-v2.3.1.zip | `e30d54bbe486c5b21bafbd98f68386817e1609b684ba15eaa0907ce5d04a884a` |
+| spark-review-panel-v2.3.0.zip | `9f3c0de0964a441451141ff9e667abcd25941ffad8984f80e34707f8b31c9f40` |
 | spark-review-panel-v2.1.0.zip | `259c1b7bfe61d45bd391fdb2b361689e564983e62860a371dfdee706580b37a3` |
 | spark-review-panel-v2.2.0.zip | `d4555264d286017b2fbbe4bab8f9fec0523b40087c219431320c4d5b1003efa8` |
 | spark-extension-versions-v2.2.0.zip | `0cdf6aee2c66eba45c4bf308b6400c8f4cf2d94f365a462d14d896f3b089b7d2` |
+
+## 隔离的本地演示
+
+[spark-review-panel-local-demo-v2.3.1.zip](spark-review-panel-local-demo-v2.3.1.zip) 只连接 `http://127.0.0.1:18765`。请勿将该 ZIP 用于商店送审。
+
+1. 启动配套工作台的本地演示服务，保持进程运行。先停用正式版扩展，以免点错图标。
+2. 将演示 ZIP 解压到单独的目录。在 `chrome://extensions` 开启「开发者模式」，点击「加载已解压的扩展程序」，选中直接包含 manifest.json 的目录。
+3. 点击「【本地演示】Spark 评审侧栏」图标。顶部会显示黄色「本地演示」横幅。切换网页中的演示身份后，请按侧栏的「刷新」并重新加入会议。
+
+在「提案详情」中选择模拟 Talk 项目即可浏览。演示侧栏支持文字表决和主持操作。它不会读取登录 Cookie，不会请求钱包、麦克风或 AI 服务，也不会联动论坛或写入正式工作台。网页端未返回演示标记时，侧栏会停止连接。
+
+使用 `python tools/package_local_review_panel.py` 从已校验的正式版 ZIP 生成演示包。演示包 SHA-256 为 `3d2903347af0bb9d93ca33bcbe50c77b152c0b872cc90acac10020ada327fb4a`。
+
+[旧版演示包 v2.3.0](spark-review-panel-local-demo-v2.3.0.zip) SHA-256 为 `5531b95b1eedcce54f073f5a75ccdd9e5e25aa20f0558f11d478df61d04ce608`。
 
 ## 维护与验证
 
@@ -23,4 +41,12 @@
 python -m unittest discover -s tests -p 'test_panel_*.py'
 python -m unittest discover -s tests -p test_review_panel.py
 python -m unittest discover -s tests -p 'test_talk_*.py'
+python tools/package_review_panel.py
+```
+
+与 v2.31.0 主站联测时，将主站源码目录设为 `WORKBENCH`，使用 Python 3.11 以上运行以下命令。脚本启动临时 SQLite 和本地 HTTP 服务，浏览器请求由 Playwright 拦截。演示联测使用本机端口 18765，运行前请先退出独立演示服务。测试覆盖提案详情、主持人切换、修改拨款比例、两票确认和正式纪要保存。
+
+```sh
+SPARK_MEETING_DEMO="$WORKBENCH/tools/meeting_demo.py" python -m unittest discover -s tests -p test_panel_local_demo.py
+PYTHONPATH="$WORKBENCH:$PWD/tests" python -B -P -m unittest -v test_panel_execution
 ```
