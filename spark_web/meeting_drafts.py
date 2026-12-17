@@ -178,9 +178,24 @@ def initial_review_topic(topic: dict, internal_pre_review=False) -> bool:
         not topic["tags"] or internal_pre_review and not draft_situations.stage_tags(topic_tags(topic)))
 
 
-def output_resolution(row, notice_format):
-    """Choose either output of the same final decision, keeping the source fingerprint intact."""
-    if not notice_format:
+def completion_format(template):
+    if template == _REPORTS["完成"]:
+        return "report"
+    if template in ("结项 · 确认完成", "结项 · 部分验收"):
+        return "short"
+    return ""
+
+
+def output_resolution(row, notice_format="", *, template="", minutes_batch=False):
+    """Select one document without changing the original resolution or its fingerprint."""
+    if settlement.applicable(row):
+        if minutes_batch:
+            if notice_format and notice_format != "short":
+                raise DraftNeedsConfirmation("周纪要只生成结项简短回复，请单独起草正式结项报告")
+            notice_format = "short"
+        elif not notice_format:
+            notice_format = completion_format(template) or "short"
+    elif not notice_format:
         return row
     if (row.get("review_scene") != "final" or row.get("decision") not in execution_replies.COMPLETIONS
             or notice_format not in ("short", "report")):
@@ -621,9 +636,10 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
         if meeting.get("automatic") and "only_topics" in meeting and topic_id not in meeting["only_topics"]:
             continue
         item = _new_item(meeting, index, resolution)
-        if resolution.get("review_scene") == "final" and resolution.get("decision") in execution_replies.COMPLETIONS:
-            resolution = output_resolution(resolution, notice_format)
-            item["notice_format"] = resolution.get("notice_format") or "short"
+        if settlement.applicable(resolution):
+            resolution = output_resolution(resolution, notice_format, template=requested_template,
+                                           minutes_batch=meeting.get("minutes_batch", False))
+            item["notice_format"] = resolution["notice_format"]
         minutes_phase = meeting.get("minutes_phases", {}).get(index, "")
         if meeting.get("minutes_batch") and minutes_phase and not resolution.get("weekly_phase"):
             resolution = {**resolution, "weekly_phase": minutes_phase}

@@ -630,8 +630,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     if weekly_meeting and meeting_id and weekly_meeting.get("id") == meeting_id:
         meeting = weekly_meeting
         if (not payload.get("resolution_fingerprint") or payload.get("resolution_index") is None
-                or str(topic_id) in meeting.get("manual_topics", [])
-                or str(topic_id) in meeting.get("drafted_topics", [])):
+                or str(topic_id) in meeting.get("manual_topics", [])):
             raise ValueError("请从本周决议清单核对，已有人工纪要、草稿或回复的项目不能重复自动起草")
     else:
         meeting = next((x for x in data.get("meetings", []) if str(x.get("id")) == meeting_id), None)
@@ -710,8 +709,14 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     # Keep the complete vote snapshot in draft_basis for review and stale-data
     # checks. Only a confirmed weekly resolution may supply applicant-facing terms.
-    if payload.get("notice_format"):
-        resolution = meeting_drafts.output_resolution(resolution or {}, payload["notice_format"])
+    if (meeting and meeting.get("automatic") and str(topic_id) in meeting.get("drafted_topics", [])
+            and (payload.get("minutes_batch") or not settlement.applicable(resolution))):
+        raise ValueError("请从本周决议清单核对，已有人工纪要、草稿或回复的项目不能重复自动起草")
+    if settlement.applicable(resolution) or payload.get("notice_format"):
+        resolution = meeting_drafts.output_resolution(
+            resolution or {}, payload.get("notice_format"), template=template_name,
+            minutes_batch=payload.get("minutes_batch", False))
+        draft_basis["notice_format"] = resolution["notice_format"]
     scene = (resolution or {}).get("review_scene")
     short_completion = (scene == "final" and resolution["decision"] in execution_replies.COMPLETIONS
                         and resolution.get("notice_format", "short") != "report")

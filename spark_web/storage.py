@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import agenda_rounds, mcp_access, live_meeting, voice_vocabulary
+from . import agenda_rounds, mcp_access, live_meeting, settlement, voice_vocabulary
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
 from .review_basis import clean_basis_markers
@@ -177,6 +177,14 @@ def comment_body(body, kind):
         raise ValueError(f"批注内容须为 1–{limit:,} 个字符")
     # Preserve deliberate indentation and Markdown line breaks in verbatim suggestions.
     return review_text(body) if kind == "replace" else body.strip()
+
+
+def _other_completion_format(previous, current):
+    return (bool(current.get("meeting_id")) and current.get("resolution_index") is not None
+            and {previous.get("notice_format"), current["notice_format"]} == {"short", "report"}
+            and all(previous.get(k) == current.get(k) for k in ("meeting_id", "resolution_index", "resolution"))
+            and (previous.get("draft_context") or {}).get("settlement_receipt")
+            == (current.get("draft_context") or {}).get("settlement_receipt"))
 
 
 def _visible_draft(content, comments=()):
@@ -557,7 +565,11 @@ class Store:
             for row in conn.execute("""SELECT id FROM review_drafts WHERE topic_id=? AND reply_week=?
                     AND published_post_id IS NULL ORDER BY reply_number""", (topic_id, week)):
                 value = self._review_document(conn, row["id"], actor)
-                choices.append({key: value[key] for key in ("id", "reply_number", "created_at", "revision", "status")})
+                choice = {key: value[key] for key in ("id", "reply_number", "created_at", "revision", "status")}
+                basis = value.get("basis") or {}
+                if basis.get("notice_format") in ("short", "report") and settlement.applicable(basis.get("resolution")):
+                    choice["notice_format"] = basis["notice_format"]
+                choices.append(choice)
             return choices
         finally:
             conn.close()
@@ -573,7 +585,7 @@ class Store:
                           content: str, analysis: str = "", basis: dict | None = None,
                           replace_untouched: bool = True, *, reply_week: str = "",
                           target_id: int | None = None, target_revision: str = "", target_round_token: str = "",
-                          minutes_guard=None, companion=None) -> int | tuple[int, int]:
+                          minutes_guard=None) -> int:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
         content = _visible_draft(content)
         if not content.strip():
@@ -585,7 +597,9 @@ class Store:
         week = opinions.get("week", "")
         now = utcnow()
         reply_week = reply_week or week_start(basis.get("meeting_date") or week or now)
-        minutes_batch = bool(basis.get("minutes_batch") or minutes_guard or companion)
+        minutes_batch = bool(basis.get("minutes_batch") or minutes_guard)
+        completion = (target_id is None and basis.get("notice_format") in ("short", "report")
+                      and settlement.applicable(basis.get("resolution")))
         weekly = basis.get("meeting_id") == "async-" + reply_week
         automatic = weekly and target_id is None
         uses_round = weekly or basis.get("supplement_week") or opinions or (minutes_batch and not basis.get("meeting_id"))
@@ -596,12 +610,16 @@ class Store:
                 raise ReviewConflict("此前评审已发布，请开启新一轮评审后再起草")
             if minutes_batch and target_id is not None:
                 raise ReviewConflict("周纪要批量起草不能覆盖已有草稿")
-            if automatic or minutes_batch:
+            if automatic or minutes_batch or completion:
                 # Check inside BEGIN IMMEDIATE. A live host and a second tab can
                 # finish requests for the same topic at the same time.
                 replace_untouched = False
-                if conn.execute("SELECT 1 FROM review_drafts WHERE topic_id=? AND reply_week=? LIMIT 1",
-                                (topic_id, reply_week)).fetchone():
+                # Only an explicit, independent request can add the other format
+                # for exactly the same decision. A weekly batch never adds a second draft.
+                existing = conn.execute("SELECT basis_json FROM review_drafts WHERE topic_id=? AND reply_week=? LIMIT 2",
+                                        (topic_id, reply_week)).fetchall()
+                if existing and not (completion and not minutes_batch and len(existing) == 1
+                                     and _other_completion_format(json.loads(existing[0][0] or "{}"), basis)):
                     raise ReviewConflict("该项目本周已有草稿，请在审阅队列中核对")
                 if live_meeting.pending(conn, topic_id, reply_week):
                     raise ReviewConflict("该项目尚未完成会议评审，请等待主持人确认")
@@ -609,7 +627,7 @@ class Store:
                 minutes_guard(conn)
             proof = (basis.get("draft_context") or {}).get("settlement_receipt")
             if proof:
-                from . import execution_funds, settlement
+                from . import execution_funds
                 source = basis.get("resolution") or {}
                 if proof != settlement.receipt(source):
                     raise ReviewConflict("结项付款凭据已变化，请核对后重新起草")
@@ -664,31 +682,12 @@ class Store:
                              analysis=?, basis_json=?, created_at=? WHERE id=?""",
                              (title, source_url, content, analysis, basis_json, utcnow(), existing["id"]))
                 return int(existing["id"])
-            def insert(name, body, details, encoded_basis):
-                cursor = conn.execute("""INSERT INTO review_drafts
-                    (topic_id,title,source_url,template,draft_content,analysis,basis_json,status,created_at,reply_week,reply_number)
-                    VALUES (?,?,?,?,?,?,?,'pending',?,?,?)""",
-                    (topic_id, title, source_url, name, body, details, encoded_basis, now, reply_week,
-                     self._next_reply_number(conn, topic_id, reply_week)))
-                return int(cursor.lastrowid)
-
-            primary = insert(template, content, analysis, basis_json)
-            if companion is None:
-                return primary
-            # Both documents bind to one resolution. They receive distinct review
-            # rounds and publication links, but an interrupted write leaves neither.
-            from .execution_scenes import SETTLEMENT
-            second = companion["basis"]
-            body = _visible_draft(companion["content"])
-            source = basis.get("resolution") or {}
-            if (not body.strip() or source.get("review_scene") != "final"
-                    or source.get("decision") not in SETTLEMENT
-                    or (second.get("draft_context") or {}).get("settlement_receipt") != proof
-                    or {basis.get("notice_format"), second.get("notice_format")} != {"short", "report"}
-                    or any(second.get(k) != basis.get(k) for k in
-                           ("meeting_id", "resolution_index", "resolution", "committee_opinions"))):
-                raise ReviewConflict("结项通知和报告的依据不一致")
-            return primary, insert(companion["template"], body, "", json.dumps(second, ensure_ascii=False, sort_keys=True))
+            cursor = conn.execute("""INSERT INTO review_drafts
+                (topic_id,title,source_url,template,draft_content,analysis,basis_json,status,created_at,reply_week,reply_number)
+                VALUES (?,?,?,?,?,?,?,'pending',?,?,?)""",
+                (topic_id, title, source_url, template, content, analysis, basis_json, now, reply_week,
+                 self._next_reply_number(conn, topic_id, reply_week)))
+            return int(cursor.lastrowid)
 
     def publication_drafts(self) -> list[dict]:
         rows = self.query("""SELECT d.*, EXISTS (SELECT 1 FROM review_draft_reviews r

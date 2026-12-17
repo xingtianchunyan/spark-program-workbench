@@ -27,7 +27,7 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records, panel_details
-from . import execution_context, execution_signals, execution_funds, execution_scenes
+from . import execution_context, execution_signals, execution_funds
 from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
 from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
@@ -279,7 +279,7 @@ def _render_draft(plan):
 
 
 def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: str = "", target: dict | None = None,
-                        minutes_guard=None, companion=None) -> int | tuple[int, int] | None:
+                        minutes_guard=None) -> int | None:
     """生成成功后保存草稿，保留已有的人工修改和审阅记录。"""
     topic_id = str(plan.get("topic_id") or "")
     content = (content or "").strip()
@@ -292,7 +292,7 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: s
                                    reply_week=week, target_id=target["id"] if target else None,
                                    target_revision=target["revision"] if target else "",
                                    target_round_token=target["round_token"] if target else "",
-                                   minutes_guard=minutes_guard, companion=companion)
+                                   minutes_guard=minutes_guard)
 
 
 def _cached_review_topic_tags(drafts: list[dict], board: dict) -> dict[str, list[str]]:
@@ -2911,7 +2911,9 @@ class Handler(BaseHTTPRequestHandler):
                             topic_id, week, data["target_id"], data["target_revision"])
                         previous = target.get("basis") or {}
                         if previous.get("notice_format") and (previous.get("resolution") or {}).get("review_scene") == "final":
+                            requested = meeting_drafts.completion_format(data.get("template"))
                             if (not meeting or data.get("meeting_id") != previous.get("meeting_id")
+                                    or (requested and requested != previous["notice_format"])
                                     or data.get("notice_format", previous["notice_format"]) != previous["notice_format"]):
                                 raise ReviewConflict("请从原结项决议按原文档类型重新起草")
                             data["notice_format"] = previous["notice_format"]
@@ -2931,30 +2933,6 @@ class Handler(BaseHTTPRequestHandler):
                                 "resolution_index": plan.get("resolution_index"), **extra}
 
                     prompt, content = _render_draft(plan)
-                    companion = None
-                    resolution = (plan.get("draft_basis") or {}).get("resolution") or {}
-                    if (resolution.get("review_scene") == "final"
-                            and resolution.get("decision") in execution_scenes.SETTLEMENT):
-                        form = plan["draft_context"]["notice_format"]
-                        plan["draft_basis"]["notice_format"] = form
-                        if not target:
-                            other = "report" if form == "short" else "short"
-                            alternative = meeting_drafts.output_resolution(resolution, other)
-                            other_template = meeting_drafts._template_choice(alternative)[1]
-                            companion_plan = legacy.ai_draft_plan(
-                                dict(data, template=other_template, notice_format=other),
-                                forum_username=forum_username, committee_opinions=opinions,
-                                weekly_meeting=meeting if meeting and meeting.get("automatic") else None)
-                            second = companion_plan["draft_basis"]
-                            if (second["resolution"] != resolution or companion_plan["topic_id"] != plan["topic_id"]
-                                    or companion_plan["draft_context"]["notice_format"] != other):
-                                raise ReviewConflict("结项依据已变化，请刷新后重新起草")
-                            second["notice_format"] = other
-                            if data.get("minutes_batch"):
-                                second["minutes_batch"] = True
-                            _, companion_body = _render_draft(companion_plan)
-                            companion = dict(template=companion_plan["template_name"], basis=second,
-                                             content=companion_body)
                     source = plan.get("draft_basis") or {}
                     if (not data.get("minutes_batch") and source.get("meeting_id")
                             and (plan["draft_context"].get("approval") or source["meeting_id"].startswith("async-")
@@ -2972,15 +2950,13 @@ class Handler(BaseHTTPRequestHandler):
 
                         def guard(conn):
                             _minutes_selection(session, data, topic_id=topic_id, connection=conn)
-                    saved = _cache_review_draft(plan, content, week=week, target=target, minutes_guard=guard,
-                                                companion=companion)
-                    draft_id, other_id = saved if companion else (saved, None)
+                    draft_id = _cache_review_draft(plan, content, week=week, target=target, minutes_guard=guard)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")
                     STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
-                                audit_details(draft_id=draft_id, companion_id=other_id))
+                                audit_details(draft_id=draft_id))
                     self.json(200, {"content": content, "prompt": prompt,
-                                    "draft_id": draft_id, "companion_id": other_id,
+                                    "draft_id": draft_id,
                                     "topic_id": topic_id, "draft_basis": plan.get("draft_basis"),
                                     "draft_context": plan["draft_context"]})
                     return
