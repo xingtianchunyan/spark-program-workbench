@@ -165,8 +165,73 @@ def validate_body(text, resolution):
                         _reject("里程碑期次与本次评审不符")
 
 
-def validate_edit(document, after):
-    """Check the complete affected paragraphs, including words outside the selection."""
+# Only manual wording changes to a non-financial request for clarification
+# are eligible. Keep the named subject and an explicit reason it is still open.
+_FINAL_REVIEW = re.compile(r"\b(?:final|completion) (?:review|assessment|evaluation)\b|结项|最终(?:评审|验收|审核)")
+_STAGE_REVIEW = re.compile(r"\bmilestone\b|里程碑|阶段(?:性)?(?:评审|验收|审核)")
+_BEFORE_REVIEW = re.compile(
+    r"\bbefore (?:we |it |the committee )?(?:can )?(?:complete|completing|finish|finishing|"
+    r"wrap(?:ping)? up|finali[sz](?:e|ing)|conclud(?:e|ing)|close|closing)\b"
+    r"|\b(?:cannot|can’t|not yet able to|unable to) (?:yet )?(?:finish|complete|conclude|finali[sz]e)\b"
+    r"|\b(?:pending|on hold|still open|not yet complete|remains? open)\b"
+    r"|(?:评审|验收|审核|结项)(?:完成|结束)?之?前|(?:才能|方可|尚未|尚无法|暂时无法)(?:完成|结束)|暂缓|待补充")
+_FOLLOW_UP = re.compile(
+    r"\b(?:clarif(?:y|ications?)|improvements?|refinements?|(?:further|additional|more) "
+    r"(?:details|information|evidence|materials)|questions?|check with you|confirm with you|"
+    r"would like to (?:see|check|confirm|ask)|please (?:explain|provide|share))\b"
+    r"|(?:澄清|说明|补充|改进|完善|优化|确认|请教|核实|问题|沟通)")
+# The general validator checks statements with explicit decision objects. Also
+# guard stand-alone verdicts, payments and new acceptance terms on this path.
+_NEW_TERMS = re.compile(
+    r"\b(?:mandatory|prerequisite|(?:you|the applicant|the team) must|"
+    r"(?:condition of|required for) (?:acceptance|completion))\b"
+    r"|\b(?:we|committee) (?:have |has |will |now |already |officially |decided to )*"
+    r"(?:approv(?:e[ds]?)|reject(?:ed|s)?|declin(?:e[ds]?)|terminat(?:e[ds]?)|accept(?:ed|s)?|authorize[ds]?)\b"
+    r"|\b(?:review|assessment|evaluation|project|milestone|completion) (?:is |was |has |been |now |already |"
+    r"successfully |officially )*(?:complete[d]?|approved|rejected|accepted|passed|finished|closed|finali[sz]ed|concluded|over)\b"
+    r"|\b(?:completed|finished|wrapped up|finali[sz]ed|concluded|closed) (?:the |this |our |its |your )?"
+    r"(?:(?:final|completion|milestone|m\d+) )?(?:review|assessment|evaluation|project)\b"
+    r"|\b(?:you|team|applicant) will (?:receive|get) (?:the |remaining |final |next |a )*"
+    r"(?:grant|funds|payment|installment|balance|\d+\s*(?:%|percent))"
+    r"|(?:同意结项|已(?:经)?结项|批准|关停|终止项目|打款|拨款|必须|务必|强制|(?:验收|结项)(?:的)?(?:必要|前置)?条件)"
+    r"|(?:委员会|项目|提案|申请|评审|结项|验收)(?:已|已经|被|决定|正式|顺利|现已)*(?:拒绝|完成了|通过|结束了|关闭)"
+    r"|(?:评审|审核|验收|结项)(?:已|已经|正式|现已)+(?:完成|结束)|"
+    r"(?:已|已经|现已)(?:完成|结束)(?:本次|本轮|该项目的)?(?:结项|最终|里程碑|m\d+)(?:评审|审核|验收)")
+_REVERSED = re.compile(
+    r"~~|\b(?:no|never|without|unnecessary|optional|after|rather than)\b"
+    r"|\bnot\b(?! yet (?:able to|complete))|(?<!ca)n’t\b|无需|不再|不用|不必|不需要|不想|之后|已完成|已结束")
+_PARAGRAPHS = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
+
+
+def _manual_clarification(after, resolution):
+    options = reply_options(resolution)
+    stage = options["review_scene"]
+    candidates = []
+    for block in _PARAGRAPHS.split(after):
+        text = " ".join(unicodedata.normalize("NFKC", block).lower().translate(_MARKUP).split()).replace("'", "’")
+        if not (_FOLLOW_UP.search(text) and _BEFORE_REVIEW.search(text)):
+            continue
+        final = bool(_FINAL_REVIEW.search(text))
+        numbers = {"M" + (m[1] or m[2]) for m in _MILESTONE.finditer(text)}
+        milestone = bool(numbers or _STAGE_REVIEW.search(text))
+        if not (final or milestone):
+            continue
+        if final != (stage == "final") or milestone != (stage == "milestone"):
+            _reject("请保留原评审事项，区分结项和里程碑")
+        if numbers != ({options["milestone_id"]} if options.get("milestone_id") else set()):
+            _reject("请保留本次里程碑期次")
+        if (block.lstrip().startswith((">", "`", "~~~", "[quote")) or _REVERSED.search(text)
+                or _FUNDS.search(text) or "%" in text or _NEW_TERMS.search(text)
+                or re.search(r"拒绝|\b(?:rejected|accepted|terminated|declined|paid|disbursed)\b", text)):
+            _reject("请仅调整待补充说明的措辞，保留未完成评审的原意")
+        candidates.append(block.strip())
+    if len(candidates) != 1:
+        _reject("请单独保留一段说明本次评审仍需补充或确认的内容")
+    return candidates[0]
+
+
+def validate_edit(document, after, *, human_edit=False) -> str | None:
+    """Validate changed paragraphs and return a replacement decision only for a manual rewording."""
     basis = document.get("basis") or {}
     context = basis.get("draft_context") or {}
     fixed = context.get("fixed_decision")
@@ -177,7 +242,15 @@ def validate_edit(document, after):
     if not (fixed or resolution.get("weekly_phase") or recorded):
         return
     before = document["draft_content"]
-    if fixed or context.get("fixed_funding"):
+    can_rephrase = (human_edit is True and fixed and not context.get("fixed_funding")
+                    and resolution.get("decision") == "待补充说明" and recorded in (None, "", "待补充说明")
+                    and resolution.get("review_scene") in ("final", "milestone"))
+    replacement = None
+    if can_rephrase:
+        blocks = [block.strip() for block in _PARAGRAPHS.split(after)]
+        if blocks.count(fixed.strip()) != 1:
+            replacement = _manual_clarification(after, resolution)
+    elif fixed or context.get("fixed_funding"):
         # A surrounding insertion ("not", "~~" etc.) can reverse an intact substring.
         for statement in filter(None, (fixed, context.get("fixed_funding"))):
             needle = "\n\n" + statement.strip() + "\n\n"
@@ -195,3 +268,8 @@ def validate_edit(document, after):
     for paragraph in after.split("\n\n"):
         if paragraph not in unchanged:
             validate_body(paragraph, resolution)
+            if can_rephrase:
+                normalized = unicodedata.normalize("NFKC", paragraph).lower().translate(_MARKUP)
+                if _NEW_TERMS.search(" ".join(normalized.split())):
+                    _reject("待补充说明不能改为其他结论、付款安排或新的强制条件")
+    return replacement

@@ -265,7 +265,13 @@ def _render_draft(plan):
     else:
         prompt = plan["stages"][0]["prompt"]
         if not approval:
-            prompt = review_basis.annotate_prompt(prompt, sources)
+            if plan["draft_context"].get("clarification_body"):
+                # This prompt already has a complete, ordered source list. The decision
+                # is rendered separately and must never become the model's opening line.
+                prompt += ("\n\n用空行分段，每段末另起一行写 [[basis:编号1,编号2]]，只写该段实际使用的依据编号。"
+                           "例如某段只依据第一条核验记录时用 [[basis:V1]]。不要输出其他内容。")
+            else:
+                prompt = review_basis.annotate_prompt(prompt, sources)
         content, error = _call_ai("reply_draft", provider, api_key, prompt, plan["model"], timeout=timeout)
         if error:
             raise RuntimeError(error)
