@@ -46,7 +46,7 @@ class XingtianReplay(unittest.TestCase):
         self.assertIn("代表委员会直接和申请人对话", prompt)
         self.assertIn("没有指定补件", prompt)
         self.assertNotRegex(prompt, "SeedsSpark|PRIVATE_HINT|EARLIER_RAW|FUTURE_RAW|列出所需补件|个人看法")
-        self.assertEqual(prompt.count(context["fixed_decision"]), 1)
+        self.assertNotIn(context["fixed_decision"], prompt)
         draft = review_basis.finish_draft(plan, (
             "[[thanks]] Thanks for sharing the updated demo.\n[[basis:F]]\n\n"
             "The committee has reviewed the final submission for Seedsong and concluded that "
