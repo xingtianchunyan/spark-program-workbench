@@ -43,9 +43,9 @@ function ask(title, text) {
   });
 }
 async function task(fn) {
-  if (state.busy) return;
+  if (state.busy || PanelMeeting.switching()) return;
   state.busy = true;
-  for (const el of [main, actions, $('home'), $('reload'), $('follow'), $('logout')]) el.inert = true;
+  for (const el of [main, actions, $('room'), $('home'), $('reload'), $('follow'), $('logout')]) el.inert = true;
   status();
   try {
     await fn();
@@ -53,7 +53,7 @@ async function task(fn) {
     if (e.signedOut) login();
     status(e.message, true);
   } finally {
-    for (const el of [main, actions, $('home'), $('reload'), $('follow'), $('logout')]) el.inert = false;
+    for (const el of [main, actions, $('room'), $('home'), $('reload'), $('follow'), $('logout')]) el.inert = false;
     state.busy = false;
     if (state.pendingFollow) {
       state.pendingFollow = false;
@@ -63,12 +63,13 @@ async function task(fn) {
 }
 
 // Business requests originate here. Logout is sent from a dedicated same-origin workbench tab.
-const readable = new Set(['review-panel','drafts','drafts/item','meeting-items/opinions']);
-const writable = new Set(['meeting-items/opinions','drafts/approve','drafts/reviewed',
-                          'drafts/comment']);
+const readable = new Set(['review-panel','drafts','meeting-items/opinions','live-meeting','voice','voice/vocabulary']);
+const writable = new Set(['meeting-items/opinions','meeting-items/refresh','live-meeting','live-meeting/suggest',
+                          'voice','voice/polish','voice/vocabulary']);
 async function api(path, body) {
   if (!(body ? writable : readable).has(path.split('?')[0])) throw Error('未支持的操作');
-  const options = {credentials:'include', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(20000)};
+  const timeout=path==='meeting-items/refresh'?180000:['voice/polish','live-meeting/suggest'].includes(path)?75000:20000;
+  const options = {credentials:'include', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(timeout)};
   if (body) {
     options.method = 'POST';
     options.body = JSON.stringify(body);
@@ -78,7 +79,8 @@ async function api(path, body) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = Error(data.error || '工作台请求失败，请刷新核对 · ' + res.status);
-    err.signedOut = res.status === 401 || (res.status === 403 && /CSRF/.test(err.message));
+    err.status = res.status;
+    err.signedOut = res.status === 401 || (res.status === 403 && /CSRF|请先登录|请先绑定委员会账号/.test(err.message));
     throw err;
   }
   return data;
@@ -86,10 +88,12 @@ async function api(path, body) {
 function header() {
   const user = state.user;
   $('member').hidden = !user;
-  $('follow').hidden = !user;
   $('home').textContent = !user ? 'Spark 委员会' : state.view === 'list' ? '我的待办' : '‹ 我的待办';
   $('who').textContent = user ? user.member + (user.can_vote ? '' : ' · 联络员') : '';
-  const lock = state.dirty || state.view === 'draft';
+  const lock = state.dirty || PanelMeeting.joined() || PanelVoice.listening() || PanelVoice.busy();
+  $('home').disabled = PanelMeeting.joined();
+  $('home').textContent = PanelMeeting.joined() ? '会议模式' : $('home').textContent;
+  $('follow').hidden = !user || PanelMeeting.joined();
   $('follow').textContent = lock ? '已锁定' : state.follow ? '跟随 Talk' : '已暂停跟随';
   $('follow').disabled = lock;
   $('follow').setAttribute('aria-pressed', String(state.follow && !lock));
@@ -106,7 +110,10 @@ function page(view, id=null, topic=null) {
   header();
 }
 function login() {
+  PanelMeeting.reset();
+  PanelVoice.reset();
   state.user = null;
+  state.editor = null;
   state.drafts = [];
   page('login');
   add(main,'h1','连接委员会工作台');
@@ -118,20 +125,28 @@ function login() {
   add(main,'p','侧栏使用当前 Chrome 的登录会话。若已登录仍无法连接，请确认使用同一浏览器配置并允许扩展访问工作台。','meta');
 }
 async function canLeave() {
-  return !state.dirty || await ask('放弃本次编辑？','尚未提交的内容会丢失。');
+  if ((state.dirty || PanelVoice.listening() || PanelVoice.busy()) &&
+      !await ask('离开当前项目？','将停止语音并放弃当前未提交的内容。')) return false;
+  await PanelVoice.detach();
+  return true;
 }
 async function load() {
   const user = await api('review-panel');
   if (!user.member || !user.csrf_token || !Array.isArray(user.projects)) throw Error('工作台需要更新到 2.22.0 或以上');
-  if (state.user && state.user.csrf_token !== user.csrf_token) login();
-  const {drafts} = await api('drafts?status=pending');
+  if (state.user && (state.user.csrf_token !== user.csrf_token || state.user.member!==user.member)) login();
   state.user = user;
-  state.drafts = drafts;
+  state.drafts = [];
+  if (!PanelMeeting.joined()) {
+    // The meeting is usable even when draft retrieval is unavailable.
+    try { state.drafts = (await api('drafts?status=pending')).drafts || []; }
+    catch (err) { if (err.signedOut) throw err; status('待审稿暂时无法读取，仍可参会。',true); }
+  }
 }
 const project = topic => state.user.projects.find(p=>p.topic_id===topic);
 const needsVote = p => state.user.can_vote && !p.closed && (!p.voted || (p.warning && p.inherited));
 const reply = d => '回复 #' + (d.reply_number || d.id);
 function list() {
+  state.editor=null;
   page('list');
   const cards = state.user.projects;
   const due = cards.filter(needsVote);
@@ -188,12 +203,15 @@ function opinions(parent,items) {
 function markDirty(value=true) {
   state.dirty=value;
   header();
+  PanelMeeting.busyChanged();
 }
-async function openProject(p) {
-  const week=state.user.week, topic=p.topic_id;
+async function openProject(p,meeting=null) {
+  const week=meeting?.week || state.user.week, topic=p.topic_id;
   const data=await api('meeting-items/opinions?'+new URLSearchParams({week,topic_id:topic}));
   if (data.username!==state.user.member || data.bucket!==p.bucket || data.number!==p.number)
     throw Error('身份或评审轮次已变，请刷新。');
+  if (state.editor) await PanelVoice.detach();
+  state.editor=null;
   page('project',topic,topic);
   title(p,labels[p.bucket]+' · 第 '+data.number+' 轮');
   if (data.warning||data.change) add(main,'p',data.warning||data.change,'warn');
@@ -202,17 +220,22 @@ async function openProject(p) {
     if (p.summary) add(box,'p',p.summary);
     if (p.update) add(fold(box,'申请人更新'+(p.floor?' · #'+p.floor:'')),'p',p.update);
   }
-  const drafts=state.drafts.filter(d=>String(d.topic_id)===topic);
+  const drafts=meeting ? [] : state.drafts.filter(d=>String(d.topic_id)===topic);
   for (const draft of drafts) button(main,'审阅 '+draft.reply_week+' · '+reply(draft)+' →',async()=>{
-    if(await canLeave()) await openDraft(draft.id);
+    await openDraft(draft.id);
   },'flat link');
-  if (data.items.length) {
+  if (data.items.length && !meeting) {
     const counts=Object.entries(data.votes).map(([k,v])=>k+' '+v+' 票').join(' · ');
     opinions(fold(main,'本轮意见 · '+(counts||data.items.length+' 条')+(data.majority?' ｜ 多数 '+data.majority:'')),data.items);
   }
+  if (meeting) {
+    const box=fold(main,'本轮意见');
+    box.id='roomOpinions';
+    PanelMeeting.opinions(meeting);
+  }
   if (data.closed) {add(main,'h2','本轮已发布');return}
   const {primary,options,counted_as}=data.ballot_rules;
-  const own=data.items.find(item=>item.username===data.username);
+  let own=data.items.find(item=>item.username===data.username);
   let choice=data.can_vote ? own?.decision||'' : '';
   const getBase=()=>primary.find(k=>k===choice || options[k]?.choice===choice);
   const buttons=[];
@@ -245,8 +268,19 @@ async function openProject(p) {
   note.placeholder='记录理由、具体问题或建议';
   note.value=own?.note||'';
   note.oninput=update;
+  state.editor={topic,week,number:data.number,note,title:p.title,choice:()=>choice};
+  PanelVoice.attach({editor:note, member:data.username, week, topic, number:data.number,
+    onUnwritten:text=>PanelMeeting.preserve(topic,p.title,data.number,text),
+    sessionId:meeting?.session_id || '', onBusy:()=>{header();PanelMeeting.busyChanged()}});
+
   actions.hidden=false;
   const save=button(actions,'',async()=>{
+    if (PanelVoice.busy() || PanelVoice.listening()) {
+      const before=note.value;
+      await PanelVoice.stop({follow:!!meeting});
+      if (before!==note.value || PanelVoice.busy())
+        return status('请核对最后的语音输入后再提交。');
+    }
     if (own?.decision && !choice && !await ask('改为仅留言？','这会撤回你的本轮表决。')) return;
     const live=await api('review-panel');
     const current=live.projects.find(item=>item.topic_id===topic);
@@ -254,9 +288,21 @@ async function openProject(p) {
       login();
       throw Error('登录身份已变化，请重新连接。');
     }
-    if (live.week!==week || !current || current.closed || current.bucket!==p.bucket || current.number!==data.number)
+    if (live.week!==week || (!meeting&&!current) || (current&&(current.closed || current.bucket!==p.bucket || current.number!==data.number)))
       throw Error('项目周次、状态或评审轮次已变化。请复制未提交意见，再刷新核对。');
-    await api('meeting-items/opinions',{week,topic_id:topic,number:data.number,decision:choice,note:note.value});
+    const body={week,topic_id:topic,number:data.number,decision:choice,note:note.value};
+    if (meeting) body.meeting=await PanelMeeting.beforeVote(meeting,own);
+    const result=await api('meeting-items/opinions',body);
+    if (meeting) {
+      state.dirty=false;
+      own=result.items.find(item=>item.username===data.username);
+      if (own) note.value=own.note || '';
+      update();
+      PanelMeeting.afterVote();
+      return status('已提交 · '+p.title+(choice?' · 计入'+counted_as[choice]:' · 仅留言'));
+    }
+    await PanelVoice.detach();
+    state.editor=null;
     page('list');
     try { await refresh(false); }
     catch (err) {
@@ -274,138 +320,24 @@ async function openProject(p) {
       supplement.textContent=opt?.label||'';
       preview.textContent=choice?(base?'':'旧记录 · '+choice+'　')+'本票计为'+counted_as[choice]:'仅留言不计票';
     }
-    save.disabled=!choice&&!note.value.trim();
-    save.textContent=choice?'提交第 '+data.number+' 轮评审':own?.decision?'改为仅留言':'提交留言';
+    save.disabled=(!choice&&!note.value.trim()) || (!!meeting && own && !own.origin_week &&
+      choice===(own.decision||'') && note.value===(own.note||''));
+    save.textContent=save.disabled && meeting && own && !own.origin_week && (choice||note.value.trim()) ?
+      '已提交 · 可继续修改' : choice?'提交第 '+data.number+' 轮评审':own?.decision?'改为仅留言':'提交留言';
     markDirty(choice!==(own?.decision||'') || note.value!==(own?.note||''));
   }
   update();
 }
 
-function showComments(parent,comments) {
-  for(const c of comments.filter(c=>!c.deleted_at)) {
-    const item=add(parent,'div','','box');
-    add(item,'small',c.author+' · '+(c.disposition||'未处理'));
-    add(item,'p',c.quote,'quote');
-    add(item,'p',c.body);
-  }
-}
 async function openDraft(id) {
-  const d=await api('drafts/item?id='+encodeURIComponent(id)+'&proposal=0');
-  if (d.viewer_status!=='pending') {
-    await refresh(false);
-    status('此稿已移出你的待审阅队列。');
-    return;
-  }
-  page('draft',id,String(d.topic_id));
-  title(d,[d.reply_week,reply(d),'V'+d.round_number].join(' · '));
-  for (const text of [...(d.record_alerts||[]),...(d.record_notices||[])]) add(main,'p',text,'warn');
-  const context=d.basis?.draft_context||{};
-  const source=d.basis?.committee_opinions || context.committee_opinions;
-  const result=d.basis?.resolution?.decision || context.draft_situation?.conclusion?.label ||
-    (context.committee_opinions?.formal_review ? context.committee_opinions.decision : '');
-  if (result) add(main,'strong','起草时结论 · '+result,'accent');
-  if (d.basis?.resolution?.note) add(main,'p',d.basis.resolution.note);
-  if(source?.items?.length) opinions(fold(main,'起草时委员意见'),source.items);
-  if (d.history.length) {
-    const previous=fold(main,'查看上轮变更和批注');
-    const last=d.history.at(-1);
-    add(previous,'p',last.diff || '正文无差异','meta');
-    showComments(previous,last.comments||[]);
-  }
-  add(main,'h2','回复正文');
-  const copy=add(main,'textarea');
-  copy.id='copy';
-  copy.rows=12;
-  copy.readOnly=true;
-  copy.value=d.draft_content;
-  copy.setAttribute('aria-label','回复正文');
-  const compose=add(main,'div');
-  const quote=add(compose,'p','','quote');
-  const body=add(compose,'textarea');
-  body.placeholder='填写对选中段落的批注';
-  body.rows=3;
-  compose.hidden=true;
-  let range=null;
-  const identity={id:d.id,revision:d.revision};
-  const comments=d.comments.filter(c=>!c.deleted_at);
-  const open=comments.filter(c=>!['已采纳','不采纳'].includes(c.disposition)).length;
-  function annotate(start,end) {
-    if (start===end) return status('请先在回复正文中选中一段文字。',true);
-    // DOM offsets use UTF-16. The workbench counts Unicode code points.
-    const chars=Array.from(copy.value);
-    range={start,end};
-    quote.textContent=chars.slice(start,end).join('');
-    compose.hidden=false;
-    markDirty();
-    body.focus();
-  }
-  button(compose,'保存批注',async()=>{
-    if(!body.value.trim()) return status('请填写批注内容。',true);
-    if(d.my_approval && !await ask('添加批注并撤回同意？','保存后仍保留在待审阅列表。')) return;
-    await api('drafts/comment',{...identity,...range,body:body.value,withdraw:!!d.my_approval});
-    markDirty(false);
-    await openDraft(id);
-    status('已保存批注'+(d.my_approval?'，已撤回同意':''));
-  },'primary');
-  button(compose,'取消',()=>{
-    body.value='';
-    compose.hidden=true;
-    markDirty(false);
-  },'flat');
-  button(main,'＋ 对选中文字添加批注',()=>{
-    if(!compose.hidden) return status('请先保存或取消正在编辑的批注。');
-    const count=i=>Array.from(copy.value.slice(0,i)).length;
-    annotate(count(copy.selectionStart),count(copy.selectionEnd));
-  },'flat link');
-  if(comments.length) add(main,'h2','本轮批注 · '+comments.length);
-  for(const c of comments) {
-    showComments(main,[c]);
-    if(Number.isInteger(c.start_offset)&&Number.isInteger(c.end_offset)) {
-      button(main,'对同段另加批注',()=>{
-        if(!compose.hidden) return status('请先保存或取消正在编辑的批注。');
-        if(Array.from(copy.value).slice(c.start_offset,c.end_offset).join('')!==c.quote)
-          return status('原段落已变化，请重新选择。',true);
-        annotate(c.start_offset,c.end_offset);
-      },'flat');
-    }
-  }
-  actions.hidden=false;
-  const label=add(actions,'label');
-  const agree=add(label,'input');
-  agree.type='checkbox';
-  agree.checked=Boolean(d.my_approval);
-  add(label,'strong','同意草稿');
-  add(label,'small','仅对 V'+d.round_number+' 表态','space');
-  agree.onchange=()=>{
-    const approved=agree.checked;
-    agree.checked=!!d.my_approval;
-    task(async()=>{
-      if(state.dirty) return status('请先保存或取消正在编辑的批注。',true);
-      const alerts=[open?'有 '+open+' 条未处理批注。':'',...(d.record_alerts||[]),
-                    d.modified?'本轮正文有修改。':'','本次只记录表态，审阅进度不变。'];
-      if(!await ask(approved?'同意当前措辞？':'撤回对当前版本的同意？',
-                    [d.title,reply(d),...alerts].filter(Boolean).join('\n'))) return;
-      await api('drafts/approve',{...identity,approved,round_token:d.round_token});
-      await openDraft(id);
-      status(approved?'已同意，仍待完成审阅':'已撤回同意');
-    });
-  };
-  button(actions,'完成审阅并继续 →',async()=>{
-    if(state.dirty) return status('请先保存或取消正在编辑的批注。',true);
-    if(!await ask('完成本次审阅？',d.title+' · '+reply(d)+'\n'+
-        (d.my_approval?'保留你已勾选的同意。':'未勾选同意，仅记录已审阅。'))) return;
-    await api('drafts/reviewed',identity);
-    page('list');
-    await refresh(false);
-    if(state.drafts.length) await openDraft(state.drafts[0].id);
-    status('已完成 · '+d.title+' · '+reply(d));
-  },'primary');
+  if(!Number.isSafeInteger(id)||id<=0)throw Error('草稿编号无效');
+  return PanelMeeting.review('review-draft-'+id);
 }
 
 async function refresh(resume=true) {
   await load();
   const active=project(state.talk?.topicId);
-  if (resume && state.view==='draft' && state.drafts.some(d=>d.id===state.id)) return openDraft(state.id);
+  await PanelMeeting.discover();
   if (resume && state.view==='project' && project(state.topic)) return openProject(project(state.topic));
   if (resume && state.follow && active) return openProject(active);
   list();
@@ -417,8 +349,9 @@ async function readTalk() {
   const prev=state.talk;
   state.talk=parseTalkLocation(tab?.url);
   header();
-  if(!state.user || state.talk?.topicId===prev?.topicId) return;
-  if(state.dirty||state.view==='draft') {
+  if(!state.user || state.talk?.topicId===prev?.topicId || PanelMeeting.switching()) return;
+  if(PanelMeeting.joined()) return;
+  if(state.dirty||PanelVoice.listening()||PanelVoice.busy()) {
     if(state.talk && state.topic!==state.talk.topicId) status('已锁定当前内容，不会切换提交对象。');
     return;
   }
@@ -431,7 +364,10 @@ $('home').onclick=()=>task(async()=>{
   if(state.user) await refresh(false);
   else await refresh();
 });
-$('reload').onclick=()=>task(async()=>{if(await canLeave()) await refresh()});
+$('reload').onclick=()=>task(async()=>{
+  if(PanelMeeting.joined())return PanelMeeting.refresh();
+  if(await canLeave()) await refresh();
+});
 $('follow').onclick=()=>task(async()=>{
   state.follow=!state.follow;
   header();
@@ -442,6 +378,7 @@ $('logout').onclick=()=>task(async()=>{
   if(!await ask('退出钱包登录？','此浏览器里的工作台也将退出，未提交内容会丢失。')) return;
   // The server requires the workbench HTTPS Origin for logout, including when the last
   // web tab is closed. Use one new, inactive tab. Never close a user's existing tab.
+  await PanelVoice.detach();
   const tab=await chrome.tabs.create({url:BASE+'/', active:false});
   try {
     const deadline=Date.now()+15000;
@@ -464,6 +401,7 @@ $('logout').onclick=()=>task(async()=>{
   }
   login();
 });
+PanelMeeting.setup();
 chrome.tabs.onActivated.addListener(readTalk);
 chrome.tabs.onUpdated.addListener((id,change,tab)=>{
   if(tab.active && (change.url || change.status==='complete')) readTalk();
@@ -473,7 +411,7 @@ window.addEventListener('focus',()=>{
 });
 // Clear the view when the wallet session expires or the browser switches accounts.
 setInterval(()=>{
-  if(!state.user || state.busy || document.hidden) return;
+  if(!state.user || state.busy || document.hidden || PanelMeeting.joined()) return;
   const token=state.user.csrf_token;
   api('review-panel').then(user=>{
     if(!state.busy && state.user?.csrf_token===token && user.csrf_token!==token) login();

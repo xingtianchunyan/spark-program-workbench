@@ -3,6 +3,8 @@ importScripts('talk.js');
 chrome.sidePanel.setPanelBehavior({openPanelOnActionClick: true}).catch(console.warn);
 
 const FOLLOW_KEY = 'follow:';
+const MEETING_KEY = 'meeting-topic:';
+const pendingNavigation = new Map();
 let nextUpdate = 0;
 
 async function publishActiveTalk() {
@@ -34,15 +36,39 @@ chrome.tabs.onActivated.addListener(updateActiveTalk);
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status === 'loading') {
     chrome.storage.session.remove(FOLLOW_KEY + tabId).catch(console.warn);
+    chrome.storage.session.remove(MEETING_KEY + tabId).catch(console.warn);
   }
   if (tab.active && (change.url || change.status === 'complete')) updateActiveTalk();
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   chrome.storage.session.remove(FOLLOW_KEY + tabId).catch(console.warn);
+  chrome.storage.session.get(null).then(async entries => {
+    for (const [key, target] of Object.entries(entries)) {
+      if (key.startsWith(MEETING_KEY) && (key === MEETING_KEY + tabId || target === tabId)) {
+        await chrome.storage.session.remove(key);
+      }
+    }
+  }).catch(console.warn);
 });
 chrome.windows.onFocusChanged.addListener(windowId => {
   if (windowId !== chrome.windows.WINDOW_ID_NONE) updateActiveTalk();
 });
+
+async function openMeetingTopic(tab, url) {
+  // Only navigate a tab that this workbench created for meetings. Leave an
+  // unrelated, moved, or pinned page alone, even if it used to be our tab.
+  const key = MEETING_KEY + tab.id;
+  const target = (await chrome.storage.session.get(key))[key];
+  if (Number.isInteger(target) && target !== tab.id) {
+    const current = await chrome.tabs.get(target).catch(() => null);
+    if (current && current.windowId === tab.windowId && !current.pinned &&
+        parseTalkLocation(current.url) && (!current.pendingUrl || parseTalkLocation(current.pendingUrl))) {
+      if (await chrome.tabs.update(target, {url, active: true}).catch(() => null)) return;
+    }
+  }
+  const created = await chrome.tabs.create({windowId: tab.windowId, url, active: true});
+  await chrome.storage.session.set({[key]: created.id});
+}
 
 async function handleWorkbenchMessage(message, tab) {
   const key = FOLLOW_KEY + tab.id;
@@ -58,7 +84,18 @@ async function handleWorkbenchMessage(message, tab) {
   }
   const location = parseTalkLocation(message.url);
   if (!location) throw new Error('Invalid Nervos Talk topic URL');
-  await chrome.tabs.create({windowId: tab.windowId, url: location.url, active: true});
+  if (message.reuse === true) {
+    const previous = pendingNavigation.get(tab.id) || Promise.resolve();
+    const navigation = previous.catch(() => {}).then(() => openMeetingTopic(tab, location.url));
+    pendingNavigation.set(tab.id, navigation);
+    try {
+      await navigation;
+    } finally {
+      if (pendingNavigation.get(tab.id) === navigation) pendingNavigation.delete(tab.id);
+    }
+  } else {
+    await chrome.tabs.create({windowId: tab.windowId, url: location.url, active: true});
+  }
   await chrome.windows.update(tab.windowId, {focused: true}).catch(console.warn);
 }
 

@@ -48,3 +48,32 @@ dialog::backdrop{background:#0009}
 dialog h2{margin-top:0}
 :disabled{pointer-events:none}
 ::selection{background:#547396;color:white}
+
+/* Keep the active topic and ballot accessible at compact side panel widths. */
+header{padding:9px 13px;max-height:47dvh;overflow:auto}
+footer{padding:10px 14px}
+#home:disabled{opacity:1;color:var(--fg)}
+#room{background:#192331;border:1px solid #344458;border-radius:10px;margin-top:7px;padding:9px 10px;color:var(--fg);font-size:12px}
+#room .row{gap:5px 9px}
+#room button{padding:4px 8px;min-height:30px;font-size:12px}
+#room button.flat{padding:2px;color:#bfd0e7}
+#room button.primary{flex:0 1 auto}
+#room #chair{flex:1;min-width:80px;font-weight:600;color:#d6e6ff}
+#room #linkLabel{gap:4px;white-space:nowrap}
+#room input{height:14px;width:14px}
+#progress{display:block;accent-color:var(--lime);height:5px;width:100%;margin:5px 0 8px}
+#room [hidden]{display:none!important}
+#tally{color:#d9e3f5;line-height:1.45;overflow-wrap:anywhere}
+#chairActions{margin-top:8px;justify-content:space-between}
+#room #end{color:var(--warn)}
+#syncError{color:var(--warn);margin:6px 0 0}
+#saved{margin:0;padding:7px 14px;max-height:26dvh;overflow:auto;overflow-wrap:anywhere}
+#saved summary{color:var(--warn)}
+#actions button.primary:disabled{background:#2b3542;color:#d7e0ee;border-color:#455870;opacity:1}
+#main>h1{font-size:17px;margin-bottom:5px}
+#main>h2{margin:12px 0 6px}
+#main>.meta button.link{color:var(--blue)}
+#roomOpinions .box{white-space:pre-wrap}
+#preview{gap:5px}
+:where(main,footer) :is(select,input,textarea){color:var(--fg)}
+textarea::placeholder,input::placeholder{color:#a4b5c8}
