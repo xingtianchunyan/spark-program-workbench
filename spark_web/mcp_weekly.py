@@ -6,7 +6,7 @@ never raw meetings, memo fields, stored link fields or draft bodies.
 from datetime import date, timedelta
 import json
 
-from . import business_records, execution_decisions, legacy, mcp_tools
+from . import business_records, legacy, mcp_tools
 from . import meeting_agenda, meeting_drafts, minutes_brief, minutes_edit, minutes_view, project_tracking
 from .storage import PRE_REVIEW_META_PREFIX, checksum
 
@@ -122,19 +122,21 @@ def _item(week, row, record, *, full=False):
                   requires_grant_confirmation=bool(template and row["decision"] in ("通过", "有条件通过")),
                   followups=[t for t in tasks if row["selectable"] or not t.startswith("起草")][:12],
                   draft_count=len(drafts),
-                  drafts=[mcp_tools.pick(d, "id number floor count modified unresolved reasons notices")
+                  drafts=[mcp_tools.pick(d, "id number floor count modified unresolved reasons notices notice_format")
                           for d in drafts[-(20 if full else 3):]])
     # Retain the old async 'outcome' lookup, but never promote a ballot tally.
     result["outcome"] = result["decision"]
-    for key in execution_decisions.REPLY_FIELDS:
+    if row.get("execution"):
+        result["execution"] = mcp_tools.execution_view(row["execution"], full=full)
+    for key in mcp_tools.PUBLIC_EXECUTION_FIELDS.split():
         if row.get(key):
-            result[key] = _public(row[key], 60)
+            result[key] = _public(row[key], 12000 if full else 480)
     if row.get("prior_publication"):
         result["prior_publication"] = mcp_tools.pick(row["prior_publication"], "reply_week floor")
     if row["source"] == "carried":
         result["origin_week"] = record.get("origin_week", "")
     if full:
-        result["opinions"] = [dict(mcp_tools.pick(o, "username decision counted_as updated_at origin_week"),
+        result["opinions"] = [dict(mcp_tools.pick(o, "username decision counted_as updated_at origin_week review_scene budget"),
                                    note=_public(o.get("note"), meeting_agenda.OPINION_LIMIT))
                               for o in opinions[:10]]
     return mcp_tools.clean(result)
@@ -185,8 +187,9 @@ def check(conn, week="", offset=0):
         counts["no_reply"] += status == "无需回复"
         counts["published"] += status == "已发布"
         counts["drafted"] += status == "已起草"
-        if row["past_round"] or row.get("reopen_required") or status in (
-                "本周无更新", "历史记录", "沿用", "已发布", "会议中", "已暂缓"):
+        if (row["past_round"] or row.get("reopen_required")
+                or status in ("本周无更新", "历史记录", "沿用", "会议中", "已暂缓")
+                or status == "已发布" and not row.get("review_scene")):
             continue
 
         # Tasks and drafts belong to the topic/week. Never repeat them on
@@ -196,7 +199,8 @@ def check(conn, week="", offset=0):
         warnings = list(dict.fromkeys(filter(None, [record.get("warning"), *record.get("alerts", [])])))
         followups = [t for t in record.get("tasks", []) if not t.startswith(("起草", "回复 #", "核对并回复申请人"))]
         checks = dict(ready=row["selectable"], missing_link=not row["topic_id"],
-                      missing_decision=not row["decision"] and status not in ("已起草", "无需回复"),
+                      missing_decision=not row["decision"] and status not in (
+                          "已起草", "已发布", "无需回复", "等待补充材料", "等待更新"),
                       needs_reply=row["needs_reply"], recheck=status == "待核对",
                       followups=bool(followups), stale_drafts=len(stale))
         flags = [name for name, value in checks.items() if value]
@@ -213,7 +217,8 @@ def check(conn, week="", offset=0):
     for row, record, flags, warnings, followups, stale in result["items"]:
         item = mcp_tools.pick(_item(week, row, record),
             "row_id version topic_id project phase round status source decision decision_label budget "
-            "reason selectable confirmable suggested_template requires_grant_confirmation")
+            "reason selectable confirmable suggested_template requires_grant_confirmation "
+            "review_scene execution funding_action payout_ckb")
         item.update(flags=flags, warnings=[_public(w, 300) for w in warnings[:5]], followups=followups[:8],
                     stale_draft_count=len(stale), stale_drafts=[
                         mcp_tools.pick(d, "id number modified unresolved reasons notices") for d in stale[-5:]])

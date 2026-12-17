@@ -3,7 +3,7 @@ import json
 import re
 
 from . import agenda_rounds, business_records, legacy, mcp_access as auth, meeting_agenda as agenda, weekly_report
-from . import execution_decisions, minutes_brief, weekly_roster
+from . import execution_context, execution_decisions, minutes_brief, weekly_roster
 from .storage import Store, checksum, utcnow
 
 VOTABLE = ("pre_review", "pending", "in_progress")
@@ -17,8 +17,9 @@ def clean(value):
     if isinstance(value, str):
         return PRIVATE.sub("[已隐藏]", value)
     if isinstance(value, dict):
-        return {k: clean(minutes_brief.public_note(v) if k in {"note", "original_note"} and isinstance(v, str)
-                         else v) for k, v in value.items()}
+        return {k: clean(minutes_brief.public_note(v) if k in {
+            "note", "original_note", "checklist", "follow_up", "request_summary", "evidence"
+        } and isinstance(v, str) else v) for k, v in value.items() if k != "internal_note"}
     if isinstance(value, (list, tuple)):
         return [clean(x) for x in value]
     return value
@@ -26,6 +27,26 @@ def clean(value):
 
 def pick(row, keys):
     return {key: row[key] for key in keys.split() if key in row}
+
+
+# Explicit allowlists. A future private field must not become readable merely
+# by extending the set of columns persisted by the weekly editor.
+PUBLIC_EXECUTION_FIELDS = (
+    "reply_matter funding_action milestone_id reminder_level notice_format closure_scope "
+    "review_scene request_floor request_summary checklist follow_up grant_usd grant_ckb "
+    "paid_ckb reserved_ckb payout_ckb"
+)
+
+
+def execution_view(info, *, full=False):
+    """Suggested assessment and observed evidence, separate from a formal decision."""
+    fields = ("scene suggested_scene manual has_evidence legacy choices reason recommendation "
+              "request_floor request_summary needs_reply waiting quiet reminder_level warning "
+              "budget_conflict suggested_budget")
+    if full:
+        fields += (" checklist follow_up evidence grant_usd grant_ckb paid_ckb reserved_ckb"
+                   " start_date start_basis last_update due_date payment_requested")
+    return clean(pick(info, fields))
 
 
 def current():
@@ -88,9 +109,13 @@ def context(conn, topic, week, cache=None):
     visible = visible and (not stage or stage == info.get("bucket"))
     eligible = visible and info.get("bucket") in VOTABLE and not closed
     snapshot = agenda.opinion_snapshot(week, rows) or {}
+    extra = {}
+    if info.get("bucket") == "in_progress" and week == current():
+        extra["execution"] = execution_view(execution_context.describe(conn, topic, week), full=cache is None)
     return dict(topic_id=topic, week=week, closed=closed, on_agenda=visible, votable=eligible,
-                version=checksum([info, rows, posts, (cache or {}).get("summaries", {}).get(topic), eligible]),
+                version=checksum([info, rows, posts, (cache or {}).get("summaries", {}).get(topic), eligible, extra]),
                 **pick(info, "title bucket number floor warning change"),
+                **extra,
                 opinions=agenda.opinion_items(rows), votes=snapshot.get("votes", {}),
                 leaning_votes=snapshot.get("leaning_votes", {}),
                 majority=snapshot.get("decision", "") if snapshot.get("confirmed_majority") else "")
@@ -149,8 +174,8 @@ def draft(conn, owner, draft_id):
     resolutions = minutes(conn, topic, week) if topic.isdigit() and week else []
     latest = context(conn, topic, current()) if topic.isdigit() and week != current() else ctx
     review = progress(conn).get(draft_id, {})
-    original = pick(doc["basis"].get("resolution") or {}, "decision round note budget weekly_phase " +
-                    " ".join(execution_decisions.REPLY_FIELDS))
+    original = clean(pick(doc["basis"].get("resolution") or {},
+                          "decision round note budget weekly_phase " + PUBLIC_EXECUTION_FIELDS))
     changed = bool(basis and basis.get("items") != ctx.get("opinions"))
     comments = [pick(c, "author quote body created_at") for c in doc["comments"] if not c.get("deleted_at")]
     return dict(**pick(doc, DRAFT_FIELDS+" draft_content round_number other_reviews revision"),
@@ -169,11 +194,16 @@ def proposal(conn, grant, kind, version, topic="", decision="", note="", draft_i
         obj = context(conn, topic, current(), board(conn))
         if not obj["votable"]:
             raise ValueError("项目不在本轮可评审范围")
-        if decision not in agenda.BALLOTS or not note.strip():
+        info = obj.get("execution") or {}
+        scene = info.get("scene") if info.get("has_evidence") and not info.get("legacy") else ""
+        choices = info.get("choices", []) if scene else agenda.BALLOTS
+        if decision not in choices or not note.strip():
             raise ValueError("必须选择明确表态并填写具体意见")
         decision, note = agenda.validate_opinion(decision, note)
         display = dict(**pick(obj, "topic_id title week bucket number floor warning opinions"), decision=decision, note=note)
-        if decision != agenda.BALLOTS[decision]:
+        if scene:
+            display["review_scene"] = scene
+        elif decision != agenda.BALLOTS[decision]:
             display["counted_as"] = agenda.BALLOTS[decision]
     else:
         obj = draft(conn, grant["owner"], draft_id)
@@ -290,11 +320,12 @@ def confirm(store, owner, key, bindings):
         conn.execute("DELETE FROM ai_proposals WHERE id=?", (key,))
         auth.event(conn, owner, "confirmed_"+kind, topic,
                    dict(grant=grant["id"], draft=data.get("draft_id"), week=data.get("week"), choice=data.get("decision"),
-                        counted_as=agenda.BALLOTS.get(data.get("decision")) if kind == "vote" else None))
+                        counted_as=agenda.OPINION_GROUP.get(data.get("decision")) if kind == "vote" else None))
 
     if kind == "vote":
         store.save_meeting_opinion(topic, data["week"], grant["member"], data["decision"], data["note"],
-                                   agenda_title=data["title"], round_number=data["number"], guard=guard)
+                                   agenda_title=data["title"], round_number=data["number"], guard=guard,
+                                   review_scene=data.get("review_scene", ""))
     elif kind == "approved":
         store.set_review_approval(data["draft_id"], owner, item["revision"], True, guard=guard)
     elif kind == "comment":
@@ -337,6 +368,7 @@ def register_tools(register):
         """本人身份、能力和本周周三日期。所有建议只存入本人待确认，不能自动生效。"""
         return dict(member=grant["member"], voting_member=grant["member"] in agenda.VOTING_MEMBERS,
                     prepare=bool(grant["prepare"]), week=current(), choices=list(agenda.BALLOTS),
+                    execution_choices=execution_decisions.SCENES,
                     can_prepare_minutes=_can_prepare_minutes(conn, grant),
                     forum_snapshot_at=board(conn).get("at"),
                     counted_as=agenda.BALLOTS)
@@ -478,7 +510,7 @@ def register_tools(register):
 
     @register
     def prepare_vote(conn, grant, topic_id: str, version: str, decision: str, note: str):
-        """仅准备本人表决和具体意见。用 get_project.version。通过、待定、拒绝各计一票。待定 · 偏拒绝计拒绝，拒绝 · 偏 Pending 计待定。"""
+        """只准备委员本人的表决建议，须在工作台确认。使用 get_project.version。有执行评审依据且非旧记录时按 execution.choices 选择。无法批准付款。"""
         return prepare(conn, grant, kind="vote", version=version, topic=topic_id, decision=decision, note=note)
 
     @register

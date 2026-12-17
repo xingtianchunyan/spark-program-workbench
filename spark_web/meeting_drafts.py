@@ -8,7 +8,7 @@ import re
 from decimal import Decimal
 from typing import Callable
 
-from . import committee_writing, decision_guard, draft_situations, execution_decisions
+from . import committee_writing, decision_guard, draft_situations, execution_decisions, execution_replies
 from . import first_payment, meeting_agenda, role_reply_templates
 from .draft_templates import latest_applicant_reply, reply_history
 from .execution_decisions import COMBINED, INTERIM, check_execution
@@ -28,7 +28,8 @@ SCENE_TEMPLATES = {"milestone": "里程碑评审", "funding": "拨款审批",
                    "change": "预算、范围或工期变更", "progress": "周报互动-鼓励"}
 APPROVAL_TEMPLATES = {APPLICATION_TEMPLATES[key] for key in ("approved", "conditional")}
 _FUNDING_TEMPLATES = {"approve": "拨款 · 同意", "defer": "拨款 · 暂缓", "decline": "拨款 · 本期不批准"}
-_REMINDERS = {"gentle": "周报互动-轻柔提醒", "strong": "周报互动-压力提醒", "final": "周报互动-最后通牒"}
+_REMINDERS = {"first": "进展 · 首次更新提醒", "gentle": "周报互动-轻柔提醒",
+              "strong": "周报互动-压力提醒", "final": "周报互动-最后通牒"}
 _REPORTS = {"完成": "结项报告模板", "关闭": "关停通知"}
 _LEGACY_FALLBACKS = {
     **{key: "拨款审批" for key in _FUNDING_TEMPLATES.values()},
@@ -177,11 +178,34 @@ def initial_review_topic(topic: dict, internal_pre_review=False) -> bool:
         not topic["tags"] or internal_pre_review and not draft_situations.stage_tags(topic_tags(topic)))
 
 
+def output_resolution(row, notice_format):
+    """Choose either output of the same final decision, keeping the source fingerprint intact."""
+    if not notice_format:
+        return row
+    if (row.get("review_scene") != "final" or row.get("decision") not in execution_replies.COMPLETIONS
+            or notice_format not in ("short", "report")):
+        raise DraftNeedsConfirmation("只有已批准结项的决议可以分别生成结项回复和公开报告")
+    return {**row, "notice_format": notice_format}
+
+
 def _recorded_template(row, options):
     decision = row["decision"]
     subject = options.get("reply_matter")
     if decision == INTERIM:
         return SIMPLE_TEMPLATE
+    if options.get("review_scene"):
+        if options.get("notice_format") == "report":
+            return "结项报告模板" if decision in execution_replies.COMPLETIONS else "关停通知"
+        if decision == "待补充说明":
+            return "结项 · 待补材料" if options["review_scene"] == "final" else "里程碑 · 待补材料"
+        if decision == "提醒更新":
+            return _REMINDERS[options["reminder_level"]]
+        return {
+            "肯定与鼓励": "周报互动-鼓励", "回应问题": "进展 · 日常回应",
+            "通过评审": "里程碑 · 通过评审", "通过并结项": "结项 · 确认完成",
+            "部分通过并结项": "结项 · 部分验收", "关停项目": "关闭 · 简短通知",
+            "关停并部分拨款": "关停 · 酌情拨款", "关停且不再拨款": "关停 · 不再拨款",
+        }[decision]
     if decision in _REPORTS:
         if options.get("notice_format") == "report":
             return _REPORTS[decision]
@@ -244,15 +268,18 @@ def _template_choice(resolution: dict) -> tuple[str, str, str]:
     note = str(resolution.get("note") or "").strip()
     if decision == "暂无沟通":
         return "skip", "", "本轮暂无沟通，无需回复"
-    if NO_REPLY.search(note):
+    if NO_REPLY.search(note) and not resolution.get("review_scene"):
         return "skip", "", "备注明确说明本次无需回复"
     if decision == "预审" or decision == "反馈" and PRE_REVIEW.search(note):
         return "skip", "", "内部预审供委员会评审参考"
     if not decision:
         return "blocked", "", "决议缺失，无法安全起草"
+    if (decision in execution_decisions.BALLOTS and decision not in draft_situations.EXECUTION
+            and not resolution.get("review_scene")):
+        return "blocked", "", "执行决议缺少评审事项，请核对周纪要"
     try:
         options = execution_decisions.reply_options(resolution)
-        if decision in draft_situations.EXECUTION:
+        if decision in draft_situations.EXECUTION and not resolution.get("review_scene"):
             check_execution(decision, resolution.get("budget"), note)
     except ValueError as exc:
         return "blocked", "", str(exc)
@@ -307,6 +334,8 @@ def _recorded_inputs(templates, basis, template, reason, requested, batch):
     if name != template:
         warnings.append(f"模板「{template}」不可用，回退为「{name}」")
     allowed = [*candidates, role_reply_templates.AUTO_TEMPLATE]
+    if core := templates.get(template, {}).get("core_key"):
+        allowed.append(core)
     if template in APPROVAL_TEMPLATES:
         allowed.extend(APPROVAL_TEMPLATES)
     if requested and requested not in allowed:
@@ -387,10 +416,29 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     warnings = []
     decision = (resolution or {}).get("decision")
     if draft_situations.structured(resolution):
-        if (decision in draft_situations.EXECUTION or decision in _REPORTS) and (
+        if (decision in draft_situations.EXECUTION or decision in _REPORTS or resolution.get("review_scene")) and (
                 basis["project_stage"]["id"] not in ("in_progress", "unknown")):
             raise DraftNeedsConfirmation("执行决议与当前项目阶段不一致，请核对后再起草")
-        return _recorded_inputs(templates, basis, meeting_template, meeting_reason, requested, batch)
+        choice = _recorded_inputs(templates, basis, meeting_template, meeting_reason, requested, batch)
+        if resolution.get("review_scene") and resolution.get("request_floor"):
+            from .execution_signals import applicant_text, request_digest
+
+            floor = str(resolution["request_floor"])
+            posts = (topic.get("post_stream") or {}).get("posts") or []
+            author = next((p.get("username") for p in posts if str(p.get("post_number")) == "1"), None)
+            record = next((p for p in posts if str(p.get("post_number")) == floor), None)
+            if record and (record.get("deleted_at") or record.get("post_type", 1) != 1
+                           or author and (record.get("username") or "").casefold() != author.casefold()):
+                raise DraftNeedsConfirmation("已关联的申请人楼层已删除或作者不一致，请核对本次诉求")
+            text = applicant_text(record) if record and author else ""
+            expected = resolution.get("request_hash")
+            if expected and (not text or request_digest(text) != expected):
+                raise DraftNeedsConfirmation("申请人指定楼层已变化或无法核实，请重新同步并确认评审依据")
+            if text:
+                choice["applicant_reply"] = {"floor": floor, "text": text[:1800]}
+            else:
+                choice["warnings"].append("未能读取申请人指定楼层，只使用本次已确认的纪要")
+        return choice
     payment_template = (requested in {first_payment.NAME, first_payment.GENERAL_NAME}
                         or (preferred or {}).get("role_template", {}).get("matter") == "payment")
     if kind == "reply" and decision not in ("完成", "关闭") and (not requested or automatic or payment_template):
@@ -557,7 +605,8 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
                         post_matcher: Callable[[str], str],
                         draft_guard: Callable[[str, str], dict] | None = None,
                         committee_members: set[str] | None = None, role_author: str = "",
-                        opinions_by_topic: dict | None = None, requested_template: str = "", pre_review_topics=()) -> dict:
+                        opinions_by_topic: dict | None = None, requested_template: str = "", pre_review_topics=(),
+                        notice_format: str = "") -> dict:
     items = []
     # A unified week can span several source meetings. Filter in place so that
     # every fingerprint still refers to the original, unfiltered resolution.
@@ -569,6 +618,9 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
         if meeting.get("automatic") and "only_topics" in meeting and topic_id not in meeting["only_topics"]:
             continue
         item = _new_item(meeting, index, resolution)
+        if resolution.get("review_scene") == "final" and resolution.get("decision") in execution_replies.COMPLETIONS:
+            resolution = output_resolution(resolution, notice_format)
+            item["notice_format"] = resolution.get("notice_format") or "short"
         minutes_phase = meeting.get("minutes_phases", {}).get(index, "")
         if meeting.get("minutes_batch") and minutes_phase and not resolution.get("weekly_phase"):
             resolution = {**resolution, "weekly_phase": minutes_phase}

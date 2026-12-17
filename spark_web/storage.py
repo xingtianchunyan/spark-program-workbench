@@ -501,7 +501,7 @@ class Store:
                     and not agenda_rounds.closed(conn,topic,week,agenda_rounds.read(conn,topic,week))}
 
     def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str,
-                             *, agenda_title: str = "", round_number=None, guard=None) -> None:
+                             *, agenda_title: str = "", round_number=None, guard=None, review_scene="", budget="") -> None:
         from .business_records import record
         with self.transaction() as conn:
             if guard:
@@ -511,6 +511,11 @@ class Store:
                 raise ReviewConflict("评审轮次已变化，请刷新意见")
             if info and agenda_rounds.closed(conn,topic_id,week,info):
                 raise ReviewConflict("已发布，请先开启新一轮评审")
+            from .execution_context import vote
+            vote(conn, topic_id, week, info, username, decision, review_scene, budget)
+            if not review_scene and username in info.get("execution_ballots", {}):
+                info["execution_ballots"].pop(username)
+                agenda_rounds.write(conn, topic_id, week, info)
             conn.execute("""INSERT INTO meeting_opinions VALUES(?,?,?,?,?,?)
                           ON CONFLICT(topic_id, week, username) DO UPDATE
                           SET decision=excluded.decision, note=excluded.note, updated_at=excluded.updated_at""",
@@ -568,7 +573,7 @@ class Store:
                           content: str, analysis: str = "", basis: dict | None = None,
                           replace_untouched: bool = True, *, reply_week: str = "",
                           target_id: int | None = None, target_revision: str = "", target_round_token: str = "",
-                          minutes_guard=None) -> int:
+                          minutes_guard=None, companion=None) -> int | tuple[int, int]:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
         content = _visible_draft(content)
         if not content.strip():
@@ -580,7 +585,7 @@ class Store:
         week = opinions.get("week", "")
         now = utcnow()
         reply_week = reply_week or week_start(basis.get("meeting_date") or week or now)
-        minutes_batch = bool(basis.get("minutes_batch") or minutes_guard)
+        minutes_batch = bool(basis.get("minutes_batch") or minutes_guard or companion)
         weekly = basis.get("meeting_id") == "async-" + reply_week
         automatic = weekly and target_id is None
         uses_round = weekly or basis.get("supplement_week") or opinions or (minutes_batch and not basis.get("meeting_id"))
@@ -652,12 +657,30 @@ class Store:
                              analysis=?, basis_json=?, created_at=? WHERE id=?""",
                              (title, source_url, content, analysis, basis_json, utcnow(), existing["id"]))
                 return int(existing["id"])
-            cursor = conn.execute("""INSERT INTO review_drafts
-                (topic_id,title,source_url,template,draft_content,analysis,basis_json,status,created_at,reply_week,reply_number)
-                VALUES (?,?,?,?,?,?,?,'pending',?,?,?)""",
-                (topic_id, title, source_url, template, content, analysis, basis_json, now, reply_week,
-                 self._next_reply_number(conn, topic_id, reply_week)))
-            return int(cursor.lastrowid)
+            def insert(name, body, details, encoded_basis):
+                cursor = conn.execute("""INSERT INTO review_drafts
+                    (topic_id,title,source_url,template,draft_content,analysis,basis_json,status,created_at,reply_week,reply_number)
+                    VALUES (?,?,?,?,?,?,?,'pending',?,?,?)""",
+                    (topic_id, title, source_url, name, body, details, encoded_basis, now, reply_week,
+                     self._next_reply_number(conn, topic_id, reply_week)))
+                return int(cursor.lastrowid)
+
+            primary = insert(template, content, analysis, basis_json)
+            if companion is None:
+                return primary
+            # Both documents bind to one resolution. They receive distinct review
+            # rounds and publication links, but an interrupted write leaves neither.
+            from .execution_scenes import SETTLEMENT
+            second = companion["basis"]
+            body = _visible_draft(companion["content"])
+            source = basis.get("resolution") or {}
+            if (not body.strip() or source.get("review_scene") != "final"
+                    or source.get("decision") not in SETTLEMENT
+                    or {basis.get("notice_format"), second.get("notice_format")} != {"short", "report"}
+                    or any(second.get(k) != basis.get(k) for k in
+                           ("meeting_id", "resolution_index", "resolution", "committee_opinions"))):
+                raise ReviewConflict("结项通知和报告的依据不一致")
+            return primary, insert(companion["template"], body, "", json.dumps(second, ensure_ascii=False, sort_keys=True))
 
     def publication_drafts(self) -> list[dict]:
         rows = self.query("""SELECT d.*, EXISTS (SELECT 1 FROM review_draft_reviews r
@@ -840,6 +863,9 @@ class Store:
             before = document["draft_content"]
             if content == before:
                 return document
+            if ((document.get("basis") or {}).get("resolution") or {}).get("review_scene"):
+                from .decision_guard import validate_edit
+                validate_edit(document, content)
             prefix = suffix = 0
             limit = min(len(before), len(content))
             while prefix < limit and before[prefix] == content[prefix]:

@@ -11,7 +11,7 @@ from decimal import Decimal
 import json
 import re
 
-from . import agenda_rounds, committee_writing, execution_decisions, meeting_agenda, meeting_drafts
+from . import agenda_rounds, committee_writing, execution_decisions, execution_context, execution_funds, meeting_agenda, meeting_drafts
 
 # Financial suggestions, scope changes and completion require explicit discussion.
 FINANCIAL = re.compile(
@@ -147,6 +147,25 @@ def automatic(topic, info, snapshot):
                for i in items) < 2:
             return None
     if info["bucket"] == "in_progress":
+        scene = info.get("execution_scene")
+        if scene:
+            # Only unambiguous communications can finish without a host.
+            if choice not in ("暂无沟通", "提醒更新", "肯定与鼓励", "回应问题") or scene != "progress":
+                return None
+            note = _common_note(snapshot)
+            if note is None or (not note and choice in ("肯定与鼓励", "回应问题")):
+                return None
+            row = _resolution(topic, info, choice, note)
+            row["review_scene"] = scene
+            if choice == "回应问题":
+                if info.get("execution_ambiguous"):
+                    return None
+                row.update(info.get("execution_request") or {})
+            if choice == "提醒更新":
+                row["reminder_level"] = info.get("execution_reminder", "gentle")
+                if row["reminder_level"] == "final":
+                    return None
+            return execution_decisions.check_record(row)
         note = _milestone_pass(snapshot)
         return _resolution(topic, info, "通过评审", note) if note else None
     note = _common_note(snapshot)
@@ -225,8 +244,15 @@ def confirm(conn, topic, week, member, data, now):
     note, budget = note.strip(), budget.strip()
     if not majority and not decision:
         raise ValueError("尚未形成多数，请委员确认表态或暂缓本项")
-    execution_decisions.check_vote(phase, decision, majority)
-    if phase == "in_progress":
+    scene = data.get("review_scene", "")
+    if phase == "in_progress" and (scene or info.get("execution_scene")):
+        context = execution_context.describe(conn, topic, week)
+        if scene != context["scene"]:
+            raise ValueError("评审事项已变化，请按当前事项重新确认")
+        if context.get("legacy"):
+            raise ValueError("请切换评审事项并按新选项重新表决")
+    execution_decisions.check_vote(phase, decision, majority, scene)
+    if phase == "in_progress" and not scene:
         execution_decisions.check_execution(decision, budget, note)
         if decision == execution_decisions.INTERIM:
             # Only acknowledge receipt. The submitted opinions stay in the
@@ -234,6 +260,9 @@ def confirm(conn, topic, week, member, data, now):
             note = ""
         if decision == "反馈" and not committee_writing.public_text(note):
             raise ValueError("请记录进展反馈或结论，本轮不回复可填「暂无沟通」")
+    elif scene:
+        if decision == execution_decisions.INTERIM:
+            note = ""
     elif decision in ("通过", "有条件通过"):
         if not _USD.fullmatch(budget) or Decimal(budget) <= 0:
             raise ValueError("请手动确认批准的美元金额，最多两位小数")
@@ -241,7 +270,18 @@ def confirm(conn, topic, week, member, data, now):
         raise ValueError("仅立项通过时填写批准预算")
     resolution = _resolution(topic, info, decision, note, budget)
     options = {key: data[key] for key in execution_decisions.REPLY_FIELDS if key in data}
-    resolution.update(execution_decisions.recorded_options(dict(resolution, **options)))
+    if scene:
+        for key in ("request_floor", "request_summary"):
+            if key not in options and context.get(key):
+                options[key] = context[key]
+        resolution = execution_context.with_request(dict(resolution, **options), context)
+        resolution = execution_decisions.check_record(resolution)
+        if resolution["funding_action"] in ("approve", "all"):
+            execution_funds.validate_snapshot(conn, topic, resolution, week=week)
+        info["execution_scene"] = scene
+        agenda_rounds.write(conn, topic, week, info)
+    else:
+        resolution.update(execution_decisions.recorded_options(dict(resolution, **options)))
     if "deferred_fingerprint" in info or info.get("warning"):
         # The host has explicitly checked this version of the applicant material.
         info.pop("deferred_fingerprint", None)

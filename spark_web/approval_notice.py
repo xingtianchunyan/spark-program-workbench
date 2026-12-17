@@ -323,6 +323,8 @@ def render(plan, body, sources):
             "We can discuss any changes during weekly syncs and document them in this thread.")
     labels = (["资助与收款地址", "每周同步", "提案内容锁定"] if zh else
               ["Funding & Wallet Address", "Weekly Sync", "Proposal Content Lock"])
+    if ctx.get("notice_headings"):
+        labels = ctx["notice_headings"]
     paragraphs = []
 
     def add(text, keys):

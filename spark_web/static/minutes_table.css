@@ -231,3 +231,43 @@ dialog.wm-resolution {width:min(650px,calc(100vw - 26px));padding:22px;border-co
   .wm-edit-fields :is(.wm-field-decision,.wm-field-main,.wm-field-talk),
   .wm-edit-fields:has(.wm-field-budget[hidden]) .wm-field-round {grid-column:1/-1}
 }
+
+/* The same review fields are used in the week, the meeting and the floating panel. */
+.execution-card {
+  padding:10px 12px;
+  background:#101821;
+  border:1px solid #32475b;
+  border-radius:9px;
+  color:#d9e3f2;
+  margin:9px 0 12px;
+  line-height:1.6;
+  font-size:12px;
+  overflow-wrap:anywhere;
+}
+.execution-card > * + *, .execution-card details > * + * {margin-top:6px}
+.execution-card > .wm-line > strong {color:#b5d7ff}
+.execution-card > .wm-line:nth-child(2) > span {max-height:9.6em;overflow:auto;white-space:pre-wrap}
+.execution-card summary, .execution-options summary {cursor:pointer;color:#b3ceff}
+.execution-card .execution-settings {margin-left:auto;font-size:12px;padding:4px 8px}
+.mi-opinions label[hidden], .wm-dialog .execution-options[hidden], .live-dialog .wm-reply-options[hidden],
+.execution-options label[hidden] {display:none}
+.mi-opinions input.mi-vote-budget {width:100%;min-width:0;margin:6px 0}
+.wm-dialog .execution-scene, .execution-upgrade {grid-column:1/-1}
+.wm-dialog .execution-scene select:disabled, .live-dialog .execution-scene select:disabled {opacity:1;color:#aacdf6}
+.execution-options .execution-wide {grid-column:1/-1;overflow-wrap:anywhere}
+.execution-options:not([hidden]) {grid-template-columns:repeat(2,minmax(0,1fr))}
+.execution-options .execution-preview {color:#c4eca0;font-size:13px;line-height:1.6}
+.execution-check {font-size:13px;border-block:1px solid #32475b;padding-block:10px}
+.execution-check-fields {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding-top:12px}
+.execution-check-fields .wm-hint:empty {display:none}
+.execution-check-fields button {font-size:12px;padding:7px 12px}
+.execution-check-fields .check-add {color:#dcfba7;background:#24331b;border-color:#587441}
+.execution-check-fields .check-reset {color:#d2deec}
+.execution-options textarea, .wm-dialog .execution-options textarea {min-height:4.6em;resize:vertical}
+.live-dialog .wm-reply-options {margin-top:10px}
+.live-dialog .wm-reply-options :is(input,textarea,select){display:block;width:100%;min-width:0;margin-top:4px}
+.live-dialog .wm-reply-options label {color:#c1ccde;font-size:13px}
+.live-dialog form .wm-reply-help {grid-column:1/-1}
+.live-dialog[open] {max-height:91dvh;overflow:auto}
+.live-dialog form .actions {position:sticky;bottom:0;background:var(--panel);padding:10px 0;box-shadow:0 18px 0 var(--panel)}
+.live-dialog [role=alert]:not(:empty) {color:#ffc787;position:sticky;bottom:54px;background:var(--panel);padding:6px 0}
