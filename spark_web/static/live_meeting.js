@@ -31,7 +31,7 @@
   strip.append(content,progress);
   let room=null, joined='', automatic=false, opening=false, navigating=false, switching=false;
   let blocked=false, warned='', timer=0, epoch=0, polling=false, pulseAgain=false;
-  let draftShared=0, draftFollowing=false, decisionDialog=null, followPause=false, lastBusy=false;
+  let draftShared=0, draftFollowing=false, decisionDialog=null, sceneDialog=null, followPause=false, lastBusy=false;
   let oldFocus='', ownFloat=false, scope=false, unbound=false, followBeforeReview=null;
   const joinedHere=()=>!!joined&&room?.active&&room.session_id===joined;
   const discussing=()=>joinedHere()&&room.phase==='discussion';
@@ -89,6 +89,7 @@
     const step=talk?(room.index+1)+' / '+room.queue.length+' · '+(MEETING_BUCKET_LABELS[current.bucket]||'项目'):'草稿审阅';
     const role=host?'主持中':'跟随 '+memberName(room.host);
     const controls=[
+      talk&&host&&current.bucket==='in_progress'&&current.execution?button('scene','切换评审事项'):'',
       talk&&host?button('next','确认评审完毕','primary'):'',
       talk&&blocked?button('talk','打开并联动原帖','live-retry'):'',
       talk&&!miDetailWindow?button('float','项目浮窗'):'',
@@ -98,9 +99,11 @@
       !talk?button('minutes','周纪要'):''
     ].join('');
     const status=talk?[
+      window.MinutesTable.sceneNames[current.execution?.scene],
       '已表决 '+(3-waiting.length)+'/3',
       waiting.length?'待 '+names(waiting):'',
       room.majority?'多数'+room.majority:'',
+      room.budget_conflict?'拨款建议有分歧':'',
       pending.length?names(pending)+' 正在输入':''
     ].filter(Boolean).join(' · '):(followPause?'已暂停跟随，请先处理当前内容':scope?'当前仅显示本次会议的草稿':'决议已整理 · 可核对纪要后起草');
     const warning=[warned,room.stale?'轮次已变更，请暂缓本项':room.warning,blocked&&talk?'浏览器未能联动原帖，请点击打开。':''].filter(Boolean).join(' · ');
@@ -116,7 +119,7 @@
 
     for(const b of [...content.querySelectorAll('button'),...mini.querySelectorAll('button')])b.disabled=navigating;
   }
-  function displayCard(s){
+  function displayCard(s,open=true){
     const card=s.current,id=String(card.topic_id),detail=miDetailsByTopic.get(id);
     const label=MEETING_BUCKET_LABELS[card.bucket],record=recordFor(id,s.week);
     const decision=card.bucket==='pre_review'?preReviewDecisions.find(d=>String(d.topic_id)===id&&d.week===s.week)
@@ -129,7 +132,7 @@
     try{showMiDetail(item,label,weekly,decision)}finally{switching=false}
     markCurrent();
     if(!miDetailWindow&&miLayout.dataset.focus!=='all')setMiFocus('detail');
-    if(link.checked)openTalk(id);
+    if(open&&link.checked)openTalk(id);
   }
   function openTalk(id){
     const url=topicURL(id);
@@ -155,7 +158,7 @@
   function detach(){
     joined='';automatic=false;blocked=false;followPause=false;draftShared=0;
     text(progress,'');
-    decisionDialog?.close();window.SparkVoice?.stop();window.SparkVoice?.session(null);
+    decisionDialog?.close();sceneDialog?.close();window.SparkVoice?.stop();window.SparkVoice?.session(null);
     if(ownFloat&&miDetailWindow)closeMiDetailWindow();
     ownFloat=false;
     if(oldFocus)setMiFocus(oldFocus);
@@ -177,12 +180,15 @@
     room=value;
     if(joined&&!joinedHere()){detach();toast('本次会议已结束。');return}
     if(!joinedHere()){draw();return}
+    if(sceneDialog?.open&&(!isHost()||sceneDialog.dataset.token!==room.token)){
+      sceneDialog.close();warned='评审信息发生变化，请重新核对评审事项。';
+    }
     if(discussing()){
       const same=wasTalking&&previous?.current?.topic_id===room.current.topic_id&&
-        previous.current.number===room.current.number;
+        previous.current.number===room.current.number&&previous.current.execution?.scene===room.current.execution?.scene;
       if(!same){
         if(wasTalking&&pendingOpinion(previous))warned='上一项有尚未提交的意见，已保留在原项目。';
-        decisionDialog?.close();updateMiFollow();displayCard(room);
+        decisionDialog?.close();updateMiFollow();displayCard(room,!wasTalking||previous.current.topic_id!==room.current.topic_id);
       }else if(previous.token!==room.token&&JSON.stringify(previous.opinions)!==JSON.stringify(room.opinions)&&
           !busy()&&!miDetailBody.contains(miDetailBody.ownerDocument.activeElement)){
         const refresh=miDetailBody.querySelector('.mi-reload-opinions');
@@ -209,8 +215,7 @@
     if(decisionDialog?.open&&(!isHost()||decisionDialog.dataset.token!==room.token)){
       const err=decisionDialog.querySelector('[role=alert]');
       err.textContent='评审信息已变化。请关闭后重新核对。';
-      for(const el of decisionDialog.querySelectorAll('select,input,button[type=submit]'))el.disabled=true;
-      decisionDialog.querySelector('textarea').readOnly=true;
+      for(const el of decisionDialog.querySelectorAll('select,input,textarea,button[type=submit]'))el.disabled=true;
       decisionDialog.querySelector('.live-summary').hidden=true;
     }
     window.SparkVoice?.session(room);
@@ -354,13 +359,16 @@
   function confirmCard(doc,s){
     if(decisionDialog?.open)return;
     const phase=s.current.bucket, progress=phase==='in_progress', majority=s.majority??s.current.majority;
-    const choices=s.stale?[]:window.MinutesTable.confirmOptions(phase,majority);
+    const info=s.current.execution;
+    const review=progress && info?.scene && !info.legacy && !['通过','拒绝','待定'].includes(majority) ? info : null;
+    const choices=s.stale?[]:window.MinutesTable.confirmOptions(phase,majority,review);
     const waiting=s.missing||[], writing=s.busy||[], danger=waiting.length||writing.length;
     const box=modal(doc,'确认评审完毕');
     decisionDialog=box;box.dataset.token=s.token;
-    const notes=(s.opinions||[]).map(o=>'<p><b>'+esc(memberName(o.username))+' · '+esc(o.decision||'留言')+'</b> '+esc(o.note)+'</p>').join('');
+    const notes=(s.opinions||[]).map(o=>'<p><b>'+esc(memberName(o.username))+' · '+esc(voteLabel(o))+'</b> '+esc(o.note)+'</p>').join('');
     const warning=[waiting.length?'尚未提交表决的委员有 '+names(waiting)+'。':'',
       writing.length?names(writing)+' 仍在输入或等待转写。':'',s.warning,
+      s.budget_conflict?'委员建议的拨款金额不一致，请核对后填写。':'',
       s.stale?'本轮已有变化，只能暂缓。':!majority?
         (choices.length?'尚未形成多数意见。':'尚未形成多数意见，只能暂缓。'):''].filter(Boolean).join(' ');
     box.insertAdjacentHTML('beforeend','<form><strong>#'+esc(s.current.topic_id)+' '+esc(s.current.title)+'</strong>'+
@@ -384,8 +392,17 @@
     if(!progress&&!majority)fields.decision.value='defer';
     if(choices.length&&majority)offerSummary(box,s,form);
     const submit=form.querySelector('button[type=submit]'), err=form.querySelector('[role=alert]');
+    const readReview=review&&window.MinutesTable.executionFields({row:{execution:review},
+      decision:fields.decision,budget:fields.budget,note:fields.note,choices,initial:'',confirming:true,live:true});
     function update(){
       const value=fields.decision.value, defer=value==='defer', interim=value==='待定论';
+      if(readReview){
+        fields.payout.parentElement.hidden=true;
+        form.querySelector('.live-summary').hidden=fields.note.parentElement.hidden||value==='暂无沟通';
+        err.textContent='';
+        text(submit,defer?'暂缓并继续':'写入纪要并继续');
+        return;
+      }
       fields.payout.parentElement.hidden=value!=='通过评审';
       if(value!=='通过评审')fields.payout.checked=false;
       const payout=value==='同意拨款'||fields.payout.checked;
@@ -410,6 +427,8 @@
       if(navigating||submit.disabled)return;
       if(room?.token!==s.token||!isHost()){err.textContent='评审信息已变化，请重新核对。';return}
       const decision=fields.payout.checked?'通过评审 + 同意拨款':fields.decision.value,defer=decision==='defer';
+      const details=readReview&&!defer?readReview(err):{};
+      if(!details)return;
       const budget=fields.budget.required?fields.budget.value.trim():'';
       if(fields.budget.required&&!(progress?window.MinutesTable.validFunding(budget):
           /^\d{1,9}(?:\.\d{1,2})?$/.test(budget)&&Number(budget)>0)){
@@ -420,10 +439,41 @@
       const note=fields.note.parentElement.hidden?'':fields.note.value.trim();
       if(fields.note.required&&!note){err.textContent='请在纪要说明中填写未通过原因。';fields.note.focus();return}
       submit.disabled=true;
-      const ok=await change('next',{decision:defer?'':decision,budget,note:defer?'':note,
+      const ok=await change('next',{decision:defer?'':decision,budget,note:defer?'':note,...details,
         token:s.token,defer,force:fields.force?.checked===true},s);
       if(ok){box.close();return}
       err.textContent=warned;submit.disabled=false;
+    };
+    box.showModal();
+  }
+  function chooseScene(doc,s) {
+    if(sceneDialog?.open||!s.current?.execution||s.current.bucket!=='in_progress')return;
+    const box=modal(doc,'切换评审事项');
+    sceneDialog=box;box.dataset.token=s.token;
+    const info=s.current.execution;
+    const choices=Object.entries(window.MinutesTable.sceneNames)
+      .map(([key,name])=>'<option value="'+key+'">'+esc(name)+'</option>').join('');
+    box.insertAdjacentHTML('beforeend','<form><strong>'+esc(s.current.title)+'</strong>'+
+      '<p class="muted">'+esc(info.reason||'请按本次讨论内容选择评审事项。')+'</p>'+
+      '<label>本次评审事项<select name="review_scene">'+choices+'</select></label>'+
+      '<p>切换后所有参会人将同步更新表决选项。原有表态保留在历史中，请委员重新表决。</p>'+
+      '<p role="alert"></p><div class="actions"><button type="button">取消</button>'+
+      '<button type="submit" class="primary">确认切换</button></div></form>');
+    const form=box.querySelector('form'), select=form.elements.review_scene;
+    const error=form.querySelector('[role=alert]'), submit=form.querySelector('button[type=submit]');
+    select.value=info.scene;
+    select.onchange=()=>{submit.disabled=select.value===info.scene&&!info.legacy};
+    select.onchange();
+    form.querySelector('button[type=button]').onclick=()=>box.close();
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(submit.disabled||navigating||!isHost()||room.token!==s.token)return;
+      if(busy()||room.busy?.length){error.textContent='仍有人在输入，请先提交意见或等待转写完成。';return}
+      submit.disabled=true;
+      const ok=await change('scene',{token:s.token,review_scene:select.value},s);
+      if(ok){box.close();return}
+      error.textContent=warned;
+      select.onchange();
     };
     box.showModal();
   }
@@ -466,6 +516,7 @@
   }
   async function operate(action,doc){
     if(navigating||!joinedHere())return;
+    if(action==='scene'&&discussing()&&isHost())return chooseScene(doc,room);
     if(action==='talk'){openTalk(room.current?.topic_id);return}
     if(action==='float'){
       if(!miDetailWindow){await openMiDetailWindow();ownFloat=!!miDetailWindow}
@@ -573,7 +624,15 @@
   window.addEventListener('pagehide',()=>{clearTimeout(timer);epoch++});
   window.addEventListener('pageshow',()=>schedule(0));
   enter.onclick=enterMeeting;
-  window.SparkMeeting={locked,busyChanged,draftChanged,includesDraft};
+  function opinionGuard(topic,week,number,own){
+    if(!discussing())return {};
+    if(room.week!==week||String(room.current.topic_id)!==topic||room.current.number!==number)
+      throw new Error('会议项目或轮次已切换，请刷新后再提交。');
+    const snapshot=own?Object.fromEntries(['decision','note','origin_week','updated_at'].map(k=>[k,own[k]||''])):null;
+    if(own?.review_scene)Object.assign(snapshot,{review_scene:own.review_scene,budget:own.budget||''});
+    return {meeting:{session_id:room.session_id,revision:room.revision,expected_own:snapshot}};
+  }
+  window.SparkMeeting={locked,busyChanged,draftChanged,includesDraft,opinionGuard};
   place();
   if(panelReviewLink){
     if(state?.session)panelHandoff();

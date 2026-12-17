@@ -1,11 +1,46 @@
 """Render only facts from an explicit execution resolution, independently of persona."""
 import re
+from decimal import Decimal
 
-from .execution_decisions import COMBINED, FUNDING, valid_funding
+from .execution_decisions import COMBINED, FUNDING, INTERIM, valid_funding
+from .execution_scenes import SETTLEMENT
+
+COMPLETIONS = frozenset(SETTLEMENT)
+CLOSURES = frozenset(("关停项目", "关停并部分拨款", "关停且不再拨款"))
+
+
+def review_outcome(decision):
+    if decision in COMPLETIONS:
+        return "completed"
+    if decision in CLOSURES:
+        return "closed"
+    if decision in ("待补充说明", INTERIM):
+        return "deferred"
+    return "approved" if decision == "通过评审" else "follow_up"
 
 
 # Template sections stay editable. The decision itself belongs to the minutes.
 TEMPLATES = {
+    "进展 · 首次更新提醒": (
+        "请申请人发布首次进展。仅限立项后尚无实质更新的项目。",
+        "如有约定，询问启动情况、目前已完成的工作和阻碍。",
+        "请在本帖简短更新，不推断项目已经停滞，不自行设定期限。"),
+    "里程碑 · 待补材料": (
+        "本次审核仍待说明，项目继续执行。",
+        "按已确认的评审意见列出需要澄清的问题与核验缺口。",
+        "说明需要提供的材料与核验方式，不先行判定通过或失败。"),
+    "结项 · 部分验收": (
+        "确认委员会按已完成部分准予结项，说明本次批准的最终款项。",
+        "仅发送结项和拨款决定，验收细节另见公开报告。",
+        "未完成的部分不再要求继续交付，未获批准的余额不再拨付。"),
+    "关停 · 酌情拨款": (
+        "说明未通过验收，项目关停，委员会酌情批准一次最终拨款。",
+        "根据约定与交付差距说明原因，只认可已经核实的部分工作。",
+        "保留已批准事项，不承诺付款日期，不推定结项、退款或锁帖。"),
+    "关停 · 不再拨款": (
+        "说明未通过验收，项目关停，不再批准新款项。",
+        "以约定的交付目标和已确认的验收结果解释原因。",
+        "不要求继续交付，不推测已付款项的处理方式。"),
     "里程碑 · 通过评审": (
         "确认本次通过验收的交付。不自动同意拨款或结项。",
         "只写已核实的成果和验证依据，不虚构亲自运行或测试的经历。",
@@ -32,8 +67,8 @@ TEMPLATES = {
         "列出所需补件及提交方式，不自行安排尾款或承诺完成日期。"),
     "结项 · 确认完成": (
         "简短确认项目获准结项。",
-        "可简述已核实的交付表现，不展开公开报告。",
-        "仅写确有记录的后续事项，不推定已支付尾款。"),
+        "仅说明批准结项和已确认的尾款安排，验收细节另见公开报告。",
+        "不得推定已支付尾款。"),
     "关闭 · 简短通知": (
         "仅通知本次确认的关闭范围。",
         "简述有依据的终止原因，不补写未经证实的过错。",
@@ -53,10 +88,98 @@ def _amount(raw):
     return number + ("%" if value.endswith("%") else " USD")
 
 
+def _number(value):
+    result = format(Decimal(value), ",f")
+    return result.rstrip("0").rstrip(".") if "." in result else result
+
+
+def settlement_balance(options):
+    """Public figures are from the same frozen record as the short confirmation."""
+    lines = [
+        f"The original grant of {_number(options['grant_usd'])} USD was fixed at {_number(options['grant_ckb'])} CKB.",
+        f"Disbursements before this review totaled {_number(options['paid_ckb'])} CKB.",
+    ]
+    if Decimal(options["reserved_ckb"]):
+        lines.append(f"A previously approved amount of {_number(options['reserved_ckb'])} CKB remains outstanding.")
+    if Decimal(options["payout_ckb"]):
+        lines.append(f"The committee approved a final payment of {_number(options['payout_ckb'])} CKB in this review.")
+    else:
+        lines.append("The entire grant was already covered by earlier approvals.")
+    return " ".join(lines)
+
+
+def _review_decision(row, options, zh):
+    """Render one immutable outcome from the approved record. No exchange-rate lookup."""
+    decision = row["decision"]
+    action, scene = options["funding_action"], options["review_scene"]
+    if decision == "通过评审":
+        name = options.get("milestone_id") or ("本次里程碑" if zh else "this milestone")
+        outcome = (f"委员会已通过{name}的交付评审。" if zh else
+                   f"The committee has accepted the deliverables for {name}.")
+    elif decision == "待补充说明":
+        name = ("结项评审" if zh else "final review") if scene == "final" else (
+            (options.get("milestone_id") or "里程碑") + "评审" if zh else
+            (options.get("milestone_id") or "milestone") + " review")
+        return (f"委员会需要进一步说明才能完成{name}。" if zh else
+                f"The committee needs clarification before it can complete the {name}.")
+    elif decision == "通过并结项":
+        outcome = ("委员会同意项目结项。" if zh else
+                   "The committee has approved the project’s completion.")
+    elif decision == "部分通过并结项":
+        outcome = ("委员会同意按已验收的部分结项。" if zh else
+                   "Based on the accepted portion of the work, the committee has approved the project’s completion.")
+    elif decision == "关停项目":
+        outcome = "委员会决定关停该项目。" if zh else "The committee has decided to terminate the project."
+    elif decision in CLOSURES:
+        scope = ("最终" if zh else "final") if scene == "final" else (
+            options.get("milestone_id") or ("本期" if zh else "milestone"))
+        outcome = (f"{scope}交付未达到约定的验收标准，委员会决定关停该项目。" if zh else
+                   f"The {scope} deliverables did not meet the agreed acceptance criteria. "
+                   "The committee has decided to terminate the project.")
+    else:
+        return ""
+    if options.get("notice_format") == "report" and decision in COMPLETIONS:
+        # The report's Budget Utilization section includes the full financial breakdown.
+        if decision == "部分通过并结项":
+            return (outcome + "未完成部分无需继续交付，未获批准的余额不再拨付。" if zh else
+                    outcome + " No further work is required. The unapproved balance will not be awarded.")
+        return outcome
+    sentences = [outcome]
+    if action in ("all", "approve"):
+        ckb = Decimal(options["payout_ckb"])
+        if ckb:
+            amount = _number(ckb) + " CKB"
+            if action == "approve":
+                term = _amount(row["budget"])
+                if term.endswith("%"):
+                    term = ("总资助额的 " + term if zh else term + " of the total grant")
+                amount += f"（{term}）" if zh else f" ({term})"
+            if decision in CLOSURES:
+                sentences.append(f"委员会酌情批准最后一笔拨款 {amount}。" if zh else
+                                 f"The committee has approved a final discretionary payment of {amount}.")
+            elif decision in COMPLETIONS:
+                sentences[0] = (outcome[:-1] + f"，并批准尾款 {amount}。" if zh else
+                                outcome[:-1] + f" and a final payment of {amount}.")
+            else:
+                sentences[0] = (outcome[:-1] + f"，并批准拨款 {amount}。" if zh else
+                                outcome[:-1] + f" and approved an installment of {amount}.")
+        if decision in COMPLETIONS and Decimal(options.get("reserved_ckb") or "0"):
+            pending = _number(options["reserved_ckb"]) + " CKB"
+            sentences.append(f"此前已批准的 {pending} 仍待支付。" if zh else
+                             f"A previously approved amount of {pending} remains outstanding.")
+        elif not ckb:
+            sentences.append("无剩余尾款。" if zh else "No grant balance remains outstanding.")
+    if decision in CLOSURES or decision == "部分通过并结项":
+        sentences.append("不再批准其他拨款。" if zh else "No further funding will be approved.")
+    return ("" if zh else " ").join(sentences)
+
+
 def fixed_decision(resolution, options, language):
     """No amount, scope or milestone can come from the free-text note."""
     decision = resolution["decision"]
     zh = language == "zh"
+    if options.get("review_scene"):
+        return _review_decision(resolution, options, zh)
     matter = options.get("reply_matter")
     action = options.get("funding_action")
     sentences = []
@@ -110,7 +233,29 @@ def reply_instructions(situation, fixed):
             parts.append("必须保留已记录的具体理由、补充材料或核验结果。有冲突时标注 [[review]]。")
         else:
             parts.append("只写可公开的理由、证据和已确定的后续安排。无此类材料时只输出 [[decision_only]]。")
-    if options.get("funding_action") in ("defer", "decline"):
+    if options.get("review_scene"):
+        parts.append("工作台负责正式验收结论、项目去向和全部金额。正文只整理与本次申请直接相关的公开意见。"
+                     "不得声称已付款，不另行换算或写入任何拨款金额、比例、承诺、退款或付款日期。"
+                     "拨款比例仅表示立项通知锁定总额中的占比。")
+        decision = situation["recorded_decision"]
+        if decision == "通过评审":
+            parts.append("严格区分本期已通过的工作和下一期要求，不把后续要求当作本期条件。")
+        elif decision == "待补充说明":
+            parts.append("评审尚未结束。具体列出需说明的问题、材料和已确认的核验方式，不宣告成败。")
+        elif decision in CLOSURES:
+            parts.append("仅说明关停依据，不视为部分通过或结项，不推定退款、锁帖或重新申请。")
+        elif decision in COMPLETIONS and options.get("notice_format") == "report":
+            parts.append("使用英文撰写正式公开结项报告。工作台插入标题、Budget Utilization 和正式决议。"
+                         "只输出有材料支撑的其他章节。未核验事项不可标记为已验证。")
+            if decision == "部分通过并结项":
+                parts.append("清晰区分已验收和未完成的范围。已准予结项，无需继续交付未完成部分。")
+        elif decision == "提醒更新":
+            parts.append({"first": "这是首次更新提醒，不提恢复更新、再次催促或关停。",
+                          "gentle": "请恢复进展更新，不发出警告。", "strong": "沿用有记录的联系事实，明确询问当前进展。",
+                          "final": "只有明确确认的期限和后果才可写入最终通知。"}[options["reminder_level"]])
+        elif decision == "肯定与鼓励":
+            parts.append("用一两句肯定申请人实际完成的具体进展，不催更或引入验收要求。")
+    elif options.get("funding_action") in ("defer", "decline"):
         key = "拨款 · 暂缓" if options["funding_action"] == "defer" else "拨款 · 本期不批准"
         parts.append(" ".join(TEMPLATES[key][1:]))
     return "\n".join(parts)
@@ -118,6 +263,9 @@ def reply_instructions(situation, fixed):
 
 def requires_explanation(situation):
     options = situation.get("reply_options", {})
+    if options.get("review_scene"):
+        return (options.get("notice_format") == "report" or situation.get("recorded_decision") in
+                CLOSURES | {"待补充说明", "肯定与鼓励", "回应问题", "提醒更新"})
     return (situation.get("recorded_decision") == "未通过评审"
             or options.get("funding_action") in ("defer", "decline")
             or options.get("notice_format") == "report")
@@ -127,10 +275,11 @@ def decision_summary(situation):
     """Use the resolved subject in public writing instructions and paragraph sources."""
     conclusion = situation["conclusion"]
     options = situation["reply_options"]
-    detail = (options.get("milestone_id") if options.get("funding_action") == "approve" else conclusion.get("detail"))
+    detail = (options.get("milestone_id") if options.get("funding_action") == "approve"
+              and not options.get("review_scene") else conclusion.get("detail"))
     parts = [conclusion["label"], detail]
     if options.get("closure_scope"):
         parts.append("项目" if options["closure_scope"] == "project" else "终止资助")
     if options.get("reminder_level"):
-        parts.append({"gentle": "普通提醒", "strong": "加强提醒", "final": "最终通知"}[options["reminder_level"]])
+        parts.append({"first": "首次更新", "gentle": "普通提醒", "strong": "加强提醒", "final": "最终通知"}[options["reminder_level"]])
     return " · ".join(filter(None, parts))

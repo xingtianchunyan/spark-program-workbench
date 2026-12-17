@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from . import execution_scenes
 from datetime import date, datetime, timedelta, timezone
 
 
@@ -15,11 +16,11 @@ LEANINGS = {"待定": ("偏拒绝", "拒绝"), "拒绝": ("偏 Pending", "待定
 BALLOTS = {value: value for value in PRIMARY_OPINIONS}
 BALLOTS.update({f"{base} · {label}": vote for base, (label, vote) in LEANINGS.items()})
 LEGACY_BALLOTS = {"待定 · 需补证": "待定", "拒绝 · 可重提": "拒绝"}
-OPINION_GROUP = {**BALLOTS, **LEGACY_BALLOTS}
+OPINION_GROUP = {**BALLOTS, **LEGACY_BALLOTS, **execution_scenes.BALLOTS}
 
 
 def ballot_rules():
-    return {"primary": PRIMARY_OPINIONS, "counted_as": OPINION_GROUP,
+    return {"execution": execution_scenes.SCENES, "primary": PRIMARY_OPINIONS, "counted_as": OPINION_GROUP,
             "options": {base: {"label": label, "choice": f"{base} · {label}"}
                         for base, (label, _) in LEANINGS.items()}}
 
@@ -40,7 +41,11 @@ def tally(items):
 def ballot_summary(items):
     votes, leaning = tally(items)
     majority = next((name for name, count in votes.items() if count >= 2), "")
-    return dict(votes=dict(votes), leaning_votes=dict(leaning), majority=majority)
+    result = dict(votes=dict(votes), leaning_votes=dict(leaning), majority=majority)
+    if any(i.get("review_scene") for i in items):
+        amounts = {i["budget"] for i in items if i.get("budget") and i.get("decision") == majority}
+        result.update(budget_conflict=len(amounts) > 1, suggested_budget=next(iter(amounts)) if len(amounts)==1 else "")
+    return result
 
 
 _NOTE_LEANING = re.compile(

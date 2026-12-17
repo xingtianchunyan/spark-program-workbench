@@ -9,7 +9,7 @@ from .committee_writing import public_text
 from .execution_decisions import FUNDING
 from .draft_templates import (
     PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN, PROPOSAL_PENDING_LEGACY,
-    PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply,
+    PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply, reply_project_name,
 )
 from .meeting_agenda import OPINION_GROUP
 
@@ -207,12 +207,22 @@ def generation_sources(plan, analysis=""):
             situation = context.get("draft_situation") or {}
             if situation.get("reply_options") and situation.get("recorded_decision"):
                 decision = {**decision, "decision": execution_replies.decision_summary(situation)}
-            budget_label = "本期批准拨款" if (situation.get("recorded_decision") or decision.get("decision")) in FUNDING else "预算"
+            options = situation.get("reply_options") or {}
+            budget_label = ("本期批准拨款" if options.get("review_scene") or
+                            (situation.get("recorded_decision") or decision.get("decision")) in FUNDING else "预算")
             add("D", "会议决议", "\n".join(
                 f"{label}：{decision[key]}" for key, label in
                 (("decision", "结论"), ("round", "轮次"), ("budget", budget_label)) if decision.get(key)),
                 decision.get("talk_url") or "")
             add_parts("N", "本轮决议备注", public_text(str(decision.get("note") or "")))
+            if options.get("review_scene"):
+                add_parts("R", "本次申请", options.get("request_summary"))
+                add_parts("V", "交付及核验记录", options.get("checklist"))
+                add_parts("T", "后续要求", options.get("follow_up"))
+                if options.get("payout_ckb"):
+                    add("G", "立项锁定总额与拨款核对",
+                        "立项 {grant_usd} USD / {grant_ckb} CKB，已付 {paid_ckb} CKB，"
+                        "此前已批未付 {reserved_ckb} CKB，本次批准 {payout_ckb} CKB".format(**options))
         if price := materials.get("ckb_price_usd"):
             if grant := context.get("approval"):
                 stamp = dt.datetime.fromtimestamp(grant["rate_as_of"], dt.timezone.utc)
@@ -250,6 +260,42 @@ def annotate_prompt(prompt, sources):
     )
 
 
+def _completion_report(title, body, context):
+    """Assemble sections around trusted funding and decision paragraphs."""
+    headings = ("Project Overview", "Deliverables Checklist", "Verification & Testing",
+                "Issues & Solutions", "Budget Utilization", "Next Steps / Future Plans",
+                "Committee Assessment", "Spark Committee Insights")
+    sections = {}
+    current = "Committee Assessment"
+    for line in body.splitlines():
+        if line.startswith("# "):
+            continue
+        if line.startswith("## "):
+            value = re.sub(r"^##\s*(?:\d+[.)]?\s*)?", "", line).strip("* :")
+            current = next((h for h in headings if h.casefold() == value.casefold()), None)
+            if current is None:
+                raise ValueError("草稿待核对，结项报告章节与公开模板不一致")
+        elif current != "Budget Utilization":
+            sections.setdefault(current, []).append(line)
+    if not any("".join(lines).strip() for lines in sections.values()):
+        raise ValueError("草稿待核对，未生成结项报告正文")
+    options = context["draft_situation"]["reply_options"]
+    context["fixed_funding"] = execution_replies.settlement_balance(options)
+    name = reply_project_name(" ".join(title.split()))
+    blocks = [f"# Spark Program | {name} Completion Report"]
+    number = 0
+    for heading in headings:
+        prose = "\n".join(sections.get(heading, [])).strip()
+        if heading == "Budget Utilization":
+            prose = context["fixed_funding"]
+        elif heading == "Committee Assessment":
+            prose = "\n\n".join(filter(None, (context["fixed_decision"], prose)))
+        if prose:
+            number += 1
+            blocks.extend((f"## {number}. {heading}", prose))
+    return "\n\n".join(blocks)
+
+
 def finish_draft(plan, content, sources):
     """Strip internal markings and attach only exact, unambiguous paragraph matches."""
     if (plan.get("draft_context") or {}).get("approval"):
@@ -269,6 +315,11 @@ def finish_draft(plan, content, sources):
     resolution = (plan.get("draft_basis") or {}).get("resolution") or {}
     situation = context.get("draft_situation") or {}
     execution_line = context.get("fixed_decision", "")
+    settlement = (resolution.get("review_scene") == "final" and
+                  resolution.get("decision") in execution_replies.COMPLETIONS)
+    if settlement and context.get("kind") == "reply":
+        # Only the confirmed outcome and funds belong in the short notice.
+        content = ""
     fixed_decision = execution_line or pending or rejection.get("decision", "")
     if execution_line:
         content = content.replace("[[decision_only]]", "")
@@ -354,8 +405,11 @@ def finish_draft(plan, content, sources):
     if execution_replies.requires_explanation(situation) and not clean_body.strip():
         raise ValueError("草稿待核对，缺少本次决定的公开理由或核验材料")
     last = writing and writing["position"] == "last"
-    formatted = clean_basis_markers(format_reply(clean_body, opening, ending, plan["signature"],
-                                                fixed_decision=fixed_decision, decision_last=last))
+    if settlement and context.get("kind") == "report":
+        formatted = _completion_report(resolution.get("project") or plan["post"]["title"], clean_body, context)
+    else:
+        formatted = clean_basis_markers(format_reply(clean_body, opening, ending, plan["signature"],
+                                                    fixed_decision=fixed_decision, decision_last=last))
     if writing:
         context = (plan.get("draft_basis") or {}).get("draft_context", {})
         context.update(opening=opening, ending=ending)
@@ -372,6 +426,8 @@ def finish_draft(plan, content, sources):
         for text, ids in body_parts
         if ids and counts[text.strip()] == 1 and input_counts[text.strip()] == 1
     ]
+    if context.get("fixed_funding") and "G" in sources:
+        paragraphs.insert(0, {"text": context["fixed_funding"], "source_ids": ["G"]})
     if fixed_decision:
         vote = "待定" if pending else "拒绝"
         decision_sources = ["D"] if "D" in sources else [
@@ -379,6 +435,8 @@ def finish_draft(plan, content, sources):
             if key.startswith("C") and OPINION_GROUP.get(source["text"].splitlines()[0]) == vote
         ]
         if decision_sources:
+            if "G" in sources:
+                decision_sources.append("G")
             paragraphs.insert(0, {"text": fixed_decision, "source_ids": decision_sources})
     used = {key for item in paragraphs for key in item["source_ids"]}
     basis = plan.get("draft_basis")

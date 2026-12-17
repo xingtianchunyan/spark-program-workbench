@@ -11,6 +11,7 @@ import json
 from . import agenda_rounds, approval_notice, business_records, committee_writing, meeting_agenda, meeting_drafts
 from . import execution_decisions, weekly_roster
 from .business_records import round_number
+from .execution_scenes import COMMUNICATION, SCENES
 from .topic_titles import usable_title
 
 _Source = namedtuple("_Source", "meeting_id index resolution automatic")
@@ -34,26 +35,56 @@ def _status(row, record, duplicate):
         return "待关联", "请点击「编辑」关联有效的 Nervos Talk 主帖"
     if duplicate:
         return "待核对", "同轮有不同人工决议，请在原纪要中核对"
-    if any(d.get("floor") for d in record.get("drafts", [])):
+    drafts = record.get("drafts") or []
+    if (any(d.get("notice_format") == "report" for d in drafts)
+            and any(d.get("notice_format") == "short" for d in drafts)):
+        posted = [d for d in drafts if d.get("floor")]
+        if len(posted) < len(drafts):
+            return "已起草", ("简短回复和公开报告中仍有内容未发布，请到审阅队列查看" if posted
+                              else "简短回复和公开报告已分别起草，请到审阅队列核对")
+    if any(d.get("floor") for d in drafts):
         return "已发布", "本周已有公开回复，请到审阅队列查看"
-    if record.get("drafts"):
+    if drafts:
         return "已起草", "本周已有草稿，请到审阅队列查看"
     if record.get("prior_publication"):
         post = row["prior_publication"] = record["prior_publication"]
         return "此前已发布", f"{post['reply_week']} 周的回复已发布在第 {post['floor']} 楼，本周不重复起草"
     if record.get("live_pending"):
         return "会议中", "本项正等待会议主持人确认"
+    if record.get("earlier_request") and row.get("decision") != "暂无沟通":
+        previous = record["earlier_request"]
+        state = "已发布" if previous["published"] else "已起草"
+        return state, f"同一申请在 {previous['week']} 周{state}，请核对原回复 #{previous['number']}"
     active = row["phase"] == "in_progress"
     interim = active and row["majority"] in ("", "待定") and row["needs_reply"]
     row["confirmable"] = bool(row["source"] not in ("carried", "manual") and row["round"]
                               and row["phase"] and (row["majority"] or interim))
     if record.get("warning"):
         return "待核对", record["warning"]
+    evidence = row.get("execution") or {}
+    if (row.get("request_hash") and row.get("request_floor") == evidence.get("request_floor")
+            and evidence.get("request_hash") and row["request_hash"] != evidence["request_hash"]):
+        return "待核对", "申请人已修改本次申请，请重新核对申请内容和评审结论"
     if row["source"] == "carried":
         return "沿用", "沿用此前意见，本周未重新评审"
     if row["source"] != "manual":
         if record.get("deferred"):
             return "已暂缓", "会议暂缓本项，请核对后再确认"
+        if active and row["source"] == "pending" and evidence.get("budget_conflict"):
+            return "待核对", "多数意见中的拨款建议不一致，请核对金额或占立项总额的比例"
+        if (active and row["source"] == "pending" and not row["majority"]
+                and evidence.get("recommendation") in ("提醒更新", "肯定与鼓励")):
+            return "待核对", "建议" + evidence["recommendation"] + "，请核对后确认或编辑"
+        if (active and row["source"] == "pending" and not record.get("opinions")
+                and evidence.get("has_evidence") and not row["needs_reply"]):
+            if evidence.get("waiting"):
+                if evidence.get("requests") or evidence.get("request_floor"):
+                    return "等待补充材料", evidence.get("reason") or "已提出补充要求，申请人提交后再评审"
+                return "等待更新", evidence.get("reason") or "已提醒申请人，等待更新"
+            if not evidence.get("quiet") and evidence.get("request_floor"):
+                return "待表决", evidence.get("reason") or "请核对最新申请并评审"
+            if evidence.get("quiet") and (evidence.get("request_floor") or evidence.get("last_update")):
+                return "无需回复", evidence.get("reason") or "本次进展无需回复，可手动补录决议"
         if (record.get("roster") and row["source"] == "pending" and not row["needs_reply"]
                 and not record.get("opinions") and not row["majority"] and not record.get("since")):
             return "本周无更新", "可编辑本周备注或补录决议"
@@ -61,7 +92,7 @@ def _status(row, record, duplicate):
             return "历史记录", "缺少原评审轮次或阶段，可点击「编辑」补录决议"
         if row["source"] == "pending" and interim:
             return "待定论 · 需回复", "可核对后起草阶段性回复，或点击「编辑」记录本周决议"
-        communication = row["decision"] in (execution_decisions.INTERIM, "提醒更新", "暂无沟通")
+        communication = row["decision"] == execution_decisions.INTERIM or row["decision"] in COMMUNICATION
         if not row["majority"] and not (row["source"] == "host" and communication):
             return "待表决", "尚未形成多数，请委员确认表态"
         if record.get("requires_discussion") or row["source"] == "pending":
@@ -121,6 +152,21 @@ def _row(week, topic, number, record, source, current, duplicate):
     for name in ("decision", "budget", "note"):
         row[name] = str(resolution.get(name) or "")
     row.update({k: resolution[k] for k in execution_decisions.REPLY_FIELDS if k in resolution})
+    if phase == "in_progress":
+        evidence = record.get("execution") if number == current else None
+        info = dict(evidence or {}, scenes=SCENES)
+        if number == current:
+            tally = meeting_agenda.ballot_summary(record.get("opinions", ()))
+            if "budget_conflict" in tally:
+                info.update(budget_conflict=tally["budget_conflict"], suggested_budget=tally["suggested_budget"])
+        if row.get("review_scene"):
+            info.update(scene=row["review_scene"], choices=SCENES.get(row["review_scene"], []))
+            if not evidence:
+                info.update({k: row[k] for k in execution_decisions.REPLY_FIELDS
+                             if k in row and k not in ("internal_note", "request_hash")})
+        elif row["decision"] or majority in ("通过", "拒绝", "待定") or not info.get("has_evidence"):
+            info["legacy"] = True
+        row["execution"] = info
     row["status"], row["reason"] = _status(row, record, duplicate)
     raw = json.dumps([row, record.get("agenda_revision")], sort_keys=True)
     row["revision"] = hashlib.sha256(raw.encode()).hexdigest()
@@ -159,8 +205,8 @@ def _rows(week, meetings, records):
         elif not prior.automatic and not source.automatic:
             # Equivalent round labels are already grouped by the normalized key.
             left, right = prior.resolution, source.resolution
-            if (any(left.get(k, "") != right.get(k, "") for k in ("decision", "budget", "note"))
-                    or execution_decisions.reply_options_key(left) != execution_decisions.reply_options_key(right)):
+            if business_records.decision_fields(dict(left, round=number)) != business_records.decision_fields(
+                    dict(right, round=number)):
                 duplicates.add(key)
     for topic, record in records.items():
         if any(record.get(k) for k in ("roster", "prior_publication", "history", "opinions", "past_rounds", "since", "warning", "live_pending", "drafts")):

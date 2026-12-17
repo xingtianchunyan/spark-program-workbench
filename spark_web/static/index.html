@@ -26,6 +26,70 @@
 </div><div id="boardGrid" class="cards"></div></section>
 <section class="view" id="view-timeline"><div class="subtabs" data-committee-only><button class="active" data-timeline-tab="posts">帖子时间线</button><button data-timeline-tab="tracking">项目跟踪</button></div><div id="timelinePostsPane"><div class="toolbar timeline-toolbar"><input id="timelineSearch" placeholder="搜索项目或标签"><select id="timelineLimit"><option>50</option><option>100</option><option>200</option></select><button id="toggleRejectedTimeline">展开被拒绝帖子</button><button id="refreshTimelinePosts" data-committee-only class="primary">刷新帖子时间线</button><span id="timelineFoldStatus" class="muted"></span></div><section class="panel table-wrap"><table><thead><tr><th>首次发帖</th><th>项目</th><th>作者</th><th>标签</th><th>回复</th></tr></thead><tbody id="timelineRows"></tbody></table></section></div><div id="timelineTrackingPane" hidden><div class="toolbar tracking-actions"><button id="importTrackingText" commandfor="importTrackingDialog" command="show-modal">粘贴表格导入</button><button id="importTrackingZip">拖入 Notion ZIP 导出</button><input id="trackingZipFile" type="file" accept=".zip,application/zip" hidden><button id="refreshTracking" class="primary">刷新在跑项目</button><button id="rebuildTrackingAll">重建全部历史</button><button id="syncTrackingFunding">同步资金表（只读）</button></div><div class="toolbar tracking-filters"><input id="trackingSearch" placeholder="搜索项目、申请人或 Topic ID"><select id="trackingStatus"><option value="In-Progress" selected>In-Progress</option><option value="">全部状态</option><option>Pending</option><option>Submitted</option><option>Pre-review</option><option>Completion</option><option>Closure</option><option>申请人有话说</option><option>Rejection</option></select><label class="inline-check" title="横向滚动表格时固定首列，便于确认当前行对应哪个提案"><input id="trackingFreezeCol" class="check" type="checkbox" checked> 冻结首列</label><span id="trackingStatusText" class="muted"></span></div><section class="panel table-wrap tracking-wrap"><table class="tracking-table" title="实际资助：进行中取已发放；已完成或关停取资助金额"><thead><tr><th>项目 / 提案</th><th>申请人</th><th>分类</th><th>最初发帖日期</th><th>拟资助金额</th><th title="进行中取已发放；已完成或关停取资助金额">实际资助金额</th><th>开始</th><th>计划结项</th><th>实际结项</th><th>约定更新</th><th>仓库链接</th><th>Demo 链接</th><th>阶段历史 / Pending</th><th>最近动态</th></tr></thead><tbody id="trackingRows"></tbody></table></section></div></section>
 <section class="view" id="view-templates">
+  <div class="panel-head template-list-header">
+    <div class="template-list-tabs" role="group" aria-label="模板分类">
+      <button id="minutesTemplateTab" type="button" aria-pressed="true">核心模板</button>
+      <button id="legacyTemplateTab" type="button" aria-pressed="false">其他与自定义</button>
+      <button id="roleTemplateTab" type="button" aria-pressed="false" hidden>角色模板</button>
+      <button id="archiveTemplateTab" type="button" aria-pressed="false">历史归档</button>
+    </div>
+    <button id="newTemplate">＋ 新增模板</button>
+  </div>
+  <p class="muted" id="minutesTemplateHint">起草时按决议自动匹配。模板只调整措辞，结论和金额请在会议纪要中核对。</p>
+  <p class="muted" id="archiveTemplateHint" hidden>历史模板用于对照旧稿和保留原有设置。新草稿请使用核心模板或自定义模板。</p>
+  <div class="split">
+    <section class="panel list-pane">
+      <div id="templateList" class="menu-list" aria-label="回复模板列表"></div>
+    </section>
+    <section class="panel editor-pane" id="templatePane">
+      <div class="panel-head">
+        <h2 id="templateModeTitle">查看模板</h2>
+        <div class="actions">
+          <button id="templateJumpCore" hidden>查看对应核心模板</button>
+          <button id="editTemplate">编辑模板</button>
+          <button id="draftFromTemplate" class="primary">去起草</button>
+          <button id="cancelTemplate" hidden>取消</button>
+          <button id="saveTemplate" class="primary" hidden>保存模板</button>
+        </div>
+      </div>
+      <div id="templateGuide"></div>
+      <section id="roleTemplateSources" class="role-template-sources" hidden aria-label="历史回帖依据"></section>
+      <div id="templatePreview"></div>
+      <div id="templateEditor" hidden>
+        <label id="templateNameLabel">模板名称<input id="templateName" maxlength="120" readonly></label>
+        <label>说明<textarea id="templateDesc" maxlength="2000" rows="2" readonly></textarea></label>
+        <div class="form-row">
+          <label id="templateKindLabel">起草类型<select id="templateKind"><option value="reply">项目回帖</option><option value="pre_review">个人预审反馈</option><option value="report">报告 / 公告</option></select></label>
+          <label id="templateOpeningLabel"><span id="templateOpeningCaption">开场</span><select id="templateOpening"><option id="templateOpenEn" value="en">按公开回复生成英文开场</option><option id="templateOpenZh" value="zh">按公开回复生成中文开场</option><option id="templateOpeningOff" value="off">由模板处理开场</option></select></label>
+          <label id="templateKnowledgeLabel">技术知识<select id="templateKnowledge"><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label>
+        </div>
+        <div id="templateSections">
+          <label id="templateFormatLabel"><span id="templateFormatCaption">正文格式</span><small id="templateFormatHint" class="muted">填写 Markdown 标题、顺序或格式要求</small><textarea id="templateFormat" class="medium"></textarea></label>
+          <div id="templateReplySections">
+          <label id="templateDecisionLabel"><span id="templateDecisionCaption">本次结论</span><small id="templateDecisionHint" class="muted">根据当前单项决议</small><textarea id="templateDecision" class="short"></textarea></label>
+          <label id="templateReasonsLabel"><span id="templateReasonsCaption">理由与核查</span><small id="templateReasonsHint" class="muted">根据决议原有理由和相关证据</small><textarea id="templateReasons" class="short"></textarea></label>
+          <label id="templateNextStepsLabel"><span id="templateNextStepsCaption">下一步</span><small id="templateNextStepsHint" class="muted">根据已明确的要求或安排</small><textarea id="templateNextSteps" class="short"></textarea></label>
+          </div>
+          <div id="templateReplyEnding">
+            <label id="templateEndingLabel">收尾<select id="templateEndingLanguage"><option value="en">按回复历史生成英文收尾</option><option value="zh">按回复历史生成中文收尾</option><option value="off">关闭自动收尾</option></select></label>
+            <div id="templateEndingFields" class="form-row">
+              <label>首次回复<input id="templateEndingFirst" placeholder="留空使用默认措辞" maxlength="500"></label>
+              <label>后续回复，申请人已回复<input id="templateEndingReply" placeholder="留空使用默认措辞" maxlength="500"></label>
+              <label>后续跟进，无申请人新回复<input id="templateEndingFollowUp" placeholder="留空使用默认措辞" maxlength="500"></label>
+              <label>历史不完整或有冲突<input id="templateEndingNeutral" placeholder="留空使用中性措辞" maxlength="500"></label>
+            </div>
+            <label id="templateClosingLabel"><span id="templateClosingCaption">署名</span><textarea id="templateClosing" class="short"></textarea></label>
+          </div>
+        </div>
+      </div>
+      <details id="templateOriginal" class="template-original">
+        <summary id="templateSourceTitle">模板原文</summary>
+        <p id="templateSourceHint" class="muted">供对照。起草优先采用上面的分段规则。</p>
+        <textarea id="templateContent" aria-label="模板原文" class="medium" readonly></textarea>
+      </details>
+      <div class="actions" id="templateTools"><button id="copyTemplate">复制内容</button><button id="taskFromTemplate">创建任务</button></div>
+    </section>
+  </div>
   <section class="panel liaison-corpus" aria-labelledby="liaisonCorpusTitle">
     <div>
       <h2 id="liaisonCorpusTitle">xingtian 已发布措辞</h2>
@@ -37,55 +101,6 @@
     </div>
     <button type="button" id="liaisonCorpusSync" hidden>同步已发布回复</button>
   </section>
-  <div class="split">
-    <section class="panel list-pane">
-      <div class="panel-head template-list-header">
-        <div class="template-list-tabs" role="group" aria-label="模板分类">
-          <button id="legacyTemplateTab" type="button" aria-pressed="true">模板</button>
-          <button id="minutesTemplateTab" type="button" aria-pressed="false">周纪要</button>
-          <button id="roleTemplateTab" type="button" aria-pressed="false" hidden></button>
-        </div>
-        <button id="newTemplate">＋ 新增模板</button>
-      </div>
-      <p class="muted" id="minutesTemplateHint" hidden>在会议纪要中选择决议和回复事项。模板用于整理措辞，修改结论或拨款金额请先编辑纪要。</p>
-      <div id="templateList" class="menu-list"></div>
-    </section>
-    <section class="panel editor-pane">
-      <div class="panel-head"><h2 id="templateModeTitle">查看模板</h2><button id="editTemplate">编辑模板内容</button></div>
-      <label>模板名称<input id="templateName" readonly></label>
-      <label>说明<input id="templateDesc" readonly></label>
-      <section id="roleTemplateSources" class="role-template-sources" hidden aria-label="历史回帖依据"></section>
-      <div class="form-row">
-        <label>起草类型<select id="templateKind"><option value="reply">项目回帖</option><option value="pre_review">个人预审反馈</option><option value="report">报告 / 公告</option></select></label>
-        <label>开场<select id="templateOpening"><option value="en">按公开回复生成英文开场</option><option value="zh">按公开回复生成中文开场</option><option value="off">由模板处理开场</option></select></label>
-        <label>技术知识<select id="templateKnowledge"><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label>
-      </div>
-      <div id="templateSections">
-        <label id="templateFormatLabel">正文格式 <small class="muted">填写 Markdown 标题、顺序或格式要求</small><textarea id="templateFormat" class="medium"></textarea></label>
-        <div id="templateReplySections">
-        <label>本次结论 <small class="muted">根据当前单项决议</small><textarea id="templateDecision" class="short"></textarea></label>
-        <label>理由与核查 <small class="muted">根据决议原有理由和相关证据</small><textarea id="templateReasons" class="short"></textarea></label>
-        <label>下一步 <small class="muted">根据已明确的要求或安排</small><textarea id="templateNextSteps" class="short"></textarea></label>
-        </div>
-        <div id="templateReplyEnding">
-          <label>收尾<select id="templateEndingLanguage"><option value="en">按回复历史生成英文收尾</option><option value="zh">按回复历史生成中文收尾</option><option value="off">关闭自动收尾</option></select></label>
-          <div id="templateEndingFields" class="form-row">
-            <label>首次回复<input id="templateEndingFirst" placeholder="留空使用默认措辞" maxlength="500"></label>
-            <label>后续回复，申请人已回复<input id="templateEndingReply" placeholder="留空使用默认措辞" maxlength="500"></label>
-            <label>后续跟进，无申请人新回复<input id="templateEndingFollowUp" placeholder="留空使用默认措辞" maxlength="500"></label>
-            <label>历史不完整或有冲突<input id="templateEndingNeutral" placeholder="留空使用中性措辞" maxlength="500"></label>
-          </div>
-          <label>署名<textarea id="templateClosing" class="short"></textarea></label>
-        </div>
-      </div>
-      <details id="templateOriginal" class="template-original">
-        <summary>模板原文</summary>
-        <p class="muted">供对照。起草优先采用上面的分段规则。</p>
-        <textarea id="templateContent" aria-label="模板原文" class="medium" readonly></textarea>
-      </details>
-      <div class="actions"><button id="saveTemplate" class="primary" hidden>保存模板</button><button id="cancelTemplate" hidden>取消</button><button id="draftFromTemplate">🤖 去起草</button><button id="taskFromTemplate">📝 创建任务</button><button id="copyTemplate">复制内容</button></div>
-    </section>
-  </div>
 </section>
 <section class="view" id="view-draft">
   <div class="toolbar opinion-draft-toolbar">
@@ -94,7 +109,7 @@
     <button id="loadOpinionDraftPlan" type="button">读取会前意见并批量起草</button>
   </div>
   <div class="grid-2 draft-grid">
-    <section class="panel"><label>起草模板<select id="draftTemplate"></select></label><div class="form-row"><label>人物风格<select id="draftCharacter"></select></label><label>AI 模型<select id="draftModel"></select></div><p id="draftSigner" class="muted" hidden></p><label>项目帖子<select id="draftProject"><option value="">手动输入 URL</option></select></label><label>项目帖子 URL<input id="draftUrl" placeholder="https://talk.nervos.org/t/.../12345"></label><label>关联会议<select id="draftMeeting"><option value="">不关联</option></select></label><div class="actions"><button id="loadResolution">📋 读取会议纪要并匹配</button><button id="openPreReviewAgenda" type="button">查看上会预审</button><span id="resolutionPreview" class="muted"></span></div><label>技术知识<select id="draftKnowledge"><option value="">按所选模板</option><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label><label class="inline-check"><input id="draftUseWeekly" class="check" type="checkbox" checked> 使用匹配的巡查周报</label><details class="draft-situation-choices"><summary>核对本次诉求与结论</summary><p class="muted">项目阶段取自 Talk 当前标签。</p><div class="form-row"><label>本次诉求<select id="draftMatter"></select></label><label>本次结论<select id="draftOutcome"></select></label></div></details><label>补充内容<textarea id="draftSupplement" class="short"></textarea></label><button id="generateDraft" class="primary wide">生成单帖草稿</button><div class="actions"><button id="refreshDraftPage">🔄 刷新本页</button><span id="draftStatus" class="muted"></span></div></section>
+    <section class="panel"><label>起草模板<select id="draftTemplate" aria-describedby="draftTemplateHint"></select></label><p id="draftTemplateHint" class="muted" aria-live="polite" hidden></p><div class="form-row"><label>人物风格<select id="draftCharacter"></select></label><label>AI 模型<select id="draftModel"></select></div><p id="draftSigner" class="muted" hidden></p><label>项目帖子<select id="draftProject"><option value="">手动输入 URL</option></select></label><label>项目帖子 URL<input id="draftUrl" placeholder="https://talk.nervos.org/t/.../12345"></label><label>关联会议<select id="draftMeeting"><option value="">不关联</option></select></label><div class="actions"><button id="loadResolution">📋 读取会议纪要并匹配</button><button id="openPreReviewAgenda" type="button">查看上会预审</button><span id="resolutionPreview" class="muted"></span></div><label>技术知识<select id="draftKnowledge"><option value="">按所选模板</option><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label><label class="inline-check"><input id="draftUseWeekly" class="check" type="checkbox" checked> 使用匹配的巡查周报</label><details class="draft-situation-choices"><summary>核对本次诉求与结论</summary><p class="muted">项目阶段取自 Talk 当前标签。</p><div class="form-row"><label>本次诉求<select id="draftMatter"></select></label><label>本次结论<select id="draftOutcome"></select></label></div></details><label>补充内容<textarea id="draftSupplement" class="short"></textarea></label><button id="generateDraft" class="primary wide">生成单帖草稿</button><div class="actions"><button id="refreshDraftPage">🔄 刷新本页</button><span id="draftStatus" class="muted"></span></div></section>
     <section class="panel"><div class="panel-head"><h2>最终回复草稿</h2><div><button id="copyDraft">复制</button><button id="translateDraft">中英互译</button> <a id="draftOpenOriginal" target="_blank" rel="noreferrer" hidden>打开论坛原帖 ↗</a></div></div><textarea id="draftOutput" class="output"></textarea><details id="draftContext" hidden><summary>查看三项起草依据</summary><div id="draftContextContent" class="draft-context"></div></details><details><summary>查看生成 Prompt</summary><textarea id="draftPrompt" class="short" readonly></textarea></details><details id="analysisDetails" hidden><summary>预审分析报告（阶段一）</summary><textarea id="draftAnalysis" class="medium" readonly></textarea></details></section>
   </div>
   <section class="panel meeting-draft-plan" id="meetingDraftPlan" hidden>

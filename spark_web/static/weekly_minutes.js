@@ -42,7 +42,7 @@
       if(!topics.includes(String(row.topic_id))||row.action==='skip'){skipped++;continue}
       // Never infer payments, grant terms or an override of an existing draft.
       if(row.action!=='generate'||!row.selected||row.needs_review||row.requires_confirmation||
-         row.budget||['通过','有条件通过','同意拨款','通过评审 + 同意拨款','暂无沟通'].includes(row.decision)||
+         row.budget||['通过','有条件通过','同意拨款','通过评审 + 同意拨款','暂无沟通','通过并结项','部分通过并结项'].includes(row.decision)||
          row.draft_situation?.request?.ids?.includes('payment')){
         attention++;continue;
       }
@@ -257,7 +257,7 @@
     const result=await requestReplyDraft({...meetingDraftPayload(item,options,plan),...selection});
     if(!result)return null;
     if(!result.content||!result.draft_id)throw new Error('未生成可入队草稿');
-    return result.draft_id;
+    return result;
   }
 
   generateButton.onclick=async()=>{
@@ -276,10 +276,10 @@
         message.textContent='正在生成 '+(i+1)+' / '+rows.length+' · '+row.project;
         results.set(row.key,{status:'working',message:'生成中'});draw();
         try{
-          const id=await draftOne(week,row,options);
-          if(id){
+          const draft=await draftOne(week,row,options);
+          if(draft){
             done++;selected.delete(row.key);
-            results.set(row.key,{status:'success',message:'已入队'});
+            results.set(row.key,{status:'success',message:draft.companion_id?'短回复与报告均已入队':'已入队'});
           }else{
             cancelled++;results.set(row.key,{status:'cancelled',message:'已取消'});
           }
@@ -372,6 +372,16 @@
       const items=row.reopen_required?[]:row.past_round?
         rec?.past_rounds?.find(r=>String(r.number)===row.round)?.items:rec?.opinions;
       const name=minutesCell(row.project)+(row.round?' · 第 '+minutesCell(row.round)+' 轮':'');
+      if(row.review_scene){
+        lines.push('', '### '+name+' · '+minutesCell(MinutesTable.sceneNames[row.review_scene]));
+        const fields={request_floor:'申请楼层',request_summary:'申请人诉求',checklist:'交付核验',
+          grant_source:'立项依据',grant_usd:'立项总额（USD）',grant_ckb:'立项总量（CKB）',
+          paid_ckb:'已付（CKB）',reserved_ckb:'已批未付（CKB）',payout_ckb:'本次批准（CKB）',
+          follow_up:'后续要求',internal_note:'内部备注'};
+        for(const [key,label] of Object.entries(fields)){
+          if(row[key])lines.push('',label+' · '+minutesCell(row[key]));
+        }
+      }
       if('memo' in row)lines.push('', '### '+name+' · 内部备注','',
         [minutesCell(row.memo),row.memo_budget&&'待核预算 '+minutesCell(row.memo_budget),
          minutesLink(row.memo_talk_url)].filter(Boolean).join(' · '));
