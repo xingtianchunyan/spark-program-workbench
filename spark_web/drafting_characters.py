@@ -136,9 +136,13 @@ def public_profile(character):
     return {**profile, "decision_position": "last" if profile.get("decision_position") == "last" else "first"}
 
 
-def formal_guide(profile):
+def formal_guide(profile, *, body_only=False):
     """An explicit public section is the only free-form persona text used for formal replies."""
     tone = [profile.get("basic_style"), profile.get("formal_style")]
+    if body_only:
+        # Structure belongs to the renderer. Existing stored profiles also
+        # contain the old defaults, so filter at use time, not on disk.
+        tone[0] = re.sub(r"具体感谢后先交代决定|先交代处理对象和结果|再给出结论", "", tone[0] or "").replace("，。", "。").lstrip("，")
     if account_key(profile.get("id")) == "xingtianchunyan":
         default = public_profile(None)
         for source in (profile, default):

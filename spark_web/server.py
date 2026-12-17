@@ -271,7 +271,10 @@ def _render_draft(plan):
                 prompt += ("\n\n用空行分段，每段末另起一行写 [[basis:编号1,编号2]]，只写该段实际使用的依据编号。"
                            "例如某段只依据第一条核验记录时用 [[basis:V1]]。不要输出其他内容。")
             else:
-                prompt = review_basis.annotate_prompt(prompt, sources)
+                # The evidence panel keeps D, the prose writer gets only supporting sources.
+                controlled = plan["draft_context"].get("proposal_outcome")
+                prompt = review_basis.annotate_prompt(prompt, {k: v for k, v in sources.items()
+                                                               if not (controlled and k == "D")})
         content, error = _call_ai("reply_draft", provider, api_key, prompt, plan["model"], timeout=timeout)
         if error:
             raise RuntimeError(error)

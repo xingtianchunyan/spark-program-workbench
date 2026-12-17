@@ -2,6 +2,9 @@
 import re
 import unicodedata
 from decimal import Decimal
+from collections import Counter
+
+from . import applicant_update, execution_echo, proposal_prose, reply_quality
 
 from .execution_decisions import COMBINED, FUNDING, allowed, reply_options, valid_funding
 from .execution_replies import CLOSURES, COMPLETIONS
@@ -230,6 +233,30 @@ def _manual_clarification(after, resolution):
     return candidates[0]
 
 
+def proposal_outcome(context, resolution):
+    outcome = context.get("proposal_outcome")
+    if not outcome and context.get("fixed_decision"):
+        # Drafts created before the explicit outcomes field.
+        inferred = resolution.get("decision") or (context.get("writing") or {}).get("outcome")
+        if inferred in ("拒绝", "待定") and not resolution.get("review_scene"):
+            outcome = inferred
+    return outcome
+
+
+def validate_prose(text, context, resolution, project=""):
+    """Check prose outside the authoritative block, including accepted edits."""
+    outcome = proposal_outcome(context, resolution)
+    if outcome:
+        proposal_prose.clean(text, outcome, fixed=context.get("fixed_decision", ""), verify=True)
+        applicant_update.validate(text, context)
+    else:
+        situation = context.get("draft_situation") or {}
+        if (reply_quality.applies(context, context.get("writing"))
+                and reply_quality.has_review_echo(text, situation, project)):
+            _reject("正文重复了本轮评审决定，请保留一处")
+        execution_echo.validate(text, context, resolution)
+
+
 def validate_edit(document, after, *, human_edit=False) -> str | None:
     """Validate changed paragraphs and return a replacement decision only for a manual rewording."""
     basis = document.get("basis") or {}
@@ -246,16 +273,24 @@ def validate_edit(document, after, *, human_edit=False) -> str | None:
                     and resolution.get("decision") == "待补充说明" and recorded in (None, "", "待补充说明")
                     and resolution.get("review_scene") in ("final", "milestone"))
     replacement = None
-    if can_rephrase:
+    outcome = proposal_outcome(context, resolution)
+    if human_edit and fixed and outcome in ("拒绝", "待定") and not context.get("fixed_funding"):
+        blocks = [block.strip() for block in _PARAGRAPHS.split(after)]
+        count = blocks.count(fixed.strip())
+        if count > 1:
+            _reject("请只保留一处本轮立项决定")
+        if not count:
+            replacement = proposal_prose.manual_decision(blocks, outcome, fixed)
+    elif can_rephrase:
         blocks = [block.strip() for block in _PARAGRAPHS.split(after)]
         if blocks.count(fixed.strip()) != 1:
             replacement = _manual_clarification(after, resolution)
     elif fixed or context.get("fixed_funding"):
         # A surrounding insertion ("not", "~~" etc.) can reverse an intact substring.
         for statement in filter(None, (fixed, context.get("fixed_funding"))):
-            needle = "\n\n" + statement.strip() + "\n\n"
-            count = ("\n\n" + before.strip() + "\n\n").count(needle)
-            if count and count != ("\n\n" + after.strip() + "\n\n").count(needle):
+            needle = re.compile(r"(?:^|\n\n)" + re.escape(statement.strip()) + r"(?=\n\n|$)")
+            count = len(needle.findall(before.strip()))
+            if count and count != len(needle.findall(after.strip())):
                 _reject("不能更改已确认的决议句或资金明细")
     if not resolution:
         # Votes-only proposal drafts can have a fixed decision without a meeting.
@@ -264,10 +299,28 @@ def validate_edit(document, after, *, human_edit=False) -> str | None:
         else:
             resolution = {"decision": (context.get("writing") or {}).get("outcome")}
     # Leave unchanged system-rendered grant schedules and earlier manual edits alone.
-    unchanged = set(before.split("\n\n"))
-    for paragraph in after.split("\n\n"):
-        if paragraph not in unchanged:
+    unchanged = Counter(_PARAGRAPHS.split(before))
+    if outcome and not human_edit:
+        # Reuse only the archived committee material. A forum quote, a
+        # knowledge hit or the text of a proposed rewrite is not authority.
+        from .committee_writing import public_text
+        from .meeting_agenda import OPINION_GROUP
+        authority = {"N1": {"text": public_text(str(resolution.get("note") or ""))}}
+        for index, row in enumerate((basis.get("committee_opinions") or {}).get("items", [])):
+            if (OPINION_GROUP.get(row.get("decision")) == outcome
+                    and row.get("username") in (context.get("writing") or {}).get("candidates", [])):
+                authority[f"C{index}"] = {"text": row.get("note") or ""}
+    for paragraph in _PARAGRAPHS.split(after):
+        if unchanged[paragraph]:
+            unchanged[paragraph] -= 1
+        else:
             validate_body(paragraph, resolution)
+            if fixed and paragraph.strip() != replacement:
+                if fixed in paragraph:
+                    _reject("请只保留一处正式决定，并与其他文字分段")
+                validate_prose(paragraph, context, resolution)
+                if outcome and not human_edit:
+                    proposal_prose.check_referral(paragraph, authority)
             if can_rephrase:
                 normalized = unicodedata.normalize("NFKC", paragraph).lower().translate(_MARKUP)
                 if _NEW_TERMS.search(" ".join(normalized.split())):
