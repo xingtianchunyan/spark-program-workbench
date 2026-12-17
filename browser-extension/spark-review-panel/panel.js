@@ -250,6 +250,83 @@ function executionSummary(ex, meeting, topic, parent=main) {
     }
   }
 }
+// The preview and the real form use identical server choices. Without a
+// voter callback, all state stays in this element and never enters the editor.
+function ballotControls(parent,{primary,options,execution,countedAs,choice='',amount='',onVote}) {
+  const practice=!onVote;
+  const row=add(parent,'div','',execution?'execution-votes':'row split');
+  const base=()=>primary.find(k=>k===choice || options[k]?.choice===choice);
+  const buttons=primary.map(k=>{
+    const select=()=>{
+      choice=base()===k?'':k;
+      if (budget) budget.value='';
+      draw(true);
+    };
+    if (!practice) return button(row,k,select);
+    const control=add(row,'button',k);
+    control.type='button';
+    control.onclick=select;
+    return control;
+  });
+  let budget;
+  if (execution) {
+    const funding=add(parent,'label',practice?'模拟拨款建议（按立项总额，可选）':'建议拨款（按立项总额，可选）','vote-budget');
+    budget=add(funding,'input');
+    budget.name=practice?'preview_budget':'suggested_budget';
+    budget.type='text';
+    budget.autocomplete='off';
+    budget.placeholder='例如 40% 或 400 USD';
+    budget.value=choice ? amount : '';
+    budget.oninput=()=>draw(true);
+  }
+  const second=add(parent,'div','','row');
+  second.id=practice?'practiceHint':'preview';
+  const label=add(second,'label');
+  const lean=add(label,'input');
+  lean.type='checkbox';
+  const supplement=add(label,'span');
+  const hint=add(second,'strong','','accent');
+  hint.setAttribute('aria-live','polite');
+  lean.onchange=()=>{
+    const k=base();
+    choice=lean.checked?options[k].choice:k;
+    draw(true);
+  };
+  let simulate;
+  if (practice) {
+    // Deliberately avoid task(), status(), the meeting heartbeat and all API calls.
+    simulate=add(parent,'button','模拟提交评审');
+    simulate.type='button';
+    simulate.onclick=()=>{
+      const value=budget && !budget.parentElement.hidden ? budget.value.trim() : '';
+      if (value && !PanelHost.validFunding(value)) {
+        hint.textContent='请填写正数美元金额或不超过 100% 的正比例，最多两位小数。';
+        return;
+      }
+      hint.textContent=['模拟完成',choice,value,'未发送，不计票'].filter(Boolean).join(' · ');
+    };
+  }
+  function draw(changed=false) {
+    const k=base(), opt=options[k];
+    buttons.forEach(b=>b.setAttribute('aria-pressed', String(b.textContent===k)));
+    if (budget) {
+      budget.parentElement.hidden=!PanelHost.portion(choice);
+      if (budget.parentElement.hidden) budget.value='';
+    }
+    lean.parentElement.hidden=!opt;
+    lean.checked=!!opt && choice===opt.choice;
+    supplement.textContent=opt?.label||'';
+    if (practice) {
+      simulate.disabled=!choice;
+      hint.textContent=choice?'模拟票向 · '+countedAs(choice):'';
+    } else {
+      hint.textContent=choice?(k?'':'旧记录 · '+choice+'　')+'本票计为'+countedAs(choice):'仅留言不计票';
+      if (changed) onVote(choice);
+    }
+  }
+  draw();
+  return budget;
+}
 async function openProject(p,meeting=null) {
   const week=meeting?.week || state.user.week, topic=p.topic_id;
   const data=await api('meeting-items/opinions?'+new URLSearchParams({week,topic_id:topic}));
@@ -284,51 +361,34 @@ async function openProject(p,meeting=null) {
     PanelMeeting.opinions(meeting);
   }
   if (data.closed) {add(main,'h2','本轮已发布');return}
-  const primary=execution ? PanelHost.sceneChoices(execution,data.ballot_rules) : data.ballot_rules.primary;
-  if (!primary.length) {add(main,'p','请刷新或更新侧栏后重新核对评审事项。','warn');return;}
-  const options=execution ? {} : data.ballot_rules.options;
-  const countedAs=choice=>execution ? choice : data.ballot_rules.counted_as[choice];
+  if (p.archived || data.archived) {add(main,'h2','历史记录 · 只读');return}
+  const rules=data.ballot_rules || {};
+  const primary=execution ? PanelHost.sceneChoices(execution,rules) : rules.primary || [];
+  if (!primary.length) {
+    add(main,'p','请刷新或更新侧栏后重新核对评审事项。','warn');
+    if (data.can_vote) return;
+  }
+  const options=execution ? {} : rules.options || {};
+  const countedAs=choice=>execution ? choice : rules.counted_as?.[choice] || choice;
   let own=data.items.find(item=>item.username===data.username);
   let choice=data.can_vote ? own?.decision||'' : '';
   if (execution && choice && (!primary.includes(choice) || own.review_scene!==execution.scene)) {
     add(main,'p','此前的表态与当前评审事项不同，请重新选择。','warn');
     choice='';
   }
-  const getBase=()=>primary.find(k=>k===choice || options[k]?.choice===choice);
-  const buttons=[];
-  let lean, supplement, preview, budget;
+  const controls={primary,options,execution,countedAs};
+  let budget;
   const amount=()=>budget && !budget.parentElement.hidden ? budget.value.trim() : '';
   if (data.can_vote) {
     add(main,'h2','我的表态');
-    const row=add(main,'div','',execution?'execution-votes':'row split');
-    for (const k of primary) buttons.push(button(row,k,()=>{
-      choice=getBase()===k?'':k;
-      if (budget) budget.value='';
-      update();
-    }));
-    if (execution) {
-      const funding=add(main,'label','建议拨款（按立项总额，可选）','vote-budget');
-      budget=add(funding,'input');
-      budget.name='suggested_budget';
-      budget.type='text';
-      budget.autocomplete='off';
-      budget.placeholder='例如 40% 或 400 USD';
-      budget.value=choice ? own?.budget || '' : '';
-      budget.oninput=update;
-    }
-    const second=add(main,'div','','row');
-    second.id='preview';
-    const label=add(second,'label');
-    lean=add(label,'input');
-    lean.type='checkbox';
-    supplement=add(label,'span');
-    preview=add(second,'strong','','accent');
-    preview.setAttribute('aria-live','polite');
-    lean.onchange=()=>{
-      const k=getBase();
-      choice=lean.checked?options[k].choice:k;
-      update();
-    };
+    budget=ballotControls(main,{...controls,choice,amount:own?.budget||'',onVote:value=>{choice=value;update();}});
+  } else if (primary.length && data.can_vote===false && state.user.can_vote===false &&
+             data.username==='xingtianchunyan') {
+    const box=add(main,'section','','box practice');
+    box.setAttribute('aria-label','委员评审预览');
+    add(box,'h2','委员评审 · 仅预览，不计票');
+    add(box,'p','选择和模拟金额仅在本页显示。下方留言可单独发送。','meta');
+    ballotControls(box,controls);
   }
   add(main,'h2',data.can_vote?'我的具体意见':'联络员留言');
   const note=add(main,'textarea');
@@ -367,7 +427,7 @@ async function openProject(p,meeting=null) {
       if (current?.execution && current.execution.scene!==execution.scene)
         throw Error('评审事项已变化，请复制未提交的意见后刷新。');
       body.review_scene=execution.scene;
-      body.budget=amount();
+      if (data.can_vote) body.budget=amount();
     }
     if (meeting) body.meeting=await PanelMeeting.beforeVote(meeting,own);
     const result=await api('meeting-items/opinions',body);
@@ -393,18 +453,6 @@ async function openProject(p,meeting=null) {
     status('已提交 · '+p.title+(choice?' · 计入'+countedAs(choice):' · 仅留言'));
   },'primary');
   function update() {
-    if(data.can_vote) {
-      const base=getBase(), opt=options[base];
-      buttons.forEach(b=>b.setAttribute('aria-pressed', String(b.textContent===base)));
-      if (budget) {
-        budget.parentElement.hidden=!PanelHost.portion(choice);
-        if (budget.parentElement.hidden) budget.value='';
-      }
-      lean.parentElement.hidden=!opt;
-      lean.checked=!!opt && choice===opt.choice;
-      supplement.textContent=opt?.label||'';
-      preview.textContent=choice?(base?'':'旧记录 · '+choice+'　')+'本票计为'+countedAs(choice):'仅留言不计票';
-    }
     save.disabled=(!choice&&!note.value.trim()) || (!!meeting && own && !own.origin_week &&
       choice===(own.decision||'') && amount()===(own.budget||'') && note.value===(own.note||''));
     save.textContent=save.disabled && meeting && own && !own.origin_week && (choice||note.value.trim()) ?

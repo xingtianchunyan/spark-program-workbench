@@ -50,7 +50,14 @@ class ProposalPanelTest(unittest.TestCase):
             index:0, opinions:[],votes:{},missing:[],busy:[]};
           let active='101', tabEvent;
           window.chrome=window.chrome || {};
-          window.opened=[];window.writes=[];window.reads=[];
+          window.opened=[];window.writes=[];window.reads=[];window.requests=[];
+          window.asLiaison=async(closed=false)=>{
+            alpha.closed=closed;
+            profile.member=room.member='xingtianchunyan';
+            profile.can_vote=false;
+            room.active=false;
+            await refresh(false);
+          };
           chrome.tabs={query:async()=>[{url:'https://talk.nervos.org/t/'+active}],
             onActivated:{addListener:f=>{tabEvent=f}},onUpdated:{addListener(){}},
             create:async info=>{opened.push(info.url);return {id:5}}};
@@ -64,13 +71,15 @@ class ProposalPanelTest(unittest.TestCase):
           window.fetch=async (address,options)=>{
             const url=new URL(address), path=url.pathname.slice(5), topic_id=url.searchParams.get('topic_id');
             const p=profile.detail_projects.find(p=>p.topic_id===topic_id);
+            requests.push(path);
             const body=options.body && JSON.parse(options.body);
             const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status});
             if (body && body.action!=='heartbeat') writes.push(body);
             if (path==='review-panel') return json(profile);
             if (path==='live-meeting') return json(room);
             if (path==='meeting-items/opinions') return json({...p,username:profile.member,items:[],votes:{},
-              can_vote:true,ballot_rules:{primary:['通过','待定','拒绝'],counted_as:{},options:{}}});
+              can_vote:profile.can_vote,ballot_rules:{primary:['通过','待定','拒绝'],
+                counted_as:{'待定 · 偏拒绝':'拒绝'},options:{'待定':{choice:'待定 · 偏拒绝',label:'偏拒绝'}}}});
             if (path==='review-panel/detail') {
               reads.push(topic_id);
               if (window.delay===topic_id) await new Promise(done=>window.release=done);
@@ -122,6 +131,58 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertEqual(p.evaluate("writes[0].topic_id"),"101")
         self.assertEqual(p.evaluate("writes[0].budget"),"40%")
 
+    def test_liaison_preview_is_local_and_separate_from_real_comment(self):
+        p=self.page
+        p.evaluate("asLiaison()")
+        p.get_by_text("待办 0",exact=True).wait_for()
+        p.get_by_text("全部项目",exact=True).click()
+        p.locator("main .card").filter(has_text="Beta").click()
+        box=p.get_by_role("region",name="委员评审预览")
+        box.get_by_text("委员评审 · 仅预览，不计票",exact=True).wait_for()
+        self.assertTrue(p.get_by_text("提交留言",exact=True).is_disabled())
+        p.evaluate("requests.length=0")
+        box.get_by_role("button",name="待定").click()
+        box.get_by_label("偏拒绝").check()
+        self.assertIn("模拟票向 · 拒绝",box.inner_text())
+        box.get_by_text("模拟提交评审").click()
+        self.assertIn("待定 · 偏拒绝 · 未发送，不计票",box.inner_text())
+        self.assertEqual(p.evaluate("requests"),[])
+        self.assertFalse(p.evaluate("state.dirty || state.busy || state.editor.choice()"))
+        p.locator("#home").click()
+        p.get_by_text("待办 0",exact=True).wait_for()
+        p.locator("main .card").filter(has_text="Alpha").click()
+        box.get_by_text("模拟提交评审").wait_for()
+        p.evaluate("requests.length=0")
+        box.get_by_text("通过评审",exact=True).click()
+        box.locator("input[name=preview_budget]").fill("110%")
+        box.get_by_text("模拟提交评审").click()
+        self.assertIn("不超过 100%",box.inner_text())
+        box.locator("input[name=preview_budget]").fill("40%")
+        box.get_by_text("模拟提交评审").click()
+        self.assertIn("通过评审 · 40% · 未发送，不计票",box.inner_text())
+        self.assertTrue(p.locator("main").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        self.assertFalse(p.evaluate("state.dirty || state.busy || state.editor.choice()"))
+        self.assertEqual(p.evaluate("requests"),[])
+        self.assertFalse(p.evaluate("writes"))
+        p.locator("main>textarea").fill("请核对演示")
+        p.get_by_text("提交留言",exact=True).click()
+        p.wait_for_function("writes.length===1")
+        body=p.evaluate("writes[0]")
+        self.assertEqual(body["decision"],"")
+        self.assertEqual(body["note"],"请核对演示")
+        self.assertNotIn("budget",body)
+        self.assertNotIn("40%",str(body))
+        p.get_by_text("待办 0",exact=True).wait_for()
+
+    def test_closed_project_has_no_practice_or_comment_actions(self):
+        p=self.page
+        p.evaluate("asLiaison(true)")
+        p.get_by_text("全部项目",exact=True).click()
+        p.locator("main .card").filter(has_text="Alpha").click()
+        p.get_by_text("本轮已发布",exact=True).wait_for()
+        self.assertFalse(p.locator("main .practice, main textarea, footer button").count())
+        self.assertFalse(p.evaluate("writes"))
+
     def test_archive_links_races_unknown_and_signout(self):
         p=self.page
         p.evaluate("window.delay='101'")
@@ -135,6 +196,7 @@ class ProposalPanelTest(unittest.TestCase):
         p.locator("#proposalPicker").select_option("303")
         p.get_by_text("Update Archived").wait_for()
         self.assertIn("归档记录",p.locator("#proposalBody").inner_text())
+        self.assertIn("历史预审存档（只读）",p.locator("#proposalBody").inner_text())
         self.assertIn("Preliminary notes",p.locator("#proposalBody").text_content())
         self.assertIn("Previously discussed",p.locator("#proposalBody").text_content())
         self.assertNotIn("Update Alpha",p.locator("#proposalBody").text_content())

@@ -37,7 +37,7 @@ summary{cursor:pointer;font-size:13px}
 label{display:flex;align-items:center;gap:7px}
 input{accent-color:var(--lime);width:16px;height:16px;margin:0}
 .split button{flex:1}
-#preview{padding:8px 0;min-height:37px}
+#preview,#practiceHint{padding:8px 0;min-height:37px}
 textarea{display:block;padding:11px;width:100%;resize:vertical;border-radius:8px;background:#0d1016;color:var(--fg);border:1px solid #43536b}
 #copy{font-size:15px;line-height:1.7;min-height:200px;field-sizing:content;max-height:54vh}
 .quote{display:block;text-align:left;white-space:pre-wrap;font-weight:400;color:var(--warn);border:0;border-left:2px solid var(--warn);border-radius:0;background:transparent;margin:8px 0;overflow-wrap:anywhere}
@@ -74,7 +74,7 @@ footer{padding:10px 14px}
 #main>h2{margin:12px 0 6px}
 #main>.meta button.link{color:var(--blue)}
 #roomOpinions .box{white-space:pre-wrap}
-#preview{gap:5px}
+#preview,#practiceHint{gap:5px}
 :where(main,footer) :is(select,input,textarea){color:var(--fg)}
 textarea::placeholder,input::placeholder{color:#a4b5c8}
 .execution {display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
@@ -111,3 +111,7 @@ textarea::placeholder,input::placeholder{color:#a4b5c8}
 #proposalBody h1 {font-size:17px}
 #proposalBody details>p {margin-top:6px}
 #proposalBody details details {margin-left:9px;border-bottom:0}
+
+.practice {border-color:#526a8b}
+.practice h2 {margin-top:0;color:var(--blue)}
+.practice>button {width:100%;color:var(--blue)}
