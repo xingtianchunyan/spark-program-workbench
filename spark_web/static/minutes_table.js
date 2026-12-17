@@ -10,7 +10,11 @@
     return phase === 'submitted' ? 'pre_review' : phase;
   };
   const amountLabel = value => /^\d+(?:\.\d+)?$/.test(value) ? value + ' USD' : value;
-  const replyKeys = ['reply_matter','funding_action','milestone_id','reminder_level','notice_format','closure_scope'];
+  const sceneNames = {progress:'日常项目跟进', milestone:'阶段性交付评审', final:'最终交付评审'};
+  const grantKeys = ['grant_usd','grant_ckb','paid_ckb','reserved_ckb','grant_source'];
+  const caseKeys = ['request_floor','request_summary','checklist','follow_up','internal_note'];
+  const replyKeys = ['reply_matter','funding_action','milestone_id','reminder_level','notice_format','closure_scope',
+    'review_scene',...caseKeys,...grantKeys,'payout_ckb'];
   const fundingLabels = {defer:'暂缓拨款', decline:'本期不予拨款'};
   const reminderLabels = {gentle:'普通提醒', strong:'加强提醒', final:'最终通知'};
   const noticeLabels = {short:'简短通知', report:'公开报告'};
@@ -25,6 +29,12 @@
       row.status === '本周无更新' ? '—' : row.majority ? '多数' + row.majority : '未决');
   }
   function replyLabel(row) {
+    if (row.review_scene) {
+      const pay = {defer:'暂缓决定', all:'全部未批余额', stop:'不再拨款', approve:'批准拨款'};
+      return [row.milestone_id, row.reminder_level === 'first' ? '首次更新提醒' : reminderLabels[row.reminder_level],
+        pay[row.funding_action], row.payout_ckb && row.payout_ckb + ' CKB',
+        isCompletion(row.decision) ? '短回复及结项报告' : noticeLabels[row.notice_format]].filter(Boolean).join(' · ');
+    }
     return [row.milestone_id, row.reply_matter !== 'funding' && fundingLabels[row.funding_action],
       reminderLabels[row.reminder_level], scopeLabels[row.closure_scope], noticeLabels[row.notice_format]]
       .filter(Boolean).join(' · ');
@@ -54,8 +64,13 @@
     return [...approvals, ...execution];
   }
 
-  function confirmOptions(phase, majority) {
+  function confirmOptions(phase, majority, review) {
     if (phase === 'in_progress') {
+      if (review?.scene && review.choices?.length && !approvals.includes(majority)) {
+        const allowed = review.choices.filter(v => v === majority ||
+          !majority && review.scene === 'progress' && ['肯定与鼓励','提醒更新','回应问题','暂无沟通'].includes(v));
+        return majority ? allowed : ['待定论', ...allowed];
+      }
       const votes = {通过:['通过评审','同意拨款','完成'], 拒绝:['未通过评审','关闭']};
       return [...(votes[majority] || ['待定论']), '提醒更新', '暂无沟通'];
     }
@@ -134,6 +149,10 @@
     if (row.reason) box.append(el('div', 'wm-hint', row.reason));
     if (row.memo) box.append(el('div', 'wm-text', '内部备注 · ' + row.memo));
     if (row.note) box.append(el('div', 'wm-text', row.note));
+    if (row.internal_note) box.append(el('div', 'wm-text', '内部备注 · ' + row.internal_note));
+    if (row.review_scene || row.execution) {
+      box.append(reviewCard({...row.execution, ...row, scene:row.review_scene || row.execution?.scene}, row.topic_id));
+    }
     if (past) box.append(el('div', 'wm-meta', [past.ended, past.reason].filter(Boolean).join(' · ')));
     box.append(el('strong', 'wm-label', '委员原始意见（' + items.length + '）'), originals(items));
     if (!record) return box;
@@ -172,6 +191,325 @@
     if (!match) return false;
     const amount = Number(match[1] || match[2]);
     return amount > 0 && (!['%', '％'].includes(match[3]) || amount <= 100);
+  }
+
+  const isCompletion = outcome => ['通过并结项', '部分通过并结项'].includes(outcome);
+  function reviewCard(info, topic, onSettings) {
+    const panel = el('div','execution-card');
+    const line = el('div', 'wm-line');
+    line.append(el('strong', '', sceneNames[info.scene] || '执行中项目'),
+      el('span', 'wm-meta', info.manual ? '主持人已指定' : info.waiting ? '等待补充材料' : info.reason || ''));
+    if (onSettings) line.append(button('execution-settings', '跟进规则', onSettings));
+    panel.append(line);
+    const add = (parent, text, cls='wm-text') => { if (text) parent.append(el('div', cls, text)); };
+    const request = el('div', 'wm-line');
+    if (/^\d+$/.test(topic) && /^[1-9]\d*$/.test(info.request_floor)) {
+      request.append(link(topic,'申请人第 ' + info.request_floor + ' 楼', info.request_floor));
+    }
+    if (info.request_summary) request.append(el('span', '', info.request_summary));
+    if (request.children.length) panel.append(request);
+    if (info.recommendation) add(panel, '建议 · ' + info.recommendation, 'wm-ready');
+    if (info.warning) add(panel, info.warning, 'wm-hint');
+    const more = el('details');
+    more.append(el('summary','','进度、交付依据与资金'));
+    for (const request of info.requests || []) {
+      if (request.summary && request.summary !== info.request_summary) add(more, '第 ' + request.floor + ' 楼 · ' + request.summary);
+    }
+    add(more, [info.start_date && (info.start_basis || '开始') + ' ' + info.start_date,
+      info.last_update && '上次更新 ' + info.last_update, info.due_date && '应更新 ' + info.due_date].filter(Boolean).join(' · '));
+    if (info.follow_up) add(more, '跟进要求\n' + info.follow_up);
+    if (info.checklist) add(more, '交付核验\n' + info.checklist);
+    if (info.evidence) add(more, '待核对材料\n' + info.evidence);
+    add(more, info.grant_usd && info.grant_ckb ? '立项总额 ' + info.grant_usd + ' USD · ' + info.grant_ckb + ' CKB' : '立项总额待核对');
+    add(more, [info.paid_ckb && '实付 ' + info.paid_ckb + ' CKB',
+      info.reserved_ckb && '已批未付 ' + info.reserved_ckb + ' CKB', info.grant_source].filter(Boolean).join(' · '));
+    panel.append(more);
+    return panel;
+  }
+
+  // Preview only. The service recalculates using the original USD / CKB grant on save.
+  function previewGrant(fields, amount, action, decision) {
+    const units=(value,places)=>{
+      if (!/^\d{1,21}(?:\.\d{1,8})?$/.test(value)) return null;
+      const [whole,part='']=value.split('.');
+      if (part.length>places) return null;
+      return BigInt(whole+part.padEnd(places,'0'));
+    };
+    const ckb=value=>{
+      const digits=String(value).padStart(9,'0');
+      return digits.slice(0,-8)+('.'+digits.slice(-8)).replace(/0+$/,'').replace(/\.$/,'')+' CKB';
+    };
+    const [usd,total,paid,reserved]=grantKeys.slice(0,4).map(k=>units(fields[k].value.trim(),k==='grant_usd'?2:8));
+    if (!usd || !total || paid==null || reserved==null) return '请补全立项总额、实付与已批未付记录。';
+    const available=total-paid-reserved;
+    if (available<0n) return '已发放与已批准未付合计超过立项总量。';
+    const summary='未批准余额 '+ckb(available);
+    let current=available;
+    if(action==='approve') {
+      if (!validFunding(amount)) return summary;
+      const numerator=units(amount.match(/[0-9.]+/)[0],2);
+      current=total*numerator/(/[%％]$/.test(amount)?10000n:usd);
+      if (current<=0n || current>available || (decision.includes('部分')&&current===available)) {
+        return summary+' · 请核对本次拨款额度';
+      }
+    }
+    return summary+' · 预计本次新增批准 '+ckb(current);
+  }
+
+  function checklistEditor(raw) {
+    const details=el('details','execution-wide execution-check');
+    const summary=el('summary','','逐项核验交付物');
+    const fields=el('div','execution-check-fields');
+    details.append(summary,fields);
+    raw.parentElement.before(details);
+    function field(name,label,tag='input') {
+      const wrapper=el('label','execution-wide',label);
+      const control=el(tag,'check-'+name);
+      wrapper.append(control);
+      fields.append(wrapper);
+      return control;
+    }
+    const line=field('line','选择核验条目','select');
+    const basis=field('basis','约定交付物及验收依据');
+    const evidence=field('evidence','已提交材料或核验结果');
+    basis.placeholder='例如 M2 要求在外部仓库运行 CI';
+    evidence.placeholder='例如 #15 的 PR 与运行记录';
+    const status=field('status','核验情况','select');
+    for(const label of ['未核验','已核验','部分达标','未达标','待说明'])status.add(new Option(label,label));
+    const message=el('div','wm-hint execution-wide');
+    message.setAttribute('role','status');
+    const add=button('check-add','加入核验记录',()=>write(true));
+    const reset=button('check-reset','取消本条',()=>refresh());
+    const actions=el('div','wm-line execution-wide');
+    actions.append(add,reset);
+    fields.append(actions,message);
+    let previous='';
+    function selection(){
+      const existing=line.value!==''?raw.value.split('\n')[Number(line.value)]:'';
+      const match=existing.match(/^【(未核验|已核验|部分达标|未达标|待说明)】(.*?)(?: ｜ (.*))?$/);
+      basis.value=match?match[2]:existing;
+      evidence.value=match?.[3]||'';
+      status.value=match?.[1]||'未核验';
+      add.textContent=line.value===''?'加入核验记录':'更新本条';
+      previous=record();
+      message.textContent='';
+    }
+    function record(){
+      return '【'+status.value+'】'+basis.value.trim()+(evidence.value.trim()?' ｜ '+evidence.value.trim():'');
+    }
+    const pending=()=>previous!==record();
+    function refresh(){
+      line.replaceChildren(new Option('新增一项',''));
+      raw.value.split('\n').forEach((value,i)=>{
+        if(value.trim())line.add(new Option((i+1)+'. '+value.slice(0,60),String(i)));
+      });
+      line.parentElement.hidden=line.options.length===1;
+      selection();
+    }
+    function write(explicit){
+      if(!explicit&&!pending())return true;
+      const fail=(control,text)=>{
+        message.textContent=text;
+        details.open=true;
+        control.focus();
+        return false;
+      };
+      if(!basis.value.trim())return fail(basis,'请填写本条交付物或验收依据。');
+      if(status.value==='已核验'&&!evidence.value.trim())return fail(evidence,'请填写核验依据或结果。');
+      const lines=raw.value.split('\n');
+      if(line.value!=='')lines[Number(line.value)]=record();
+      else if(lines.at(-1)==='')lines[lines.length-1]=record();
+      else lines.push(record());
+      const text=lines.join('\n');
+      if(text.length>raw.maxLength)return fail(basis,'记录过长，请精简后再提交。');
+      raw.value=text;
+      refresh();
+      message.textContent='已写入下方核验记录，保存决议后生效。';
+      return true;
+    }
+    line.onchange=selection;
+    raw.addEventListener('input',refresh);
+    for(const input of [basis,evidence]){
+      input.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault()});
+    }
+    refresh();
+    return {details,write};
+  }
+
+  // One editor for the chair, the weekly confirmation and the manual override.
+  // All three submit explicit evidence and the exact same funding terms.
+  function executionFields({row,decision,budget,note,choices,initial,confirming=false,live=false,provisional=false,suggestedNote}) {
+    const info = row.execution || {};
+    const scenes = info.scenes || (typeof state !== 'undefined' && state?.ballot_rules?.execution) || {};
+    const saved = row.review_scene ? row : {};
+    const source = {...info, ...saved};
+    let scene = saved.review_scene || info.scene;
+    const status = el('div','wm-reply-help');
+    status.setAttribute('aria-live','polite');
+    const options = el('div','wm-reply-options execution-options');
+    const scope = el('label','execution-scene','本次评审事项');
+    const select = el('select','wm-review-scene');
+    select.name = 'review_scene';
+    for (const [key,label] of Object.entries(sceneNames)) {
+      if (key === scene || (!confirming && scenes[key]?.length)) select.add(new Option(label,key));
+    }
+    select.value = scene;
+    select.disabled = confirming;
+    scope.append(select);
+    decision.parentElement.before(scope);
+    budget.parentElement.after(options);
+    options.append(status);
+    const controls = {};
+    function field(name,label,values,wide=false) {
+      const wrapper = el('label',wide?'execution-wide':'',label);
+      const control = el(values==='text'?'textarea':values?'select':'input', 'wm-' + name.replaceAll('_','-'));
+      control.name = name;
+      if (values === 'text') {
+        control.rows=2;
+        control.maxLength=name==='checklist'?12000:4000;
+      } else if (values) {
+        for (const [key,label] of Object.entries(values)) control.add(new Option(label,key));
+      }
+      if (source[name]) control.value=source[name];
+      wrapper.append(control);
+      options.append(wrapper);
+      controls[name]=control;
+      return control;
+    }
+    const level = field('reminder_level','提醒类型',{first:'首次更新提醒',...reminderLabels});
+    const milestone = field('milestone_id','里程碑期次');
+    milestone.placeholder='例如 M2（选填）';
+    const payment = field('funding_action','资金处理',{none:'本次不涉及拨款', approve:'批准本期拨款'});
+    const format = field('notice_format','通知形式',noticeLabels);
+    if (info.warning) options.append(el('div','wm-hint execution-wide',info.warning));
+    for (const [key,label] of Object.entries({
+      grant_usd:'立项总额（USD）', grant_ckb:'锁定总量（CKB）',
+      paid_ckb:'已发放（CKB）', reserved_ckb:'已批准未付（CKB）', grant_source:'立项通知依据'
+    })) {
+      const control = field(key,label,null,key==='grant_source');
+      if (key !== 'grant_source') control.inputMode='decimal';
+      control.placeholder = key==='grant_source' ? '例如立项通知楼层或链接' : key==='paid_ckb'||key==='reserved_ckb' ? '无则填 0' : '按立项通知填写';
+      if (['grant_usd','grant_ckb'].includes(key) && info[key] && !info.warning) control.readOnly=true;
+    }
+    const preview=el('output','execution-wide execution-preview');
+    options.append(preview);
+    field('request_floor','申请楼层').inputMode='numeric';
+    field('request_summary','申请人的诉求','text',true);
+    if (info.evidence) {
+      const details=el('details','execution-wide');
+      details.append(el('summary','','查看待核对材料'),el('div','wm-text',info.evidence));
+      options.append(details);
+    }
+    const checklist=field('checklist','交付核验记录','text',true);
+    checklist.placeholder='每项一行，注明验收依据、实际交付和核验结果';
+    const checks=checklistEditor(checklist);
+    field('follow_up','后续要求（可公开）','text',true);
+    field('internal_note','内部备注（不用于起草）','text',true);
+    let memo = provisional && !suggestedNote ? note.value : '';
+    let publicText = memo ? '' : note.value;
+    let lastWasMemo = !initial;
+    budget.parentElement.firstChild.textContent='占立项总额比例或美元金额';
+    budget.placeholder='例如 40% 或 400 USD';
+    budget.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault()});
+    const action = () => ({
+      '通过评审':payment.value,'通过并结项':'all','部分通过并结项':'approve',
+      '待补充说明':'defer','关停并部分拨款':'approve','关停且不再拨款':'stop','关停项目':'stop'
+    })[decision.value] || 'none';
+    function estimate(){
+      preview.hidden=!['approve','all'].includes(action());
+      preview.textContent=preview.hidden?'':previewGrant(controls,budget.value.trim(),action(),decision.value);
+    }
+    budget.addEventListener('input',estimate);
+    for (const key of grantKeys) controls[key].oninput=estimate;
+    function refresh() {
+      const value=decision.value, interim=value==='待定论', hidden=!value||value==='defer';
+      const funding=action(), financial=['approve','all'].includes(funding);
+      if(lastWasMemo!==hidden && !confirming && provisional) {
+        if (hidden) publicText=note.value;
+        else if (!suggestedNote) memo=note.value;
+        note.value=hidden?memo:publicText;
+        lastWasMemo=hidden;
+      }
+      const tips = [];
+      if (isCompletion(value)) tips.push('结项短回复与正式报告分别生成，分别审阅。');
+      if (value === '部分通过并结项') tips.push('未完成部分不再要求交付，余下未获批准的资助不再发放。');
+      if (funding==='all') tips.push('本次批准金额为立项锁定总量减去已发放及已批准未付的 CKB。');
+      if (funding==='approve') tips.push('比例只按立项总额计算。');
+      if (financial) tips.push('此处只记录批准，不会执行付款。');
+      estimate();
+      if (value==='暂无沟通') tips.push('只保留纪要，无需起草。');
+      if (interim) tips.push('仅确认收悉，不承诺验收结果或拨款。');
+      if (value==='待补充说明') tips.push('请列出待核对的问题，保留原申请以便补件后复审。');
+      if (value==='关停并部分拨款') tips.push('本次验收未通过，关停后酌付部分资金。');
+      status.textContent=tips.join(' ');
+      status.hidden=!tips.length;
+      options.hidden=hidden || interim;
+      checks.details.hidden=scene==='progress';
+      level.parentElement.hidden=value!=='提醒更新';
+      milestone.parentElement.hidden=scene!=='milestone';
+      format.parentElement.hidden=!value.startsWith('关停');
+      payment.parentElement.hidden=value!=='通过评审';
+      budget.parentElement.hidden=funding!=='approve';
+      budget.required=funding==='approve';
+      for (const key of grantKeys) {
+        controls[key].parentElement.hidden=!financial;
+        controls[key].required=financial;
+      }
+      note.parentElement.hidden=interim || (confirming && hidden);
+      note.parentElement.firstChild.textContent=hidden ? '内部备注' : '决议说明（可公开）';
+      note.required=['关停项目','关停并部分拨款','关停且不再拨款','部分通过并结项','待补充说明','回应问题'].includes(value);
+      note.placeholder=note.required?'填写可向申请人说明的理由或具体要求（必填）':'只填写已确认的公开意见';
+    }
+    function populate(values, selected) {
+      decision.replaceChildren(new Option(confirming?'请选择本次决议':provisional?'仅记备注，保留原状态':'未决',''));
+      for (const item of new Set([...values, selected].filter(Boolean))) {
+        decision.add(new Option(item==='待定论'?'待定论 · 需回复':item,item));
+      }
+      if (live) decision.add(new Option('暂缓本项，不起草','defer'));
+      decision.value=selected || '';
+      if (selected !== '通过评审' || !payment.value) payment.value='none';
+      refresh();
+    }
+    decision.addEventListener('change',()=>{
+      payment.value='none';budget.value='';
+      refresh();
+    });
+    payment.onchange=()=>{budget.value='';refresh()};
+    select.onchange=()=>{
+      scene=select.value;
+      populate(scenes[scene] || [],'');
+      budget.value='';
+      decision.dispatchEvent(new Event('change'));
+    };
+    populate(confirming?choices:scenes[scene]||info.choices||[],initial);
+    return error=>{
+      const value=decision.value;
+      const fail=(field,msg)=>{error.textContent=msg;field.focus();};
+      const base={decision:value,budget:'',note:note.parentElement.hidden?'':note.value.trim()};
+      if (!value && confirming) return fail(decision,'请选择决议。');
+      if (!value || value==='defer') return base;
+      if (value==='待定论') return {...base,review_scene:scene};
+      if (note.required && !base.note) return fail(note,note.placeholder);
+      if (!checks.details.hidden&&!checks.write(false)) return;
+      const output = {...base,review_scene:scene,funding_action:action()};
+      if (budget.required) {
+        output.budget=budget.value.trim();
+        if (!validFunding(output.budget)) return fail(budget,'请填写有效的美元金额或不超过 100% 的比例。');
+      }
+      for (const [name,control] of Object.entries(controls)) {
+        if (control.parentElement.hidden || name==='funding_action') continue;
+        const text=control.value.trim();
+        if (control.required && !text) return fail(control,'请核对立项通知、已发放数及已批未付数。');
+        if (text || saved[name]) output[name]=text;
+      }
+      if (output.milestone_id) {
+        const match=/^m?([1-9]\d{0,3})$/i.exec(output.milestone_id);
+        if (!match) return fail(milestone,'请填写 M1 至 M9999 之间的里程碑期次。');
+        output.milestone_id='M'+match[1];
+      }
+      if (isCompletion(value)) output.notice_format='short';
+      return output;
+    };
   }
 
   // Editors may record the meeting's own conclusion. Verification offers only
@@ -388,7 +726,25 @@
     }
     const main = field('主帖链接', 'main', row.main_post_url);
     const related = field('关联帖链接', 'talk', provisional ? row.memo_talk_url : row.talk_url);
-    const readFields = decisionFields({row, phase, decision, choices, initial, budget, note});
+    const args={row,phase,decision,choices,initial,budget,note,provisional,suggestedNote:options.suggestedNote};
+    const info=row.execution;
+    const current=choices.length && (row.review_scene || (info?.scene && !info.legacy &&
+      (info.has_evidence!==false || info.manual)));
+    let readFields=current?executionFields(args):decisionFields(args);
+    if (!current && choices.length && phase==='in_progress' && info?.scenes) {
+      // Never reinterpret an earlier vote or amount. Require a new decision on conversion.
+      const upgrade=button('execution-upgrade','按本次评审事项重新记录',()=>{
+        const fresh=decision.cloneNode(false);
+        decision.replaceWith(fresh);
+        fields.querySelector('.wm-reply-options').remove();
+        budget.value='';
+        readFields=executionFields({...args,decision:fresh,initial:'',row:{...row,execution:{...info,scene:info.scene||'progress'}}});
+        fresh.onchange=explain;
+        upgrade.remove();
+        explain();
+      });
+      decision.parentElement.before(upgrade);
+    }
     main.readOnly = round.readOnly = automatic || !!memoOnly;
     project.readOnly = !!memoOnly;
     related.placeholder = main.placeholder = 'https://talk.nervos.org/t/…';
@@ -418,8 +774,9 @@
       }
     });
     function explain() {
+      const selected=fields.querySelector('.wm-decision').value;
       save.textContent = options.saveText || (memoOnly ? '保存备注' : !automatic ? '保存修改' :
-        decision.value ? '保存手动决议' : '保存备注');
+        selected ? '保存手动决议' : '保存备注');
       if (!weekly) return;
       if (row.reopen_required) {
         hint.textContent = '此前已发布，本周仅可保存内部备注。如需重新决议，请先在上会项目开启新一轮评审。';
@@ -429,7 +786,7 @@
         hint.textContent = '仅更新这条纪要或备注。已发布的回复不变，本周不会重复起草。';
         return;
       }
-      hint.textContent = (!automatic && !options.memoOnly ? '只修改这条原始决议。' : decision.value ?
+      hint.textContent = (!automatic && !options.memoOnly ? '只修改这条原始决议。' : selected ?
         '此项将以手动决议为准，说明将用于起草。委员原话和原评审记录会保留。' :
         '备注仅供内部查看，不确认决议，也不改变起草状态。') +
         (['已起草', '已发布'].includes(row.status) ? '已有草稿和公开回复不会更改。' : '') +
@@ -447,13 +804,17 @@
     const dialog = el('dialog', 'wm-dialog');
     dialog.setAttribute('aria-label', '核对周纪要');
     dialog.append(el('h3', '', '核对周纪要'), el('strong', '', row.project));
-    const warning = [context.split ? '委员表态有分歧，请核对原话。' : '', row.reason].filter(Boolean).join(' ');
+    const proposals=new Set(context.items.filter(i=>i.budget&&i.decision===row.majority).map(i=>i.budget));
+    const warning = [context.split ? '委员表态有分歧，请核对原话。' : '',
+      proposals.size>1?'委员建议的拨款金额不一致，请核对后填写。':'',row.reason].filter(Boolean).join(' ');
     if (warning) dialog.append(el('div', 'wm-hint', warning));
     dialog.append(originals(context.items));
 
     const phase = phaseOf(row);
     const active = phase === 'in_progress';
-    const choices = confirmOptions(phase, row.majority);
+    const review=active && row.execution?.scene && !row.execution.legacy && !approvals.includes(row.majority) &&
+      (row.execution.has_evidence!==false || row.execution.manual) ? row.execution : null;
+    const choices = confirmOptions(phase, row.majority, review);
     const decision = el('select', 'wm-decision');
     if (active || !row.majority) {
       const prompt = new Option(choices.includes('待定论') ? '请选择决议或阶段性回复' : '请选择决议', '');
@@ -478,7 +839,7 @@
     dialog.append(fields);
     field(dialog, '决议说明', note);
     const initial = !active && choices.includes(row.decision) ? row.decision : '';
-    const readFields = decisionFields({row, phase, decision, choices, initial, budget, note, confirming:true});
+    const readFields = (review?executionFields:decisionFields)({row, phase, decision, choices, initial, budget, note, confirming:true});
     if (active) dialog.append(el('div', 'wm-meta', choices.includes('待定论') ?
       '尚无明确多数，可选择「待定论 · 需回复」先回复申请人。已有会议结论时，请从「编辑」记录手动决议。' :
       '多数表态为「' + row.majority + '」。仅列出与表态相符的决议及沟通选项。'));
@@ -490,7 +851,7 @@
       error.textContent = '';
       const fields = readFields(error);
       if (!fields) return;
-      const controls = dialog.querySelectorAll('button, input, select, textarea');
+      const controls = dialog.querySelectorAll(':is(input, textarea, select, button):enabled');
       controls.forEach(control => control.disabled = true);
       try {
         await options.onConfirm(row, fields);
@@ -593,7 +954,7 @@
       title.append(el('span', '', row.project || '未命名项目'));
       title.title = '查看委员原始意见和历史 · ' + row.project;
       const round = /^\d+$/.test(row.round) ? '第 ' + row.round + ' 轮' : row.round;
-      const meta = [phases[phaseOf(row)], round,
+      const meta = [sceneNames[row.review_scene || row.execution?.scene] || phases[phaseOf(row)], round,
         row.past_round ? '历史轮次' : sourceLabel(row), context.items.length + ' 条意见'];
       project.append(title, el('div', 'wm-meta', meta.filter(Boolean).join(' · ')));
       const decision = el('div', 'wm-choice');
@@ -656,5 +1017,5 @@
   }
 
   window.MinutesTable = {render, editResolution, isPrior, groups, decisionOptions, confirmOptions, validFunding,
-    decisionLabel, replyLabel, recordedReply, replyKeys};
+    decisionLabel, replyLabel, recordedReply, replyKeys, sceneNames, reviewCard, executionFields};
 })();

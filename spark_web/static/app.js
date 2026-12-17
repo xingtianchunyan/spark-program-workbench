@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.29.1";
+const CLIENT_BUILD="2.31.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -309,7 +309,26 @@ function renderTimeline(){const q=$("#timelineSearch").value.toLowerCase(),limit
 function switchTimelineTab(name,refreshFunding=true){if(isGuest()&&name!=='posts')return;$$('[data-timeline-tab]').forEach(x=>x.classList.toggle('active',x.dataset.timelineTab===name));$("#timelinePostsPane").hidden=name!=='posts';$("#timelineTrackingPane").hidden=name!=='tracking';if(name==='tracking'){renderProjectTracking();if(refreshFunding)syncTrackingFunding(true)}}
 function trackingHistory(row){const stages=row.stages||[],pending=row.pending_rounds||[];if(!stages.length)return '<span class="muted">尚未抓取帖子阶段</span>';return `<details class="tracking-history"><summary>${stages.length} 个阶段 · Pending ${pending.length} 次</summary>${stages.map(e=>`<div><span>${esc(e.date||'—')}</span> ${tag(e.status)} ${e.url?`<a href="${esc(e.url)}" target="_blank" rel="noreferrer">#${esc(e.post_number||'tag')}</a>`:''}<small>${esc(e.summary||'')}</small></div>`).join('')}</details>`}
 function relatedPostTarget(id){const target=whitelistMap()[String(id)];if(!['pre_review','submitted','pending','in_progress','rejection','completion','closure'].includes(target))return '';const c=boardClassified(),post=(state.timeline||[]).find(p=>String(p.id)===String(id))||Object.values(c).flatMap(x=>Array.isArray(x)?x:[]).find(p=>String(p.id)===String(id));if(!post)return '';const author=String(post.original_poster_username||post.username||post.author||'').toLowerCase().trim();if(!author||['xingtianchunyan','zz_tovarishch','yixiu.ckbfans.bit','hanssen'].includes(author))return '';const tags=(post.tags||[]).map(t=>String(t).toLowerCase().replaceAll('_','-'));if(tags.some(t=>['pre-review','submitted','pending','in-progress','rejection','completion','closure'].includes(t)))return '';return ({pre_review:'Pre-review',submitted:'Submitted',pending:'Pending',in_progress:'In-Progress',rejection:'Rejection',completion:'Completion',closure:'Closure'})[target]}
-function trackingCategory(row){const id=String(row.topic_id),c=boardClassified();if(relatedPostTarget(id)||row.current_status==='申请人有话说')return '申请人有话说';for(const [bucket,label] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection']])if((c[bucket]||[]).some(post=>String(post.id)===id))return label;if((c.spark_program?.pre_review||[]).some(post=>String(post.id)===id))return 'Pre-review';return row.current_status||'Unknown'}
+// Use only confirmed outcomes. Forum labels and external tracker rows are never rewritten.
+let outcomeWeeks, trackedOutcomes = new Map();
+function trackingOutcome(id){
+  if(outcomeWeeks!==state.weeks){
+    outcomeWeeks=state.weeks;
+    trackedOutcomes=new Map();
+    for(const group of outcomeWeeks||[]){
+      for(const r of group.rows||[]){
+        const topic=String(r.topic_id);
+        if(!r.review_scene||r.past_round||!['host','manual'].includes(r.source)||
+           r.status==='待核对'||trackedOutcomes.has(topic))continue;
+        const status=['通过并结项','部分通过并结项'].includes(r.decision)?'Completion':
+          r.decision.startsWith('关停')?'Closure':'';
+        trackedOutcomes.set(topic,{status, label:r.decision});
+      }
+    }
+  }
+  return trackedOutcomes.get(String(id));
+}
+function trackingCategory(row){const id=String(row.topic_id),c=boardClassified();if(relatedPostTarget(id)||row.current_status==='申请人有话说')return '申请人有话说';const outcome=trackingOutcome(id);if(outcome?.status)return outcome.status;for(const [bucket,label] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection']])if((c[bucket]||[]).some(post=>String(post.id)===id))return label;if((c.spark_program?.pre_review||[]).some(post=>String(post.id)===id))return 'Pre-review';return row.current_status||'Unknown'}
 function trackingLink(url,label){return /^https?:\/\//i.test(url||'')?`<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(label)}</a>`:'—'}
 function trackingShortTitle(raw){let value=String(raw||'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1');const prefixes=[...value.matchAll(/(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?\s*[|｜:：\-–—]\s*/gi)];if(prefixes.length){const last=prefixes[prefixes.length-1];value=value.slice(last.index+last[0].length)}value=value.replace(/^\s*\[\s*(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?\s*\]\s*/i,'').replace(/^\s*\[([^\]]+)\]\s*/,'$1 ').trim();for(let i=0;i<3&&/^(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?\s*(?:[|｜:：\-–—]\s*|$)/i.test(value);i++)value=value.replace(/^(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?\s*(?:[|｜:：\-–—]\s*|$)/i,'').trim();value=value.replace(/^(?:spark\s*program|ckb\s*eco\s*fund)\s*proposal\s+/i,'').split(/\s+[|｜–—-]\s+|[:：]\s*/)[0].trim();if(/^(?:(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?|proposal)$/i.test(value))value='';return value.length>32?value.slice(0,31)+'…':value||'未命名项目'}
 function trackingProposalLink(row){const url=row.proposal_url||'',full=`#${row.topic_id||'—'} ${row.name||'未命名'}`,short=`#${row.topic_id||'—'} ${trackingShortTitle(row.name)}`;return /^https?:\/\//i.test(url)?`<a class="tracking-proposal" href="${esc(url)}" title="${esc(full)}" aria-label="${esc(full)}" target="_blank" rel="noreferrer">${esc(short)}</a>`:`<span class="tracking-proposal" title="${esc(full)}">${esc(short)}</span>`}
@@ -319,9 +338,9 @@ function trackingUpdates(row){const schedule=row.update_schedule?.length?row.upd
 async function editTrackingWeekday(select){try{state.project_tracking=await api('/api/project-tracking/update-weekday',{method:'POST',body:JSON.stringify({topic_id:select.dataset.topic,index:Number(select.dataset.index),weekday:select.value})});renderProjectTracking();toast('约定更新星期已保存')}catch(e){toast(e.message,true);renderProjectTracking()}}
 function trackingProposalStamp(row){return row.proposal_created_at||(state.timeline||[]).find(post=>String(post.id)===String(row.topic_id))?.created_at||row.proposal_date||''}
 function trackingProposalDate(row){return row.proposal_date||(state.timeline||[]).find(post=>String(post.id)===String(row.topic_id))?.created_at?.slice(0,10)||''}
-function renderProjectTracking(){const q=($("#trackingSearch")?.value||'').toLowerCase(),exactId=/^#(\d+)$/.exec(q)?.[1],status=$("#trackingStatus")?.value||'',all=state.project_tracking?.projects||[],rows=all.filter(r=>(!status||trackingCategory(r)===status)&&(!q||(exactId?String(r.topic_id)===exactId:[r.name,r.applicant,r.topic_id,(r.tags||[]).join(' ')].join(' ').toLowerCase().includes(q)))).sort((a,b)=>trackingProposalStamp(b).localeCompare(trackingProposalStamp(a))||String(b.topic_id||'').localeCompare(String(a.topic_id||'')));const table=$("#timelineTrackingPane .tracking-table");table.classList.toggle('tracking-all-statuses',!status);table.classList.toggle('tracking-rejection',status==='Rejection');table.classList.toggle('tracking-early',['Pre-review','Submitted','Pending'].includes(status));table.classList.toggle('tracking-closure',status==='Closure');table.classList.toggle('tracking-completion',status==='Completion');table.classList.toggle('tracking-related',status==='申请人有话说');if($("#trackingStatusText"))$("#trackingStatusText").textContent=`${rows.length}/${all.length} 个项目${state.project_tracking?.updated_at?` · 帖子 ${fmtDate(state.project_tracking.updated_at)}`:''}${state.project_tracking?.funding_synced_at?` · 资金 ${fmtDate(state.project_tracking.funding_synced_at)}`:''}`;if($("#trackingRows"))$("#trackingRows").innerHTML=rows.map(r=>`<tr data-topic="${esc(r.topic_id)}"><td>${trackingProposalLink(r)}</td><td>${esc(r.applicant||'—')}</td><td>${tag(trackingCategory(r))}${trackingCategory(r)==='申请人有话说'?`<small>关联 ${esc(relatedPostTarget(r.topic_id)||r.related_status||'未指定状态')}</small>`:''}</td><td>${esc(trackingProposalDate(r)||'—')}</td><td>${trackingVisible(r,'proposed',esc(['Pre-review','Submitted','Pending'].includes(trackingCategory(r))?(r.proposal_budget||'—'):(r.proposed_amount||'—')))}</td><td>${trackingVisible(r,'actual',esc(trackingActualAmount(r)))}</td><td>${trackingVisible(r,'start',esc(r.start_date||'—'))}</td><td>${trackingVisible(r,'planned',esc(r.planned_completion||'—'))}</td><td>${trackingVisible(r,'completion',esc(r.actual_completion||'—'))}</td><td>${trackingVisible(r,'updates',trackingUpdates(r))}</td><td>${trackingLink(r.repository_url,'仓库 ↗')}</td><td>${trackingLink(r.demo_url,'Demo ↗')}</td><td>${trackingHistory(r)}</td><td>${esc(r.last_activity||'—')}</td></tr>`).join('')||`<tr><td colspan="${status?13:14}">${empty('此分类暂无项目；请先刷新在跑项目')}</td></tr>`}
+function renderProjectTracking(){const q=($("#trackingSearch")?.value||'').toLowerCase(),exactId=/^#(\d+)$/.exec(q)?.[1],status=$("#trackingStatus")?.value||'',all=state.project_tracking?.projects||[],rows=all.filter(r=>(!status||trackingCategory(r)===status)&&(!q||(exactId?String(r.topic_id)===exactId:[r.name,r.applicant,r.topic_id,(r.tags||[]).join(' ')].join(' ').toLowerCase().includes(q)))).sort((a,b)=>trackingProposalStamp(b).localeCompare(trackingProposalStamp(a))||String(b.topic_id||'').localeCompare(String(a.topic_id||'')));const table=$("#timelineTrackingPane .tracking-table");table.classList.toggle('tracking-all-statuses',!status);table.classList.toggle('tracking-rejection',status==='Rejection');table.classList.toggle('tracking-early',['Pre-review','Submitted','Pending'].includes(status));table.classList.toggle('tracking-closure',status==='Closure');table.classList.toggle('tracking-completion',status==='Completion');table.classList.toggle('tracking-related',status==='申请人有话说');if($("#trackingStatusText"))$("#trackingStatusText").textContent=`${rows.length}/${all.length} 个项目${state.project_tracking?.updated_at?` · 帖子 ${fmtDate(state.project_tracking.updated_at)}`:''}${state.project_tracking?.funding_synced_at?` · 资金 ${fmtDate(state.project_tracking.funding_synced_at)}`:''}`;if($("#trackingRows"))$("#trackingRows").innerHTML=rows.map(r=>`<tr data-topic="${esc(r.topic_id)}"><td>${trackingProposalLink(r)}${trackingOutcome(r.topic_id)?.status?'<small>'+esc(trackingOutcome(r.topic_id).label)+'</small>':''}</td><td>${esc(r.applicant||'—')}</td><td>${tag(trackingCategory(r))}${trackingCategory(r)==='申请人有话说'?`<small>关联 ${esc(relatedPostTarget(r.topic_id)||r.related_status||'未指定状态')}</small>`:''}</td><td>${esc(trackingProposalDate(r)||'—')}</td><td>${trackingVisible(r,'proposed',esc(['Pre-review','Submitted','Pending'].includes(trackingCategory(r))?(r.proposal_budget||'—'):(r.proposed_amount||'—')))}</td><td>${trackingVisible(r,'actual',esc(trackingActualAmount(r)))}</td><td>${trackingVisible(r,'start',esc(r.start_date||'—'))}</td><td>${trackingVisible(r,'planned',esc(r.planned_completion||'—'))}</td><td>${trackingVisible(r,'completion',esc(r.actual_completion||'—'))}</td><td>${trackingVisible(r,'updates',trackingUpdates(r))}</td><td>${trackingLink(r.repository_url,'仓库 ↗')}</td><td>${trackingLink(r.demo_url,'Demo ↗')}</td><td>${trackingHistory(r)}</td><td>${esc(r.last_activity||'—')}</td></tr>`).join('')||`<tr><td colspan="${status?13:14}">${empty('此分类暂无项目；请先刷新在跑项目')}</td></tr>`}
 let fundingLastAttempt=0,fundingBusy=false,trackingRefreshing=false;
-function trackingStatusForTopic(id){const key=String(id),c=boardClassified();if(relatedPostTarget(key)||(state.project_tracking?.projects||[]).some(r=>String(r.topic_id)===key&&r.current_status==='申请人有话说'))return '申请人有话说';for(const [bucket,status] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection']])if((c[bucket]||[]).some(p=>String(p.id)===key))return status;if((c.spark_program?.pre_review||[]).some(p=>String(p.id)===key))return 'Pre-review';const post=(state.timeline||[]).find(p=>String(p.id)===key);const tags=(post?.tags||[]).map(x=>String(x).toLowerCase());for(const [needle,status] of [['in-progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection'],['pre-review','Pre-review']])if(tags.includes(needle))return status;return ''}
+function trackingStatusForTopic(id){const key=String(id),c=boardClassified();if(relatedPostTarget(key)||(state.project_tracking?.projects||[]).some(r=>String(r.topic_id)===key&&r.current_status==='申请人有话说'))return '申请人有话说';const outcome=trackingOutcome(id);if(outcome?.status)return outcome.status;for(const [bucket,status] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection']])if((c[bucket]||[]).some(p=>String(p.id)===key))return status;if((c.spark_program?.pre_review||[]).some(p=>String(p.id)===key))return 'Pre-review';const post=(state.timeline||[]).find(p=>String(p.id)===key);const tags=(post?.tags||[]).map(x=>String(x).toLowerCase());for(const [needle,status] of [['in-progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection'],['pre-review','Pre-review']])if(tags.includes(needle))return status;return ''}
 async function jumpToTracking(id){if(!/^\d+$/.test(String(id||'')))return toast('缺少帖子 Topic ID，无法定位项目',true);const status=trackingStatusForTopic(id);$("#trackingStatus").value=status;$("#trackingSearch").value=`#${id}`;switchView('timeline');switchTimelineTab('tracking',false);try{if(!(state.project_tracking?.projects||[]).some(r=>String(r.topic_id)===String(id))){if(state.session?.role==='viewer')return toast('项目尚未收录，请管理员刷新项目跟踪',true);state.project_tracking=await api('/api/project-tracking/refresh-one',{method:'POST',body:JSON.stringify({topic_id:String(id)})});renderProjectTracking()}const row=[...$$("#trackingRows tr[data-topic]")].find(x=>x.dataset.topic===String(id));if(!row){$("#trackingStatus").value='';renderProjectTracking()}const target=[...$$("#trackingRows tr[data-topic]")].find(x=>x.dataset.topic===String(id));if(target)target.scrollIntoView({behavior:'smooth',block:'center'});else toast('该帖子尚未进入项目跟踪，请刷新帖子时间线后重试',true);syncTrackingFunding(true)}catch(e){toast(`定位项目失败：${e.message}`,true)}}
 setInterval(()=>{if(state&&$("#view-timeline").classList.contains('active')&&!$("#timelineTrackingPane").hidden)syncTrackingFunding(true)},300000);
 async function syncTrackingFunding(quiet=false){if(!state?.config?.notion_configured||!(state.project_tracking?.projects||[]).length){if(!quiet)toast(!state?.config?.notion_configured?'请先配置 Notion Token':'请先刷新在跑项目',true);return}if(state?.session?.role==='viewer'||fundingBusy||trackingRefreshing)return;if(quiet&&Date.now()-fundingLastAttempt<300000)return;fundingLastAttempt=Date.now();fundingBusy=true;const b=$("#syncTrackingFunding");try{b.disabled=true;b.textContent='正在读取资金表…';const v=await api('/api/project-tracking/sync-funding',{method:'POST',body:'{}'});state.project_tracking=v;renderProjectTracking();const errors=v.funding_errors||[],conflicts=v.funding_conflicts||[],unmatched=Object.values(v.funding_unmatched||{}).reduce((a,b)=>a+b,0);if(!quiet||errors.length||conflicts.length)toast(`资金表只读同步：更新 ${v.funding_updated||0} 个项目${errors.length?`\n${errors.length} 张表读取失败，原有金额已保留`:''}${conflicts.length?`\n${conflicts.length} 个金额冲突，原有值已保留`:''}${unmatched?`\n${unmatched} 行金额未能安全匹配到跟踪项目`:''}`,!!(errors.length||conflicts.length))}catch(e){if(!quiet)toast(e.message,true);else $("#trackingStatusText").textContent=`资金表读取失败：${e.message}`}finally{fundingBusy=false;b.disabled=false;b.textContent='同步资金表（只读）'}}
@@ -351,17 +370,71 @@ async function loadLiaisonCorpus(sync=false){
 }
 $('#liaisonCorpusSync').onclick=()=>loadLiaisonCorpus(true);
 
-let templateEditing=false,templateCreating=false,templateSaving=false,templateGroup='legacy';
-const templateSelections={legacy:'',minutes:'',role:''};
+let templateEditing=false,templateCreating=false,templateSaving=false,templateGroup='core';
+const templateSelections={core:'',other:'',personal:'',archive:''};
+const templateTabs={core:'minutesTemplateTab',other:'legacyTemplateTab',personal:'roleTemplateTab',archive:'archiveTemplateTab'};
 const AUTO_ROLE_TEMPLATE='__role_auto__';
-function ownRoleTemplateEntries(){
+// Show the committee's decisions, keeping historical route names out of the main view.
+const templateScenes={
+  '立项 · 通过':['通过','有条件通过'],
+  '立项 · 待补材料':['首次待定','再次待定'],
+  '立项 · 拒绝':['拒绝'],
+  '进展 · 日常回应':['回应问题','肯定与鼓励'],
+  '周报互动-轻柔提醒':['首次更新提醒','普通提醒','加强提醒','最终提醒'],
+  '里程碑评审':['通过评审','待补充说明','阶段性回复'],
+  '打款通知':['首款已发放','后续款项已发放'],
+  '结项 · 确认完成':['通过并结项','部分通过并结项'],
+  '结项报告模板':['通过并结项','部分通过并结项'],
+  '关闭 · 简短通知':['关停项目','关停并部分拨款','关停且不再拨款']
+};
+const minutesOnlyTemplates=new Set(['进展 · 日常回应','关闭 · 简短通知','结项 · 确认完成']);
+function templateSection(item){
+  if(item.role_template)return 'personal';
+  return item.template_group||(item.minutes_template?'core':'other');
+}
+function templateLabel(name,item=state.templates?.[name]){
+  return item?.role_template?.title||item?.display_name||name;
+}
+function templateEntries(group){
   const account=state.session?.draft_identity?.account;
-  return Object.entries(state.templates||{}).filter(([,item])=>item.role_template?.author===account&&item.role_template);
+  const entries=Object.entries(state.templates||{}).filter(([,item])=>
+    templateSection(item)===group&&(group!=='personal'||account&&item.role_template?.author===account));
+  return group==='core'?entries.sort(([,a],[,b])=>(a.order||0)-(b.order||0)):entries;
+}
+function templateSelectable(item,batch=false){
+  if(!item||templateSection(item)==='archive'||(typeof item.template==='string'&&!item.template.trim()))return false;
+  if(item.role_template&&item.role_template.author!==state.session?.draft_identity?.account)return false;
+  if(batch&&item.structure?.kind==='pre_review')return false;
+  return (batch?item.can_batch_select:item.can_select)!==false;
+}
+// Each row may keep or restore its own match, never another row's archived key.
+function draftTemplateOptions({row=null,opinions=false}={}){
+  const batch=Boolean(row),current=row?.template||'';
+  const match=row?.originalTemplate;
+  const groups=new Map();
+  let selected=false,offerRestore=Boolean(match?.template&&match.template!==current);
+  for(const group of ['core','other','personal']){
+    for(const [name,item] of templateEntries(group)){
+      if(!templateSelectable(item,batch)||(opinions&&item.structure?.kind!=='reply'))continue;
+      const category=group==='core'?item.category||'核心模板':
+        group==='personal'?(state.session.draft_identity.name+' 的模板'):'其他与自定义';
+      if(!groups.has(category))groups.set(category,[]);
+      if(name===current)selected=true;
+      if(name===match?.template)offerRestore=false;
+      groups.get(category).push('<option value="'+esc(name)+'"'+(name===current?' selected':'')+'>'+
+        esc(templateLabel(name,item))+'</option>');
+    }
+  }
+  const original=batch&&!selected?
+    '<option selected disabled value="'+esc(current)+'">'+(current?'已匹配 · '+esc(templateLabel(current)):'未匹配')+'</option>':'';
+  const restore=offerRestore?'<option value="'+esc(match.template)+'">恢复原匹配 · '+esc(templateLabel(match.template))+'</option>':'';
+  return original+restore+Array.from(groups,([category,options])=>
+    '<optgroup label="'+esc(category)+'">'+options.join('')+'</optgroup>').join('');
 }
 function setTemplateGroup(group){
   if(templateSaving||group===templateGroup)return;
   if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
-  templateSelections[templateGroup]=currentTemplate;
+  if(!templateCreating)templateSelections[templateGroup]=currentTemplate;
   templateGroup=group;currentTemplate=templateSelections[group];
   templateMode(false);renderTemplates();
 }
@@ -373,26 +446,82 @@ const templateSectionFields={
 const templateEndingFields={first:'templateEndingFirst',reply:'templateEndingReply',
   follow_up:'templateEndingFollowUp',neutral:'templateEndingNeutral'};
 function templateFields(){
-  const kind=$('#templateKind').value, isReport=kind==='report';
-  $('#templateOpening').disabled=!templateEditing||templateSaving||isReport;
+  const kind=$('#templateKind').value,isReport=kind==='report';
+  const item=state.templates?.[currentTemplate]||{};
+  const locked=new Set(item.locked_fields||[]);
+  if(item.role_template)locked.add('name');
+  const labels=item.section_labels||{};
+  const noOpening=$('#templateOpeningOff'),core=item.template_group==='core';
+  noOpening.disabled=noOpening.hidden=core&&item.structure?.opening!=='off';
+  $('#templateOpeningCaption').textContent=core?'回复语言':'开场';
+  $('#templateOpenEn').textContent=core?'英文':'按公开回复生成英文开场';
+  $('#templateOpenZh').textContent=core?'中文':'按公开回复生成中文开场';
+  $('#templateSourceTitle').textContent=core?'原始示例':'模板原文';
+  $('#templateSourceHint').textContent=core?'仅供对照。决议、金额、交易记录和署名由工作台按实际信息填入。':
+    '供对照。起草优先采用上面的分段规则。';
+  const editable=templateEditing&&!templateSaving;
+  for(const [field,id] of Object.entries({name:'Name',kind:'Kind',opening:'Opening',knowledge:'Knowledge',
+      ending_language:'Ending',closing:'Closing',decision:'Decision',reasons:'Reasons',next_steps:'NextSteps',format:'Format'})){
+    $('#template'+id+'Label').hidden=locked.has(field)||(field==='opening'&&isReport);
+    if(['kind','opening','knowledge','ending_language'].includes(field)){
+      $('#template'+(field==='ending_language'?'EndingLanguage':id)).disabled=!editable||locked.has(field)||(field==='opening'&&isReport);
+    }
+  }
+  for(const [key,[id,label]] of Object.entries(templateSectionFields)){
+    const caption=$('#'+id+'Caption');
+    caption.textContent=labels[key]||label;
+    if(key!=='closing')$('#'+id+'Hint').hidden=Boolean(labels[key]);
+    $('#'+id).readOnly=!editable||locked.has(key);
+  }
+  $('#templateName').readOnly=!editable||locked.has('name');
+  $('#templateDesc').readOnly=!editable||locked.has('desc');
+  $('#templateContent').readOnly=!editable||locked.has('source_text');
   $('#templateReplySections').hidden=kind!=='reply';
   $('#templateReplyEnding').hidden=isReport;
-  $('#templateFormatLabel').hidden=kind==='reply'&&!templateEditing&&!$('#templateFormat').value;
-  $('#templateEndingFields').hidden=$('#templateEndingLanguage').value==='off';
+  for(const id of Object.values(templateEndingFields))$('#'+id).readOnly=!editable||locked.has('endings');
+  $('#templateEndingFields').hidden=locked.has('endings')||$('#templateEndingLanguage').value==='off';
 }
 function templateMode(editing,creating=false){
   templateEditing=editing;templateCreating=creating;
-  const editable=editing&&!templateSaving;
-  for(const id of ['templateName','templateDesc','templateContent',
-    ...Object.values(templateSectionFields).map(([id])=>id),...Object.values(templateEndingFields)])
-    $('#'+id).readOnly=!editable;
-  for(const id of ['templateKind','templateKnowledge','templateEndingLanguage'])$('#'+id).disabled=!editable;
-  $('#templateModeTitle').textContent=creating?'新增模板':editing?'编辑模板':'查看模板';
+  const item=state.templates?.[currentTemplate];
+  const allowed=state.session?.role!=='viewer';
+  const label=templateLabel(currentTemplate,item);
+  $('#templatePane').hidden=!item&&!creating;
+  $('#templateModeTitle').textContent=creating?'新增模板':editing?'编辑 · '+label:label;
+  $('#templateEditor').hidden=!editing;
+  $('#templatePreview').hidden=editing;
+  $('#templateTools').hidden=editing;
+  $('#templateOriginal').hidden=editing?Boolean(item?.locked_fields?.includes('source_text')):!$('#templateContent').value;
   $('#saveTemplate').hidden=!editing;$('#cancelTemplate').hidden=!editing;
   $('#saveTemplate').disabled=templateSaving;$('#cancelTemplate').disabled=templateSaving;
-  $('#editTemplate').hidden=editing||!currentTemplate||state.session?.role==='viewer';
-  $('#templateName').readOnly=!editable||Boolean(state.templates?.[currentTemplate]?.role_template);
-  $('#newTemplate').disabled=templateSaving||state.session?.role==='viewer';templateFields();
+  $('#editTemplate').hidden=editing||!item||!allowed||item.can_edit===false||templateGroup==='archive';
+  $('#draftFromTemplate').hidden=editing||!templateSelectable(item);
+  $('#taskFromTemplate').hidden=!allowed||templateGroup==='archive';
+  $('#templateJumpCore').hidden=templateGroup!=='archive'||!state.templates?.[item?.core_key];
+  $('#newTemplate').hidden=!allowed;
+  $('#newTemplate').disabled=templateSaving||!allowed;
+  templateFields();
+}
+function templatePreview(item){
+  const variants=(item.template_group==='core'&&templateScenes[item.core_key])||
+    (Array.isArray(item.variants)?item.variants:[]);
+  const guide=variants.length?'<div class="template-variants"><strong>关联情景</strong>'+
+    variants.map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>':'';
+  $('#templateGuide').innerHTML=guide+(item.hints?'<p>'+esc(item.hints)+'</p>':'');
+  const structure=item.structure||{},sections=structure.sections||{};
+  const description=item.desc&&item.desc!==item.hints&&item.desc!==templateLabel(currentTemplate,item)?
+    '<p class="template-desc">'+esc(item.desc)+'</p>':'';
+  const blocks=[],fixed=[];
+  for(const [key,[,label]] of Object.entries(templateSectionFields)){
+    if(!sections[key])continue;
+    const title=item.section_labels?.[key]||label;
+    const rule='<div class="template-rule">'+esc(sections[key])+'</div>';
+    if(item.locked_fields?.includes(key))fixed.push('<strong>'+esc(title)+'</strong>'+rule);
+    else blocks.push(sections[key].length>240?'<details><summary>'+esc(title)+'</summary>'+rule+'</details>':
+      '<section><strong>'+esc(title)+'</strong>'+rule+'</section>');
+  }
+  if(fixed.length)blocks.push('<details><summary>查看固定段落</summary>'+fixed.join('')+'</details>');
+  $('#templatePreview').innerHTML=description+blocks.join('');
 }
 function fillTemplateFields(name,t={}){
   const structure=t.structure||{},sections=structure.sections||{};
@@ -421,39 +550,57 @@ function fillTemplateFields(name,t={}){
 }
 function renderTemplates(){
   const signer=state.session?.draft_identity;
+  if(!signer&&templateGroup==='personal')templateGroup='core';
   const roleTab=$('#roleTemplateTab');
-  if(!signer&&templateGroup==='role')templateGroup='legacy';
-  roleTab.hidden=!signer;roleTab.textContent=signer?.name||'';
-  roleTab.setAttribute('aria-pressed',String(templateGroup==='role'));
-  $('#legacyTemplateTab').setAttribute('aria-pressed',String(templateGroup==='legacy'));
-  const minutes=templateGroup==='minutes';
-  $('#minutesTemplateTab').setAttribute('aria-pressed',String(minutes));
-  $('#minutesTemplateHint').hidden=!minutes;
-  const entries=templateGroup==='role'?ownRoleTemplateEntries():
-    minutes?Object.entries(state.templates||{}).filter(([,item])=>item.minutes_template):
-    Object.entries(state.templates||{}).filter(([,item])=>!item.role_template);
-  const names=entries.map(([name])=>name);
-  if(!templateCreating&&!names.includes(currentTemplate))currentTemplate=names[0]||'';
-  $('#templateList').innerHTML=entries.map(([name,item])=>'<button data-template="'+esc(name)+'" class="'+
-    (name===currentTemplate&&!templateCreating?'active':'')+'">'+esc(item.role_template?.title||name)+'</button>')
-    .join('')||empty(templateGroup==='role'?'该角色暂无可用的回帖模板':'暂无模板');
-  $$('[data-template]').forEach(x=>x.onclick=()=>{
-    if(templateSaving)return;
+  roleTab.hidden=!signer;roleTab.textContent=signer?signer.name+' 的模板':'角色模板';
+  const core=templateEntries('core');
+  if(templateGroup==='core'&&!core.length)templateGroup='other';
+  $('#minutesTemplateTab').textContent='核心模板'+(core.length?' · '+core.length:'');
+  for(const [group,id] of Object.entries(templateTabs))$('#'+id).setAttribute('aria-pressed',String(group===templateGroup));
+  $('#minutesTemplateHint').hidden=templateGroup!=='core';
+  $('#archiveTemplateHint').hidden=templateGroup!=='archive';
+  const entries=templateGroup==='core'?core:templateEntries(templateGroup);
+  if(!templateCreating&&!entries.some(([name])=>name===currentTemplate)){
+    currentTemplate=entries[0]?.[0]||'';
+    templateEditing=false;
+  }
+  let category='';
+  $('#templateList').innerHTML=entries.map(([name,item])=>{
+    let heading='';
+    if(templateGroup==='core'&&item.category&&item.category!==category){
+      category=item.category;
+      heading='<h3>'+esc(category)+'</h3>';
+    }
+    const active=name===currentTemplate&&!templateCreating;
+    return heading+'<button data-template="'+esc(name)+'" aria-pressed="'+active+'" class="'+(active?'active':'')+'">'+
+      esc(templateGroup==='archive'?name:templateLabel(name,item))+'</button>';
+  }).join('')||empty(templateGroup==='personal'?'该角色暂无可用的回帖模板':'暂无模板');
+  $$('#templateList [data-template]').forEach(x=>x.onclick=()=>{
+    if(templateSaving||currentTemplate===x.dataset.template)return;
     if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
     templateMode(false);currentTemplate=x.dataset.template;renderTemplates();
   });
-  if(!templateEditing)fillTemplateFields(currentTemplate,state.templates?.[currentTemplate]);
+  const item=state.templates?.[currentTemplate]||{};
+  if(!templateEditing)fillTemplateFields(currentTemplate,item);
+  templatePreview(item);
   templateMode(templateEditing,templateCreating);
 }
-$('#legacyTemplateTab').onclick=()=>setTemplateGroup('legacy');
-$('#minutesTemplateTab').onclick=()=>setTemplateGroup('minutes');
-$('#roleTemplateTab').onclick=()=>setTemplateGroup('role');
+for(const [group,id] of Object.entries(templateTabs))$('#'+id).onclick=()=>setTemplateGroup(group);
+$('#templateJumpCore').onclick=()=>{
+  templateSelections.core=state.templates[currentTemplate]?.core_key||'';
+  setTemplateGroup('core');
+};
 function newTemplate(){
   if(templateSaving)return;
   if(templateEditing&&!confirm('放弃未保存的模板修改？'))return;
-  templateGroup='legacy';currentTemplate='';fillTemplateFields('');templateMode(true,true);renderTemplates();$('#templateName').focus();
+  if(!templateCreating)templateSelections[templateGroup]=currentTemplate;
+  templateGroup='other';currentTemplate='';fillTemplateFields('');templateMode(true,true);renderTemplates();
+  $('#templateName').focus();
 }
-function cancelTemplate(){templateMode(false);renderTemplates()}
+function cancelTemplate(){
+  if(templateCreating)currentTemplate=templateSelections[templateGroup];
+  templateMode(false);renderTemplates();
+}
 function templateStructure(){
   const kind=$('#templateKind').value;
   const keys=kind==='reply'?Object.keys(templateSectionFields):kind==='pre_review'?['format','closing']:['format'];
@@ -461,14 +608,28 @@ function templateStructure(){
     .filter(([,value])=>value));
   const endings=Object.fromEntries(Object.entries(templateEndingFields)
     .map(([key,id])=>[key,$('#'+id).value.trim()]).filter(([,value])=>value));
-  return {kind,sections,opening:$('#templateOpening').value,knowledge:$('#templateKnowledge').value,
+  const result={kind,sections,opening:$('#templateOpening').value,knowledge:$('#templateKnowledge').value,
     ending_language:$('#templateEndingLanguage').value,endings};
+  const original=state.templates?.[currentTemplate];
+  for(const key of original?.locked_fields||[]){
+    if(Object.hasOwn(templateSectionFields,key)){
+      if(Object.hasOwn(original.structure?.sections||{},key))result.sections[key]=original.structure.sections[key];
+      else delete result.sections[key];
+    }else if(Object.hasOwn(result,key)){
+      if(Object.hasOwn(original.structure||{},key))result[key]=original.structure[key];
+      else delete result[key];
+    }
+  }
+  return result;
 }
 async function saveTemplate(){
   if(!templateEditing||templateSaving)return;
-  const original=templateCreating?'':currentTemplate,name=$('#templateName').value.trim();
+  const original=templateCreating?'':currentTemplate,item=state.templates?.[original];
+  if(state.session?.role==='viewer'||item?.can_edit===false||templateGroup==='archive')return;
+  const name=item?.role_template||item?.locked_fields?.includes('name')?original:$('#templateName').value.trim();
   if(!name)return toast('模板名称不能为空',true);
-  const content=$('#templateContent').value,structure=templateStructure();
+  const content=item?.locked_fields?.includes('source_text')?item.source_text??item.template??'':$('#templateContent').value;
+  const structure=templateStructure();
   if(!content.trim()&&!Object.keys(structure.sections).some(key=>key!=='closing'))
     return toast('请填写至少一个正文段落',true);
   templateSaving=true;templateMode(true,templateCreating);
@@ -500,14 +661,9 @@ function renderDraftOptions(){
   const signer=state.session?.draft_identity;
   const profiles=state.characters||[];
   const ownProfile=profiles.find(profile=>profile.id===signer?.character_id);
-  const original=Object.entries(state.templates||{}).filter(([,template])=>!template.role_template);
-  const own=ownRoleTemplateEntries();
-  const option=([name,value])=>`<option value="${esc(name)}">${esc(value.role_template?.title||name)}</option>`;
+  const own=templateEntries('personal');
   type.innerHTML=`<option value="${AUTO_ROLE_TEMPLATE}">自动匹配${own.length?' · '+esc(signer.name):''}</option>`+
-    (own.length?`
-    <optgroup label="${esc(signer.name)} 的模板">${own.map(option).join('')}</optgroup>`:'')+
-    `<optgroup label="周纪要决议">${original.filter(([,t])=>t.minutes_template).map(option).join('')}</optgroup>`+
-    `<optgroup label="其他模板">${original.filter(([,t])=>!t.minutes_template).map(option).join('')}</optgroup>`;
+    draftTemplateOptions();
   for(const [id,field] of [['draftMatter','matters'],['draftOutcome','outcomes']]){
     const select=$('#'+id),value=select.value;
     select.innerHTML='<option value="">根据已有材料核对</option>'+
@@ -534,7 +690,12 @@ function renderDraftOptions(){
 
 function isPreReviewTemplate(name){return state?.templates?.[name]?.structure?.kind==='pre_review'}
 function updateDraftAction(){
-  const button=$('#generateDraft');
+  const button=$('#generateDraft'),hint=$('#draftTemplateHint'),value=$('#draftTemplate').value;
+  const item=state.templates?.[value];
+  hint.textContent=value===AUTO_ROLE_TEMPLATE?'根据项目阶段、本次诉求和已确认的决议匹配模板。':
+    [item?.category,minutesOnlyTemplates.has(value)&&!$('#draftMeeting').value?'请先关联相应周纪要':'',
+      item?.hints||item?.desc].filter(Boolean).join(' · ');
+  hint.hidden=!hint.textContent;
   if(button.dataset.running)return;
   button.textContent=isPreReviewTemplate($('#draftTemplate').value)?'生成内部预审决议':'生成单帖草稿';
 }
@@ -546,6 +707,7 @@ function meetingDraftStatus(row){
 let draftOpinionSourceWeek='';
 function voteLabel(item,empty='留言'){
   const choice=item.decision, vote=item.counted_as||state?.ballot_rules?.counted_as?.[choice];
+  if(item.review_scene&&choice)return choice+(item.budget?' · 建议 '+item.budget:'');
   return choice&&vote&&choice!==vote?choice+'（计入'+vote+'）':choice||empty;
 }
 function tallyLabel(value){
@@ -569,9 +731,7 @@ function renderMeetingDraftPlan(){
   $('#meetingDraftPlanHint').textContent=fromOpinions?'核对各委员的会前表态与具体意见。选中的草稿将进入待审队列。':'请核对各项目的单项决议。成功起草后，草稿会进入待审队列。';
   $('#meetingDraftOutcomeHead').textContent=fromOpinions?'会前表态':'目标决议';
   $('#meetingDraftNoteHead').textContent=fromOpinions?'委员意见':'会议备注与委员意见';
-  const rows=meetingDraftPlan.items||[],templates=[...new Set([...Object.entries(state.templates||{}).filter(([,item])=>
-    (fromOpinions?item.structure?.kind==='reply':item.structure?.kind!=='pre_review')&&
-    (!item.role_template||item.role_template.author===state.session?.draft_identity?.account)).map(([name])=>name),...rows.map(row=>row.template).filter(Boolean)])];
+  const rows=meetingDraftPlan.items||[];
   $('#meetingDraftSummary').textContent=`共 ${meetingDraftPlan.total||0} 项 · 可生成 ${meetingDraftPlan.ready||0} · 无需回复 ${meetingDraftPlan.skipped||0} · 需处理 ${meetingDraftPlan.blocked||0}`;
   $('#meetingDraftRows').innerHTML=rows.map((row,index)=>{
     const locked=meetingDraftBusy||row.action!=='generate'||row.status==='success';
@@ -586,7 +746,7 @@ function renderMeetingDraftPlan(){
     if(history)notes.push(history.history_complete?'委员会公开回复 '+history.committee_replies+' 条':'论坛回复记录可能不完整');
     const project=row.title||row.project||'(未命名项目)';
     const topic=row.main_post_url?`<a href="${esc(row.main_post_url)}" target="_blank" rel="noreferrer">${esc(project)}</a>`:esc(project);
-    return `<tr class="meeting-draft-row status-${esc(row.status||'pending')}" data-index="${index}"><td><input type="checkbox" class="check meeting-draft-check" data-index="${index}" ${row.selected?'checked':''} ${locked?'disabled':''} aria-label="选择 ${esc(row.title||row.project)}"></td><td>${topic}<br><small>${esc(row.project===project?'':row.project||'')}${row.topic_id&&row.project!=='#'+row.topic_id?` · #${esc(row.topic_id)}`:''}</small></td><td>${esc(row.decision||'—')}${stages.length?`<br><small>${esc(stages.join(' · '))}</small>`:''}</td><td class="meeting-draft-note">${esc(row.note||'')}${details||(!row.note?'—':'')}</td><td>${esc(row.round||'—')}<br><small>${esc(row.budget||'—')}</small></td><td>${row.current_tags?.length?row.current_tags.map(tag).join(' '):'<span class="muted">无标签</span>'}</td><td><select class="meeting-draft-template" data-index="${index}" ${locked?'disabled':''}>${templates.map(name=>`<option value="${esc(name)}" ${name===row.template?'selected':''}>${esc(state.templates?.[name]?.role_template?.title||name)}</option>`).join('')}</select></td><td><small>${esc(row.match_reason||'')}${notes.length?`<br><span class="meeting-draft-warning">${esc(notes.join('；'))}</span>`:''}</small></td><td><span class="meeting-draft-status">${esc(meetingDraftStatus(row))}</span>${row.draft_id?`<br><small>草稿 #${esc(row.draft_id)}</small>`:''}</td></tr>`
+    return `<tr class="meeting-draft-row status-${esc(row.status||'pending')}" data-index="${index}"><td><input type="checkbox" class="check meeting-draft-check" data-index="${index}" ${row.selected?'checked':''} ${locked?'disabled':''} aria-label="选择 ${esc(row.title||row.project)}"></td><td>${topic}<br><small>${esc(row.project===project?'':row.project||'')}${row.topic_id&&row.project!=='#'+row.topic_id?` · #${esc(row.topic_id)}`:''}</small></td><td>${esc(row.decision||'—')}${stages.length?`<br><small>${esc(stages.join(' · '))}</small>`:''}</td><td class="meeting-draft-note">${esc(row.note||'')}${details||(!row.note?'—':'')}</td><td>${esc(row.round||'—')}<br><small>${esc(row.budget||'—')}</small></td><td>${row.current_tags?.length?row.current_tags.map(tag).join(' '):'<span class="muted">无标签</span>'}</td><td><select class="meeting-draft-template" data-index="${index}" ${locked?'disabled':''}>${draftTemplateOptions({row,opinions:fromOpinions})}</select></td><td><small>${esc(row.match_reason||'')}${notes.length?`<br><span class="meeting-draft-warning">${esc(notes.join('；'))}</span>`:''}</small></td><td><span class="meeting-draft-status">${esc(meetingDraftStatus(row))}</span>${row.draft_id?`<br><small>草稿 #${esc(row.draft_id)}</small>`:''}</td></tr>`
   }).join('')||`<tr><td colspan="9">${fromOpinions?'该周暂无已保存的委员意见':'此会议没有决议'}</td></tr>`;
   $$('.meeting-draft-check').forEach(input=>input.onchange=()=>{
     const row=rows[Number(input.dataset.index)];if(!row)return;
@@ -607,11 +767,14 @@ async function changeMeetingDraftTemplate(row,template){
   if(meetingDraftBusy)return;
   meetingDraftBusy=true;renderMeetingDraftPlan();
   try{
-    const body=JSON.stringify(meetingDraftPayload({...row,template},{}));
+    const original=row.originalTemplate||{template:row.template,reason:row.match_reason};
+    const reason=template===original.template?original.reason:'采用本项目手选模板';
+    const body=JSON.stringify(meetingDraftPayload({...row,template,match_reason:reason},{}));
     const guard=await api('/api/ai/drafts/template-guard',{method:'POST',body});
+    row.originalTemplate=original;
     row.template=template;
     row.selected=row.selected&&guard.selected;
-    row.match_reason='采用本项目手选模板';
+    row.match_reason=reason;
     row.warnings=[...(guard.warnings||[])];
     if(row.committee_opinions?.conflict)row.warnings.push('委员表态有分歧，请核对措辞');
   }catch(error){toast(error.message,true)}
@@ -646,6 +809,10 @@ async function loadOpinionDraftPlan(){
 async function loadMeetingDraftPlan(){
   if(meetingDraftBusy||$('#generateDraft').dataset.running)return;
   const meeting_id=$('#draftMeeting').value;
+  const selected=$('#draftTemplate').value;
+  if(selected!==AUTO_ROLE_TEMPLATE&&!templateSelectable(state.templates?.[selected],true)){
+    return toast('此模板仅适用于单帖起草。批量起草请改用自动匹配或其他模板。',true);
+  }
   if(!meeting_id){$('#resolutionPreview').textContent='';return toast('请先选择关联会议',true)}
   const button=$('#loadResolution');meetingDraftBusy=true;button.textContent='正在读取并匹配…';renderMeetingDraftPlan();$('#resolutionPreview').textContent='正在读取主帖与当前标签…';
   try{
@@ -977,6 +1144,10 @@ async function generateDraft(){
   const button=$('#generateDraft'),template=$('#draftTemplate').value;
   if(meetingDraftBusy||button.dataset.running)return;
   const internal=isPreReviewTemplate(template);
+  if(minutesOnlyTemplates.has(template)&&!$('#draftMeeting').value){
+    $('#draftMeeting').focus();
+    return toast('请先关联相应周纪要，或在会议纪要中勾选该项起草。',true);
+  }
   try{
     button.dataset.running='true';button.disabled=true;button.textContent='正在读取帖子并生成…';
     const payload={
@@ -1027,7 +1198,7 @@ async function generateDraft(){
     if(result.topic_id)original.href='https://talk.nervos.org/t/'+result.topic_id;
     $('#analysisDetails').hidden=!result.analysis;$('#draftAnalysis').value=result.analysis||'';
     showDraftContext(result.draft_context);
-    $('#draftStatus').textContent='生成完成，已进入待审队列';
+    $('#draftStatus').textContent=result.companion_id?'结项短回复和正式报告均已进入待审队列':'生成完成，已进入待审队列';
     if(result.draft_id)await loadReviewBadge();
   }catch(e){toast(e.message,true);$('#draftStatus').textContent=e.message}
   finally{delete button.dataset.running;button.disabled=meetingDraftBusy;updateDraftAction()}
@@ -1207,6 +1378,10 @@ function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRo
   // Keep the provenance of the row shown in this editor, even after a background refresh.
   $$('#resolutionRows .res-row').forEach((row,i)=>{
     row.originalResolution=rows[i];
+    if(rows[i].review_scene){
+      row.querySelector('.res-decision').disabled=true;
+      row.querySelector('.res-budget').readOnly=true;
+    }
     row.querySelector('.res-remove').onclick=()=>{
       row.remove();
       $('#resolutionRows').dispatchEvent(new Event('input',{bubbles:true}));
@@ -1220,7 +1395,7 @@ function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRo
     row.append(edit);
     function updateOptions(){
       const r=readResolution(row);
-      edit.hidden=!['通过评审','未通过评审','通过评审 + 同意拨款','同意拨款','提醒更新','完成','关闭'].includes(r.decision);
+      edit.hidden=!r.review_scene&&!['通过评审','未通过评审','通过评审 + 同意拨款','同意拨款','提醒更新','完成','关闭'].includes(r.decision);
       edit.textContent=['编辑回复选项',MinutesTable.decisionLabel(r),MinutesTable.replyLabel(r)].filter(Boolean).join(' · ');
     }
     updateOptions();
@@ -1928,10 +2103,11 @@ function renderMeetingItems(){
       const detail=detailFor(item),{weekly,decision}=detail;
       const row=document.createElement('button');row.type='button';row.className='mi-item';row.dataset.topic=String(item.post_id||'');
       const title=document.createElement('strong');
-      title.textContent=(item.overdue_7d?'[超7天] ':'')+(item.irrelevant_mark||'')+item.title;
+      title.textContent=(item.overdue_7d&&!item.execution?'[超7天] ':'')+(item.irrelevant_mark||'')+item.title;
       const summary=document.createElement('small');
       summary.textContent=decision?decision.reason:
-        [item.author,weekly?'本期周报':'',item.ai_summary||weekly?.entries[0]?.summary.slice(0,90)]
+        [globalThis.MinutesTable?.sceneNames?.[item.execution?.scene],item.execution?.recommendation,
+          item.author,weekly?'本期周报':'',item.ai_summary||weekly?.entries[0]?.summary.slice(0,90)]
           .filter(Boolean).join(' · ');
       const {url}=detail.item;
       row.append(title,summary);
@@ -1981,6 +2157,77 @@ function renderMeetingItems(){
   $('#miStatus').textContent=lastMeetingItems?.updated_at?'最后分析：'+fmtDate(lastMeetingItems.updated_at):'';
   if(miFollowTopic)applyMiFollowTopic();else followReviewDraft();
 }
+async function openExecutionSettings(doc,topic,refresh){
+  const endpoint='/api/execution-settings';
+  const dialog=doc.createElement('dialog');
+  dialog.className='comment-dialog live-dialog';
+  dialog.setAttribute('aria-label','项目跟进规则');
+  dialog.innerHTML='<h3>项目跟进规则</h3><form>'+
+    '<label>适用范围<select name="scope"><option value="project">仅此项目</option><option value="all">全局默认</option></select></label>'+
+    '<div class="wm-reply-options"><div class="wm-reply-help"></div></div>'+
+    '<p role="alert"></p><div class="actions"><button type="button">取消</button>'+
+    '<button type="submit" class="primary" disabled>保存规则</button></div></form>';
+  doc.body.append(dialog);
+  const form=dialog.querySelector('form'), scope=form.elements.scope, options=form.querySelector('.wm-reply-options');
+  const alert=form.querySelector('[role=alert]'), save=form.querySelector('[type=submit]');
+  const dates={agreed_start:'约定开始日',first_payment_date:'实际首款日', first_due_date:'首次应更新日'};
+  const numbers={first_days:'首次更新宽限天数',late_days:'后续更新宽限天数',strong_cycles:'加强提醒所需断更周期',
+    final_reminders:'最终通知前提醒次数',encourage_cycles:'鼓励所需连续更新周期',encourage_cooldown:'鼓励间隔周数'};
+  const fields={};
+  for(const [name,label] of Object.entries({...dates,...numbers})){
+    const box=doc.createElement('label');
+    const input=doc.createElement('input');
+    box.textContent=label;
+    input.name=name;input.type=name in dates?'date':'number';
+    if(name in numbers){input.min=1;input.max=365;input.placeholder='留空以恢复默认'}
+    fields[name]=input;
+    box.append(input);options.append(box);
+  }
+  const cancel=dialog.querySelector('button[type=button]');
+  cancel.onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  dialog.oncancel=e=>{if(cancel.disabled)e.preventDefault()};
+  let original={};
+  async function loadSettings(){
+    const project=scope.value==='project';
+    options.hidden=save.disabled=scope.disabled=true;
+    alert.textContent='读取中…';
+    try{
+      const {settings}=await api(endpoint+(project?'?topic_id='+encodeURIComponent(topic):''));
+      original={};
+      for(const [name,input] of Object.entries(fields)){
+        input.parentElement.hidden=name in dates&&!project;
+        input.value=settings[name]??'';
+        original[name]=input.value;
+      }
+      form.querySelector('.wm-reply-help').textContent=project?
+        '项目 #'+topic+' 优先使用约定开始日，未约定时按实际首款日计时。只保存修改项，清空可恢复默认。':
+        '调整所有未单独设置的项目。规则仅用于提醒，不会自动关停项目。';
+      alert.textContent='';options.hidden=save.disabled=false;
+    }catch(error){alert.textContent=error.message}
+    finally{scope.disabled=false}
+  }
+  scope.onchange=loadSettings;
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(save.disabled)return;
+    const data={};
+    for(const [name,input] of Object.entries(fields)){
+      if(!input.parentElement.hidden&&input.value!==original[name])data[name]=input.value;
+    }
+    if(!Object.keys(data).length){dialog.close();return}
+    if(scope.value==='project')data.topic_id=topic;
+    cancel.disabled=save.disabled=scope.disabled=true;
+    try{
+      await api(endpoint,{method:'POST',body:JSON.stringify(data)});
+      dialog.close();await refresh();
+    }catch(error){alert.textContent=error.message}
+    finally{cancel.disabled=save.disabled=scope.disabled=false}
+  };
+  dialog.showModal();
+  await loadSettings();
+}
+
 function renderMeetingOpinions(pane,topicId,week){
   let key;
   const section=document.createElement('section');
@@ -1988,6 +2235,7 @@ function renderMeetingOpinions(pane,topicId,week){
   section.innerHTML='<div class="panel-head"><h3>委员会会前意见</h3><button type="button" class="mi-reload-opinions">刷新意见</button></div>'+
     '<p class="muted mi-opinion-week"></p><div class="mi-opinion-buttons"></div>'+
     '<div class="mi-choice" hidden><label class="inline-check"><input type="checkbox" class="check mi-lean"><span></span></label><strong aria-live="polite"></strong></div>'+
+    '<label hidden>建议拨款（选填，比例按立项总额）<input class="mi-vote-budget" placeholder="例如 40% 或 400 USD" autocomplete="off"></label>'+
     '<label>我的具体意见<textarea rows="3" maxlength="4000" class="mi-own-opinion"></textarea></label>'+
     '<div class="actions"><button type="button" class="primary mi-save-opinion">提交评审</button><span class="muted mi-opinion-status" role="status"></span></div>'+
     '<p class="mi-tally muted" hidden></p>'+
@@ -1998,8 +2246,11 @@ function renderMeetingOpinions(pane,topicId,week){
   const buttons=section.querySelector('.mi-opinion-buttons'),list=section.querySelector('.mi-opinion-list');
   section.querySelector('.mi-opinion-week').textContent=reviewWeekLabel(week)+' · 供委员参考';
   const choice=section.querySelector('.mi-choice'),lean=section.querySelector('.mi-lean');
+  const amount=section.querySelector('.mi-vote-budget');
+  const canPropose=()=>canVote&&context.execution?.scene&&['通过评审','部分通过并结项','关停并部分拨款'].includes(ownDecision);
+  const proposed=()=>canPropose()?amount.value.trim():'';
   const tally=section.querySelector('.mi-tally');
-  let ownDecision='',savedDecision='',savedNote='',canVote=false,busy=false,loaded=false,context={},rules={};
+  let ownDecision='',savedDecision='',savedNote='',savedBudget='',canVote=false,busy=false,loaded=false,context={},rules={};
   save.disabled=true;editor.disabled=true;
   const restart=document.createElement('button');restart.type='button';restart.textContent='开启新一轮评审';
   restart.hidden=true;save.after(restart);
@@ -2018,15 +2269,15 @@ function renderMeetingOpinions(pane,topicId,week){
   // Staged changes stay local to this member and round until one explicit submission.
   function stage(){
     if(!loaded||busy||context.closed)return;
-    const dirty=ownDecision!==savedDecision||editor.value!==savedNote;
-    if(dirty)meetingOpinionEdits.set(key,{decision:ownDecision,note:editor.value});
+    const dirty=ownDecision!==savedDecision||editor.value!==savedNote||proposed()!==savedBudget;
+    if(dirty)meetingOpinionEdits.set(key,{decision:ownDecision,note:editor.value,budget:proposed(),scene:context.execution?.scene});
     else meetingOpinionEdits.delete(key);
     status.textContent=dirty?'尚未提交':'';
     globalThis.SparkMeeting?.busyChanged();
     controls();
   }
   function primary(){
-    return rules.primary?.find(label=>ownDecision===label||rules.options[label]?.choice===ownDecision)||'';
+    return rules.primary?.find(label=>ownDecision===label||rules.options?.[label]?.choice===ownDecision)||'';
   }
   function renderBallot(){
     buttons.replaceChildren();
@@ -2035,7 +2286,9 @@ function renderMeetingOpinions(pane,topicId,week){
       const button=document.createElement('button');button.type='button';button.textContent=label;
       button.onclick=()=>{
         if(busy||!loaded||context.closed)return;
-        ownDecision=label===primary()?'':label;stage();
+        ownDecision=label===primary()?'':label;
+        amount.value=ownDecision===savedDecision?savedBudget:'';
+        stage();
       };
       buttons.append(button);
     }
@@ -2056,6 +2309,8 @@ function renderMeetingOpinions(pane,topicId,week){
       button.setAttribute('aria-pressed',String(base===button.textContent));
     }
     choice.hidden=!canVote||!ownDecision;
+    amount.parentElement.hidden=!canPropose();
+    amount.disabled=editor.disabled||!canPropose();
     lean.parentElement.hidden=!option;lean.disabled=editor.disabled||!option;
     lean.checked=Boolean(option&&ownDecision===option.choice);
     lean.nextElementSibling.textContent=option?.label||'';
@@ -2096,11 +2351,22 @@ function renderMeetingOpinions(pane,topicId,week){
       quick&&value.floor?'申请人第 '+value.floor+' 楼':'',
       value.closed?'本轮已发布':value.warning||value.change||'供委员参考'].filter(Boolean).join(' · ');
     rules=value.ballot_rules||state?.ballot_rules||{};
+    section.querySelector('.execution-card')?.remove();
+    const info=value.execution;
+    if(value.bucket==='in_progress'&&info&&globalThis.MinutesTable?.reviewCard){
+      const settings=(state?.can_confirm_week??state?.session?.role==='operator')?
+        ()=>openExecutionSettings(section.ownerDocument,topicId,loadOpinions):null;
+      section.prepend(MinutesTable.reviewCard(info,topicId,settings));
+      const labels=info.choices||rules.execution?.[info.scene];
+      if(labels?.length&&!info.legacy)rules={primary:labels,options:{}};
+    }
     canVote=value.can_vote===true&&Boolean(rules.primary);
     const own=value.items.find(item=>item.username===value.username);
-    savedDecision=own?.decision||'';savedNote=own?.note||'';
+    savedDecision=own?.decision||'';savedNote=own?.note||'';savedBudget=own?.budget||'';
     const pending=!value.closed?meetingOpinionEdits.get(key):null;
-    ownDecision=canVote?(pending?.decision??savedDecision):'';
+    const sameScene=pending?.scene===info?.scene;
+    ownDecision=canVote?(sameScene?pending?.decision??savedDecision:savedDecision):'';
+    amount.value=sameScene?pending?.budget??savedBudget:savedBudget;
     editor.value=pending?.note??savedNote;
     globalThis.SparkVoice?.attachOpinion({section,editor,topicId,week,key,value});
     renderBallot();
@@ -2136,10 +2402,13 @@ function renderMeetingOpinions(pane,topicId,week){
     if(busy||!loaded)return;
     const note=editor.value;
     if(!decision&&!note.trim()){status.textContent='请选择表态或填写意见';return}
+    const extra=context.execution?.scene&&!context.execution.legacy?{review_scene:context.execution.scene,budget:proposed()}:{};
+    if(extra.budget&&!MinutesTable.validFunding(extra.budget)){status.textContent='建议拨款请填写立项总额的百分比或美元金额';amount.focus();return}
     busy=true;status.textContent='保存中…';controls();
     try{
       const value=await api('/api/meeting-items/opinions',{method:'POST',body:JSON.stringify({
-        topic_id:topicId,week,decision,note,number:context.number
+        topic_id:topicId,week,decision,note,number:context.number,...extra,
+        ...globalThis.SparkMeeting?.opinionGuard?.(topicId,week,context.number,context.items.find(i=>i.username===context.username))
       })});
       meetingOpinionEdits.delete(key);
       globalThis.SparkMeeting?.busyChanged();
@@ -2148,6 +2417,7 @@ function renderMeetingOpinions(pane,topicId,week){
     finally{busy=false;controls()}
   }
   editor.oninput=stage;
+  amount.oninput=stage;
   reload.onclick=loadOpinions;
   save.onclick=()=>{
     if(savedDecision&&!ownDecision&&canVote&&!confirm('这会撤回你的本轮表决，仅保留具体意见。确认提交？'))return;
@@ -2330,9 +2600,9 @@ $("#timelineRows").onclick=e=>{const row=e.target.closest('.timeline-track-row')
 document.addEventListener('click',e=>{const button=e.target.closest('.jump-tracking');if(button)jumpToTracking(button.dataset.topic)});
 $("#saveTemplate").onclick=()=>saveTemplate().catch(e=>toast(e.message,true));$("#copyTemplate").onclick=()=>navigator.clipboard.writeText(copyTemplateText()).then(()=>toast('已复制'));
 $('#templateKind').onchange=templateFields;$('#templateEndingLanguage').onchange=templateFields;
-$("#newTemplate").onclick=newTemplate;$("#editTemplate").onclick=()=>{if(!currentTemplate)return;templateMode(true);$("#templateName").focus()};$("#cancelTemplate").onclick=cancelTemplate;
-$("#draftFromTemplate").onclick=()=>{if(!currentTemplate)return toast('请先选择模板',true);switchView('draft');$("#draftTemplate").value=currentTemplate;updateDraftAction();toast(`已选择模板「${currentTemplate}」，填写帖子 URL 后生成`)};
-$("#taskFromTemplate").onclick=async()=>{if(!currentTemplate)return toast('请先选择模板',true);const title=`使用【${currentTemplate}】模板回帖/发帖`;try{await api('/api/tasks',{method:'POST',body:JSON.stringify({title,type:quickTaskType(title),project:'',deadline:'',note:'',link:''})});await load();toast(`已添加任务：${title}`)}catch(e){toast(e.message,true)}};
+$("#newTemplate").onclick=newTemplate;$("#editTemplate").onclick=()=>{if(!currentTemplate)return;templateMode(true);$("#templateEditor label:not([hidden]) :is(input,textarea,select):not([disabled]):not([readonly])")?.focus()};$("#cancelTemplate").onclick=cancelTemplate;
+$("#draftFromTemplate").onclick=()=>{if(!templateSelectable(state.templates?.[currentTemplate])||!switchView('draft'))return;$("#draftTemplate").value=currentTemplate;updateDraftAction();toast(`已选择模板「${templateLabel(currentTemplate)}」，填写帖子 URL 后生成`)};
+$("#taskFromTemplate").onclick=async()=>{if(!currentTemplate)return toast('请先选择模板',true);const title=`使用【${templateLabel(currentTemplate)}】模板回帖/发帖`;try{await api('/api/tasks',{method:'POST',body:JSON.stringify({title,type:quickTaskType(title),project:'',deadline:'',note:'',link:''})});await load();toast(`已添加任务：${title}`)}catch(e){toast(e.message,true)}};
 $("#draftTemplate").onchange=updateDraftAction;
 $("#generateDraft").onclick=()=>generateDraft();$("#copyDraft").onclick=()=>navigator.clipboard.writeText($("#draftOutput").value).then(()=>toast('已复制'));
 $("#translateDraft").onclick=async()=>{try{const v=await api('/api/ai/translate',{method:'POST',body:JSON.stringify({text:$("#draftOutput").value})});$("#draftOutput").value=v.content}catch(e){toast(e.message,true)}};
@@ -2342,7 +2612,7 @@ function requirePasswordTransport(){
 }
 $("#draftProject").onchange=e=>{if(e.target.value&&$("#draftUrl").value!==e.target.value){resetDraftSituation();$("#draftUrl").value=e.target.value}};
 $("#draftUrl").onchange=e=>{resetDraftSituation();const v=e.target.value;const sel=$("#draftProject");const opt=[...sel.options].find(o=>o.value===v);if(opt)sel.value=v;else sel.value=''};
-$("#draftMeeting").onchange=()=>{if(meetingDraftBusy)return;meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';renderMeetingDraftPlan()};
+$("#draftMeeting").onchange=()=>{if(meetingDraftBusy)return;updateDraftAction();meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';renderMeetingDraftPlan()};
 $("#loadResolution").onclick=loadMeetingDraftPlan;
 $('#loadOpinionDraftPlan').onclick=loadOpinionDraftPlan;
 $('#opinionDraftWeek').onchange=()=>{
@@ -3111,7 +3381,15 @@ function reviewMeetingSources(basis){
     if(Number.isInteger(basis.resolution_index))rows.push('第 '+(basis.resolution_index+1)+' 条决议');
     if(decision.decision)rows.push('结论：'+decision.decision);
     if(decision.round)rows.push('轮次：'+decision.round);
-    if(decision.budget)rows.push('预算：'+decision.budget);
+    if(decision.budget)rows.push((decision.review_scene?'本次批准 · ':'预算：')+decision.budget);
+    if(decision.review_scene){
+      rows.push(MinutesTable.sceneNames[decision.review_scene],MinutesTable.replyLabel(decision));
+      if(decision.grant_ckb)rows.push('立项总额 '+decision.grant_usd+' USD · 锁定 '+decision.grant_ckb+' CKB',
+        '实付 '+decision.paid_ckb+' CKB · 已批未付 '+decision.reserved_ckb+' CKB');
+      add('申请人诉求'+(decision.request_floor?' · 第 '+decision.request_floor+' 楼':''),decision.request_summary);
+      add('交付核验记录',decision.checklist);
+      add('后续要求',decision.follow_up);
+    }
     add('会议决议',rows.join('\n'),decision.talk_url);
     add('本轮决议备注',decision.note);
   }
