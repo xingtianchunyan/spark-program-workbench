@@ -68,6 +68,24 @@ class CatalogTests(unittest.TestCase):
             legacy.save_template(role_reply_templates.AUTO_TEMPLATE, "", "", "test")
         self.assertFalse(legacy.DATA_PATH.exists())
 
+    def test_paid_completion_preview_is_separate_from_saved_template(self):
+        templates = legacy.merged_templates()
+        item = templates[catalog.CONFIRMATION]
+        preview = item["preview_text"]
+        for part in ("Hi @申请人,", "Congratulations on the successful completion of {项目简称}!",
+                     "{金额} CKB ({比例} of the total grant)", "Transaction hash: [{交易哈希}]",
+                     "Please confirm receipt.", "Best,\n{署名}\nOn behalf of the Spark Program Committee"):
+            self.assertIn(part, preview)
+        self.assertNotIn("preview_text", templates[catalog.REPORT])
+        self.assertNotIn("{交易哈希}", str(item["route_structure"]))
+        self.assertNotIn("{交易哈希}", item["source_text"])
+        edit(catalog.CONFIRMATION, language="zh")
+        self.assertEqual(legacy.load_data()["core_templates"][catalog.CONFIRMATION]["fields"], {"opening": "zh"})
+        translated = legacy.merged_templates()[catalog.CONFIRMATION]["preview_text"]
+        self.assertIn("@申请人，你好！", translated)
+        self.assertIn("{项目简称}", translated)
+        self.assertNotIn("Please confirm receipt.", translated)
+
     def test_desktop_save_and_export_preserve_independent_profiles(self):
         old = {"进展 · 首次更新提醒": "历史格式", "用户模板": "旧文"}
         legacy.save_data({"templates": old})

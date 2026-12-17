@@ -1,6 +1,6 @@
 """Render only facts from an explicit execution resolution, independently of persona."""
 import re
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from .execution_decisions import COMBINED, FUNDING, INTERIM, valid_funding
 from .execution_scenes import SETTLEMENT
@@ -93,19 +93,60 @@ def _number(value):
     return result.rstrip("0").rstrip(".") if "." in result else result
 
 
-def _paid_line(options, receipt, zh):
+def _paid_amount(options, receipt, zh, *, short=False):
     amount = _number(receipt["amount"]) + " CKB"
     percent = receipt.get("percent")
+    if short and not percent:
+        # Older records may have only a verified CKB figure. Never invent a
+        # contractual percentage or round a partial payment up to 100%.
+        with localcontext() as ctx:
+            ctx.prec = 64
+            rate = Decimal(receipt["amount"]) * 100 / Decimal(options["grant_ckb"])
+            rounded = rate.quantize(Decimal("0.01"))
+            if 0 < rounded < 100:
+                percent = format(rounded.normalize(), "f") + "%"
     if percent:
-        exact = Decimal(options["grant_ckb"]) * Decimal(percent[:-1]) == Decimal(receipt["amount"]) * 100
+        with localcontext() as ctx:
+            ctx.prec = 64
+            exact = Decimal(options["grant_ckb"]) * Decimal(percent[:-1]) == Decimal(receipt["amount"]) * 100
         if zh:
             amount += f"（{'占' if exact else '约占'}立项总额的 {percent}）"
         else:
             amount += f" ({'' if exact else 'approximately '}{percent} of the total grant)"
-    url = "https://explorer.nervos.org/en/transaction/" + receipt["tx_hash"]
+    return amount
+
+
+def completion_notice(project, amount, tx_hash="", *, partial=False, zh=False, pending=""):
+    """Fixed short notice and template preview. A verified transaction gates receipt wording."""
     if zh:
-        return f"尾款 {amount} 已发放。[查看交易]({url})"
-    return f"The final payment of {amount} has been disbursed. [View transaction]({url})"
+        if partial:
+            result = (f"委员会已完成最终评审，同意按已验收的部分为{project or '该项目'}结项。"
+                      "未完成的部分无需继续交付，未获批准的剩余资助不再发放。")
+        else:
+            result = f"委员会已完成最终评审，恭喜{project or '项目'}顺利结项！"
+    elif partial:
+        result = ("The committee has completed its final review. "
+                  f"We have approved the completion of {project or 'the project'} based on the accepted portion of the work. "
+                  "No further work is required. The unapproved balance of the grant will not be disbursed.")
+    else:
+        result = ("The committee has completed its final review. "
+                  f"Congratulations on the successful completion of {project or 'your project'}!")
+    paragraphs = [result]
+    if tx_hash:
+        paragraphs.append(f"尾款 {amount} 已发放。" if zh else f"The final installment of {amount} has been disbursed.")
+    elif amount:
+        paragraphs.append(f"委员会已批准尾款 {amount}。" if zh else f"The committee has approved a final payment of {amount}.")
+    elif not pending:
+        paragraphs.append("无剩余尾款。" if zh else "No grant balance remains outstanding.")
+    if pending:
+        paragraphs.append(f"此前已批准的 {pending} 仍待支付。" if zh else
+                          f"A previously approved amount of {pending} remains outstanding.")
+    if tx_hash:
+        link = f"[{tx_hash}](https://explorer.nervos.org/en/transaction/{tx_hash})"
+        paragraphs.extend([f"交易哈希：{link}。" if zh else f"Transaction hash: {link}.",
+                           "请确认收款。结项报告将另行发布。" if zh else
+                           "Please confirm receipt. The completion report will be published separately."])
+    return "\n\n".join(paragraphs)
 
 
 def settlement_balance(options, receipt=None):
@@ -117,7 +158,9 @@ def settlement_balance(options, receipt=None):
     if Decimal(options["reserved_ckb"]):
         lines.append(f"A previously approved amount of {_number(options['reserved_ckb'])} CKB remains outstanding.")
     if receipt:
-        lines.append(_paid_line(options, receipt, False))
+        amount = _paid_amount(options, receipt, False)
+        url = "https://explorer.nervos.org/en/transaction/" + receipt["tx_hash"]
+        lines.append(f"The final payment of {amount} has been disbursed. [View transaction]({url})")
     elif Decimal(options["payout_ckb"]):
         lines.append(f"The committee approved a final payment of {_number(options['payout_ckb'])} CKB in this review.")
     else:
@@ -125,7 +168,7 @@ def settlement_balance(options, receipt=None):
     return " ".join(lines)
 
 
-def _review_decision(row, options, zh, receipt=None):
+def _review_decision(row, options, zh, receipt=None, project=""):
     """Render one immutable outcome from the approved record. No exchange-rate lookup."""
     decision = row["decision"]
     action, scene = options["funding_action"], options["review_scene"]
@@ -161,44 +204,40 @@ def _review_decision(row, options, zh, receipt=None):
             return (outcome + "未完成部分无需继续交付，未获批准的余额不再拨付。" if zh else
                     outcome + " No further work is required. The unapproved balance will not be awarded.")
         return outcome
-    sentences = [outcome]
-    if action in ("all", "approve"):
-        ckb = Decimal(options["payout_ckb"])
+    amount = ""
+    if action in ("all", "approve") and Decimal(options["payout_ckb"]):
+        amount = _number(options["payout_ckb"]) + " CKB"
+        if action == "approve":
+            term = _amount(row["budget"])
+            if term.endswith("%"):
+                term = ("总资助额的 " + term if zh else term + " of the total grant")
+            amount += f"（{term}）" if zh else f" ({term})"
+    if decision in COMPLETIONS:
+        pending = Decimal(options.get("reserved_ckb") or "0")
         if receipt:
-            sentences.append(_paid_line(options, receipt, zh))
-        elif ckb:
-            amount = _number(ckb) + " CKB"
-            if action == "approve":
-                term = _amount(row["budget"])
-                if term.endswith("%"):
-                    term = ("总资助额的 " + term if zh else term + " of the total grant")
-                amount += f"（{term}）" if zh else f" ({term})"
-            if decision in CLOSURES:
-                sentences.append(f"委员会酌情批准最后一笔拨款 {amount}。" if zh else
-                                 f"The committee has approved a final discretionary payment of {amount}.")
-            elif decision in COMPLETIONS:
-                sentences[0] = (outcome[:-1] + f"，并批准尾款 {amount}。" if zh else
-                                outcome[:-1] + f" and a final payment of {amount}.")
-            else:
-                sentences[0] = (outcome[:-1] + f"，并批准拨款 {amount}。" if zh else
-                                outcome[:-1] + f" and approved an installment of {amount}.")
-        if decision in COMPLETIONS and Decimal(options.get("reserved_ckb") or "0"):
-            pending = _number(options["reserved_ckb"]) + " CKB"
-            sentences.append(f"此前已批准的 {pending} 仍待支付。" if zh else
-                             f"A previously approved amount of {pending} remains outstanding.")
-        elif not ckb:
-            sentences.append("无剩余尾款。" if zh else "No grant balance remains outstanding.")
-    if decision in CLOSURES or decision == "部分通过并结项":
+            amount = _paid_amount(options, receipt, zh, short=True)
+        return completion_notice(project, amount, receipt["tx_hash"] if receipt else "",
+                                 partial=decision == "部分通过并结项", zh=zh,
+                                 pending=_number(pending) + " CKB" if pending else "")
+    sentences = [outcome]
+    if amount:
+        if decision in CLOSURES:
+            sentences.append(f"委员会酌情批准最后一笔拨款 {amount}。" if zh else
+                             f"The committee has approved a final discretionary payment of {amount}.")
+        else:
+            sentences[0] = (outcome[:-1] + f"，并批准拨款 {amount}。" if zh else
+                            outcome[:-1] + f" and approved an installment of {amount}.")
+    if decision in CLOSURES:
         sentences.append("不再批准其他拨款。" if zh else "No further funding will be approved.")
     return ("" if zh else " ").join(sentences)
 
 
-def fixed_decision(resolution, options, language, receipt=None):
+def fixed_decision(resolution, options, language, receipt=None, *, project=""):
     """No amount, scope or milestone can come from the free-text note."""
     decision = resolution["decision"]
     zh = language == "zh"
     if options.get("review_scene"):
-        return _review_decision(resolution, options, zh, receipt)
+        return _review_decision(resolution, options, zh, receipt, project)
     matter = options.get("reply_matter")
     action = options.get("funding_action")
     sentences = []

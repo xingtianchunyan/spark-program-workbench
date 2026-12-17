@@ -115,6 +115,18 @@ class TemplateCatalogBrowser(unittest.TestCase):
         find("#draftTemplate").select_option("预审反馈")
         self.assertEqual(find("#generateDraft").text_content(), "生成内部预审决议")
 
+    def test_completion_example_is_plain_text_and_never_submitted(self):
+        page, find = self.page, self.page.locator
+        page.evaluate("state.templates.key7.preview_text = 'Hi @申请人,\\n\\n<em>Example</em>'")
+        find('#templateList [data-template="key7"]').click()
+        self.assertIn("尾款已付示例", find("#templatePreview").inner_text())
+        self.assertIn("<em>Example</em>", find("#templatePreview").inner_text())
+        self.assertEqual(find("#templatePreview em").count(), 0)
+        find("#editTemplate").click()
+        find("#saveTemplate").click()
+        find("#templatePreview").wait_for(state="visible")
+        self.assertNotIn("Example", str(self.saved[0]))
+
     def test_archive_roles_readonly_and_narrow(self):
         page, find = self.page, self.page.locator
         page.set_viewport_size({"width":375, "height":760})
