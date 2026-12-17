@@ -254,7 +254,9 @@
       throw new Error(item.error||item.warnings?.join(' · ')||item.match_reason||'请到 AI 起草页核对材料');
     }
     if(String(item.topic_id)!==row.topic_id)throw new Error('主帖与勾选项不一致');
-    const result=await requestReplyDraft({...meetingDraftPayload(item,options,plan),...selection});
+    const payload={...meetingDraftPayload(item,options,plan),...selection};
+    if(MinutesTable.isFinalCompletion(row))payload.notice_format='short';
+    const result=await requestReplyDraft(payload);
     if(!result)return null;
     if(!result.content||!result.draft_id)throw new Error('未生成可入队草稿');
     return result;
@@ -279,7 +281,7 @@
           const draft=await draftOne(week,row,options);
           if(draft){
             done++;selected.delete(row.key);
-            results.set(row.key,{status:'success',message:draft.companion_id?'短回复与报告均已入队':'已入队'});
+            results.set(row.key,{status:'success',message:MinutesTable.isFinalCompletion(row)?'结项短回复已入队':'已入队'});
           }else{
             cancelled++;results.set(row.key,{status:'cancelled',message:'已取消'});
           }
