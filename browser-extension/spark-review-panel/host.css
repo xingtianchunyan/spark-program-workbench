@@ -6,7 +6,7 @@ dialog.host-dialog {
 .host-dialog form,.host-dialog .host-field {display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
 .host-dialog form,.host-dialog > p.warn,.host-dialog .box {margin-top:10px}
 .host-dialog .host-field {gap:4px;font-size:13px}
-.host-dialog select,.host-dialog input[name=budget] {
+.host-dialog select,.host-dialog input:not([type=checkbox]) {
   font:inherit;font-size:14px;border-radius:8px;background:#0d1016;border:1px solid #536177;
   width:100%;height:auto;min-width:0;min-height:40px;padding:7px 9px;color:var(--fg)
 }
@@ -21,3 +21,6 @@ dialog.host-dialog {
 .host-dialog p:empty,.host-dialog section:empty,.host-dialog [hidden] {display:none}
 .host-dialog p,.host-dialog .box {font-size:13px;margin-bottom:0}
 .host-dialog section p {padding-block:5px}
+.host-dialog .host-fields {display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+.host-dialog .host-fields input:read-only {background:#202b3b;color:#cadbf5}
+.host-dialog .host-fields details .host-field {margin-top:6px}

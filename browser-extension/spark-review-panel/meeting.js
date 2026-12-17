@@ -13,7 +13,8 @@
     xingtianchunyan:'xingtian'})[n] || n;
   const names=arr=>(arr||[]).map(userName).join('、');
   const guard=(r=room)=>({session_id:r.session_id, revision:r.revision});
-  const cursor=r=>JSON.stringify([r.session_id,r.week,r.phase,r.current?.topic_id,r.current?.number,r.stale]);
+  const cursor=r=>JSON.stringify([r.session_id,r.week,r.phase,r.current?.topic_id,r.current?.number,r.stale,
+    r.current?.execution?.scene,r.current?.execution?.manual,r.current?.execution?.legacy,r.member===r.host]);
   const post=(action,extra={})=>api('live-meeting',{...guard(),action,...extra});
 
   function warning(value='') {
@@ -116,7 +117,7 @@
       const p=project(r.current.topic_id);
       const info=p?.number===r.current.number && p.bucket===r.current.bucket ? p : {};
       await openProject({...info,...r.current},r);
-      if ($('link').checked) await focusTopic(r.current.topic_id);
+      if ($('link').checked && !PanelProposal.browsing()) await focusTopic(r.current.topic_id);
     }
     displayed=cursor(r);
   }
@@ -277,7 +278,9 @@
     }
     const previous=live.opinions.find(v=>v.username===live.member);
     const snapshotOf=v=>v?{decision:v.decision||'',note:v.note||'',
-      origin_week:v.origin_week||'',updated_at:v.updated_at||''}:null;
+      origin_week:v.origin_week||'',updated_at:v.updated_at||'',
+      ...(v.review_scene ? {review_scene:v.review_scene} : {}),
+      ...(v.budget ? {budget:v.budget} : {})}:null;
     if(JSON.stringify(snapshotOf(own))!==JSON.stringify(snapshotOf(previous)))
       throw Error('你在另一处修改过本轮意见。请先复制当前内容，退出跟随后重新加入核对。');
     return {...guard(live),expected_own:snapshotOf(own)};
@@ -291,6 +294,21 @@
     epoch++;
     try { await accept(await api('live-meeting',body)); }
     finally { schedule(0); }
+  }
+  async function switchScene(snapshot, scene) {
+    if (!host() || !Object.hasOwn(PanelHost.scenes, scene)) return;
+    const current = assertIdentity(await api('live-meeting'));
+    if (!current.active || current.stale || current.host!==current.member ||
+        cursor(current)!==cursor(snapshot) || cursor(current)!==displayed) {
+      schedule(0);
+      throw Error('主持人、项目或评审事项已变化，请刷新核对。');
+    }
+    if (current.current.execution.scene===scene && !current.current.execution.legacy) return;
+    if (busy() || current.busy?.length) throw Error('仍在录入，请先提交意见或结束听写，稍后再切换。');
+    const text = '将当前项目调整为「'+PanelHost.scenes[scene]+'」，所有参会者同步切换。原有表态将归档，需要重新表决。';
+    if (await ask('切换评审事项？',text)) {
+      await change({...guard(current),token:current.token,action:'scene',review_scene:scene});
+    }
   }
   function setup() {
     $('meet').onclick=()=>task(enter);
@@ -324,6 +342,6 @@
     });
     document.addEventListener('visibilitychange',()=>{if (!document.hidden) schedule(0);});
   }
-  window.PanelMeeting={setup,joined,switching:()=>transition,reset,discover,refresh:sync,opinions:renderOpinions,review,preserve,
+  window.PanelMeeting={setup,joined,current:()=>joined()?room:null,switchScene,switching:()=>transition,reset,discover,refresh:sync,opinions:renderOpinions,review,preserve,
     beforeVote,busyChanged,afterVote:()=>schedule(0)};
 })();
