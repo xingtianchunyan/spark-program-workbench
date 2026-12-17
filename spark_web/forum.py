@@ -134,9 +134,16 @@ def fetch_topic(topic_id: str) -> dict:
     return topic
 
 
+class TopicPosts(list):
+    """List-compatible result retaining the completeness of a multi-window fetch."""
+    def __init__(self, topic):
+        super().__init__(topic.get("post_stream", {}).get("posts", []))
+        self.incomplete = bool(topic.get("_fetch_incomplete"))
+
+
 def fetch_topic_posts(topic_id: str) -> list[dict]:
     """获取主题的全部帖子（含所有回复），按楼层号排序。"""
-    return fetch_topic(topic_id).get("post_stream", {}).get("posts", [])
+    return TopicPosts(fetch_topic(topic_id))
 
 
 def clean_html(value: str) -> str:

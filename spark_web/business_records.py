@@ -7,6 +7,7 @@ import re
 
 from . import agenda_rounds, live_meeting, topic_titles, weekly_minutes, weekly_roster
 from .execution_decisions import FUNDING, INTERIM, REPLY_FIELDS, reply_options_key
+from .execution_scenes import SETTLEMENT
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
 from .meeting_drafts import NO_REPLY, _topic_id
 from .review_basis import clean_basis_markers
@@ -107,11 +108,13 @@ def decision_fields(res):
     # Links, titles and presentation edits do not change the actual resolution.
     fields = tuple(" ".join(str(res.get(k) or "").split()) for k in ("decision","round","budget","note"))
     # Preserve earlier acknowledgement hashes when a record has no reply options.
-    return fields + reply_options_key(res)
+    return fields + tuple(pair for pair in reply_options_key(res) if pair[0] != "internal_note")
 
 
 def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, board=None, current_week=None):
     """One read snapshot, no writes on page load. Historical records need no data rewrite."""
+    from . import execution_context
+
     groups = {}
     def group(week, topic, title=""):
         key = (week, str(topic))
@@ -249,6 +252,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 LEFT JOIN users u ON u.username=r.username WHERE r.decision IS NOT NULL"""):
             if r["member"] in VOTING_MEMBERS:
                 completed[r["draft_id"]].add(r["member"])
+        requests = defaultdict(list)
         for draft in conn.execute("""SELECT id,topic_id,title,reply_week,reply_number,basis_json,
                 published_floor,published_at,decision_ack,edited_at,created_at,
                 round_base IS NOT NULL AND round_base<>draft_content AS modified FROM review_drafts ORDER BY id"""):
@@ -307,6 +311,13 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                          notices=notices, decision_stamp=stamp, count=len(completed[draft["id"]]),
                          modified=bool(draft["modified"]), unresolved=len(comments),
                          activity=hashlib.sha256(str((comments,draft["edited_at"])).encode()).hexdigest())
+            if basis.get("notice_format") in ("short", "report"):
+                entry["notice_format"] = basis["notice_format"]
+            receipt = basis.get("resolution") or {}
+            if receipt.get("review_scene") and receipt.get("request_floor"):
+                requests[topic, str(receipt["request_floor"])].append(
+                    dict(week=week, digest=receipt.get("request_hash"), decision=receipt.get("decision"),
+                         published=bool(floor), number=draft["reply_number"]))
             row["drafts"].append(entry)
             if floor:
                 actual = date_week(draft["published_at"]) or week
@@ -345,6 +356,33 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row = groups.get((live["week"], card["topic_id"]))
                 if row:
                     row["live_pending"] = True
+        # Only the active week can follow live evidence or the latest ledger.
+        # Older minutes display their own recorded terms and decision only.
+        for (when, topic), row in groups.items():
+            if row.get("phase") == "in_progress" and when == current_week:
+                evidence = execution_context.describe(conn, topic, when, meetings=meetings)
+                row["execution"] = evidence
+                if evidence.get("has_evidence"):
+                    row["needs_reply"] = bool(evidence.get("needs_reply"))
+            # A new Wednesday alone does not justify another reply to the same
+            # request. Compare exact floors and content when available. An
+            # interim receipt or a request for evidence may lead to a verdict.
+            evidence = row.get("execution") or {}
+            decisions = row["formal"] or [row.get("weekly_resolution") or {}]
+            for item in decisions:
+                if not item.get("review_scene") and not evidence.get("request_floor"):
+                    continue
+                target = item.get("request_floor") or evidence.get("request_floor")
+                digest = item.get("request_hash") or evidence.get("request_hash")
+                outcome = item.get("outcome") or item.get("decision")
+                for prev in reversed(requests.get((topic, str(target)), ())):
+                    if prev["week"] >= when or (digest and prev["digest"] and digest != prev["digest"]):
+                        continue
+                    if (prev["published"] and not outcome or
+                            prev["decision"] in (INTERIM, "待补充说明") and outcome and outcome != prev["decision"]):
+                        continue
+                    row["earlier_request"] = prev
+                    break
         floors = {r["topic_id"]:json.loads(r["floors"]) for r in conn.execute("SELECT * FROM applicant_floors")}
         topic_titles.fill(groups.values(), conn, board=board, meetings=meetings, pre_reviews=pre_reviews, tracking=tracking)
     last = {}
@@ -392,18 +430,35 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row["tasks"].append("跟踪申请人补充材料")
         decisions = row["formal"] or [row.get("weekly_resolution") or {}]
         outcomes = {item.get("outcome") or item.get("decision") for item in decisions}
-        no_reply = "暂无沟通" in outcomes or any(NO_REPLY.search(str(f.get("note") or "")) for f in decisions)
-        if active and outcomes & FUNDING and not row.get("prior_publication") and "跟进付款并核对交易" not in row["tasks"]:
+        # Follow the recorded outcome, not a phrase quoted from a previous week.
+        structured = any(f.get("review_scene") for f in decisions)
+        no_reply = "暂无沟通" in outcomes or any(not f.get("review_scene") and
+                    NO_REPLY.search(str(f.get("note") or "")) for f in decisions)
+        funds = bool(outcomes & FUNDING) or any(f.get("funding_action") in ("all", "approve")
+                                             and f.get("payout_ckb") not in (None, "", "0") for f in decisions)
+        if active and funds and not row.get("prior_publication") and "跟进付款并核对交易" not in row["tasks"]:
             row["tasks"].append("跟进付款并核对交易")
+        evidence = row.get("execution") or {}
+        if active and not row.get("prior_publication"):
+            if outcomes.intersection(SETTLEMENT):
+                row["tasks"].append("核对结项记录及 Notion")
+            if structured and any(str(name).startswith("关停") for name in outcomes):
+                row["tasks"].append("核对关停记录及 Notion")
+            if ("待补充说明" in outcomes or evidence.get("waiting") and evidence.get("request_floor")
+                    and not structured) and not row.get("new_floors"):
+                row["tasks"].append("跟踪申请人补充材料")
         if row.get("phase") == "in_progress" and any(not o.get("origin_week") for o in row.get("opinions", [])):
             row["needs_reply"] = True
-        if no_reply or row["drafts"] or row.get("prior_publication"):
+        if (not structured and evidence.get("has_evidence") and not row.get("opinions")
+                and (evidence.get("quiet") or evidence.get("waiting"))):
+            row.pop("needs_reply", None)
+        if no_reply or row["drafts"] or row.get("prior_publication") or row.get("earlier_request"):
             row.pop("needs_reply", None)
         if (active and not row.get("prior_publication") and (row["formal"] or
                 not row.get("origin_week") and row["outcome"] and not row.get("requires_discussion")
                 and not row.get("warning") and not row.get("deferred") and
                 (row.get("phase") != "in_progress" or row.get("weekly_resolution")))
-                and not row["drafts"] and not no_reply):
+                and not row["drafts"] and not row.get("earlier_request") and not no_reply):
             row["tasks"].append("起草阶段性回复" if INTERIM in outcomes else "起草正式回复")
         elif active and row.get("needs_reply"):
             row["tasks"].append("核对并回复申请人")

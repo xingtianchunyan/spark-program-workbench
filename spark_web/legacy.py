@@ -14,7 +14,7 @@ from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
 from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
-from . import execution_replies
+from . import execution_replies, template_catalog
 from .execution_decisions import FUNDING, INTERIM, check_execution, valid_funding
 
 
@@ -63,6 +63,8 @@ def save_data(data: dict) -> None:
         for field in _SECRET_FIELDS:
             if field in raw:
                 clean[field] = raw[field]
+        if "core_templates" not in clean and "core_templates" in raw:
+            clean["core_templates"] = raw["core_templates"]
         _atomic_json(DATA_PATH, clean)
 
 
@@ -390,6 +392,14 @@ def merged_templates() -> dict:
         reference = draft_templates.section_outline(structure["sections"])
         description = structure["sections"]["decision"] if name in execution_replies.TEMPLATES else name
         merged[name] = {"desc": description, "template": reference, "source_text": reference, "structure": structure}
+    # The browser-only installer may not ship the old desktop template catalog.
+    for name in (*draft_templates.REPORT_FORMATS, "里程碑评审", first_payment.GENERAL_NAME,
+                 "周报互动-鼓励", "周报互动-轻柔提醒",
+                 "周报互动-压力提醒", "周报互动-最后通牒"):
+        if not merged.get(name, {}).get("template"):
+            structure = draft_templates.defaults(name, builtin=True)
+            text = draft_templates.section_outline(structure["sections"])
+            merged[name] = dict(desc=name, template=text, source_text=text, structure=structure)
     payment_reference = "Hi [@{username}](https://talk.nervos.org/u/{username}),\n\n" + first_payment.BODY + (
         "\n\nBest,\\\n{signer}\\\nOn behalf of the Spark Program Committee")
     merged[first_payment.NAME] = {
@@ -418,10 +428,10 @@ def merged_templates() -> dict:
         if original.get("role_template"):
             merged[name]["role_template"] = original["role_template"]
     for name in (*execution_replies.TEMPLATES, *meeting_drafts.APPLICATION_TEMPLATES.values(),
-                 *draft_templates.REPORT_FORMATS, "周报互动-轻柔提醒", "周报互动-压力提醒", "周报互动-最后通牒"):
+                 *draft_templates.REPORT_FORMATS, "周报互动-鼓励", "周报互动-轻柔提醒", "周报互动-压力提醒", "周报互动-最后通牒"):
         if name in merged:
             merged[name]["minutes_template"] = True
-    return merged
+    return template_catalog.catalog(merged, data)
 
 
 def save_template(name: str, original: str, desc: str, content: str,
@@ -439,14 +449,25 @@ def save_template(name: str, original: str, desc: str, content: str,
             raise ValueError("原模板不存在，请刷新页面后重试")
         if name != original and name in merged:
             raise ValueError("模板名称已存在")
+        if name != original and name == role_reply_templates.AUTO_TEMPLATE:
+            raise ValueError("此名称用于自动匹配，不能作为模板名称")
         if name != original and merged.get(original, {}).get("role_template"):
             raise ValueError("角色模板名称用于固定匹配，可编辑模板内容")
+        item = merged.get(original, {})
+        if not item.get("can_edit", True):
+            raise ValueError("历史模板已归档，请编辑对应的核心模板")
+        if name != original and item.get("template_group") == "core":
+            raise ValueError("核心模板名称用于固定匹配，不能更改")
         data = load_data()
-        custom = data.setdefault("templates", {})
         source_text = content
         if structure is not None:
             structure = draft_templates.validate_structure(structure)
-        elif isinstance(custom.get(original), dict):
+        if item.get("template_group") == "core":
+            template_catalog.save(data, name, item, desc, content, structure)
+            save_data(data)
+            return {"ok": True, "name": name, "templates": merged_templates()}
+        custom = data.setdefault("templates", {})
+        if structure is None and isinstance(custom.get(original), dict):
             structure = custom[original].get("structure")
             if structure is not None:
                 structure = merged[original]["structure"]
@@ -555,7 +576,7 @@ def format_resolution_info(meeting: dict | None, *, situation=None) -> tuple[str
         decision = execution_replies.decision_summary(situation) if situation else r.get("decision", "")
         lines.append(f"决议: {decision}")
         lines.append(f"轮次: {r.get('round', '')}")
-        label = "本期批准拨款" if r.get("decision") in FUNDING else "预算"
+        label = "本期批准拨款" if r.get("decision") in FUNDING or r.get("review_scene") else "预算"
         lines.append(f"{label}: {r.get('budget', '')}")
         lines.append(f"备注: {committee_writing.public_text(str(r.get('note') or ''))}")
         lines.append("---")
@@ -685,7 +706,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     # Keep the complete vote snapshot in draft_basis for review and stale-data
     # checks. Only a confirmed weekly resolution may supply applicant-facing terms.
-    execution = (resolution or {}).get("decision") in draft_situations.EXECUTION
+    if payload.get("notice_format"):
+        resolution = meeting_drafts.output_resolution(resolution or {}, payload["notice_format"])
+    scene = (resolution or {}).get("review_scene")
+    short_completion = (scene == "final" and resolution["decision"] in execution_replies.COMPLETIONS
+                        and resolution.get("notice_format", "short") != "report")
+    execution = bool(scene) or (resolution or {}).get("decision") in draft_situations.EXECUTION
     interim = (resolution or {}).get("decision") == INTERIM
     resolution_only = bool(resolution and (draft_situations.structured(resolution) or resolution.get("weekly_phase")
                                            or payload.get("minutes_batch")))
@@ -699,9 +725,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         confirm_formal_review=payload.get("confirm_formal_review") is True)
     template_name = choice["template"]
     template = templates[template_name]
-    template_text, structure = template["template"], template["structure"]
+    template_text = template["template"]
     basis, applicant_reply = choice["draft_situation"], choice["applicant_reply"]
     payment = choice.get("payment")
+    core_key = template_catalog.family(template, basis, payment)
+    structure, shared = template_catalog.resolve(templates, template_name, core_key)
     execution = execution or basis.get("recorded_decision") in ("完成", "关闭")
     if template_name in execution_replies.TEMPLATES and not execution:
         raise ValueError("请先在周纪要中确认相应的执行决议，再使用此模板")
@@ -731,7 +759,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             and structure["sections"].get("closing") == draft_templates.LIAISON_SIGNATURE):
         structure = {**structure, "sections": {**structure["sections"], "closing": draft_templates.ZZ_SIGNATURE}}
     kind = structure["kind"]
-    mode = "off" if payment or interim else str(payload.get("knowledge_mode") or structure["knowledge"])
+    mode = "off" if payment or interim or short_completion else str(payload.get("knowledge_mode") or structure["knowledge"])
     if mode not in draft_templates.KNOWLEDGE_MODES:
         raise ValueError("知识检索方式无效")
     profile = drafting_characters.public_profile(character)
@@ -749,6 +777,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                  or not committee_opinions and (supplement_content or payload.get("draft_outcome") == "approved"))):
         selected = meeting_drafts.approval_template(resolution=resolution, opinions=committee_opinions,
                 supplement=supplement_content, requested=template_name)
+        if core_key != template_catalog.APPROVAL:
+            core_key = template_catalog.APPROVAL
+            structure, shared = template_catalog.resolve(templates, template_name, core_key)
         approval = approval_notice.terms(payload, topic_id, post, {**choice,"template":selected}, resolution,
                                          committee_opinions, target, supplement_content, structure["opening"])
         template_name = approval_notice.CONDITIONAL if approval["conditional"] else approval_notice.STANDARD
@@ -763,7 +794,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             opinion_material or {"items": [], "votes": {}}, formal, payload, signer, profile,
             choice.get("formal_wording", ""), recorded=bool(resolution))
         if resolution:
-            writing["resolution_fingerprint"] = meeting_drafts.resolution_fingerprint(meeting_id, resolution_index, resolution)
+            writing["resolution_fingerprint"] = meeting_drafts.resolution_fingerprint(
+                meeting_id, resolution_index, draft_basis["resolution"])
             writing["invitation"] = bool(re.search(
                 r"(?:欢迎|允许|邀请|鼓励|建议|可以|可)(?:申请人)?(?:修改后)?(?:重提|再次申请|重新提交)|"
                 r"(?:welcome|invite|encourage|may) (?:you to )?(?:resubmit|reapply)",
@@ -780,7 +812,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     notes = f"{opinion_notes}\n{public_note}\n{supplement_content}"
     if writing and writing["mode"] == "brief" and mode == "auto":
         mode = "off"
-    sources = [] if interim else draft_templates.select_knowledge(tracker, mode, kind, post, notes, scopes=knowledge_scopes())
+    sources = [] if interim or short_completion else draft_templates.select_knowledge(
+        tracker, mode, kind, post, notes, scopes=knowledge_scopes())
     if writing and mode != "off":
         technical = set(re.findall(r"\b[A-Z][A-Z0-9]{2,}\b", notes)) - {"CKB", "USD"}
         evidence = " ".join(x["content"] for x in sources).casefold()
@@ -887,10 +920,14 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                "signer": signer, "style_character": character["id"] if character and not payment else "",
                "draft_situation": basis, "selected_template": template_name,
                "template_automatic": automatic}
+    if core_key:
+        context["core_template"] = core_key
     draft_basis = {"current_tags": meeting_drafts.topic_tags(topic_full), **(draft_basis or {}), "draft_context": context}
     decision_instructions = ""
     if execution and not interim:
         options = basis["reply_options"]
+        if options.get("notice_format"):
+            context["notice_format"] = options["notice_format"]
         language = "zh" if template_name == "关停通知" else structure["opening"]
         fixed = execution_replies.fixed_decision(resolution, options, language)
         if fixed:
@@ -939,20 +976,27 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         context["fixed_decision"] = body
         interim_text = "\n\n".join(filter(None, (opening, body, signature)))
         stages = []
-    elif execution and context.get("fixed_decision") and not public_note and kind == "reply":
+    elif short_completion or (execution and context.get("fixed_decision") and not public_note and kind == "reply"
+                              and not basis["reply_options"].get("follow_up")
+                              and not basis["reply_options"].get("checklist")):
         # An outcome alone needs neither model inference nor invented reasons.
         stages = []
     elif approval:
         context["approval"] = approval
+        if shared.get("format"):
+            context["notice_headings"] = shared["format"].splitlines()
+        guide = "\n".join(filter(None, (context.get("liaison_style", {}).get("guide", ""), shared.get("reasons"))))
         stages = ([{"name": "整理立项条件", "prompt": approval_notice.prompt(
-            approval, context.get("liaison_style", {}).get("guide", ""))}]
+            approval, guide)}]
             if approval_notice.needs_model(approval) else [])
     elif payment:
         if payment["first"]:
             pattern = structure["sections"].get("format") if template_name == first_payment.NAME else ""
-            fixed_body = first_payment.format_body(pattern or first_payment.BODY, payment)
+            fixed_body = first_payment.format_body(template_catalog.first_payment_format(pattern), payment)
         else:
             fixed_body = first_payment.later_body(payment)
+        if shared.get("format"):
+            fixed_body = template_catalog.payment_wording(fixed_body, payment["first"], shared["format"])
         stages = []
     elif kind == "pre_review":
         stages = [{"name": "分析", "prompt": _pre_review_analysis_prompt(
@@ -970,6 +1014,10 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             applicant_reply=materials.get("applicant_reply"),
             situation=({**basis, "matched_clauses": []} if writing else basis), writing=writing, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection),
             proposal_pending=bool(pending), rejection_reasons_only=reasons_only)}]
+    if stages and not approval and kind != "pre_review":
+        guide = template_catalog.writing_guide(core_key, shared)
+        if guide:
+            stages[0]["prompt"] += "\n\n## 核心模板的共用措辞\n" + guide
     if decision_instructions and stages:
         stages[0]["prompt"] += "\n\n## 本轮正文范围\n" + decision_instructions
     if (stages and not execution and not approval and committee_opinions and kind=="reply" and not payment and
@@ -1229,7 +1277,7 @@ _HISTORICAL_MEETING_FIELDS = ("talk_topic_url", "transcript", "ai_summary", "mee
 
 
 def _validate_execution_rows(rows, *, options_only=False):
-    from .execution_decisions import REPLY_FIELDS, recorded_options
+    from .execution_decisions import BALLOTS, REPLY_FIELDS, check_record, recorded_options
 
     # Validate the original editor and text imports as well as weekly edits.
     if rows is not None and not isinstance(rows, list):
@@ -1242,9 +1290,14 @@ def _validate_execution_rows(rows, *, options_only=False):
             raise ValueError(f"第 {index} 条决议格式无效")
         decision = row.get("decision")
         try:
-            if decision in draft_situations.EXECUTION or decision == "暂无沟通":
-                check_execution(decision, row.get("budget") or "", str(row.get("note") or ""))
-            options = recorded_options(row)
+            if row.get("review_scene"):
+                checked = check_record(dict(row, phase=row.get("phase") or "in_progress"))
+                options = {k: checked[k] for k in REPLY_FIELDS if checked.get(k)}
+                row["weekly_phase"] = "in_progress"
+            else:
+                if decision in draft_situations.EXECUTION or decision in BALLOTS:
+                    check_execution(decision, row.get("budget") or "", str(row.get("note") or ""))
+                options = recorded_options(row)
             for key in REPLY_FIELDS:
                 row.pop(key, None)
             row.update(options)
@@ -1772,6 +1825,14 @@ def _parse_talk_time(value: str) -> dt.datetime | None:
 
 
 _APPLICANT_SNAPSHOT = {}
+_EXECUTION_SNAPSHOT = (None, {})
+
+
+def execution_snapshot(refreshed):
+    # Keep full public history off the wire. Only the calling refresh may
+    # persist its own observations, not another thread's newer snapshot.
+    updates, snapshot = _EXECUTION_SNAPSHOT
+    return snapshot if updates is not None and refreshed.get("applicant_updates") is updates else {}
 
 
 def applicant_snapshot():
@@ -1780,7 +1841,8 @@ def applicant_snapshot():
 
 def meeting_items_refresh() -> dict:
     """刷新上会项目列表：获取帖子详情、判断是否需要上会。结果带时间戳缓存。"""
-    global _APPLICANT_SNAPSHOT
+    from . import execution_signals
+    global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT
     cache = load_cache()
     classified = (cache or {}).get("classified") or {}
     all_posts = [(key, post) for key in _MEETING_STATUS_BUCKETS for post in classified.get(key, [])]
@@ -1797,6 +1859,9 @@ def meeting_items_refresh() -> dict:
     applicant_updates = {}
     snapshots = {}
     author_floors = {}
+    observations = {}
+    tracking = {str(item.get("topic_id")): item for item in project_tracking.load().get("projects") or []
+                if isinstance(item, dict)}
     meeting_items: dict[str, list] = {key: [] for key in _MEETING_BUCKETS}
 
     for cat_key, post in all_posts:
@@ -1804,6 +1869,11 @@ def meeting_items_refresh() -> dict:
         url = post.get("url", "")
         if not post_id or not url:
             continue
+        if cat_key == "in_progress":
+            # A partial or failed refresh may flag a recheck, never a missed deadline.
+            failed = execution_signals.observe([], "", tracking.get(str(post_id), {}), incomplete=True)
+            observations[str(post_id)] = (dict(post_id=post_id, title=post.get("title", ""), url=url,
+                                               author=post.get("author", ""), last_op_time="", ai_summary=""), failed)
         try:
             posts_list = fetch_topic_posts(str(post_id))
         except Exception:
@@ -1811,6 +1881,7 @@ def meeting_items_refresh() -> dict:
         if not posts_list:
             continue
 
+        incomplete = getattr(posts_list, "incomplete", False)
         posts_list = [p for p in posts_list if isinstance(p.get("post_number"), int)
                       and not p.get("deleted_at") and p.get("post_type",1)==1]
         main = next((p for p in posts_list if p["post_number"]==1),None)
@@ -1841,38 +1912,19 @@ def meeting_items_refresh() -> dict:
             for p in sorted(op_posts, key=lambda x: x["post_number"])
             if p is main or p["post_number"] in author_floors[str(post_id)][-5:]
         ]
-        committee_after_op = False
-        committee_last_reply_time = ""
-        for p in posts_list:
-            if p.get("post_number", 0) > last_op_post_number:
-                author = (p.get("username") or "").lower()
-                if author in COMMITTEE_MEMBERS:
-                    committee_after_op = True
-                    if not committee_last_reply_time or p.get("created_at", "") > committee_last_reply_time:
-                        committee_last_reply_time = p.get("created_at", "")
-
+        # Pre-approval categories keep the prior response rule. For active
+        # projects, the applicant's agreed schedule and open requests govern.
         needs_meeting = False
-        overdue_7d = False
-        # 判定规则（按行天要求）：帖子最近一条回复在 7 天内、且作者是
-        # zz_tovarishch / xingtianchunyan 之一 → 委员会已回复，不上会；
-        # 否则保持原本「OP 最后一条之后没有委员会回复」的判断。
-        now = dt.datetime.now()
-        committee_replied_recent = False
-        last_topic_post = max(posts_list, key=lambda p: p.get("post_number", 0))
-        last_topic_time = _parse_talk_time(last_topic_post.get("created_at", ""))
-        if last_topic_time and (now - last_topic_time).days < 7:
-            if (last_topic_post.get("username") or "").lower() in {"zz_tovarishch", "xingtianchunyan"}:
-                committee_replied_recent = True
-        if not committee_replied_recent:
-            if not committee_after_op:
-                needs_meeting = True
-            elif cat_key == "in_progress" and committee_last_reply_time:
-                committee_time = _parse_talk_time(committee_last_reply_time)
-                if committee_time and (now - committee_time).days > 7:
-                    needs_meeting = True
-                    overdue_7d = True
+        if cat_key != "in_progress":
+            committee_after_op = any(p["post_number"] > last_op_post_number and
+                                     (p.get("username") or "").lower() in COMMITTEE_MEMBERS for p in posts_list)
+            last_topic_post = max(posts_list, key=lambda p: p["post_number"])
+            last_topic_time = _parse_talk_time(last_topic_post.get("created_at", ""))
+            recent = (last_topic_time and (dt.datetime.now() - last_topic_time).days < 7 and
+                      (last_topic_post.get("username") or "").lower() in {"zz_tovarishch", "xingtianchunyan"})
+            needs_meeting = not committee_after_op and not recent
 
-        if needs_meeting:
+        if needs_meeting or cat_key == "in_progress":
             latest_op_content = clean_html(last_op_post.get("cooked", ""))
             irrelevant_mark = ""
             if len(op_posts) > 1:
@@ -1888,7 +1940,7 @@ def meeting_items_refresh() -> dict:
                     if irrelevant_mark:
                         break
 
-            meeting_items[cat_key].append({
+            card = {
                 "post_id": post_id,
                 "title": post.get("title", ""),
                 "author": post.get("original_poster_username") or post.get("author", ""),
@@ -1899,14 +1951,25 @@ def meeting_items_refresh() -> dict:
                 "latest_hash": signal["latest_hash"],
                 "irrelevant_mark": irrelevant_mark,
                 "last_op_time": last_op_time,
-                "overdue_7d": overdue_7d,
+                "overdue_7d": False,
                 "ai_summary": "",
-            })
+            }
+            if cat_key == "in_progress":
+                observed = execution_signals.observe(posts_list, op_username, tracking.get(str(post_id), {}),
+                                                     incomplete=incomplete)
+                observations[str(post_id)] = (card, observed)
+                summary = execution_signals.evaluate(observed, execution_signals.defaults(),
+                                                     now=dt.date.fromisoformat(observed["observed"]))
+                card.update(execution=summary, overdue_7d=summary["recommendation"] == "提醒更新")
+                needs_meeting = not summary["quiet"]
+            if needs_meeting:
+                meeting_items[cat_key].append(card)
 
     for key in meeting_items:
         meeting_items[key].sort(key=lambda x: x.get("last_op_time", ""), reverse=False)
 
     _APPLICANT_SNAPSHOT = snapshots
+    _EXECUTION_SNAPSHOT = (applicant_updates, observations)
     _MEETING_ITEMS["applicant_updates"] = applicant_updates
     _MEETING_ITEMS["author_floors"] = author_floors
     _MEETING_ITEMS["items"] = meeting_items

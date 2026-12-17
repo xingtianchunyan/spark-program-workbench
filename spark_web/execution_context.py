@@ -1,0 +1,84 @@
+"""Connect observed forum events and locked grants to a single active round."""
+from . import agenda_rounds, execution_decisions, execution_scenes
+
+
+def describe(conn, topic, week, *, meetings=None):
+    from . import execution_signals, execution_funds
+    info = agenda_rounds.read(conn, topic, week)
+    signal = execution_signals.describe(conn, topic, week, meetings=meetings) or {}
+    suggested = signal.get("scene") or "progress"
+    manual = info.get("execution_override")
+    scene = manual or info.get("execution_scene") or suggested
+    funds = execution_funds.snapshot(conn, topic, week=week, round_number=str(info.get("number", 1)),
+                                     meetings=meetings)
+    result = dict(reason="", request_floor="", request_summary="", recommendation="", reminder_level="gentle",
+                  needs_reply=False, waiting=False, checklist="", follow_up="")
+    result.update(signal)
+    result.update(funds)
+    result.update(scene=scene, suggested_scene=suggested, manual=bool(manual),
+                  has_evidence=bool(signal or manual or info.get("execution_scene")),
+                  scenes=execution_scenes.SCENES, choices=execution_scenes.SCENES[scene],
+                  warning=" · ".join(filter(None, [signal.get("warning"), funds.get("warning")])))
+    if scene != suggested:
+        result.update(recommendation="", needs_reply=scene != "progress", waiting=False)
+    if not manual and not info.get("execution_scene") and any(
+            item.get("decision") and not item.get("review_scene")
+            for item in agenda_rounds.effective(conn, topic, week)):
+        result["legacy"] = True
+    return result
+
+
+def with_request(row, context):
+    result = dict(row)
+    floor = result.get("request_floor")
+    if floor and str(floor) == str(context.get("request_floor")) and context.get("request_hash"):
+        result["request_hash"] = context["request_hash"]
+    elif not floor or str(floor) != str(context.get("request_floor")):
+        result.pop("request_hash", None)
+    return result
+
+
+def set_scene(conn, topic, week, info, scene, actor, now):
+    if info.get("bucket") != "in_progress" or not isinstance(scene, str) or scene not in execution_scenes.SCENES:
+        raise ValueError("请选择进行中项目的评审事项")
+    old = describe(conn, topic, week)
+    if old["scene"] != scene or old.get("legacy"):
+        reason = "主持人调整评审事项：" + {"progress": "日常跟进", "milestone": "阶段评审", "final": "最终评审"}[scene]
+        agenda_rounds.archive(conn, topic, week, info, now, reason)
+    info.update(execution_override=scene, execution_scene=scene, execution_host=actor)
+    agenda_rounds.write(conn, topic, week, info)
+    return info["number"]
+
+
+def vote(conn, topic, week, info, username, decision, scene, budget):
+    from .storage import ReviewConflict
+    if not isinstance(scene, str) or not isinstance(budget, str):
+        raise ValueError("请核对本次事项和金额")
+    if not scene:
+        if decision in execution_scenes.BALLOTS or budget:
+            raise ValueError("请选择本次评审事项")
+        if decision and info.get("execution_scene"):
+            raise ReviewConflict("已切换到执行评审，请刷新或更新扩展后重新表决")
+        return
+    if info.get("bucket") != "in_progress" or scene not in execution_scenes.SCENES:
+        raise ValueError("当前项目不支持该评审事项")
+    current = describe(conn, topic, week)
+    if current.get("legacy"):
+        raise ReviewConflict("本轮已有旧版表态，请由主持人确认评审事项后重新表决")
+    if scene != current["scene"]:
+        raise ReviewConflict("评审事项已变化，请刷新后再提交")
+    if decision and decision not in execution_scenes.SCENES[scene]:
+        raise ValueError("表态与本次评审事项不一致")
+    if budget and (decision not in ("通过评审", "关停并部分拨款", "部分通过并结项")
+                   or not execution_decisions.valid_funding(budget)):
+        raise ValueError("仅拨款建议可填写立项总额比例或美元金额")
+    # Unanimous async answers bypass the host form. Bind them to the same
+    # applicant post so that a later edit is caught by the draft planner.
+    if scene == "progress":
+        info["execution_request"] = {key: current[key] for key in
+                                     ("request_floor", "request_hash", "request_summary") if current.get(key)}
+        info["execution_ambiguous"] = len(current.get("requests") or []) > 1
+    info["execution_reminder"] = current.get("reminder_level") or "gentle"
+    info["execution_scene"] = scene
+    info.setdefault("execution_ballots", {})[username] = dict(review_scene=scene, budget=budget.strip())
+    agenda_rounds.write(conn, topic, week, info)

@@ -82,6 +82,9 @@ def prior_publication(conn, topic, week):
 def merge(info, rows):
     keyed = {i["username"]:i for i in info.get("inherited", [])}
     keyed.update((r["username"],dict(r)) for r in rows if r["updated_at"] >= info.get("since",""))
+    for name, details in info.get("execution_ballots", {}).items():
+        if name in keyed:
+            keyed[name].update(details)
     return [keyed[k] for k in sorted(keyed)]
 
 
@@ -116,6 +119,9 @@ def archive(conn, topic, week, info, now, reason):
                          number=info["number"],floor=info.get("floor")))
     info.pop("carried_resolution", None)
     info.pop("deferred_fingerprint", None)
+    for key in ("execution_scene", "execution_override", "execution_ballots", "execution_host",
+                "execution_request", "execution_ambiguous", "execution_reminder"):
+        info.pop(key, None)
     info.update(inherited=[],past=past,since=now,change=reason,warning="",pre_week="",closed=False,
                 number=info.get("number",1)+1)
     # Keep immutable minutes, but withdraw the previous active result.
@@ -169,6 +175,7 @@ def sync(conn, week, cards, pre, now):
                     info["change"] = "每周重新评审"
         elif info["bucket"] != bucket:
             archive(conn,topic,week,info,now,"阶段变更")
+            info.pop("execution_materials", None)
             info.update(bucket=bucket,body="",latest_hash="",floor=0,handled_posts=publications(conn,topic,week))
         elif bucket == "in_progress" and info.get("inherited"):
             # Upgrade an already opened week. Retain all actual submissions.
@@ -188,6 +195,24 @@ def sync(conn, week, cards, pre, now):
             reason = "申请人修改主帖"
         elif floor and floor == info.get("floor") and latest and info.get("latest_hash") and latest != info["latest_hash"]:
             reason = f"申请人修订第 {floor} 楼"
+        materials = card.get("execution_materials")
+        if bucket == "in_progress" and materials is not None:
+            # Compare the application and all substantive updates, even when the
+            # last floor is only a thank-you. A published terminal notice ends it.
+            earlier = info.get("execution_materials")
+            if earlier is not None:
+                changed = sorted(int(n) for n in earlier.keys() | materials.keys() if earlier.get(n) != materials.get(n))
+                if not changed:
+                    reason = ""
+                elif 1 in changed:
+                    reason = "申请人修改主帖"
+                elif changed[-1] <= baseline:
+                    reason = f"申请人修订第 {changed[-1]} 楼"
+                else:
+                    reason = f"申请人新增第 {changed[-1]} 楼"
+            if card.get("execution_terminal"):
+                reason = ""
+            info["execution_materials"] = materials
         if reason and bucket in ("pending","in_progress"):
             archive(conn,topic,week,info,now,reason)
             info["handled_posts"] = publications(conn,topic,week)

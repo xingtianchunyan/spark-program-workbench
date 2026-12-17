@@ -73,14 +73,35 @@ def _outcome(row):
     if choice == "关闭":
         choice = {"funding": "终止资助", "project": "终止项目"}.get(row.get("closure_scope"), choice)
     if choice == "提醒更新":
-        choice = {"strong": "加强提醒", "final": "最终通知"}.get(row.get("reminder_level"), choice)
+        choice = {"first": "提醒首次更新", "strong": "加强提醒", "final": "最终通知"}.get(
+            row.get("reminder_level"), choice)
+    if choice == "待补充说明":
+        choice = {"final": "结项待补充说明", "milestone": "阶段评审待补充说明"}.get(
+            row.get("review_scene"), choice)
     if row.get("milestone_id"):
         choice = _plain(row["milestone_id"]) + " " + choice
     payment = _PAYMENT.get(row.get("funding_action"))
     if payment and row.get("reply_matter") != "funding":
         choice += "，" + payment
     amount = _plain(row.get("budget"))
-    if amount and row["decision"] in FUNDING | {"通过", "有条件通过"}:
+    if row.get("review_scene") and row.get("funding_action") in ("all", "approve"):
+        if row.get("payout_ckb") == "0":
+            choice += "，无新增拨款"
+        else:
+            if row.get("funding_action") == "all":
+                choice += "，批准全部尾款"
+            elif row["decision"] == "关停并部分拨款":
+                choice += "，酌付"
+            else:
+                choice += "，批准拨款"
+            if amount:
+                choice += ("立项总额的 " if amount.endswith(("%", "％")) else " ") + amount
+                if re.fullmatch(r"\d+(?:\.\d+)?", amount):
+                    choice += " USD"
+            if row.get("payout_ckb"):
+                value = _plain(row["payout_ckb"]) + " CKB"
+                choice += f"（{value}）" if amount else " " + value
+    elif amount and row["decision"] in FUNDING | {"通过", "有条件通过"}:
         choice += " " + amount + (" USD" if re.fullmatch(r"\d+(?:\.\d+)?", amount) else "")
     if row.get("source") == "carried":
         choice += "（沿用）"
@@ -105,13 +126,16 @@ def _item(number, row):
     if (row.get("reason") or "").startswith("同轮有不同人工决议"):
         return line + "决议待核对"
     choice, notes = _outcome(row), _notes(row.get("note"))
+    if row.get("review_scene"):
+        notes.extend(note for note in _notes(row.get("follow_up")) if note not in notes)
     if choice == "反馈" and notes:
         choice = ""
     if notes and choice and notes[0] == choice:
         notes.pop(0)
     if not notes:
         status = row.get("status")
-        fallback = status if status in {"本周无更新", "已暂缓", "需重新评审", "待核对"} else "未决"
+        fallback = status if status in {"本周无更新", "已暂缓", "需重新评审", "待核对", "等待补充材料",
+                                         "等待更新", "无需回复"} else "未决"
         if status == "待定论 · 需回复":
             fallback = "待定论"
         return line + (choice or fallback)

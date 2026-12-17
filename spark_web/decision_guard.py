@@ -4,6 +4,7 @@ import unicodedata
 from decimal import Decimal
 
 from .execution_decisions import COMBINED, FUNDING, allowed, reply_options, valid_funding
+from .execution_replies import CLOSURES, COMPLETIONS
 
 # A grant, an authorization and an actual transfer are three different events.
 # Only the separate, transaction-backed payment workflow can announce the last one.
@@ -41,6 +42,15 @@ _CLOSE_MATTER = re.compile(r"关闭决定|\bclose(?:d)? (?:the |this )?matter\b"
 _COMPLETION_EVIDENCE = re.compile(r"仍需补充材料才能完成结项|结项(?:仍需|待)补充?材料|"
                                   r"\b(?:more|additional) evidence to complete (?:its |the )?final review\b")
 _INCOMPLETE = re.compile(r"项目(?:尚未|未|没有)结项|\bproject (?:is|has) not (?:yet |been ){0,2}complete[d]?\b")
+_PARTIAL = re.compile(r"部分(?:通过|验收)|\b(?:partially (?:approved|accepted)|partial (?:approval|acceptance|completion))\b")
+_FULL = re.compile(r"全部(?:通过|完成|验收|达标)|\ball (?:of the |the )?(?:agreed )?deliverables (?:[a-z]+ ){0,3}(?:accepted|complete[d]?|verified)\b")
+_NO_MORE = re.compile(r"不再(?:批准|支付|拨付|发放)?(?:任何|其他|新的)?(?:拨款|款项|资金)|\bno (?:additional|further) (?:funding|payments?)\b")
+_NO_SCOPE = re.compile(r"退还(?:已付)?(?:款项|资金|资助)|要求退款|锁帖|\b(?:refund (?:the |your )?(?:funds|grant)|return the funds|lock the thread)\b")
+_OTHER_BASE = re.compile(
+    r"(?:%|percent|per cent)\s+of\s+(?:the |this |your |a |total |agreed |approved ){0,4}"
+    r"(?:remaining|outstanding|unpaid|balance|installment|tranche|milestone|phase)\b"
+    r"|(?:剩余|本期|当期|本阶段|本次里程碑|余额|余款|尾款|待付)(?:资助|金额|预算|款项|资金|拨款|总额|部分){0,3}"
+    r"\s*的\s*(?:\d+(?:\.\d+)?\s*%|百分之)")
 _FINAL = re.compile(r"最后通牒|最终通知|最后(?:一次)?(?:机会|警告|提醒)|\b(?:final (?:notice|warning|reminder)|ultimatum|last (?:chance|reminder|warning))\b")
 # Match an assertion adjacent to its object, in either direction. A mention of a
 # milestone, a proposal or a payment schedule is not by itself an assertion.
@@ -92,13 +102,23 @@ def validate_body(text, resolution):
     if not application and not allowed("in_progress", decision):
         return
     options = reply_options(resolution)
+    scene = options.get("review_scene")
+    completed = decision == "完成" or decision in COMPLETIONS
+    closed = decision == "关闭" or decision in CLOSURES
     expected = {"application": _APPLICATION.get(decision), "funding": options.get("funding_action")}
-    if options.get("reply_matter") == "milestone":
+    if scene:
+        expected["funding"] = {"all": "approve", "approve": "approve", "stop": "decline",
+                               "defer": "defer"}.get(options.get("funding_action"))
+        if scene in ("milestone", "final") and decision != "待定论":
+            result = "decline" if closed else "defer" if decision == "待补充说明" else "approve"
+            expected["milestone" if scene == "milestone" else "completion"] = result
+    elif options.get("reply_matter") == "milestone":
         expected["milestone"] = "approve" if decision in ("通过评审", COMBINED) else "decline"
     if options.get("reply_matter") == "completion":
         expected["completion"] = "approve" if decision == "完成" else "decline"
     milestone = options.get("milestone_id")
-    budget = unicodedata.normalize("NFKC", resolution.get("budget") or "").strip() if decision in FUNDING else ""
+    budget = (unicodedata.normalize("NFKC", resolution.get("budget") or "").strip()
+              if decision in FUNDING or scene and options.get("funding_action") == "approve" else "")
     body = unicodedata.normalize("NFKC", text).lower().translate(_MARKUP)
     for raw in _PART.split(body):
         part = " ".join(raw.split())
@@ -108,15 +128,23 @@ def validate_body(text, resolution):
             _reject("批准拨款不代表已经支付或约定了付款时间")
         if _FINAL.search(part) and options.get("reminder_level") != "final":
             _reject("未确认发送最终通知")
-        if (_COMPLETED.search(part) and decision != "完成") or (_INCOMPLETE.search(part) and decision == "完成"):
+        if scene:
+            if _OTHER_BASE.search(part):
+                _reject("拨款比例只能以立项总额为基准")
+            if _NO_SCOPE.search(part) or (_NO_MORE.search(part) and not closed and decision != "部分通过并结项"):
+                _reject("未确认此项资金或后续安排")
+            if ((_PARTIAL.search(part) and decision != "部分通过并结项") or
+                    (_FULL.search(part) and (closed or decision in ("待补充说明", "部分通过并结项")))):
+                _reject("验收范围与本次决议不符")
+        if (_COMPLETED.search(part) and not completed) or (_INCOMPLETE.search(part) and completed):
             _reject("结项状态与本次决议不符")
-        if (_COMPLETION_EVIDENCE.search(part) and expected.get("completion") != "decline"
+        if (_COMPLETION_EVIDENCE.search(part) and expected.get("completion") not in ("decline", "defer")
                 or _CLOSE_MATTER.search(part) and decision != "关闭"):
             _reject("结项补件或关闭通知与本次决议不符")
         for claim in _CLOSE.finditer(part):
             scope = next(x for x in claim.groups() if x)
             scope = "project" if scope in ("项目", "project") else "funding"
-            if (decision != "关闭" or options.get("closure_scope") != scope
+            if (not closed or options.get("closure_scope") != scope
                     or re.search(r"(?:未|不|不会|not |never )$", part[max(0, claim.start()-7):claim.start()])):
                 _reject("终止对象与本次决议不符")
         if not application:
@@ -149,13 +177,13 @@ def validate_edit(document, after):
     if not (fixed or resolution.get("weekly_phase") or recorded):
         return
     before = document["draft_content"]
-    if fixed:
+    if fixed or context.get("fixed_funding"):
         # A surrounding insertion ("not", "~~" etc.) can reverse an intact substring.
-        def occurrences(text):
-            return ("\n\n" + text.strip() + "\n\n").count("\n\n" + fixed.strip() + "\n\n")
-        count = occurrences(before)
-        if count and count != occurrences(after):
-            _reject("批注不能更改已确认的决议句")
+        for statement in filter(None, (fixed, context.get("fixed_funding"))):
+            needle = "\n\n" + statement.strip() + "\n\n"
+            count = ("\n\n" + before.strip() + "\n\n").count(needle)
+            if count and count != ("\n\n" + after.strip() + "\n\n").count(needle):
+                _reject("不能更改已确认的决议句或资金明细")
     if not resolution:
         # Votes-only proposal drafts can have a fixed decision without a meeting.
         if context.get("approval"):

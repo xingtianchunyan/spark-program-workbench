@@ -204,10 +204,12 @@ BUILTIN_REPLIES = {
 
 REPORT_FORMATS = {
     "结项报告模板": (
-        "沿用英文结构 # Spark Program | [项目] Completion Report，依次组织 Project Overview、Deliverables Checklist、"
-        "Verification & Testing、Issues & Solutions、Budget Utilization、Next Steps / Future Plans、Committee Assessment。"
-        "逐项按原提案标注已完成、部分完成或未完成，区分可复验结果和申请人自述。支出与预算分别注明金额、币种及来源。"
-        "顶格或首次类型且有材料时加入 Spark Committee Insights；需要复盘但证据缺少时指出待核实内容。"
+        "沿用英文结构 # Spark Program | [项目] Completion Report。二级标题独立成行，正文另起一段。"
+        "按顺序组织 ## 1. Project Overview、## 2. Deliverables Checklist、## 3. Verification & Testing、"
+        "## 4. Issues & Solutions、## 5. Budget Utilization、## 6. Next Steps / Future Plans、"
+        "## 7. Committee Assessment。按双方最后确认的交付范围逐项标注已完成、部分完成、未完成或待核实。"
+        "区分可复验结果和申请人自述。支出与预算分别注明金额、币种及来源。"
+        "顶格或首次类型且有材料时加入 ## 8. Spark Committee Insights，聚焦该项目真实经历。"
         "其它可选章节无材料时省略，沿用实际确认的后续计划。"),
     "关停通知": (
         "使用中文 Markdown，标题为「星火计划：[项目名称] 处理通知」。"

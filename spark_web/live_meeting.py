@@ -8,7 +8,7 @@ import json
 import secrets
 import time
 
-from . import agenda_rounds, meeting_agenda, weekly_minutes, weekly_roster
+from . import agenda_rounds, execution_context, meeting_agenda, weekly_minutes, weekly_roster
 
 
 SCHEMA = """
@@ -66,7 +66,14 @@ def guard_opinion(conn, member, week, topic, number, meeting):
         own = next((item for item in items if item["username"] == member), None)
         snapshot = ({key: own.get(key) or "" for key in ("decision", "note", "origin_week", "updated_at")}
                     if own else None)
-        if meeting["expected_own"] != snapshot:
+        if own and own.get("review_scene"):
+            snapshot.update(review_scene=own["review_scene"], budget=own.get("budget", ""))
+            expected = meeting["expected_own"]
+            if isinstance(expected, dict) and expected.get("review_scene"):
+                expected = dict(expected, budget=expected.get("budget", ""))
+        else:
+            expected = meeting["expected_own"]
+        if expected != snapshot:
             raise ReviewConflict("你在另一处修改过本轮意见，请刷新核对后再提交")
 
 
@@ -126,9 +133,11 @@ def _view(conn, member, week, session, host_seen, now):
                 missing=sorted(meeting_agenda.VOTING_MEMBERS - voters), **summary)
     view["current"] = dict(card, majority=summary["majority"],
                            suggested_note="" if stale else weekly_minutes.suggested_note(conn, topic, week))
+    if card["bucket"] == "in_progress":
+        view["current"]["execution"] = execution_context.describe(conn, topic, week)
     # A stale dialog cannot confirm new votes or acknowledge a newly busy member.
     view["token"] = checksum([session["session_id"], session["revision"], topic, info, opinions,
-                              closed, view["busy"], view["current"]["suggested_note"]])
+                              closed, view["busy"], view["current"]])
     return view
 
 
@@ -281,6 +290,18 @@ def action(store, member, week, data):
                 view = _view(conn, member, week, session, host_seen, now)
                 if op == "next":
                     details.update(_advance(conn, week, member, session, view, data, at))
+                elif op == "scene":
+                    if view["stale"] or view["phase"] != "discussion" or view["token"] != data.get("token"):
+                        raise ReviewConflict("项目、意见或评审事项已变化，请刷新后重新核对")
+                    if view["busy"]:
+                        raise ReviewConflict("仍有委员在录入，请先完成或保存意见")
+                    card = session["queue"][view["index"]]
+                    topic = card["topic_id"]
+                    info = agenda_rounds.read(conn, topic, week)
+                    scene = data.get("review_scene")
+                    number = execution_context.set_scene(conn, topic, week, info, scene, member, at)
+                    card["number"] = number
+                    details.update(topic_id=topic, review_scene=scene, number=number)
                 elif op == "draft":
                     details.update(_select_draft(conn, week, session, view, data))
                 elif op == "end":

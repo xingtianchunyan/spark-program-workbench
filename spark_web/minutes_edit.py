@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import json
 import os
 
-from . import approval_notice, business_records, execution_decisions, legacy, meeting_drafts
+from . import approval_notice, business_records, execution_decisions, execution_funds, legacy, meeting_drafts
 from .storage import ReviewConflict
 
 _FIELDS = ("project", "decision", "round", "budget", "note", "main_post_url", "talk_url")
@@ -29,18 +29,43 @@ def _fields(row, payload):
     changed = decision != row["decision"] or budget != row["budget"]
     # An old, imported decision can still be annotated without reclassifying it.
     if decision and decision != row["decision"] and (
-            decision == execution_decisions.INTERIM or not execution_decisions.allowed(phase, decision)):
+            decision == execution_decisions.INTERIM or not execution_decisions.allowed(
+                phase or ("in_progress" if payload.get("review_scene") else ""), decision)):
         raise ValueError("请选择与当前项目阶段相符的决议")
-    if decision in execution_decisions.FUNDING or decision == "未通过评审" or (
-            changed and execution_decisions.allowed("in_progress", decision)):
-        execution_decisions.check_execution(decision, budget, values["note"])
     # Older clients submit only the note and other original fields. Retain
     # options on such edits but never carry them to a different decision.
-    same = decision == row["decision"] and (
-        "reply_matter" not in payload or payload["reply_matter"] == row.get("reply_matter", ""))
+    same = decision == row["decision"] and all(
+        key not in payload or payload[key] == row.get(key, "")
+        for key in ("reply_matter", "review_scene"))
     previous = row if same else {}
     options = {k: payload.get(k, previous.get(k, "")) for k in execution_decisions.REPLY_FIELDS}
-    values.update(execution_decisions.recorded_options(dict(values, phase=phase, **options)))
+    if options.get("review_scene") and decision:
+        from . import execution_context
+
+        # Always compute the amount again. An old amount included by an
+        # editor cannot survive a change of funding action or percentage.
+        options.pop("payout_ckb", None)
+        options.pop("request_hash", None)
+        if ("request_floor" not in payload and options.get("request_floor")
+                and options["request_floor"] == row.get("request_floor") and row.get("request_hash")):
+            options["request_hash"] = row["request_hash"]
+        else:
+            options = execution_context.with_request(options, row.get("execution") or {})
+            if (options.get("request_floor") == row.get("request_floor")
+                    and row.get("request_hash") and not options.get("request_hash")):
+                options["request_hash"] = row["request_hash"]
+        if payload.get("funding_action") != row.get("funding_action") and "funding_action" in payload:
+            for key in ("grant_usd", "grant_ckb", "paid_ckb", "reserved_ckb", "grant_source"):
+                if key not in payload:
+                    options.pop(key, None)
+        checked = execution_decisions.check_record(dict(values, phase=phase or "in_progress", **options))
+        values.update({k: checked[k] for k in execution_decisions.REPLY_FIELDS if checked.get(k)})
+        values["weekly_phase"] = "in_progress"
+    elif decision or not options.get("review_scene"):
+        if decision in execution_decisions.FUNDING or decision == "未通过评审" or (
+                changed and execution_decisions.allowed("in_progress", decision)):
+            execution_decisions.check_execution(decision, budget, values["note"])
+        values.update(execution_decisions.recorded_options(dict(values, phase=phase, **options)))
     if decision in ("通过", "有条件通过") and budget and changed and not approval_notice._usd(budget):
         raise ValueError("请填写有效的美元金额，最多两位小数")
     for name in ("main_post_url", "talk_url"):
@@ -62,7 +87,9 @@ def _replace(meetings, row, fields):
     item = meeting_drafts.validated_resolution(source, row["meeting_id"], row["resolution_index"],
                                               row["resolution_fingerprint"], row["topic_id"])
     # An inferred round or resolved title is not a change to the imported source.
-    if fields["round"] == row["original_round"] or (not row["original_round"] and fields["round"] == row["round"]):
+    if fields["round"] == row["original_round"] or (
+            not row["original_round"] and fields["round"] == row["round"]
+            and (row.get("review_scene") or not fields.get("review_scene"))):
         fields.pop("round")
     if fields["project"] == row["project"] and item.get("project"):
         fields.pop("project")
@@ -122,6 +149,17 @@ def save(conn, week, row, payload):
         raise ReviewConflict("会议中的决议请由主持人确认，当前可先保存备注")
     data = legacy.load_data()
     meetings = data.setdefault("meetings", [])
+    old_approval = row.get("review_scene") and row.get("funding_action") in ("approve", "all")
+    if old_approval or fields.get("review_scene") and fields.get("funding_action") in ("approve", "all"):
+        topic = business_records.meeting_topic(fields)
+        if not topic:
+            raise ValueError("请先关联立项主帖，再核对拨款")
+        if old_approval and (topic != row["topic_id"]
+                or business_records.round_number(fields["round"]) != row["round"]):
+            raise ValueError("请保留原拨款决议的主帖和轮次")
+        original = row["original_round"] if manual and row.get("review_scene") else fields["round"]
+        execution_funds.validate_snapshot(conn, topic, dict(fields, round=original),
+                                          week=week, meetings=meetings)
     source = _replace(meetings, row, fields) if manual else _supplement(meetings, week, row, fields)
     legacy.save_data(data)
     if not manual and not row["meeting_id"] and "memo" in row and "ai_suggestion" not in payload:
