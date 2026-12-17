@@ -35,12 +35,23 @@ function check(color){
 }
 check('red');
 d.comments=[{body:'comment'}];check('orange');
+assert.match(lamp.textContent,/待处理批注/);
 d.reviewers=['a'];check('orange');
+d.comments[0].overlap_ids=[42];check('orange');
+assert.match(lamp.textContent,/待裁定/);
+d.comments[0].disposition='已被替代';check('blue');
 d.comments[0].disposition='已采纳';check('blue');
+d.comments=[{disposition:'已采纳',legacy_accepted:true,handled_by:'legacy-user'}];check('orange');
+assert.equal(reviewProgress(d).open,1);
+assert.match(reviewCommentResult(d.comments[0]),/旧版已采纳 · 待应用 · legacy-user/);
+d.comments[0].applied_text='$400,';check('blue');
+assert.equal(reviewProgress(d).open,0);
 d.modified=true;check('orange');
+assert.match(lamp.textContent,/已修改 · 待复核/);
 d.modified=false;d.record_alerts=['change'];check('orange');
 for(const tab of ['reviewed','published']){
   reviewQueueMode=tab;d.viewer_status=tab;renderRound(d);assert.equal(lamp.hidden,true);
+  d.modified=true;renderRound(d);assert.equal(lamp.hidden,tab==='published');d.modified=false;
 }
 """
         subprocess.run([node,"-e",source+script],check=True,timeout=10)
@@ -55,18 +66,35 @@ for(const tab of ['reviewed','published']){
 
     def test_decision_reopen_and_comment_mutation_routes_are_wired(self):
         for route in ("/api/drafts/approve", "/api/drafts/endorse", "/api/drafts/reopen",
-                      "/api/drafts/comment/update", "/api/drafts/comment/delete"):
+                      "/api/drafts/comment/update", "/api/drafts/comment/delete", "/api/drafts/comment/apply"):
             self.assertIn(route, self.javascript)
         self.assertIn("reviewEditingCommentId", self.javascript)
         self.assertIn("deleted_by", self.javascript)
         self.assertIn("updated_by", self.javascript)
+        for control in ("reviewCommentKind", "reviewApplyComment", "reviewApplyKind", "reviewApplyBody",
+                        "reviewApplyDraft", "reviewApplyWarning", "reviewApplySubmit", "reviewApplyOpen",
+                        "reviewApplyUsd", "reviewApplyConfirmUsd"):
+            self.assertIn(f'id="{control}"', self.html)
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.22.0"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.22.0"', self.config)
+        self.assertIn('CLIENT_BUILD="2.29.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.29.0"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
+
+    def test_approval_toolbar_reuses_existing_review_draft(self):
+        for control in ("reviewApprovalRewrite", "approvalBudgetOnly", "approvalReviewNotes", "approvalUsePrevious",
+                        "approvalFirstPercent", "approvalRemainingPercent"):
+            self.assertIn(f'id="{control}"', self.html)
+        self.assertIn("核对立项并重写", self.html)
+        start = self.javascript.index("async function regenerateReviewDraft(")
+        action = self.javascript[start:self.javascript.index("function renderReviewBasis(", start)]
+        for guard in ("reviewDirty()", "d.published_post_id", "reviewQueueMode==='published'", "confirm("):
+            self.assertIn(guard, action)
+        self.assertIn("target_id:d.id,target_revision:d.revision", action)
+        self.assertIn("await requestReplyDraft(payload)", action)
+
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):
         self.assertIn('<button id="reviewDelete" class="danger">删除草稿</button>', self.html)
         self.assertIn("async function deleteReviewDraft()", self.javascript)
@@ -170,12 +198,12 @@ console.log('REVIEW_CATEGORY_TEST_OK');
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("REVIEW_CATEGORY_TEST_OK", result.stdout)
 
-    def test_ai_drafting_link_is_between_meeting_agenda_and_review(self):
+    def test_meeting_navigation_follows_the_committee_workflow(self):
         nav = self.html.split('<nav id="nav">', 1)[1].split("</nav>", 1)[0]
         import re
         links = re.findall(r'data-view="([^"]+)"', nav)
         index = links.index("meeting-items")
-        self.assertEqual(links[index:index + 3], ["meeting-items", "draft", "review"])
+        self.assertEqual(links[index:index + 4], ["meeting-items", "meetings", "draft", "review"])
 
     def test_review_week_matches_report_dates_across_timezone_and_year_boundaries(self):
         import os

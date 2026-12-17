@@ -1,0 +1,61 @@
+/* Shared by the board, review queue and the detached project panel. */
+#view-meeting-items > .toolbar{flex-wrap:wrap}
+.live-entry:not([hidden]),.live-line,.live-buttons,.live-lead,.live-opt:not([hidden]){
+  display:flex;align-items:center;flex-wrap:wrap;gap:7px 10px;min-width:0
+}
+.live-entry,.live-strip,.live-dialog{overflow-wrap:anywhere}
+.live-entry .live-enter{background:#1a2a23;border-color:#536e45;color:#d4ff98}
+.live-entry .live-enter:hover{border-color:var(--green)}
+.live-entry .live-opt,.live-dialog .live-opt{margin:0;font-size:12px;cursor:pointer;color:#c5cddd}
+.live-opt input.check{width:16px;height:16px;margin:0;accent-color:var(--green);flex-shrink:0}
+.live-entry[hidden],.live-opt[hidden],.live-dialog label[hidden],.live-strip[hidden],
+.mi-detail.live-locked #miFollowControl{display:none}
+#liveHint,.live-status,#liveDraftProgress,.live-warning{font-size:12px}
+#liveHint{color:#a7b4ca;max-width:100%}
+.live-strip{
+  flex:none;min-width:0;margin:0 0 14px;padding:10px 13px;border-radius:10px;
+  border:1px solid #354842;background:#141e22;color:var(--text);text-align:left
+}
+.live-main,.live-lead,.live-buttons{max-width:100%}
+.live-lead{font-size:12px}
+.live-lead b{color:var(--green);display:inline-flex;align-items:center;gap:6px}
+.live-lead b::before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
+.live-lead progress{height:5px;width:68px;border:none;border-radius:3px;accent-color:var(--green);overflow:hidden}
+.live-lead progress::-webkit-progress-bar{background:#38433b}
+.live-lead progress::-webkit-progress-value{background:var(--green)}
+.live-topic{flex:1 1 170px;min-width:0;font-weight:600;font-size:13px}
+.live-buttons{gap:6px}
+.live-line .live-buttons{margin-left:auto}
+.live-strip button{padding:6px 9px;font-size:12px;min-height:30px}
+.live-strip .live-end{color:#ffb2b5;border-color:#623846}
+.live-strip .live-retry,.live-warning{color:var(--amber)}
+.live-status,#liveDraftProgress:not(:empty),.live-warning:not(:empty){display:block;margin-top:5px}
+.live-status{color:#c2cdd9}
+#liveDraftProgress{color:#acd3ff}
+.live-mini{display:none;margin:12px 0 8px}
+.mi-floating-detail .live-mini:not([hidden]){display:block}
+.live-mini .live-buttons:not(:empty){margin-top:8px}
+.mi-item[aria-current=step]{border-color:var(--green);background:#1c2921;box-shadow:inset 3px 0 var(--green)}
+.mi-item[aria-disabled=true]{cursor:default}
+.live-dialog{width:min(540px,calc(100vw - 22px))}
+.live-dialog .live-opinions{max-height:25dvh;overflow:auto;padding:0 10px;margin:10px 0;background:var(--bg);border-radius:8px;font-size:13px;white-space:pre-wrap}
+.live-dialog .live-opinions b{color:var(--blue)}
+.live-dialog .live-opt{gap:7px;color:var(--amber)}
+.live-dialog label input[name=budget]{display:block;width:100%;margin-top:5px}
+.live-dialog .actions{flex-wrap:wrap}
+.live-dialog::backdrop{background:#02050aba}
+@media(max-width:650px){
+  .live-line .live-buttons{margin-left:0}
+  .live-strip{padding:10px}
+  .live-topic{flex-basis:100%}
+  .live-entry{width:100%}
+}
+/* Reserve the board for the live agenda, even if the browser refuses PiP. */
+#view-meeting-items.live-running > :is(.forum-weekly-panel,.toolbar,#recordProgress,#preReviewImports,.mi-view-controls){display:none}
+.live-schedule{padding-left:24px}
+.live-schedule li{padding:6px 2px;color:#bec9db}
+.live-schedule li[aria-current=step]{color:var(--green);font-weight:600}
+.live-summary{font-size:12px;color:#afbdd1}
+.live-summary button{padding:5px 9px;font-size:12px;color:#c5ddff;border-color:#405b84}
+.live-consent button{margin-left:6px}
+.live-summary-text{white-space:pre-wrap;overflow:auto;max-height:23dvh;margin:7px 0;padding:9px 12px;background:#101a25;color:var(--text);border-radius:7px}

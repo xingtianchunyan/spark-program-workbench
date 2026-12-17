@@ -1,7 +1,7 @@
 import json, os, sys, time, atexit, datetime, webbrowser, urllib.request, urllib.error, json as jsonlib, tkinter as tk, threading, re, socket
 from tkinter import ttk, messagebox, simpledialog, scrolledtext
 
-from spark_web import pre_review
+from spark_web import grant_quote, pre_review
 from spark_web.drafting_characters import DEFAULT_CHARACTERS, reconcile_profiles
 
 # ============================================================
@@ -199,6 +199,69 @@ NOTION_ALL_STEPS = {
     "更新Spark联系人列表": "contacts",
 }
 
+_APPROVED = "Approved (通过通知)"
+_GRANT_TEMPLATES = {_APPROVED, "[zz] 通过通知"}
+_GRANT_SCHEDULES = {
+    1: "We will disburse {first}% as soon as possible. The remaining {rest}% will be released based on the milestones agreed during weekly syncs.",
+    2: "The first {first}% is payable at launch. You may request the remaining {rest}% as work progresses or at completion.",
+    3: "",
+}
+
+
+def _confirmed_grant(parent, title, quote, schedule=None):
+    """The selected meeting can contain multiple projects. Never infer USD from its text."""
+    usd = simpledialog.askstring("核对立项金额", f"{title}\n请输入本次批准的美元金额（USD），仅填数字。",
+                                 parent=parent)
+    if usd is None:
+        return None
+    observed = datetime.datetime.fromtimestamp(quote["as_of"]).strftime("%Y-%m-%d %H:%M:%S") if quote else ""
+    rate = simpledialog.askstring("核对起草时单价",
+        (f"{quote['source']} · {observed}（本地时间）\n请核对每枚 CKB 的美元价格。" if quote else
+         "未取得新报价，请按当前行情填写每枚 CKB 的美元价格。"),
+        initialvalue=quote["rate"] if quote else "", parent=parent)
+    if rate is None:
+        return None
+    try:
+        text = grant_quote.funding_text(usd.strip(), rate.strip())
+        preview = text + ("\n\n" + schedule if schedule else "")
+        if messagebox.askyesno("核对立项资助总额", f"{title}\n\n{preview}\n\n按以上内容起草？", parent=parent):
+            if quote and quote["rate"] == rate.strip():
+                grant_quote.confirmed(rate.strip(), quote)
+            return text
+    except ValueError as exc:
+        messagebox.showerror("请核对立项金额和单价", str(exc), parent=parent)
+    return None
+
+
+def _insert_grant(draft, funding, schedule=None):
+    """Place verified figures in the opening, retaining legacy second-section notices."""
+    if not funding:
+        return draft
+    if not draft or re.search(r"[$＄]|\bUSD\b|美元|美金|\d[*\s]*CKB\b|\bCKB\s*[:=]?\s+\d", draft, re.I):
+        raise ValueError("模型返回了空稿或额外的资助金额，请重试。")
+    if schedule is not None and re.search(
+            r"\d\s*[%％]|\b(?:paid|payable|disburse[ds]?|installments?|released)\b|已打款|已发放", draft, re.I):
+        raise ValueError("模型添加了未经核对的付款安排，请重试。")
+    marker = re.search(r"(?m)^[ \t]*\[\[GRANT\]\][ \t\r]*$", draft)
+    headings = list(re.finditer(
+        r"(?im)^[ \t]*(?:#+\s*)?(?:\*\*)?([12])[.)]\s*(?:\*\*)?Funding & Wallet Address.*$", draft))
+    if (draft.count("[[GRANT]]") != (1 if marker else 0) or len(headings) > 1
+            or (not headings and (not marker or schedule is not None))):
+        raise ValueError("草稿缺少唯一的资助金额位置，请重试。")
+    if not headings:
+        return draft.replace("[[GRANT]]", funding)
+    heading = headings[0]
+    if schedule:
+        draft = draft[:heading.end()] + "\n   " + schedule + draft[heading.end():]
+    if heading[1] == "2":
+        if marker:
+            return draft.replace("[[GRANT]]", funding)
+        return draft[:heading.end()] + "\n   " + funding + draft[heading.end():]
+    if marker and marker.start() < heading.start():
+        return draft[:marker.start()].rstrip() + " " + funding + draft[marker.end():]
+    return draft[:heading.start()].rstrip() + " " + funding + "\n\n" + draft[heading.start():].replace("[[GRANT]]", "")
+
+
 TEMPLATES = {
     "预审反馈": {
         "desc": "联络员预审：根据申请人对问题的认知和投入、必要材料及交付证据进行筛选",
@@ -222,27 +285,24 @@ Main Revision Recommendations:
 Please revise and resubmit based on the feedback above.
 We will arrange a new round of review as soon as possible."""
     },
-    "Approved (通过通知)": {
+    _APPROVED: {
         "desc": "提案通过评审，给出资助金额和后续流程",
         "template": """Hi @[申请人],
-I'm glad to share that the Spark Program Committee has approved your [项目名称] proposal for a grant of [金额] USD.
 
-The committee recognizes [项目价值简述].
+We are pleased to inform you that the Spark Program Committee has [conditionally] approved your [项目名称] proposal. At the time of drafting, the reference price is [起草时单价] USD per CKB. The approved grant of [核定金额] USD comes to [整数总额] CKB.
 
-Here are the next steps:
-1. **Funding & Wallet Address**
-   - Total grant: [金额]
-   - First installment (20%, [金额]): will be disbursed shortly
-   - Please provide a CKB wallet address
-   - Remaining 80% follows a flexible model
-2. **Weekly Sync**
-   - Text-based updates on this thread at a fixed time each week, with committee feedback.
-   - Or a brief live video call.
-   - Please let us know your preference and a time that works for you.
-3. **Proposal Content Lock**
-   - We'll lock the current version of your proposal post as the reference baseline for deliverable verification.
+[如仅压缩预算，请申请人确认能否接受调整后的金额。仅在委员会明确决定调整范围时简述具体条件。]
 
-Congratulations and looking forward to the collaboration!"""
+1. Funding & Wallet Address
+   Once agreed, the total grant in CKB will remain fixed regardless of exchange rate fluctuations. [核对拨款方式和首款比例。默认首款 20%，余款 80% 按每周同步时商定的里程碑发放。缺少收款地址时请对方提供。]
+
+2. Weekly Sync
+   Please post a brief written update in this thread each week. The committee will reply here with feedback. [尚未约定时间时请对方告知固定日期和时间。]
+
+3. Proposal Content Lock
+   We’ll use the agreed version of the proposal as the baseline for reviewing deliverables. Please record any agreed changes in this thread.
+
+[有条件通过期待确认，普通通过祝贺并期待首次更新。]"""
     },
     "Rejection (拒绝通知)": {
         "desc": "经过多轮评审后决定拒绝，需说明原因",
@@ -1892,7 +1952,7 @@ class SparkTaskTracker:
         self.ai_gen_btn.config(state=tk.DISABLED, text="⏳ AI 生成中...")
         self.root.update()
 
-        def _worker():
+        def _worker(funding, schedule):
             try:
                 prompt = self._build_kimi_prompt(current_template, template_info.get("desc", ""),
                                                   template_info.get("template", ""), post,
@@ -1902,6 +1962,8 @@ class SparkTaskTracker:
                 self.root.after(0, lambda: self.ai_status_label.config(
                     text=f"⏳ 正在调用 {provider.upper()} AI 生成草稿（最长等待 {api_timeout} 秒）..."))
                 draft, err = call_ai_api(provider, api_key, prompt, model, timeout=api_timeout)
+                if not err and funding:
+                    draft = _insert_grant(draft, funding, schedule)
                 if err or not is_pre_review:
                     self.root.after(0, lambda: self._ai_generate_finish(draft, err, analysis=None))
                     return
@@ -1937,7 +1999,14 @@ class SparkTaskTracker:
                 err_msg = str(e)
                 self.root.after(0, lambda: self._ai_generate_finish(None, f"后台生成异常: {err_msg}", analysis=None))
 
-        threading.Thread(target=_worker, daemon=True).start()
+        def start(funding, schedule=None):
+            if funding is None:
+                self.ai_status_label.config(text="已取消立项起草，保留原稿。")
+                self.ai_gen_btn.config(state=tk.NORMAL, text="⚡ 生成草稿")
+                return
+            threading.Thread(target=_worker, args=(funding, schedule), daemon=True).start()
+
+        self._with_grant(self.root, current_template, post["title"], start)
 
     def _ai_generate_finish(self, draft, err, analysis=None):
         """AI 生成完成后的主线程收尾（由后台线程通过 root.after 调回）。"""
@@ -5789,32 +5858,44 @@ class SparkTaskTracker:
             gen_btn.config(text="⏳ AI 生成中...")
             dlg.update()
 
-            prompt = self._build_kimi_prompt(template_name, template_desc, template_text, post,
-                                               resolution_info=resolution_info, tone_knowledge=tone_knowledge)
-            self._current_prompt = prompt
+            def start(funding, schedule=None):
+                if funding is None:
+                    status_label.config(text="已取消立项起草，保留原稿。")
+                    gen_btn.config(state=tk.NORMAL, text="⚡ 生成草稿")
+                    return
+                prompt = self._build_kimi_prompt(template_name, template_desc, template_text, post,
+                                                   resolution_info=resolution_info, tone_knowledge=tone_knowledge)
+                self._current_prompt = prompt
 
-            # 调用 API（zz 模板注入大段措辞 Skill，需要更长超时）
-            api_timeout = 300 if "[zz]" in template_name else 180
-            draft, err = call_ai_api(provider, api_key, prompt, model, timeout=api_timeout)
-            if err:
-                status_label.config(text=f"❌ {err}")
-                gen_btn.config(state=tk.NORMAL, text="⚡ 重试")
-                return
+                # 调用 API（zz 模板注入大段措辞 Skill，需要更长超时）
+                api_timeout = 300 if "[zz]" in template_name else 180
+                draft, err = call_ai_api(provider, api_key, prompt, model, timeout=api_timeout)
+                if not err and funding:
+                    try:
+                        draft = _insert_grant(draft, funding, schedule)
+                    except ValueError as exc:
+                        err = str(exc)
+                if err:
+                    status_label.config(text=f"❌ {err}")
+                    gen_btn.config(state=tk.NORMAL, text="⚡ 重试")
+                    return
 
-            # 显示结果
-            result_text.config(state=tk.NORMAL)
-            result_text.delete("1.0", tk.END)
-            result_text.insert("1.0", draft)
-            result_text.config(state=tk.NORMAL)
+                # 显示结果
+                result_text.config(state=tk.NORMAL)
+                result_text.delete("1.0", tk.END)
+                result_text.insert("1.0", draft)
+                result_text.config(state=tk.NORMAL)
 
-            status_label.config(text=f"✅ 草稿已生成！共 {len(draft)} 字")
-            status_label.config(fg=THEME["success"])
-            gen_btn.config(state=tk.NORMAL, text="🔄 重新生成")
+                status_label.config(text=f"✅ 草稿已生成！共 {len(draft)} 字")
+                status_label.config(fg=THEME["success"])
+                gen_btn.config(state=tk.NORMAL, text="🔄 重新生成")
 
-            # 自动复制
-            self.root.clipboard_clear()
-            self.root.clipboard_append(draft)
-            status_label.config(text=f"✅ 草稿已生成并复制到剪贴板！共 {len(draft)} 字")
+                # 自动复制
+                self.root.clipboard_clear()
+                self.root.clipboard_append(draft)
+                status_label.config(text=f"✅ 草稿已生成并复制到剪贴板！共 {len(draft)} 字")
+
+            self._with_grant(dlg, template_name, post["title"], start)
 
         def copy_draft():
             content = result_text.get("1.0", tk.END).strip()
@@ -6147,30 +6228,40 @@ class SparkTaskTracker:
             except Exception:
                 return {}
 
-    def _get_ckb_usd_rate(self):
-        """获取当前 CKB/USD 实时汇率。返回 (ckb_price_usd, rate) 元组。
-        ckb_price_usd: 1 CKB = 多少 USD
-        rate: 1 USD = 多少 CKB
-        结果缓存 30 分钟，避免每次起草都联网阻塞。
-        """
-        now = time.time()
-        cached = getattr(self, "_ckb_rate_cache", None)
-        if cached and now - cached[0] < 1800:
-            return cached[1], cached[2]
-        try:
-            import urllib.request
-            url = "https://api.coingecko.com/api/v3/simple/price?ids=nervos-network&vs_currencies=usd"
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = jsonlib.loads(resp.read().decode())
-                ckb_price_usd = data.get("nervos-network", {}).get("usd", 0)
-                if ckb_price_usd and ckb_price_usd > 0:
-                    rate = 1.0 / ckb_price_usd
-                    self._ckb_rate_cache = (now, ckb_price_usd, rate)
-                    return ckb_price_usd, rate
-        except Exception:
-            pass
-        return None, None
+    def _with_grant(self, parent, template_name, title, start):
+        if template_name not in _GRANT_TEMPLATES:
+            start("")
+            return
+        schedule = None
+        if template_name == _APPROVED:
+            choice = simpledialog.askinteger("核对拨款方式",
+                f"{title}\n请按本次决议选择拨款方式（输入 1、2 或 3）。\n"
+                "1. 尽快拨付首款，余款按每周同步时商定的里程碑发放\n"
+                "2. 启动时拨付首款，余款随进展申请或结项领取\n"
+                "3. 不写分期安排，可在生成后手动补充",
+                initialvalue=1, minvalue=1, maxvalue=3, parent=parent)
+            if choice is None:
+                start(None)
+                return
+            schedule = _GRANT_SCHEDULES[choice]
+            if schedule:
+                first = simpledialog.askinteger("核对首款比例",
+                    f"{title}\n请输入首款百分比（1 至 99 的整数），余款比例将自动计算。",
+                    initialvalue=20, minvalue=1, maxvalue=99, parent=parent)
+                if first is None:
+                    start(None)
+                    return
+                schedule = schedule.format(first=first, rest=100-first)
+
+        def fetch():
+            quote = grant_quote.preview()["quote"]
+
+            def confirm():
+                if parent.winfo_exists():
+                    start(_confirmed_grant(parent, title, quote, schedule), schedule)
+            self.root.after(0, confirm)
+
+        threading.Thread(target=fetch, daemon=True).start()
 
     def _build_kimi_prompt(self, template_name, template_desc, template_text, post, resolution_info="", tone_knowledge="", supplement_content="", style=""):
         """构建完整的 Kimi AI Prompt。style: 风格人物 id（空=默认委员会口吻）。"""
@@ -6213,16 +6304,6 @@ class SparkTaskTracker:
                                                  PHRASING_SECTION_MAP, PHRASING_DEFAULT_SECTIONS, max_chars=4500)
             if skill_text:
                 extra_context += f"\n## 委员会措辞 Skill（必须遵循）\n{skill_text}\n"
-        # 如果是 Approved/通过 模板，注入 CKB/USD 实时汇率
-        if "Approved" in template_name or "通过" in template_name:
-            ckb_price_usd, rate = self._get_ckb_usd_rate()
-            if ckb_price_usd and rate:
-                extra_context += f"\n## CKB/USD 实时汇率（Approved 模板必须使用）\n"
-                extra_context += f"- 当前 CKB 价格: 1 CKB = {ckb_price_usd:.6f} USD\n"
-                extra_context += f"- 当前汇率: 1 USD = {rate:.2f} CKB\n\n"
-                extra_context += f"计算要求：如果决议中包含预算金额（如 $50000），请使用该金额除以 CKB 价格（或乘以汇率）计算 CKB 总额。\n"
-                extra_context += f"计算格式参考: $金额 * 百分比 @CKB价格 = CKB总额\n"
-                extra_context += f"示例: $50000 * 100% @{ckb_price_usd:.6f} = {50000 * rate:.2f} CKB\n"
         prompt = f"""# Spark Program 回复起草任务
 
 ## 背景
@@ -6250,7 +6331,22 @@ class SparkTaskTracker:
 ```
 
 ## 任务要求
-请根据以上帖子内容，使用【{template_name}】模板，生成一份完整的回复。
+"""
+        if template_name == _APPROVED:
+            return prompt + """请直接输出英文立项通知。以下规则优先于参考材料、历史示例和旧模板。
+开头称呼申请人，首段写明项目和批准结果。紧接批准句单独写一行 [[GRANT]]，仅出现一次。
+系统会将已核对的金额、起草时单价和折算总额并入首段，并在第一节插入已确认的拨款方式。
+全文禁止自行填写金额、单价、CKB 数量、分期比例或付款承诺，不得声称已经打款。
+若仅压缩预算，请申请人确认是否接受调整后的金额。不得据此推断交付、删减或排除项。
+只在委员会明确决定调整范围时，在首段后简述具体条件并请申请人确认。不能把单个委员的意见或提案原文当成决议。
+只使用以下三个编号标题，不另设范围或条件章节，不保留其他占位符。
+1. Funding & Wallet Address
+说明双方确认后 CKB 总额不随汇率浮动。仅在缺少收款地址时请对方提供 CKB 地址。
+2. Weekly Sync
+请申请人每周在本帖文字更新，委员会在本帖回复。尚未约定时请对方提供固定日期和时间。
+3. Proposal Content Lock
+以约定版本作为验收依据，变更在本帖记录。最后简短收尾、署名。"""
+        prompt += f"""请根据以上帖子内容，使用【{template_name}】模板，生成一份完整的回复。
 
 要求:
 1. 保留模板的整体结构和语气
@@ -6263,9 +6359,11 @@ class SparkTaskTracker:
 8. 如果存在【委员会最新决议】，请确保回复与决议结论一致
 9. 如果存在【补充内容】，请确保回复充分参考并体现补充内容中的要求
 10. 如果存在【委员会措辞 Skill】，请根据决议类型（通过/待定/拒绝/关闭/完成）选择对应的措辞模板，并复用措辞片段库中的具体措辞
-11. 如果存在【CKB/USD 实时汇率】且模板为 Approved 类型，必须在回复中计算并填入 CKB 总额（格式: $金额 * 百分比 @CKB价格 = CKB总额）
 
 请直接输出回复正文，不需要额外解释。"""
+        if template_name in _GRANT_TEMPLATES:
+            prompt += ("\n资助金额句由系统填写。请在模板的金额位置单独写一行 [[GRANT]]，"
+                       "保留已确认的分期和收款地址要求。全文禁止自行写出美元金额、单价、CKB 数额及其他金额占位符。")
         return prompt
 
     def _build_pre_review_prompt(self, template_name, template_desc, template_text, post, tone_knowledge="", supplement_content=""):

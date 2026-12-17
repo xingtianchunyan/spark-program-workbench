@@ -5,10 +5,14 @@ import hashlib
 import hmac
 import json
 import re
+from decimal import Decimal
 from typing import Callable
 
-from . import draft_situations, first_payment, meeting_agenda, role_reply_templates
+from . import committee_writing, decision_guard, draft_situations, execution_decisions
+from . import first_payment, meeting_agenda, role_reply_templates
 from .draft_templates import latest_applicant_reply, reply_history
+from .execution_decisions import COMBINED, INTERIM, check_execution
+from .forum import TALK_TOPIC_PATH
 
 
 SIMPLE_TEMPLATE = "简洁决议通知"
@@ -22,8 +26,33 @@ APPLICATION_TEMPLATES = {"approved": "立项 · 通过", "conditional": "立项 
                          "deferred": "立项 · 待补材料", "rejected": "立项 · 拒绝"}
 SCENE_TEMPLATES = {"milestone": "里程碑评审", "funding": "拨款审批",
                    "change": "预算、范围或工期变更", "progress": "周报互动-鼓励"}
-CONDITIONAL_APPROVAL = re.compile(r"有条件通过|条件是|以.{1,40}为条件|subject\s+to|conditional(?:ly)?\s+approv", re.I)
-NO_REPLY = re.compile(r"(?:^|[。；;\n])\s*(?:[-*]\s*)?(?:(?:本次|本轮|目前)?(?:暂不|无需|无须|不需要)回复|no\s+reply\s+needed)", re.I)
+APPROVAL_TEMPLATES = {APPLICATION_TEMPLATES[key] for key in ("approved", "conditional")}
+_FUNDING_TEMPLATES = {"approve": "拨款 · 同意", "defer": "拨款 · 暂缓", "decline": "拨款 · 本期不批准"}
+_REMINDERS = {"gentle": "周报互动-轻柔提醒", "strong": "周报互动-压力提醒", "final": "周报互动-最后通牒"}
+_REPORTS = {"完成": "结项报告模板", "关闭": "关停通知"}
+_LEGACY_FALLBACKS = {
+    **{key: "拨款审批" for key in _FUNDING_TEMPLATES.values()},
+    "里程碑 · 通过评审": "里程碑评审", "里程碑 · 未通过评审": "里程碑评审",
+    "进展 · 日常回应": "周报互动-鼓励", "结项 · 待补材料": "提醒结项",
+    **{APPLICATION_TEMPLATES[draft_situations.MEETING_OUTCOMES[d]]: DECISION_TEMPLATES[d]
+       for d in ("通过", "待定", "拒绝")},
+    APPLICATION_TEMPLATES["conditional"]: DECISION_TEMPLATES["通过"],
+}
+UNCONDITIONAL_APPROVAL = re.compile(
+    r"(?<!非)(?<!不是)(?<!无法)无条件|不附(?:加|带)?(?:任何)?条件|没有(?:附加)?条件|无需附加条件|"
+    r"(?<!not )\bunconditional(?:ly)?\b|\b(?:no|without) (?:additional )?conditions\b", re.I)
+CONDITIONAL_APPROVAL = re.compile(
+    r"有条件(?:地?通过|批准|立项|同意|[，,。；;：:\s]|$)|附(?:加|带)?条件|条件(?:是|为|[:：])|"
+    r"前提(?:是|为|[:：])|以.{1,40}为(?:条件|前提)|需先(?:提供|确认|补充|提交|完成)|"
+    r"仅(?:限|保留|资助)|只(?:资助|保留)|删去|去掉|移除|不(?:在|纳入|含).{0,12}(?:范围|本轮)|"
+    r"本(?:轮|次)(?:仅|只|不含|不包括|不资助)|"
+    r"\b(?:subject to|contingent on|provided that|conditional(?:ly)? approv|limited to|exclude[ds]?\b)", re.I)
+_OFFER_AMOUNT = re.compile(
+    r"(原申请|原预算|申请金额|requested|核准|获批|批准|批|最终|建议|approved|suggested)"
+    r"\s*(?:金额|预算|资助)?\s*[:：为]?\s*(?:\$|USD\s*)\s*(\d+(?:,\d{3})*(?:\.\d+)?)", re.I)
+NO_REPLY = re.compile(
+    r"(?:^|[，,。；;：:\n])\s*(?:[-*]\s*)?(?:(?:本次|本周|本轮|目前|这周)?\s*"
+    r"(?:(?:暂不|无需|无须|不需要|不用|不)回复|暂无沟通)|no\s+reply\s+needed)", re.I)
 FOLLOW_UP = re.compile(r"简单催促|催更|提醒更新|催促|进度提醒|weekly\s+reminder|remind", re.I)
 FINAL_REMINDER = re.compile(r"(?:发出|发送|发布|发)[^。；\n]{0,15}(?:最后通牒|最终通知)|(?:send|issue) (?:a |the )?(?:final notice|ultimatum)", re.I)
 PRESSURE_REMINDER = re.compile(r"升级施压|压力提醒|加强催促|升级提醒", re.I)
@@ -41,14 +70,60 @@ class CommitteeReviewConfirmation(DraftNeedsConfirmation):
         self.details = {key: snapshot[key] for key in ("fingerprint", "votes", "suggested_decision")}
 
 
+def _voting_notes(opinions, decision):
+    return [{**row, "note": committee_writing.public_text(row["note"])}
+            for row in (opinions or {}).get("items", [])
+            if row["username"] in meeting_agenda.VOTING_MEMBERS
+            and meeting_agenda.OPINION_GROUP.get(row["decision"]) == decision]
+
+
+def _revised_offer(note, budget):
+    # A different offer is a cue to review terms, not permission to use a suggested amount.
+    requested, offered = set(), set()
+    if re.fullmatch(r"\$?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*USD)?", budget, re.I):
+        offered.add(Decimal(re.sub(r"[^\d.]", "", budget)))
+    for label, amount in _OFFER_AMOUNT.findall(note):
+        group = requested if label.lower() in {"原申请", "原预算", "申请金额", "requested"} else offered
+        group.add(Decimal(amount.replace(",", "")))
+    return bool(requested and offered and requested != offered)
+
+
+def _has_condition(note, budget):
+    clauses = re.split(r"[。；;\n]", note)
+    for clause in clauses:
+        if not re.match(r"\s*(?:此前|上次|之前|原计划|previously\b)", clause, re.I):
+            for pattern in (CONDITIONAL_APPROVAL, draft_situations.OFFER_CHANGE):
+                if any(not re.search(r"(?:无[需须]|不必|不|不用|不需要|没有|不同意|不建议)\s*$", clause[:match.start()])
+                       for match in pattern.finditer(clause)):
+                    return True
+    return _revised_offer(note, budget)
+
+
+def approval_template(*, resolution=None, opinions=None, supplement="", requested="") -> str:
+    """Choose the shape of an approved application, never its amount or decision."""
+    # A recorded decision supersedes earlier proposals, including proposed conditions.
+    if resolution:
+        if resolution.get("decision") == "有条件通过":
+            return APPLICATION_TEMPLATES["conditional"]
+        texts = [committee_writing.public_text(str(resolution.get("note") or ""))]
+    else:
+        texts = [row["note"] for row in _voting_notes(opinions, "通过")]
+    for group in (texts, [committee_writing.public_text(supplement)]):
+        if any(UNCONDITIONAL_APPROVAL.search(note) for note in group):
+            return APPLICATION_TEMPLATES["approved"]
+        if any(_has_condition(note, str((resolution or {}).get("budget") or "")) for note in group):
+            return APPLICATION_TEMPLATES["conditional"]
+    return requested if requested in APPROVAL_TEMPLATES else APPLICATION_TEMPLATES["approved"]
+
+
 def _topic_id(value: str) -> str:
     text = str(value or "").strip()
     if text.isdigit():
         return text
     match = re.fullmatch(
-        r"https?://talk\.nervos\.org/t/(?:[^/?#]+/)?(\d+)(?:[/?#].*)?",
+        r"https?://talk\.nervos\.org" + TALK_TOPIC_PATH + r"(?:[/?#].*)?",
         text, re.IGNORECASE)
-    return match.group(1) if match else ""
+    return match["topic"] if match else ""
 
 
 def resolution_fingerprint(meeting_id: str, index: int, resolution: dict) -> str:
@@ -102,39 +177,175 @@ def initial_review_topic(topic: dict, internal_pre_review=False) -> bool:
         not topic["tags"] or internal_pre_review and not draft_situations.stage_tags(topic_tags(topic)))
 
 
+def _recorded_template(row, options):
+    decision = row["decision"]
+    subject = options.get("reply_matter")
+    if decision == INTERIM:
+        return SIMPLE_TEMPLATE
+    if decision in _REPORTS:
+        if options.get("notice_format") == "report":
+            return _REPORTS[decision]
+        return "结项 · 确认完成" if decision == "完成" else "关闭 · 简短通知"
+    if decision == "提醒更新":
+        return "进展 · 日常回应" if subject == "progress" else _REMINDERS[options["reminder_level"]]
+    if subject == "funding":
+        return _FUNDING_TEMPLATES[options["funding_action"]]
+    if subject == "completion":
+        return "结项 · 待补材料"
+    if subject == "milestone":
+        return "里程碑 · 未通过评审" if decision == "未通过评审" else "里程碑 · 通过评审"
+    if decision in ("通过", "有条件通过"):
+        return approval_template(resolution=row)
+    return APPLICATION_TEMPLATES[draft_situations.MEETING_OUTCOMES[decision]]
+
+
+_CURRENT_RULING = re.compile(
+    r"^(?:本次|本期|本轮|委员会|已决定|决定|已经|已)*"
+    r"(?:批准|同意|拒绝|暂缓|不予|不批准|暂时?不(?:予)?批准|(?:未|不)?通过评审|"
+    r"(?:M\d+\s*)?(?:里程碑|评审|验收)|M\d+\s*(?:已|未|不)?通过|"
+    r"(?:中期|首期|第.期)?(?:资金申请|拨款申请|尾款|中期款|拨款)|结项|终止|关闭)", re.I)
+
+
+def _recorded_conflict(row):
+    """Only check explicit, current rulings. Background never supplies a decision."""
+    decision = row["decision"]
+    if decision == INTERIM:
+        return ""
+    note = committee_writing.public_text(str(row.get("note") or ""))
+    for clause in re.split(r"[。；;，\n]|,(?!\d)", note):
+        text = clause.strip(" \t-*")
+        if not text or text.endswith(("？", "?")):
+            continue
+        if decision in ("通过", "有条件通过", "待定", "拒绝"):
+            # Grant terms can legitimately mention installments, prior amounts,
+            # weekly reporting, and limitations on deliverables.
+            if (re.match(r"(?:另有拨款申请|另需复核\s*M\d+|催促补交|(?:首款|尾款)?已(?:打款|支付|发放))", text)
+                    or re.match(r"(?:拒绝立项|立项拒绝|立项未通过)", text) and decision != "拒绝"
+                    or re.match(r"(?:通过立项|立项通过|有条件通过立项)", text) and decision in ("待定", "拒绝")):
+                return "备注含其他事项或与立项决定冲突，请核对周纪要后分别起草"
+            continue
+        if decision in _REPORTS:
+            # An earlier milestone result may explain a terminal decision.
+            if not re.match(r"^(?:本次|委员会|已决定|决定)*(?:结项|项目结项|同意结项|终止|关闭)", text):
+                continue
+            if decision == "关闭" and not row.get("closure_scope"):
+                continue
+        elif not _CURRENT_RULING.match(text):
+            continue
+        try:
+            decision_guard.validate_body(text, row)
+        except ValueError:
+            return "备注与本次决定、期次或金额不一致，请在纪要中核对回复事项和拨款处理"
+    return ""
+
+
 def _template_choice(resolution: dict) -> tuple[str, str, str]:
     decision = str(resolution.get("decision") or "").strip()
     note = str(resolution.get("note") or "").strip()
+    if decision == "暂无沟通":
+        return "skip", "", "本轮暂无沟通，无需回复"
     if NO_REPLY.search(note):
         return "skip", "", "备注明确说明本次无需回复"
     if decision == "预审" or decision == "反馈" and PRE_REVIEW.search(note):
         return "skip", "", "内部预审供委员会评审参考"
     if not decision:
         return "blocked", "", "决议缺失，无法安全起草"
-    if FOLLOW_UP.search(note) or PRESSURE_REMINDER.search(note) or FINAL_REMINDER.search(note):
-        if FINAL_REMINDER.search(note):
+    try:
+        options = execution_decisions.reply_options(resolution)
+        if decision in draft_situations.EXECUTION:
+            check_execution(decision, resolution.get("budget"), note)
+    except ValueError as exc:
+        return "blocked", "", str(exc)
+    if draft_situations.structured(resolution):
+        phase = resolution.get("weekly_phase") or resolution.get("phase")
+        if (resolution.get("phase") and not _same_phase(resolution["phase"], phase)
+                or phase and (not isinstance(phase, str) or not execution_decisions.allowed(phase, decision))):
+            return "blocked", "", "决议与当前项目阶段不一致，请核对周纪要"
+        conflict = _recorded_conflict(resolution)
+        if conflict:
+            return "blocked", "", conflict
+        template = _recorded_template(resolution, options)
+        reason = ("仅确认收到材料，仍在评审，不承诺结论或拨款" if decision == INTERIM
+                  else "按纪要决议和回复事项匹配「" + template + "」")
+        return "generate", template, reason
+    # Older imports can have no stage or structured choices. Only use affirmative
+    # public instructions for their legacy reminder/report shortcuts.
+    if decision == "有条件通过":
+        decision = "通过"
+    instructions = "\n".join(s.strip() for s in re.split(r"[。；;，,\n]", committee_writing.public_text(note))
+                             if not re.search(r"上次|此前|之前|不必|不要|不需要|无需|不用|无须|未曾|不发送|do not", s, re.I))
+    if decision not in _REPORTS and any(p.search(instructions) for p in (FOLLOW_UP, PRESSURE_REMINDER, FINAL_REMINDER)):
+        if FINAL_REMINDER.search(instructions):
             return "generate", "周报互动-最后通牒", "备注明确要求发出最后通知"
-        if PRESSURE_REMINDER.search(note):
+        if PRESSURE_REMINDER.search(instructions):
             return "generate", "周报互动-压力提醒", "备注明确要求升级提醒强度"
         return "generate", "周报互动-轻柔提醒", "简单催促默认采用轻柔提醒"
     if decision in DECISION_TEMPLATES:
         return "generate", DECISION_TEMPLATES[decision], f"决议“{decision}”对应目标标签通知模板"
     if decision == "完成":
-        if FULL_COMPLETION.search(note):
+        if FULL_COMPLETION.search(instructions):
             return "generate", "结项报告模板", "备注明确要求完整结项报告"
         return "generate", SIMPLE_TEMPLATE, "普通完成确认采用简洁决议通知"
     return "generate", SIMPLE_TEMPLATE, "无合适专用模板，采用简洁决议通知"
 
 
+def _same_phase(left, right):
+    return left == right or left in ("submitted", "pre_review") and right in ("submitted", "pre_review")
+
+
+def _recorded_inputs(templates, basis, template, reason, requested, batch):
+    """Use one routing table for the batch preview, single item and final generation."""
+    kind = "report" if template in _REPORTS.values() else "reply"
+    candidates = [template, _LEGACY_FALLBACKS.get(template)]
+    if kind == "reply":
+        candidates.append(SIMPLE_TEMPLATE)
+    name = next((key for key in candidates if key and key in templates and
+                 templates[key].get("structure", {}).get("kind", kind) == kind), None)
+    if not name:
+        raise DraftNeedsConfirmation(f"未找到适用的「{template}」模板，请先核对模板设置")
+    warnings = []
+    if name != template:
+        warnings.append(f"模板「{template}」不可用，回退为「{name}」")
+    allowed = [*candidates, role_reply_templates.AUTO_TEMPLATE]
+    if template in APPROVAL_TEMPLATES:
+        allowed.extend(APPROVAL_TEMPLATES)
+    if requested and requested not in allowed:
+        if not batch:
+            raise DraftNeedsConfirmation(f"所选模板与本轮决议不符，请按纪要选择「{template}」")
+        warnings.append(f"所选模板与本轮决议不符，按纪要重新匹配「{name}」")
+    return dict(template=name, draft_situation=basis, applicant_reply=None, warnings=warnings,
+                reason=reason, needs_review=False)
+
+
 def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, requested: str = "",
                          role_author: str = "", fallback: str = "", batch: bool = False,
                          resolution=None, opinions=None, supplement="", matter="", outcome="",
-                         initial_review=False, confirm_formal_review=False) -> dict:
+                         initial_review=False, confirm_formal_review=False, minutes_batch=False,
+                         minutes_phase="") -> dict:
     if resolution:
-        action, meeting_template, reason = _template_choice(resolution)
+        # A manually imported row may acquire its phase only in the weekly view.
+        # The server binds minutes_phase to the checked row, not to the client payload.
+        # Keep the original resolution unchanged for fingerprint validation.
+        if resolution.get("phase") and not resolution.get("weekly_phase"):
+            resolution = {**resolution, "weekly_phase": resolution["phase"]}
+        if minutes_batch:
+            if minutes_phase and resolution.get("weekly_phase") and not _same_phase(
+                    resolution["weekly_phase"], minutes_phase):
+                raise DraftNeedsConfirmation("项目阶段与周纪要的来源不一致，请先核对")
+            if not resolution.get("weekly_phase"):
+                stages = draft_situations.stage_tags(topic_tags(topic))
+                phase = minutes_phase or (next(iter(stages)) if len(stages) == 1 else
+                                          "pre_review" if initial_review else "")
+                if phase in ("in_progress", "pending", "pre_review", "submitted"):
+                    resolution = {**resolution, "weekly_phase": phase}
+        action, meeting_template, meeting_reason = _template_choice(resolution)
         if action != "generate":
-            raise DraftNeedsConfirmation(reason)
+            raise DraftNeedsConfirmation(meeting_reason)
         fallback = fallback or meeting_template
+        if resolution.get("weekly_phase") or minutes_batch:
+            # Recorded terms take precedence. Do not turn individual remarks
+            # into fresh conditions, facts about payments, or a status change.
+            opinions = None
     elif (opinions and not (opinions["decision"] or opinions["conflict"])
           and any(row["note"] for row in opinions["items"])
           and all(NO_REPLY.search(row["note"]) for row in opinions["items"] if row["note"])):
@@ -148,14 +359,41 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     kind = preferred.get("structure", {}).get("kind", default_kind) if preferred and not batch else default_kind
     applicant = (latest_applicant_reply(topic, history)
                  if kind == "reply" and not resolution and not supplement else None)
+    scoped_opinions, scoped_resolution = opinions, resolution
+    if (resolution or opinions or {}).get("decision") in ("通过", "有条件通过"):
+        if opinions:
+            scoped_opinions = {**opinions, "items": _voting_notes(opinions, "通过")}
+        if resolution:
+            scoped_resolution = {**resolution, "note": committee_writing.public_text(str(resolution.get("note") or ""))}
     basis = draft_situations.build(
-        topic_tags(topic), resolution=resolution, opinions=opinions, kind=kind, supplement=supplement,
+        topic_tags(topic), resolution=scoped_resolution, opinions=scoped_opinions, kind=kind, supplement=supplement,
         matter=matter, outcome=outcome, applicant_reply=applicant, initial_review=initial_review)
+    phase = (resolution or {}).get("weekly_phase")
+    if phase:
+        stage = basis["project_stage"]["id"]
+        if ((stage != "unknown" and not _same_phase(stage, phase)) or
+                len(draft_situations.stage_tags(topic_tags(topic))) > 1):
+            raise DraftNeedsConfirmation("论坛项目阶段已变化，请核对周纪要后再起草")
+        if stage == "unknown" and phase in draft_situations.STAGES:
+            basis["project_stage"] = dict(id=phase, label=draft_situations.STAGES[phase], source="委员会周纪要")
+        if phase == "in_progress" and resolution["decision"] == "反馈":
+            if basis["request"]["ids"] == ["unknown"]:
+                basis["request"] = dict(ids=["progress"], label="项目跟进", source="委员会周纪要")
+            if basis["request"]["ids"] in (["progress"], ["technical"], ["process"]):
+                basis["conclusion"] = dict(id="follow_up", label="进展反馈", source="委员会周纪要")
+        elif phase != "in_progress" and basis["request"]["ids"] == ["unknown"]:
+            basis["request"] = dict(ids=["application"], label="立项申请", source="委员会周纪要")
     reason = ""
     warnings = []
+    decision = (resolution or {}).get("decision")
+    if draft_situations.structured(resolution):
+        if (decision in draft_situations.EXECUTION or decision in _REPORTS) and (
+                basis["project_stage"]["id"] not in ("in_progress", "unknown")):
+            raise DraftNeedsConfirmation("执行决议与当前项目阶段不一致，请核对后再起草")
+        return _recorded_inputs(templates, basis, meeting_template, meeting_reason, requested, batch)
     payment_template = (requested in {first_payment.NAME, first_payment.GENERAL_NAME}
                         or (preferred or {}).get("role_template", {}).get("matter") == "payment")
-    if kind == "reply" and (not requested or automatic or payment_template):
+    if kind == "reply" and decision not in ("完成", "关闭") and (not requested or automatic or payment_template):
         notes = [str((resolution or {}).get("note") or ""), supplement,
                  *(row["note"] for row in (opinions or {}).get("items", []))]
         payment = first_payment.facts(notes, required=requested == first_payment.NAME and not batch)
@@ -187,7 +425,11 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             warnings.append("本项没有确认实际打款，已重新匹配模板")
             preferred = None
             automatic = True
-    if kind == "reply" and initial_review and not resolution:
+    subjects = basis["request"]["ids"]
+    execution_review = ((opinions or {}).get("confirmed_majority") and opinions["decision"] == "通过" and
+                        any(key in subjects for key in ("milestone", "payment", "funding", "completion", "closure"))
+                        and not basis["request"].get("floor"))
+    if kind == "reply" and initial_review and not resolution and not execution_review:
         if not opinions:
             raise DraftNeedsConfirmation("尚无明确的初次立项评审结论，请先在上会项目登记委员表态。")
         outcomes = {value: draft_situations.MEETING_OUTCOMES[value] for value in meeting_agenda.PRIMARY_OPINIONS}
@@ -201,16 +443,17 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             confirmed = selected
 
         agreed = outcomes[confirmed]
-        votes = [row for row in opinions["items"] if meeting_agenda.OPINION_GROUP.get(row["decision"]) == confirmed]
-        conditions = any(CONDITIONAL_APPROVAL.search(row["note"]) for row in votes)
+        votes = _voting_notes(opinions, confirmed)
         # The new leaning options affect the tally only. Old instructions belong to old votes.
         wording = ""
         if confirmed == "拒绝" and sum(row["decision"] == "拒绝 · 可重提" for row in votes) >= 2:
             wording = "拒绝 · 可重提"
         elif confirmed == "待定" and any(row["decision"] == "待定 · 需补证" for row in votes):
             wording = "待定 · 需补证"
-        name = APPLICATION_TEMPLATES["conditional" if agreed == "approved" and conditions else agreed]
-        if requested in APPLICATION_TEMPLATES.values() and requested != name:
+        name = (approval_template(opinions=opinions, supplement=supplement, requested=requested)
+                if agreed == "approved" else APPLICATION_TEMPLATES[agreed])
+        if (requested in APPLICATION_TEMPLATES.values() and requested != name
+                and not (agreed == "approved" and requested in APPROVAL_TEMPLATES)):
             raise DraftNeedsConfirmation(f"手选模板与立项评审结论不一致，本轮对应「{name}」。")
         source = "上会项目的委员会初次正式评审"
         basis["request"] = {"ids": ["application"], "label": "立项申请", "source": source}
@@ -219,8 +462,18 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
         basis["matched_clauses"] = [{"ids": ["application"], "outcome": agreed, "source": source, "text": row["note"][:240]}
                                     for row in votes if row["note"]]
         return {"template": name, "draft_situation": basis, "applicant_reply": None,
-                "reason": source + " · " + name, "warnings": [], "formal_review": True,
+                "reason": source + " · " + name, "warnings": warnings, "formal_review": True,
                 "formal_decision": confirmed, "formal_wording": wording}
+    application = subjects == ["application"] or (subjects == ["unknown"] and (
+        initial_review or requested in APPROVAL_TEMPLATES and draft_situations.is_proposal_status_subject(basis)))
+    approved = (application and basis["conclusion"]["id"] == "approved"
+                and (bool(resolution) or not opinions or opinions["confirmed_majority"]))
+    if requested in APPROVAL_TEMPLATES and not approved:
+        if not batch:
+            raise DraftNeedsConfirmation("本次事项或决议不属于立项通过，请核对模板。")
+        warnings.append("立项通过模板与本项材料不符，按本项重新匹配")
+        preferred = None
+        automatic = True
     if preferred is not None and batch:
         role = preferred.get("role_template") or {}
         subjects = basis["request"]["ids"]
@@ -253,11 +506,9 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
                 name = SIMPLE_TEMPLATE
             warnings.append(f"没有匹配的角色模板，采用「{name}」")
         subjects = basis["request"]["ids"]
-        if (resolution and (subjects == ["application"] or initial_review and subjects == ["unknown"])
+        if (resolution and application
                 and basis["conclusion"]["id"] in {"approved", "deferred", "rejected"}):
             key = basis["conclusion"]["id"]
-            if key == "approved" and CONDITIONAL_APPROVAL.search(str(resolution.get("note") or "")):
-                key = "conditional"
             if APPLICATION_TEMPLATES[key] in templates:
                 name, reason, warnings = APPLICATION_TEMPLATES[key], "按纪要确认的立项评审结论匹配", []
         if basis["conclusion"]["id"] == "itemized":
@@ -266,6 +517,12 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             candidate = SCENE_TEMPLATES.get(subjects[0])
             if candidate in templates and (name != DECISION_TEMPLATES["关闭"]):
                 name, reason, warnings = candidate, "按本轮事项匹配专用模板", []
+    if approved and (name in APPROVAL_TEMPLATES or
+                     (preferred is None and (opinions or {}).get("confirmed_majority"))):
+        selected = approval_template(resolution=resolution, opinions=opinions, supplement=supplement, requested=requested)
+        if selected in templates:
+            name = selected
+            reason = "按立项决议和已记录的资助范围匹配「" + name + "」"
     if name not in templates:
         raise ValueError("所需模板及简洁决议通知模板均不可用")
     needs_review = ((opinions or {}).get("conflict") and not resolution
@@ -302,8 +559,29 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
                         committee_members: set[str] | None = None, role_author: str = "",
                         opinions_by_topic: dict | None = None, requested_template: str = "", pre_review_topics=()) -> dict:
     items = []
+    # A unified week can span several source meetings. Filter in place so that
+    # every fingerprint still refers to the original, unfiltered resolution.
+    indices = set(meeting["only_indices"]) if "only_indices" in meeting else None
     for index, resolution in enumerate(meeting.get("resolutions") or []):
+        if indices is not None and index not in indices:
+            continue
+        topic_id = _topic_id(resolution.get("main_post_url"))
+        if meeting.get("automatic") and "only_topics" in meeting and topic_id not in meeting["only_topics"]:
+            continue
         item = _new_item(meeting, index, resolution)
+        minutes_phase = meeting.get("minutes_phases", {}).get(index, "")
+        if meeting.get("minutes_batch") and minutes_phase and not resolution.get("weekly_phase"):
+            resolution = {**resolution, "weekly_phase": minutes_phase}
+        if meeting.get("automatic") and topic_id in meeting.get("manual_topics", []):
+            item.update(topic_id=topic_id, action="skip", status="skipped",
+                        match_reason="同周已有人工纪要，请按人工纪要核对后起草")
+            items.append(item)
+            continue
+        if meeting.get("automatic") and topic_id in meeting.get("drafted_topics", []):
+            item.update(topic_id=topic_id, action="skip", status="skipped",
+                        match_reason="本周已有回复或草稿，请从审阅队列核对")
+            items.append(item)
+            continue
         action, template, reason = _template_choice(resolution)
         item.update(action=action, template=template, match_reason=reason,
                     status={"generate": "pending", "skip": "skipped"}.get(action, "blocked"))
@@ -314,16 +592,16 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
             item["error"] = reason
             items.append(item)
             continue
-        if template not in templates:
+        if template not in templates and not draft_situations.structured(resolution):
             item["warnings"].append(f"模板“{template}”不可用，回退为“{SIMPLE_TEMPLATE}”")
             template = SIMPLE_TEMPLATE
             item["template"] = template
-        if template not in templates:
-            item["action"] = "blocked"
-            item["status"] = "blocked"
-            item["error"] = "所需模板及简洁决议通知模板均不可用"
-            items.append(item)
-            continue
+            if template not in templates:
+                item["action"] = "blocked"
+                item["status"] = "blocked"
+                item["error"] = "所需模板及简洁决议通知模板均不可用"
+                items.append(item)
+                continue
 
         url = item["main_post_url"]
         matched_by_name = False
@@ -358,13 +636,19 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
         opinions = (opinions_by_topic or {}).get(topic_id)
         if opinions:
             item["committee_opinions"] = opinions
-            if opinions["conflict"] or (opinions["decision"] and opinions["decision"] != item["decision"]):
+            aligned = (item["decision"] == opinions["decision"]
+                       or (item["decision"], opinions["decision"]) in {
+                           ("有条件通过","通过"), ("关闭","拒绝"), ("完成","通过"),
+                           ("通过评审","通过"), ("未通过评审","拒绝"), ("同意拨款","通过"), (COMBINED,"通过")}
+                       or item["decision"] in ("反馈", "提醒更新", INTERIM))
+            if opinions["conflict"] or (opinions["decision"] and not aligned):
                 item["warnings"].append("会前表态与纪要有分歧，正式结论以本议项纪要为准")
         history = reply_history(topic, committee_members or set())
         try:
             choice = resolve_draft_inputs(
                 templates, topic, history, role_author=role_author, batch=True, fallback=template,
-                resolution=resolution, opinions=opinions,
+                resolution=resolution, opinions=opinions, minutes_batch=meeting.get("minutes_batch", False),
+                minutes_phase=minutes_phase,
                 initial_review=initial_review_topic(topic, topic_id in pre_review_topics),
                 requested=requested_template or (role_reply_templates.AUTO_TEMPLATE if role_author else ""))
         except (first_payment.FirstPaymentError, DraftNeedsConfirmation) as exc:
@@ -387,6 +671,8 @@ def plan_meeting_drafts(meeting: dict, *, templates: dict,
             try:
                 guard = draft_guard(topic_id, template)
                 item["selected"] = item["selected"] and bool(guard.get("selected", True))
+                if guard.get("blocked"):
+                    item.update(action="blocked", status="blocked", error=guard["blocked"], selected=False)
                 item["requires_confirmation"] = bool(guard.get("requires_confirmation", False))
                 item["warnings"].extend(str(value) for value in guard.get("warnings") or [])
             except Exception as exc:
@@ -424,6 +710,9 @@ def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
         item.update(topic_id=topic_id, committee_opinions=opinions,
                     decision=opinions["decision"] or ("意见待协调" if opinions["conflict"] else "仅具体意见"))
         items.append(item)
+        if opinions["items"] and all(row.get("origin_week") for row in opinions["items"]):
+            item.update(action="skip", status="skipped", match_reason="本周沿用此前评审，避免重复起草")
+            continue
         try:
             topic = topic_loader(topic_id)
         except Exception as exc:
@@ -453,6 +742,6 @@ def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
                     match_evidence=choice["draft_situation"]["matched_clauses"],
                     requires_confirmation=guard["requires_confirmation"],
                     warnings=[*choice["warnings"], *guard["warnings"]], reply_history=history)
-        if opinions["conflict"]:
+        if opinions["conflict"] and not choice.get("formal_review"):
             item["warnings"].append("委员表态有分歧，采用中性表述，留待委员会确认")
     return {"kind": "committee_opinions", "week": week, **_plan_summary(items)}

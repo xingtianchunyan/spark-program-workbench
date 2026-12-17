@@ -70,7 +70,7 @@
     "outcomes": [
       "approved"
     ],
-    "description": "写出本次批准的项目范围及已确认的条件。",
+    "description": "在开头说明立项结果、美元金额、单价和 CKB 总额。只调整金额时无需另列范围。",
     "sources": [
       {
         "topic_id": 10045,
@@ -83,17 +83,27 @@
         "label": "Tranfr — Programmable Recovery for CKB"
       },
       {
+        "topic_id": 10807,
+        "floor": 11,
+        "label": "Corven"
+      },
+      {
+        "topic_id": 11041,
+        "floor": 4,
+        "label": "MeterNet"
+      },
+      {
         "topic_id": 11308,
         "floor": 9,
         "label": "CellCat（暖暖猫舍）：能熔回 CKB 的链上基因猫"
       }
     ],
     "sections": {
-      "decision": "写出本次批准的项目范围及已确认的条件。",
-      "reasons": "从本次决议选一项可核查的生态价值，金额、币种、触发条件有记录才列。",
-      "next_steps": "如有条件先列条件，再列已确认的收款、联系方式或验收基线。"
+      "decision": "在开头说明立项结果、美元金额、单价和 CKB 总额。只调整金额时无需另列范围。",
+      "reasons": "只写委员会明确确认的条件。不采用有分歧的范围建议。仅调整金额时只请申请人确认资助金额。",
+      "next_steps": "依次写资金与钱包、每周在本帖文字更新、提案锁定。固定 CKB 总量，发放安排以本次核对为准。"
     },
-    "example": "The committee has approved [proposal], subject to [confirmed conditions, if any]. The agreed scope is [scope]. Please confirm [agreed action].",
+    "example": "We are pleased to inform you that the Spark Program Committee has [conditionally] approved the [project] proposal for [amount] USD (100% paid in CKB at [price] USD/CKB, approximately [total] CKB).\n\n[If only the budget changes, ask the applicant to confirm the revised amount. Otherwise state only confirmed conditions, if any.]\n\n1. Funding & Wallet Address\n   The grant is [amount] USD, payable entirely in CKB. The agreed [total] CKB will remain fixed regardless of exchange rate fluctuations. [Request the wallet address if needed. Include the confirmed payment schedule.]\n\n2. Weekly Sync\n   Please post a written progress update in this thread every week. [Ask for a regular time if not already agreed.]\n\n3. Proposal Content Lock\n   The agreed proposal is the baseline for delivery and acceptance. Please document any agreed changes in this thread.",
     "language": "en",
     "committee": true,
     "kind": "reply"

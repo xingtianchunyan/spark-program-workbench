@@ -22,6 +22,20 @@ class _Response:
 
 
 class LegacyDraftTests(unittest.TestCase):
+    def test_edit_minutes_without_replacing_archived_data(self):
+        historical = dict(meet_link="https://meet.google.com/example", transcript="原始记录",
+                          talk_topic_url="https://talk.nervos.org/t/11308", ai_summary="旧摘要")
+        with tempfile.TemporaryDirectory() as temp, patch.object(legacy, "DATA_PATH", Path(temp) / "data.json"):
+            old = legacy.new_meeting(dict(title="原始会议", **historical))
+            new = legacy.new_meeting(dict(title="本周会议"))
+            self.assertTrue(historical.keys().isdisjoint(new))
+            fields = dict(date="2026-12-15", title="修订纪要",
+                          resolutions=[{"project": "CellCat", "decision": "有条件通过"}])
+            legacy.update_meeting(old["id"], fields)
+            revised, fresh = legacy.load_data()["meetings"]
+            self.assertEqual(revised, dict(old, **fields, **historical))
+            self.assertEqual(fresh, new)
+
     def setUp(self):
         legacy._CKBRATE_CACHE = (0.0, None, None)
 
@@ -173,7 +187,11 @@ class MeetingResolutionPromptTests(unittest.TestCase):
                  "content": "existing facts", "budget_amount": 500}), \
              patch.object(legacy, "tracker_module", return_value=self.tracker), \
              patch.object(legacy, "get_ckb_usd_rate", return_value=(None, None)):
-            return legacy.ai_draft_plan(payload)
+            with self.assertRaises(legacy.approval_notice.ConfirmTerms) as preview:
+                legacy.ai_draft_plan(payload)
+            terms = preview.exception.details
+            terms.update(rate="0.001",scope="以本轮决议为准 " + self.meeting["resolutions"][0]["note"])
+            return legacy.ai_draft_plan(dict(payload,approval_terms=terms))
 
     def test_batch_prompt_contains_only_selected_resolution_and_basis(self):
         plan = self.draft_plan()

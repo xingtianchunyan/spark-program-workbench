@@ -21,7 +21,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import mcp_access
+from . import approval_notice, grant_quote, liaison_corpus, mcp_access
 from .config import AUTO_NOTION, BUILD_VERSION, DATA_DIR, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
 from . import access_codes, ai_usage, chain, data_export, draft_situations, draft_templates, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
@@ -29,7 +29,8 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
 from . import legacy, meeting_agenda, meeting_drafts, pre_review, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records
-from . import agenda_rounds
+from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
+from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
 
@@ -37,6 +38,9 @@ from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, 
 REQUIRED_WEEKLY = ("topic_id", "project_name", "update_key", "date", "progress")
 REQUIRED_COMPLETION = ("topic_id", "project_name", "team", "start_date", "completion_date",
                        "funding_amount", "wallet", "total_funding", "expected_completion", "status")
+REVIEW_PANEL_FILES = ("manifest.json", "icon32.png", "icon48.png", "icon128.png",
+                      "talk.js", "panel.html", "panel.js", "panel.css", "host.js", "host.css",
+                      "voice.js", "voice.css", "voice-worklet.js", "background.js", "bridge.js", "meeting.js")
 
 
 def _call_ai(operation: str, *args, **kwargs):
@@ -133,9 +137,7 @@ AUTO_SHUTDOWN_EMPTY_GRACE = 8.0
 
 
 def _forum_settings_payload() -> dict:
-    return {"talk_username": legacy.forum_binding(), "talk_password_saved": bool(legacy.forum_password()),
-            "hf_token_configured": bool(_hf_token())}
-
+    return {"talk_username": legacy.forum_binding(), "talk_password_saved": bool(legacy.forum_password())}
 
 
 def _committee_talk_name(value: str | None) -> str:
@@ -243,7 +245,8 @@ def _topic_text_cached(topic_id: str) -> dict:
     return value
 
 
-def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: str = "", target: dict | None = None) -> int | None:
+def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: str = "", target: dict | None = None,
+                        minutes_guard=None) -> int | None:
     """生成成功后保存草稿，保留已有的人工修改和审阅记录。"""
     topic_id = str(plan.get("topic_id") or "")
     content = (content or "").strip()
@@ -254,11 +257,12 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: s
     return STORE.save_review_draft(topic_id, title, url, str(plan.get("template_name") or ""),
                                    content, analysis, basis=plan.get("draft_basis"), replace_untouched=False,
                                    reply_week=week, target_id=target["id"] if target else None,
-                                   target_revision=target["revision"] if target else "")
+                                   target_revision=target["revision"] if target else "",
+                                   target_round_token=target["round_token"] if target else "",
+                                   minutes_guard=minutes_guard)
 
 
-def _cached_review_topic_tags(drafts: list[dict]) -> dict[str, list[str]]:
-    board = legacy.load_cache()
+def _cached_review_topic_tags(drafts: list[dict], board: dict) -> dict[str, list[str]]:
     topic_ids = {str(draft["topic_id"]) for draft in drafts}
     raw_groups = board.get("all_posts") or {}
     # The manually added board rows used an empty tag list even when the original was tagged.
@@ -322,18 +326,48 @@ def _meeting_week(meeting: dict | None) -> str:
         return meeting_agenda.week_start(utcnow())
 
 
-def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
+def _weekly_meeting(meeting_id):
+    meeting = weekly_minutes.meeting(STORE, meeting_id)
+    if meeting:
+        week = _meeting_week(meeting)
+        rounds = {business_records.meeting_topic(r): business_records.round_number(r.get("round"))
+                  for r in meeting["resolutions"]}
+        meeting["manual_topics"] = [topic
+            for manual in legacy.load_data().get("meetings", [])
+            if not manual.get("automatic") and business_records.date_week(manual.get("date")) == week
+            for resolution in manual.get("resolutions") or []
+            if (topic := business_records.meeting_topic(resolution)) in rounds
+            and business_records.round_number(resolution.get("round")) in ("", rounds[topic])]
+    return meeting
+
+
+def _find_meeting(meeting_id):
+    return _weekly_meeting(meeting_id) or next((m for m in legacy.load_data().get("meetings", [])
+                                               if str(m.get("id")) == meeting_id), None)
+
+
+def _weekly_source(meeting):
+    return bool(meeting and (meeting.get("automatic") or meeting.get("supplement_week")))
+
+
+def _draft_opinions(payload: dict) -> tuple[dict | None, str, dict | None]:
     topic_id = legacy.topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
     meeting_id = str(payload.get("meeting_id") or "")
+    meeting = None
     if meeting_id:
-        meeting = next((item for item in legacy.load_data().get("meetings", [])
-                        if str(item.get("id")) == meeting_id), None)
+        meeting = _find_meeting(meeting_id)
         week = _meeting_week(meeting)
     else:
         week = str(payload.get("opinion_week") or _meeting_week(None))
     meeting_agenda.opinion_key(topic_id, week)
     context = STORE.agenda_context(topic_id,week)
-    snapshot = None if context["closed"] else meeting_agenda.opinion_snapshot(week,context["items"])
+    prior = context.get("prior_publication")
+    from_opinions = not meeting_id and (payload.get("opinion_batch") or payload.get("opinion_fingerprint")
+                                        or (payload.get("opinion_week") and "target_id" not in payload))
+    if prior and (_weekly_source(meeting) or from_opinions):
+        raise ReviewConflict("此前评审已发布，请开启新一轮评审后再起草")
+    # A separate imported resolution may stand on its own, without stale votes.
+    snapshot = None if prior or context["closed"] else meeting_agenda.opinion_snapshot(week,context["items"])
     if snapshot and context.get("bucket"):
         previous = STORE.query("""SELECT published_floor FROM review_drafts WHERE topic_id=? AND reply_week<=?
                                  AND published_floor IS NOT NULL ORDER BY published_floor DESC LIMIT 1""",
@@ -347,7 +381,7 @@ def _draft_opinions(payload: dict) -> tuple[dict | None, str]:
         raise ValueError("请先读取会前意见批量清单，再选中项目起草")
     if fingerprint is not None and (snapshot or {}).get("fingerprint", "") != fingerprint:
         raise ReviewConflict("会前意见已更新，请重新读取清单")
-    return snapshot, week
+    return snapshot, week, meeting
 
 
 def _pre_topics(week):
@@ -360,10 +394,13 @@ def _pre_topics(week):
     return topics
 
 
-def _draft_choice_hint(topic_id: str, week: str) -> dict:
+def _draft_choice_hint(topic_id: str, week: str, meeting=None) -> dict:
     existing = STORE.query("""SELECT id FROM review_drafts WHERE topic_id=? AND reply_week=?
         AND published_post_id IS NULL LIMIT 1""", (topic_id, week))
-    warning = STORE.agenda_context(topic_id,week).get("warning")
+    context = STORE.agenda_context(topic_id,week)
+    if _weekly_source(meeting) and context.get("prior_publication"):
+        return {"selected": False, "blocked": "此前评审已发布，请开启新一轮评审后再起草"}
+    warning = context.get("warning")
     warnings = ["生成前可选择新建回复或重新生成已有草稿"] if existing else []
     if warning:
         warnings.append(warning)
@@ -574,37 +611,166 @@ def _pre_review_import_options(data: dict) -> dict:
             "use_weekly_report": data.get("use_weekly_report") in (True, "true")}
 
 
+def _live_member(session, *, speech=False):
+    name = _committee_talk_name(session.get("forum_username"))
+    if name in legacy.COMMITTEE_MEMBERS:
+        return name
+    if speech and not TEAM_MODE:
+        return session["username"]
+    raise PermissionError("请先绑定委员会账号")
+
+
 def _meeting_opinion_identity(session: dict) -> str:
     name = _committee_talk_name(session["forum_username"])
     return name if name in legacy.COMMITTEE_MEMBERS else session["username"]
-
-
-ASR_VENV = ROOT / "asr_venv"
-ASR_PYTHON = ASR_VENV / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
-TRANSCRIBE_SCRIPT = ROOT / "tools" / "transcribe.py"
-DIARIZE_SCRIPT = ROOT / "tools" / "diarize.py"
-ASR_LOG = ROOT / "setup-asr.log"
-_asr_busy = False
-_asr_installing = False
-_diarization_installing = False
-_asr_progress_file: Path | None = None  # 转写子进程的进度文件（diarize 模式）
 
 
 def _meeting_opinion_can_vote(session: dict) -> bool:
     return _committee_talk_name(session.get("forum_username")) in meeting_agenda.VOTING_MEMBERS
 
 
-def _records():
+def _records(*, connection=None):
     meetings = [dict(m) for m in legacy.load_data().get("meetings", []) if isinstance(m, dict)]
-    records = business_records.project(STORE, meetings, _pre_review_decisions(), project_tracking.load())
+    records = business_records.project(STORE, meetings, _pre_review_decisions(), project_tracking.load(),
+                                       connection=connection, board=legacy.load_cache(), current_week=_meeting_week(None))
     return {"records": records, "meetings": meetings}
 
 
-def _review_context(draft):
-    item = next((d for r in _records()["records"] if r["topic_id"] == draft["topic_id"]
-                 and r["week"] == draft["reply_week"] for d in r["drafts"] if d["id"] == draft["id"]), {})
+def _can_confirm_week(session):
+    return session["role"] != "viewer" and (
+        not TEAM_MODE or _committee_talk_name(session.get("forum_username")) == "xingtianchunyan")
+
+
+def _include_weeks(value, session):
+    with STORE.read_snapshot() as conn:
+        value["weeks"] = minutes_view.build(value["meetings"], value["records"], memos=minutes_edit.memos(conn))
+    value["can_confirm_week"] = _can_confirm_week(session)
+    return value
+
+
+def _weekly_rows(data, *, connection=None):
+    week = meeting_agenda.validate_week(str(data.get("week") or ""))
+    if connection is None:
+        with STORE.read_snapshot() as conn:
+            return _weekly_rows(data, connection=conn)
+    value = _records(connection=connection)
+    weeks = minutes_view.build(value["meetings"], value["records"], memos=minutes_edit.memos(connection))
+    rows = next((w["rows"] for w in weeks if w["week"] == week), [])
+    return week, {row["key"]: row for row in rows}, value["records"]
+
+
+def _checked_week_row(rows, item):
+    if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+        raise ValueError("请选择周纪要条目")
+    row = rows.get(item["key"])
+    if not row or not row["revision"] or row["revision"] != item.get("revision"):
+        raise ReviewConflict("周纪要已更新，请刷新后重新核对该项")
+    return row
+
+
+def _edit_week_row(session, data):
+    if session["role"] == "viewer":
+        raise PermissionError("只读用户不能编辑纪要")
+    # Serialize the source check and the single-item update with other edits.
+    with STORE.transaction() as conn, legacy._LOCK:
+        week, rows, _ = _weekly_rows(data, connection=conn)
+        row = _checked_week_row(rows, data)
+        if (row["source"] != "manual" or data.get("memo_only") is True) and not _can_confirm_week(session):
+            raise PermissionError("请由联络员编辑自动汇总的周纪要")
+        if "ai_suggestion" in data:
+            if not (mcp_access.enabled() and session.get("auth_method") == "wallet" and _can_confirm_week(session)):
+                raise PermissionError("请由联络员使用绑定钱包核对建议")
+            from .mcp_tools import consume_minutes
+            consume_minutes(conn, session["username"], str(data["ai_suggestion"]), WALLET_BINDINGS, week, row)
+        result = minutes_edit.save(conn, week, row, data)
+        if week == _meeting_week(None) and row["phase"] in weekly_roster.RECURRING:
+            # A note can be the week's first edit, before the first agenda sync.
+            weekly_roster.capture(conn, week, classified=(legacy.load_cache() or {}).get("classified") or {})
+    STORE.audit(session["username"], "weekly_minutes_edited", row["topic_id"],
+                {"week": week, "source": row["source"], "round": row["round"], **result})
+    return result
+
+
+def _week_action(session, data, *, preview):
+    if not _can_confirm_week(session):
+        raise PermissionError("请由联络员核对周纪要")
+
+    def check(conn):
+        week, rows, records = _weekly_rows(data, connection=conn)
+        row = _checked_week_row(rows, data)
+        if not row["confirmable"] or live_meeting.pending(conn, row["topic_id"], week):
+            raise ReviewConflict("该项状态已变化、仍在会上讨论或已有正式记录，请刷新后核对")
+        record = next(r for r in records if r["week"] == week and r["topic_id"] == row["topic_id"])
+        return week, row, record
+
+    if preview:
+        with STORE.read_snapshot() as conn:
+            week, row, record = check(conn)
+        if row["phase"] == "in_progress" and row["majority"] in ("", "待定"):
+            raise ValueError("尚无明确多数，请直接核对阶段性回复，或编辑本周决议")
+        suggestion = minute_suggestion.summarize(row["project"], row["phase"], row["majority"],
+                                                  record["opinions"], _call_ai)
+        # The model runs outside the DB transaction. Recheck on return.
+        with STORE.read_snapshot() as conn:
+            check(conn)
+        return suggestion
+
+    with STORE.transaction() as conn:
+        week, row, record = check(conn)
+        if row.get("legacy_pre_review"):
+            minutes_view.prepare_legacy_round(conn, row, week)
+        result = weekly_minutes.confirm(conn, row["topic_id"], week, _meeting_opinion_identity(session),
+                                        data, utcnow())
+    STORE.audit(session["username"], "weekly_minutes_confirmed", row["topic_id"],
+                {"week": week, "decision": result["decision"]})
+    return {"resolution": result}
+
+
+def _minutes_selection(session, data, *, topic_id=None, meeting=None, connection=None):
+    """Bind checked rows to the exact stored source. Never trust client-supplied indices."""
+    if session["role"] == "viewer":
+        raise PermissionError("只读用户不能批量起草")
+    items = data.get("minutes_selection")
+    if not isinstance(items, list) or not 1 <= len(items) <= 1000:
+        raise ValueError("请勾选要起草的周纪要条目")
+    if topic_id is not None and (len(items) != 1 or "target_id" in data or data.get("opinion_batch")):
+        raise ValueError("周纪要仅支持逐项新建草稿，不可覆盖已有回复")
+    week, rows, _ = _weekly_rows(data, connection=connection)
+    selected = [_checked_week_row(rows, item) for item in items]
+    if len({row["key"] for row in selected}) != len(selected):
+        raise ValueError("请勿重复选择周纪要条目")
+    for row in selected:
+        if not row["selectable"] or not row["meeting_id"] or row["meeting_id"] != data.get("meeting_id"):
+            raise ReviewConflict("该项暂不可起草，或决议来源已变化，请刷新周纪要")
+        if meeting is not None:
+            if _meeting_week(meeting) != week:
+                raise ReviewConflict("会议周次已变化，请刷新周纪要")
+            meeting_drafts.validated_resolution(meeting, row["meeting_id"], row["resolution_index"],
+                                                 row["resolution_fingerprint"], row["topic_id"])
+        if topic_id is not None and (
+                row["topic_id"] != topic_id or type(data.get("resolution_index")) is not int
+                or row["resolution_index"] != data["resolution_index"]
+                or row["resolution_fingerprint"] != data.get("resolution_fingerprint")
+                or (row.get("opinion_fingerprint") or "") != data.get("opinion_fingerprint", "")):
+            raise ReviewConflict("起草依据与勾选项不一致，请重新核对")
+    # Imported minutes can lack a phase. Bind the checked agenda stage beside
+    # the stored source without changing its fingerprint or accepting client hints.
+    return {row["resolution_index"]: row["phase"] for row in selected}
+
+
+def _review_context(draft, session=None, *, connection=None):
+    record = next((r for r in _records(connection=connection)["records"] if r["topic_id"] == draft["topic_id"]
+                   and r["week"] == draft["reply_week"]), {})
+    if not topic_titles.usable_title(draft.get("title"), draft["topic_id"]):
+        draft["title"] = record.get("title") or "#" + draft["topic_id"]
+    item = next((d for d in record.get("drafts", []) if d["id"] == draft["id"]), {})
     draft.update(record_alerts=item.get("reasons", []), record_notices=item.get("notices", []),
                  decision_stamp=item.get("decision_stamp"))
+    if session and draft["comments"]:
+        query = "SELECT username,forum_username FROM users"
+        users = connection.execute(query) if connection is not None else STORE.query(query)
+        review_suggestions.decorate(draft, session, {row["username"]: row["forum_username"] for row in users},
+                                    local=not TEAM_MODE)
     return draft
 
 
@@ -615,30 +781,39 @@ def _agenda_title(topic_id, week):
     report = _current_forum_weekly()
     if report and meeting_agenda.report_week(report) == week:
         for item in _forum_weekly_payload(report)["agenda"]:
-            if str(item.get("topic_id")) == topic_id and item.get("bucket") == "pre_review":
+            if str(item.get("topic_id")) == topic_id and item.get("bucket") in agenda_rounds.BUCKETS:
                 return item.get("title") or "#" + topic_id
     if week == _meeting_week(None):
         items = legacy.meeting_items_get(refresh_if_empty=False).get("items") or {}
-        for item in items.get("pre_review", []):
-            if str(item.get("post_id")) == topic_id:
-                return item.get("title") or "#" + topic_id
+        for bucket in agenda_rounds.BUCKETS:
+            for item in items.get(bucket, []):
+                if str(item.get("post_id")) == topic_id:
+                    return item.get("title") or "#" + topic_id
     return ""
+
+
+def _visible_order(cached):
+    items = cached.get("items") or {}
+    return {bucket: [str(row["post_id"]) for row in items.get(bucket, [])]
+            for bucket in live_meeting.BUCKETS}
 
 
 def _sync_agenda(refreshed):
     week = _meeting_week(None)
+    refreshed = weekly_roster.current_agenda(week, refreshed)
     pre = _pre_review_decisions()
     cards = {}
     for p in pre:
         if p["week"] == week:
             cards[str(p["topic_id"])] = dict(bucket="pre_review",title=p.get("title"))
     report = _current_forum_weekly()
-    if report and meeting_agenda.report_week(report)==week:
-        for row in _forum_weekly_payload(report)["agenda"]:
-            if row["bucket"] in agenda_rounds.BUCKETS:
-                cards[str(row["topic_id"])] = dict(bucket=row["bucket"],title=row["title"])
+    weekly = (_forum_weekly_payload(report)["agenda"]
+              if report and meeting_agenda.report_week(report) == week else [])
+    for row in weekly:
+        if row["bucket"] in agenda_rounds.BUCKETS:
+            cards[str(row["topic_id"])] = dict(bucket=row["bucket"],title=row["title"])
     for topic, signal in refreshed.get("applicant_updates",{}).items():
-        if signal["bucket"] in ("pending","in_progress"):
+        if signal["bucket"] in ("pending","in_progress","pre_review"):
             cards[topic] = dict(signal)
     for bucket in reversed(agenda_rounds.BUCKETS):
         for row in (refreshed.get("items") or {}).get(bucket,[]):
@@ -649,11 +824,23 @@ def _sync_agenda(refreshed):
             topic = str(row.get("id"))
             if topic in cards:
                 cards[topic]["bucket"] = bucket
+            elif bucket in ("pending", "in_progress"):
+                cards[topic] = dict(bucket=bucket, title=row.get("title"))
     with STORE.transaction() as conn:
         for old in conn.execute("SELECT * FROM applicant_floors"):
             if old["topic_id"] in cards:
                 cards[old["topic_id"]]["previous_floor"] = max(json.loads(old["floors"]),default=0)
         agenda_rounds.sync(conn,week,cards,pre,utcnow())
+        opinions, rounds = agenda_rounds.weekly_context(conn, week)
+        decisions = {(p["week"], str(p["topic_id"])): p for p in pre}
+        panel = _panel_topics(conn, week, refreshed, weekly, decisions, rounds,
+                              (report or {}).get("agenda_week"), opinions)
+        weekly_roster.capture(conn, week, classified=board, panel=panel, refreshed=refreshed)
+        if refreshed.get("updated_at"):
+            # _MEETING_ITEMS is in memory. Keep just the visible, ordered IDs
+            # across deploys, never treating the whole project tracker as due.
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('panel_agenda',?)",
+                         (json.dumps(dict(week=week, order=_visible_order(refreshed))),))
         if mcp_access.enabled():
             from .mcp_tools import save_agenda
             save_agenda(conn, refreshed, legacy.applicant_snapshot())
@@ -671,26 +858,84 @@ def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
             "username": _meeting_opinion_identity(session), "can_vote": _meeting_opinion_can_vote(session)}
 
 
+def _panel_topics(conn, week, cached, weekly, decisions, rounds, automatic, opinions):
+    """Full meeting order before any personal filters, mirroring renderMeetingItems."""
+    cached = weekly_roster.current_agenda(week, cached)
+    order = _visible_order(cached)
+    if not cached.get("updated_at") and not any(order.values()):
+        saved = conn.execute("SELECT value FROM meta WHERE key='panel_agenda'").fetchone()
+        snapshot = json.loads(saved[0]) if saved else {}
+        if snapshot.get("week") == week:
+            order = snapshot["order"]
+    report = {str(row["topic_id"]): row for row in weekly if row["bucket"] in live_meeting.BUCKETS}
+    importing = {topic for topic, row in report.items()
+                 if automatic and row["bucket"] == "pre_review" and row.get("new_main")}
+    grouped = {bucket: [] for bucket in live_meeting.BUCKETS}
+    seen = set()
+
+    def append(topic, bucket):
+        if topic in seen or not re.fullmatch(r"[1-9][0-9]{0,14}", topic):
+            return
+        bucket = rounds.get(topic, {}).get("bucket", bucket)
+        if bucket in grouped:
+            grouped[bucket].append(topic)
+            seen.add(topic)
+
+    for bucket, topics in order.items():
+        for topic in topics:
+            if topic not in importing and (topic not in report or report[topic]["bucket"] == bucket):
+                append(topic, bucket)
+    for topic, row in report.items():
+        if topic not in importing:
+            append(topic, row["bucket"])
+    for topic, info in rounds.items():
+        if info["bucket"] == "pre_review" and not info.get("prior_publication") and (
+                topic not in importing or opinions.get(topic) or info.get("since") or info.get("past")
+                or info.get("pre_week") or info.get("warning")):
+            append(topic, "pre_review")
+    for when, topic in decisions:
+        if when == week:
+            append(topic, "pre_review")
+    for topic in live_meeting.queued_topics(conn, week):
+        append(topic, None)
+
+    # Same outcome groups and newest-first ordering as the website. Unclassified
+    # projects retain their source order. Never revive a pre-review after restart.
+    groups = {key: [] for key in (*pre_review.OUTCOMES, "")}
+    for topic in grouped["pre_review"]:
+        info = rounds.get(topic, {})
+        decision = decisions.get((week, topic))
+        if not decision or decision.get("created_at", "") < info.get("since", ""):
+            decision = decisions.get((info.get("pre_week"), topic)) or {}
+        outcome = decision.get("outcome", "")
+        groups.get(outcome, groups[""]).append((topic, decision.get("created_at", "")))
+    for outcome, group in groups.items():
+        if outcome:
+            group.sort(key=lambda pair: pair[1], reverse=True)
+    return grouped["in_progress"] + grouped["pending"] + [
+        topic for group in groups.values() for topic, _ in group]
+
+
 def _review_panel(session):
     """Current, visible committee work only. No dashboard, settings, or credentials for other services."""
     member = _meeting_opinion_identity(session)
     week = _meeting_week(None)
     cards = []
     cached = legacy.meeting_items_get(refresh_if_empty=False) or {}
-    reports = _current_forum_weekly()
-    notes = {}
-    if reports and meeting_agenda.report_week(reports) == week:
-        for row in _forum_weekly_payload(reports)["agenda"]:
-            if row["bucket"] in agenda_rounds.BUCKETS:
-                notes[str(row["topic_id"])] = "\n".join(e["summary"] for e in row["entries"] if e.get("summary"))
+    report = _current_forum_weekly()
+    weekly = (_forum_weekly_payload(report)["agenda"]
+              if report and meeting_agenda.report_week(report) == week else [])
+    notes = {str(row["topic_id"]): "\n".join(e["summary"] for e in row["entries"] if e.get("summary"))
+             for row in weekly if row["bucket"] in live_meeting.BUCKETS}
+    decisions = {(row["week"], str(row["topic_id"])): row for row in _pre_review_decisions()}
     visible = {str(row["post_id"]): row for rows in (cached.get("items") or {}).values() for row in rows}
     with STORE.read_snapshot() as conn:
-        opinions = agenda_rounds.weekly(conn, week)
-        for row in conn.execute("SELECT topic_id,data FROM agenda_rounds WHERE week=? ORDER BY topic_id", (week,)):
-            topic, info = row["topic_id"], json.loads(row["data"])
-            if info["bucket"] not in ("in_progress", "pending", "pre_review"):
-                continue
-            if topic not in visible and topic not in notes and info["bucket"] != "pre_review":
+        opinions, rounds = agenda_rounds.weekly_context(conn, week)
+        topics = _panel_topics(conn, week, cached, weekly, decisions, rounds,
+                               (report or {}).get("agenda_week"), opinions)
+        for topic in topics:
+            info = rounds.get(topic)
+            if not info:  # POST start syncs new cards. GET must not create a round.
                 continue
             own = next((v for v in opinions.get(topic, []) if v["username"] == member), {})
             card = visible.get(topic, {})
@@ -701,7 +946,7 @@ def _review_panel(session):
                               number=info["number"], floor=info.get("floor"), warning=info.get("warning"),
                               inherited=bool(own.get("origin_week")), voted=bool(own.get("decision"))))
     return dict(member=member, can_vote=_meeting_opinion_can_vote(session), week=week,
-                csrf_token=session["csrf_token"], projects=cards)
+                csrf_token=session["csrf_token"], projects=cards, meeting_topics=topics, build_version=BUILD_VERSION)
 
 
 def _active_pre_review(topic,week):
@@ -716,158 +961,6 @@ def _active_pre_review(topic,week):
     return None
 
 
-def _asr_progress() -> dict:
-    if not (_asr_busy and _asr_progress_file):
-        return {}
-    try:
-        raw = _asr_progress_file.read_text(encoding="utf-8", errors="replace")
-        percent, _, note = raw.partition("|")
-        return {"percent": int(percent), "note": note}
-    except (OSError, ValueError):
-        return {}
-
-
-def _hf_token() -> str:
-    env = load_env()
-    return (os.environ.get("SPARK_HF_TOKEN") or env.get("SPARK_HF_TOKEN") or "").strip()
-
-
-def _asr_env() -> dict:
-    """转写子进程环境：走 hf 镜像，禁用易在代理下卡死的 Xet 协议，加下载超时。"""
-    env = dict(os.environ)
-    env["HF_ENDPOINT"] = "https://hf-mirror.com"
-    env["HF_HUB_DISABLE_XET"] = "1"
-    env["HF_HUB_DOWNLOAD_TIMEOUT"] = "30"
-    env["HF_HUB_ETAG_TIMEOUT"] = "30"
-    return env
-
-
-def _no_window_flags() -> int:
-    import subprocess
-    return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
-
-
-def _asr_installed() -> bool:
-    site = ASR_VENV / "Lib" / "site-packages" if os.name == "nt" else ASR_VENV / "lib"
-    if not ASR_PYTHON.exists() or not site.exists():
-        return False
-    return any(site.glob("faster_whisper*")) or any(site.glob("faster-whisper*"))
-
-
-def _asr_log_tail(limit: int = 3000) -> str:
-    try:
-        return ASR_LOG.read_text(encoding="utf-8", errors="replace")[-limit:]
-    except OSError:
-        return ""
-
-
-def _diarization_installed() -> bool:
-    site = ASR_VENV / "Lib" / "site-packages" if os.name == "nt" else ASR_VENV / "lib"
-    if not ASR_PYTHON.exists() or not site.exists():
-        return False
-    return any(site.glob("whisperx*"))
-
-
-def _diarize_env() -> dict:
-    """说话人分离子进程环境：pyannote 门禁模型必须直连 huggingface.co
-    （镜像无法携带 token 下载门禁模型），因此不用 HF_ENDPOINT 镜像。"""
-    env = dict(os.environ)
-    env.pop("HF_ENDPOINT", None)
-    env["HF_HUB_DISABLE_XET"] = "1"
-    env["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"
-    env["HF_HUB_ETAG_TIMEOUT"] = "60"
-    token = _hf_token()
-    if token:
-        env["HF_TOKEN"] = token
-        env["HUGGING_FACE_HUB_TOKEN"] = token
-    return env
-
-
-def _install_diarization() -> None:
-    global _diarization_installing
-    _diarization_installing = True
-
-    def log(message: str) -> None:
-        with ASR_LOG.open("a", encoding="utf-8") as handle:
-            handle.write(f"[{dt.datetime.now().isoformat(timespec='seconds')}] {message}\n")
-
-    try:
-        import subprocess
-        log("开始安装说话人分离组件（torch CPU + WhisperX，约 1GB，耐心等候）")
-        steps = [
-            ("安装 torch/torchaudio CPU 版", [str(ASR_PYTHON), "-m", "pip", "install",
-             "--index-url", "https://download.pytorch.org/whl/cpu", "torch", "torchaudio"]),
-            ("安装 WhisperX（官方源）", [str(ASR_PYTHON), "-m", "pip", "install",
-             "-i", "https://pypi.org/simple", "git+https://github.com/m-bain/whisperX.git"]),
-            ("对齐 torchaudio 版本（与 torch 匹配）", [str(ASR_PYTHON), "-m", "pip",
-             "install", "--index-url", "https://download.pytorch.org/whl/cpu",
-             "torchaudio==2.8.0"]),
-            ("固定 av==12.3.0（与 faster-whisper 1.2.1 兼容）", [str(ASR_PYTHON), "-m",
-             "pip", "install", "-i", "https://pypi.org/simple", "av==12.3.0"]),
-        ]
-        for name, command in steps:
-            log(f"步骤：{name}")
-            result = subprocess.run(command, capture_output=True, text=True,
-                                    env=_asr_env(), creationflags=_no_window_flags())
-            log(result.stdout[-2500:])
-            if result.returncode != 0:
-                log(f"步骤失败 returncode={result.returncode}: {result.stderr[-2500:]}")
-                return
-        nltk_env = dict(_asr_env())
-        nltk_env["NLTK_ALLOW_PROXIED_URLOPEN"] = "1"
-        log("步骤：下载 NLTK punkt_tab 数据")
-        result = subprocess.run([str(ASR_PYTHON), "-c",
-                                 "import nltk,os;os.environ['NLTK_ALLOW_PROXIED_URLOPEN']='1';"
-                                 "raise SystemExit(0 if nltk.download('punkt_tab') else 1)"],
-                                capture_output=True, text=True, env=nltk_env,
-                                creationflags=_no_window_flags())
-        log(result.stdout[-1500:])
-        if result.returncode != 0:
-            log(f"步骤失败 returncode={result.returncode}: {result.stderr[-1500:]}")
-            return
-        log("说话人分离组件安装完成；还需在设置页配置 Hugging Face Token "
-            "并在 HF 网站接受 pyannote 模型协议")
-    except Exception as exc:
-        log(f"安装异常: {exc}")
-    finally:
-        _diarization_installing = False
-
-
-def _install_asr() -> None:
-    global _asr_installing
-    _asr_installing = True
-
-    def log(message: str) -> None:
-        with ASR_LOG.open("a", encoding="utf-8") as handle:
-            handle.write(f"[{dt.datetime.now().isoformat(timespec='seconds')}] {message}\n")
-
-    try:
-        log("开始安装本地转写环境")
-        import subprocess
-        import sys
-        if not ASR_VENV.exists():
-            log("创建虚拟环境 asr_venv")
-            result = subprocess.run([sys.executable, "-m", "venv", str(ASR_VENV)],
-                                    capture_output=True, text=True)
-            if result.returncode != 0:
-                log(f"venv 创建失败: {result.stderr[-2000:]}")
-                return
-        env = _asr_env()
-        log("pip 安装 faster-whisper（官方源）")
-        result = subprocess.run([str(ASR_PYTHON), "-m", "pip", "install", "--upgrade",
-                                 "-i", "https://pypi.org/simple",
-                                 "faster-whisper", "av==12.3.0"],
-                                capture_output=True, text=True, env=env,
-                                creationflags=_no_window_flags())
-        log(result.stdout[-3000:])
-        if result.returncode != 0:
-            log(f"安装失败 returncode={result.returncode}: {result.stderr[-3000:]}")
-        else:
-            log("安装完成，首次转写时会自动下载识别模型")
-    except Exception as exc:
-        log(f"安装异常: {exc}")
-    finally:
-        _asr_installing = False
 LAST_REFRESH_AT: float | None = None
 SCHEDULER_INTERVAL = 60.0
 SCHEDULER_MIN_GAP = 2 * 3600.0
@@ -927,6 +1020,12 @@ def scheduled_refresh_loop() -> None:
             traceback.print_exc()
 
 
+def _sync_liaison_corpus():
+    known = [r["topic_id"] for r in STORE.query(
+        "SELECT DISTINCT topic_id FROM review_drafts WHERE published_post_id IS NOT NULL")]
+    return liaison_corpus.sync(known)
+
+
 def publication_scan_loop() -> None:
     while True:
         try:
@@ -942,6 +1041,8 @@ def publication_scan_loop() -> None:
                         "SELECT forum_username FROM users WHERE enabled=1 AND forum_username IS NOT NULL"))
                     result = review_publication.scan_publications(STORE, fetch_topic, authors)
                     STORE.audit("scheduler", "review_publication_scan", now.date().isoformat(), result)
+                    # Piggyback on the once-per-day claim, never on the interactive drafting path.
+                    _sync_liaison_corpus()
         except Exception:
             traceback.print_exc()
         time.sleep(SCHEDULER_INTERVAL)
@@ -1237,6 +1338,8 @@ def refresh_board(actor: str = "local-admin") -> dict:
                     result["errors"].append(f"auto_tasks: {exc}")
         except Exception as exc:
             result["errors"].append(f"ai_classify: {exc}")
+        with STORE.transaction() as conn:
+            weekly_roster.capture(conn, _meeting_week(None), classified=classified)
         LAST_REFRESH_AT = time.monotonic()
         seeded = STORE.get_meta("board_seeded_v1")
         states = {"in_progress": "in_progress", "completion": "completion", "closure": "closure"}
@@ -1771,10 +1874,23 @@ class Handler(BaseHTTPRequestHandler):
                                "auto_notion": AUTO_NOTION}
             self.json(200, state)
             return
-        if path == "/api/review-panel":
+        if path in {"/api/review-panel", "/api/review-panel.zip"}:
             session = self._session()
             if not session or session.get("auth_method") != "wallet":
                 self.json(401, {"error": "请使用已绑定的委员会钱包登录工作台"})
+                return
+            if path == "/api/review-panel.zip":
+                root = ROOT / "browser-extension" / "spark-review-panel"
+                bundle = io.BytesIO()
+                try:
+                    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
+                        for name in REVIEW_PANEL_FILES:
+                            archive.write(root / name, name)
+                except OSError:
+                    self.json(503, {"error": "评审侧栏安装包不完整，请联系工作台管理员"})
+                    return
+                self._send(200, bundle.getvalue(), "application/zip",
+                           {"Content-Disposition": 'attachment; filename="spark-review-panel.zip"'})
                 return
             self.json(200, _review_panel(session))
             return
@@ -1797,7 +1913,9 @@ class Handler(BaseHTTPRequestHandler):
             value["timeline"] = legacy.timeline(value.get("board") or {})
             value["project_tracking"] = project_tracking.load()
             value["records"] = business_records.project(STORE, value.setdefault("meetings", []),
-                                                       _pre_review_decisions(), value["project_tracking"])
+                                                       _pre_review_decisions(), value["project_tracking"],
+                                                       board=value.get("board"), current_week=_meeting_week(None))
+            _include_weeks(value, session)
             value["draft_situation_options"] = {
                 "matters": {key: label for key, label in draft_situations.MATTERS.items()
                             if key not in {"unknown", "pre_review"}},
@@ -1961,7 +2079,11 @@ class Handler(BaseHTTPRequestHandler):
             status = (query.get("status") or [None])[0]
             drafts = STORE.review_drafts(status or None, session["username"])
             if drafts:
-                board_tags = _cached_review_topic_tags(drafts)
+                board = legacy.load_cache()
+                board_tags = _cached_review_topic_tags(drafts, board)
+                if any(not topic_titles.usable_title(d.get("title"), d["topic_id"]) for d in drafts):
+                    with STORE.read_snapshot() as conn:
+                        topic_titles.fill(drafts, conn, board=board, pre_reviews=_pre_review_decisions())
                 for item in drafts:
                     tags = board_tags.get(str(item["topic_id"]))
                     if tags is not None:
@@ -1985,7 +2107,7 @@ class Handler(BaseHTTPRequestHandler):
             except KeyError:
                 self.json(404, {"error": "草稿不存在"})
                 return
-            _review_context(draft)
+            _review_context(draft, session)
             if query.get("proposal") == ["0"]:
                 self.json(200, draft)
                 return
@@ -1996,16 +2118,25 @@ class Handler(BaseHTTPRequestHandler):
                 proposal_error = str(exc)
             self.json(200, {**draft, "proposal": proposal, "proposal_error": proposal_error})
             return
-        if path == "/api/transcribe/status":
-            if not self._session():
+        if path in {"/api/live-meeting", "/api/voice", "/api/voice/vocabulary"}:
+            session = self._session()
+            if not session:
                 self.json(401, {"error": "请先登录"})
                 return
-            self.json(200, {"installed": _asr_installed(), "installing": _asr_installing,
-                            "busy": _asr_busy, "log": _asr_log_tail(),
-                            "diarization_installed": _diarization_installed(),
-                            "diarization_installing": _diarization_installing,
-                            "hf_token_configured": bool(_hf_token()),
-                            "progress": _asr_progress()})
+            try:
+                member = _live_member(session, speech=path != "/api/live-meeting")
+                if path == "/api/live-meeting":
+                    result = live_meeting.state(STORE, member, _meeting_week(None))
+                elif path == "/api/voice":
+                    result = voice_provider.status()
+                else:
+                    topic = (urllib.parse.parse_qs(parsed.query).get("topic_id") or [""])[0]
+                    result = voice_vocabulary.context(STORE, member, topic, _meeting_week(None))
+                self.json(200, result)
+            except PermissionError as exc:
+                self.json(403, {"error": str(exc)})
+            except ValueError as exc:
+                self.json(400, {"error": str(exc)})
             return
         if path == "/api/meeting-items/pre-review":
             if not self._session():
@@ -2035,11 +2166,31 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.json(200, {"current_week": _meeting_week(None), "weeks": STORE.meeting_opinion_weeks()})
             return
-        if path == "/api/business-records":
+        if path == "/api/weekly-minutes/brief":
             if not self._session():
                 self.json(401, {"error": "请先登录"})
                 return
-            self.json(200, _records())
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            try:
+                week = meeting_agenda.validate_week(query.get("week", [""])[0])
+            except ValueError as exc:
+                self.json(400, {"error": str(exc)})
+                return
+            with STORE.read_snapshot() as conn:
+                value = _records(connection=conn)
+                groups = minutes_view.build(value["meetings"], value["records"], memos=minutes_edit.memos(conn))
+            group = next((w for w in groups if w["week"] == week), None)
+            if not group:
+                self.json(404, {"error": "所选周已无纪要，请刷新后再试。"})
+                return
+            self.json(200, {"week": week, "markdown": minutes_brief.markdown(group, value["records"])})
+            return
+        if path == "/api/business-records":
+            session = self._session()
+            if not session:
+                self.json(401, {"error": "请先登录"})
+                return
+            self.json(200, _include_weeks(_records(), session))
             return
         if path == "/api/meeting-items":
             if not self._session():
@@ -2071,6 +2222,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             tag = (query.get("tag") or [""])[0] or None
             self.json(200, {"chunks": legacy.knowledge_chunks(tag)})
+            return
+        if path == "/api/liaison-corpus":
+            if not self._session():
+                self.json(401, {"error":"请先登录"})
+                return
+            self.json(200, liaison_corpus.status())
             return
         if path == "/api/templates":
             if not self._session():
@@ -2162,6 +2319,41 @@ class Handler(BaseHTTPRequestHandler):
                 return
             session = self.require_auth()
             self.require_csrf(session)
+            if path == "/api/weekly-minutes/edit":
+                self.json(200, _edit_week_row(session, self.body_json(max_bytes=256000)))
+                return
+            if path in {"/api/weekly-minutes/confirm", "/api/weekly-minutes/suggest"}:
+                self.json(200, _week_action(session, self.body_json(max_bytes=64000),
+                                            preview=path.endswith("/suggest")))
+                return
+            if path == "/api/live-meeting/suggest":
+                self.json(200, minute_suggestion.suggest(STORE, _live_member(session), _meeting_week(None),
+                                                         self.body_json(max_bytes=4000), _call_ai))
+                return
+            if path == "/api/live-meeting":
+                member = _live_member(session)
+                data = self.body_json(max_bytes=64000)
+                if data.get("action") == "start":
+                    _sync_agenda(legacy.meeting_items_get(refresh_if_empty=False))
+                self.json(200, live_meeting.action(STORE, member, _meeting_week(None), data))
+                return
+            if path in {"/api/voice", "/api/voice/vocabulary", "/api/voice/polish"}:
+                member = _live_member(session, speech=True)
+                data = self.body_json(max_bytes=voice_provider.MAX_REQUEST_BYTES if path == "/api/voice" else 64000)
+                if path == "/api/voice/vocabulary":
+                    topic = data.get("topic_id")
+                    voice_vocabulary.save(STORE, member, topic, data.get("correction"))
+                    result = voice_vocabulary.context(STORE, member, topic, _meeting_week(None))
+                elif path == "/api/voice/polish":
+                    result = voice_vocabulary.polish(STORE, member, data, _call_ai)
+                else:
+                    vocabulary = []
+                    if data.get("action") == "start":
+                        vocabulary = voice_vocabulary.context(STORE, member, data.get("topic_id"), _meeting_week(None))["terms"]
+                    owner = member, hashlib.sha256(session["csrf_token"].encode()).hexdigest()
+                    result = voice_provider.action(owner, data, vocabulary=vocabulary)
+                self.json(200, result)
+                return
             if path == "/api/ai/manage":
                 if not mcp_access.enabled() or session.get("auth_method") != "wallet" or not self._password_transport():
                     raise PermissionError("请在 HTTPS 工作台用委员会钱包登录")
@@ -2276,13 +2468,19 @@ class Handler(BaseHTTPRequestHandler):
                 if decision and not _meeting_opinion_can_vote(session):
                     raise PermissionError("当前账号可留言，快速表态仅开放给有投票权的委员")
                 username = _meeting_opinion_identity(session)
-                def preserve_legacy(conn):
-                    if not any(v["username"] == username and v["decision"] == decision
-                               for v in agenda_rounds.effective(conn, topic_id, week)):
+                def guard_opinion(conn):
+                    if "meeting" in data:
+                        if week != _meeting_week(None):
+                            raise ReviewConflict("会议周次已变化，请刷新后重试")
+                        live_meeting.guard_opinion(conn, _live_member(session), week, topic_id,
+                                                   data.get("number"), data["meeting"])
+                    if decision in meeting_agenda.LEGACY_BALLOTS and not any(
+                            v["username"] == username and v["decision"] == decision
+                            for v in agenda_rounds.effective(conn, topic_id, week)):
                         raise ValueError("该旧表态仅供历史记录使用，请刷新后重新选择")
                 STORE.save_meeting_opinion(topic_id, week, username, decision, note,
                                            agenda_title=_agenda_title(topic_id, week), round_number=data.get("number"),
-                                           guard=preserve_legacy if decision in meeting_agenda.LEGACY_BALLOTS else None)
+                                           guard=guard_opinion)
                 STORE.audit(username, "meeting_opinion_saved", topic_id, {
                     "week": week, "number": data.get("number"), "decision": decision,
                     "counted_as": meeting_agenda.OPINION_GROUP.get(decision, "")})
@@ -2335,6 +2533,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise PermissionError("只读用户不能修改工作台数据")
                 data = self.body_json()
                 self.json(200, legacy.replace_section(str(data.get("section") or ""), data.get("value")))
+                return
+            if path == "/api/liaison-corpus/sync":
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能同步回复措辞")
+                self.body_json()
+                result = _sync_liaison_corpus()
+                STORE.audit(session["username"], "liaison_corpus_sync", "", {"analyzed": result["analyzed"]})
+                self.json(200, result)
                 return
             if path == "/api/templates/save":
                 if session["role"] == "viewer":
@@ -2453,8 +2659,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ai/meeting-drafts/plan":
                 data = self.body_json()
                 meeting_id = str(data.get("meeting_id") or "")
-                meeting = next((item for item in legacy.load_data().get("meetings", [])
-                                if str(item.get("id")) == meeting_id), None)
+                meeting = _find_meeting(meeting_id)
+                if meeting and "minutes_selection" in data:
+                    phases = _minutes_selection(session, data, meeting=meeting)
+                    meeting = dict(meeting, only_indices=list(phases), minutes_phases=phases, minutes_batch=True)
+                elif meeting and meeting.get("automatic") and "only_topics" in data:
+                    topics = data["only_topics"]
+                    if not isinstance(topics, list) or not 0 < len(topics) <= 1000:
+                        raise ValueError("请选择本周要起草的项目")
+                    meeting["only_topics"] = [voice_vocabulary.topic_id(t) for t in topics]
                 if not meeting:
                     raise KeyError("会议不存在")
                 signer = drafting_characters.identity(session.get("forum_username"))
@@ -2467,7 +2680,7 @@ class Handler(BaseHTTPRequestHandler):
                     meeting, templates=templates,
                     topic_loader=legacy.fetch_topic,
                     post_matcher=legacy.find_post_by_project_name,
-                    draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week),
+                    draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week, meeting),
                     committee_members=legacy.COMMITTEE_MEMBERS,
                     role_author=signer["account"] if signer and (requested or data.get("use_role_templates") is True) else "",
                     pre_review_topics=_pre_topics(week),
@@ -2496,7 +2709,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ai/drafts/choices":
                 data = self.body_json()
                 topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
-                _, week = _draft_opinions(data)
+                _, week, _ = _draft_opinions(data)
                 drafts = STORE.draft_generation_choices(topic_id, week, session["username"])
                 self.json(200, {"week": week, "drafts": drafts})
                 return
@@ -2506,8 +2719,8 @@ class Handler(BaseHTTPRequestHandler):
                 if template not in legacy.merged_templates():
                     raise ValueError("请选择有效模板")
                 topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
-                _, week = _draft_opinions(data)
-                self.json(200, _draft_choice_hint(topic_id, week))
+                _, week, meeting = _draft_opinions(data)
+                self.json(200, _draft_choice_hint(topic_id, week, meeting))
                 return
             if path == "/api/ai/weekly-pre-review/plan":
                 self.json(200, _weekly_pre_review_plan(_current_forum_weekly()))
@@ -2520,18 +2733,32 @@ class Handler(BaseHTTPRequestHandler):
                 except weekly_report.PreReviewSkip as exc:
                     self.json(200, {"weekly_skipped": str(exc)})
                 return
+            if path == "/api/ai/approval-quote":
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能起草立项通知")
+                self.body_json()
+                self.json(200, grant_quote.preview())
+                return
             if path == "/api/ai/draft":
                 data = self.body_json()
+                data.pop("minutes_batch", None)
+                data.pop("minutes_phase", None)
                 forum_username = session.get("forum_username")
                 try:
                     if data.get("weekly_pre_review") or data.get("pre_review_decision_id"):
                         raise ValueError("AI 预审为内部材料，请从上会项目按委员会立项评审起草。")
-                    opinions, week = _draft_opinions(data)
+                    opinions, week, meeting = _draft_opinions(data)
                     if data.get("confirm_formal_review") is True and (
                             not opinions or not data.get("opinion_fingerprint")
                             or data.get("draft_outcome") not in {"approved", "deferred", "rejected"}):
                         raise ValueError("请根据最新的委员意见确认本次结论")
                     topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
+                    if "minutes_selection" in data:
+                        phases = _minutes_selection(session, data, topic_id=topic_id)
+                        if data.get("week") != week:
+                            raise ReviewConflict("起草周次不一致，请刷新周纪要")
+                        data["minutes_batch"] = True
+                        data["minutes_phase"] = phases[data["resolution_index"]]
                     target = None
                     if "target_id" in data:
                         if type(data["target_id"]) is not int or not isinstance(data.get("target_revision"), str):
@@ -2540,8 +2767,11 @@ class Handler(BaseHTTPRequestHandler):
                             topic_id, week, data["target_id"], data["target_revision"])
                     plan = legacy.ai_draft_plan(
                         data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
-                        forum_username=forum_username, committee_opinions=opinions,
-                        internal_pre_review=_active_pre_review(topic_id,week))
+                        forum_username=forum_username, committee_opinions=opinions, target=target,
+                        internal_pre_review=_active_pre_review(topic_id,week),
+                        weekly_meeting=meeting if meeting and meeting.get("automatic") else None)
+                    if meeting and meeting.get("supplement_week"):
+                        plan["draft_basis"]["supplement_week"] = meeting["supplement_week"]
                     if plan["is_pre_review"]:
                         raise ValueError("此模板用于生成内部预审决议，委员会评审请使用立项回帖模板。")
                     env = load_env()
@@ -2556,19 +2786,50 @@ class Handler(BaseHTTPRequestHandler):
                                 "resolution_index": plan.get("resolution_index"), **extra}
 
                     sources = review_basis.generation_sources(plan)
-                    if plan.get("fixed_body"):
+                    approval = plan["draft_context"].get("approval")
+                    if plan.get("interim_text"):
+                        prompt = "按阶段性回复模板确认收到材料，未调用模型。"
+                        content = plan["interim_text"]
+                    elif approval and not plan["stages"]:
+                        prompt = "按已核对的范围和金额分段生成立项通知，未调用模型。"
+                        content = ""
+                    elif plan["draft_context"].get("fixed_decision") and not plan["stages"]:
+                        prompt = "按本轮已确认的执行决议生成通知，未调用模型。"
+                        content = ""
+                    elif plan.get("fixed_body"):
                         prompt = f"按「{plan['template_name']}」固定模板填入本次付款记录。"
                         content = plan["fixed_body"]
                     else:
-                        prompt = review_basis.annotate_prompt(plan["stages"][0]["prompt"], sources)
+                        prompt = plan["stages"][0]["prompt"]
+                        if not approval:
+                            prompt = review_basis.annotate_prompt(prompt, sources)
                         content, error = _call_ai("reply_draft", provider, api_key, prompt, plan["model"], timeout=timeout)
                         if error:
                             raise RuntimeError(error)
                         if (not content or not content.strip()) and not plan.get("proposal_rejection"):
                             raise RuntimeError("AI 返回空草稿")
-                    content = business_records.take_minutes(plan, content or "")
-                    content = review_basis.finish_draft(plan, content, sources)
-                    draft_id = _cache_review_draft(plan, content, week=week, target=target)
+                    if not approval:
+                        content = business_records.take_minutes(plan, content or "")
+                    source = plan.get("draft_basis") or {}
+                    if (not data.get("minutes_batch") and source.get("meeting_id")
+                            and (approval or source["meeting_id"].startswith("async-")
+                                 or plan["draft_context"].get("draft_situation", {}).get("recorded_decision"))):
+                        current = _find_meeting(source["meeting_id"]) or {}
+                        fingerprint = meeting_drafts.resolution_fingerprint(
+                            source["meeting_id"], source["resolution_index"], source["resolution"])
+                        meeting_drafts.validated_resolution(current, source["meeting_id"], source["resolution_index"],
+                                                            fingerprint, topic_id)
+                        if topic_id in current.get("manual_topics", ()):
+                            raise ReviewConflict("已有正式会议记录，请按正式决议起草")
+                    if not plan.get("interim_text"):
+                        content = review_basis.finish_draft(plan, content, sources)
+                    guard = None
+                    if data.get("minutes_batch"):
+                        plan["draft_basis"]["minutes_batch"] = True
+
+                        def guard(conn):
+                            _minutes_selection(session, data, topic_id=topic_id, connection=conn)
+                    draft_id = _cache_review_draft(plan, content, week=week, target=target, minutes_guard=guard)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")
                     STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
@@ -2576,6 +2837,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(200, {"content": content, "prompt": prompt,
                                     "draft_id": draft_id, "topic_id": topic_id, "draft_basis": plan.get("draft_basis"),
                                     "draft_context": plan["draft_context"]})
+                    return
+                except approval_notice.ConfirmTerms as exc:
+                    exc.details.update(grant_quote.preview())
+                    self.json(409, {"error": str(exc), "approval_confirmation": exc.details})
                     return
                 except meeting_drafts.CommitteeReviewConfirmation as exc:
                     self.json(400, {"error": str(exc), "review_confirmation": exc.details})
@@ -2601,54 +2866,6 @@ class Handler(BaseHTTPRequestHandler):
                 api_key = env.get("SPARK_KIMI_API_KEY") if settings["provider"] == "kimi" else env.get("SPARK_AI_API_KEY")
                 prompt = "将下列内容在中文和英文之间互译，保持 Markdown、链接、数字和专有名词；只输出译文：\n\n" + text
                 content, error = _call_ai("translate", settings["provider"], api_key, prompt,
-                                                               settings["model"], timeout=120)
-                if error:
-                    raise RuntimeError(error)
-                self.json(200, {"content": content})
-                return
-            if path == "/api/ai/transcript-polish":
-                if session["role"] == "viewer":
-                    raise PermissionError("只读用户不能使用 AI 整理")
-                data = self.body_json()
-                text = str(data.get("text") or "").strip()
-                if not text:
-                    raise ValueError("没有可整理的转写内容")
-                glossary = str(data.get("glossary") or "").strip()
-                settings = legacy.ai_settings()
-                env = load_env()
-                api_key = env.get("SPARK_KIMI_API_KEY") if settings["provider"] == "kimi" else env.get("SPARK_AI_API_KEY")
-                prompt = (
-                    "你是会议纪要整理助手。下面是会议语音转写的原始文本，其中可能有同音错别字与断句错误，"
-                    "专有名词优先采用术语表中的写法。请整理成便于阅读的纪要底稿：\n"
-                    "1. 按发言人分段：能根据对话上下文推断不同发言人时用「发言人A：」「发言人B：」这类标记区分，"
-                    "发言回合轮换处必须换段；无法可靠区分时按语义段落组织。不要编造发言人姓名。\n"
-                    "2. 修正明显的语音识别错误，保持原意，不得添加原文中没有的事实、结论或承诺。\n"
-                    "3. 精简口语填充词（嗯、那个、就是说之类），保持口语自然、语句连贯。\n"
-                    "4. 每个段落开头保留原文的时间戳标记（如【03:12】），便于回查录音。\n"
-                    "5. 直接输出整理后的文本，不要输出任何解释或前后缀。\n\n"
-                    f"术语表：\n{glossary or '（无）'}\n\n原始转写：\n{text[:50000]}")
-                content, error = _call_ai("transcript_polish", settings["provider"], api_key, prompt,
-                                                                settings["model"], timeout=300)
-                if error:
-                    raise RuntimeError(error)
-                STORE.audit(session["username"], "transcript_polished", "",
-                            {"provider": settings["provider"], "model": settings["model"],
-                             "chars": len(text)})
-                self.json(200, {"content": content})
-                return
-            if path == "/api/ai/summarize":
-                data = self.body_json()
-                transcript = str(data.get("transcript") or "").strip()
-                resolutions = data.get("resolutions") or []
-                if not transcript and not resolutions:
-                    raise ValueError("请先填写会议转写或决议")
-                settings = legacy.ai_settings()
-                env = load_env()
-                api_key = env.get("SPARK_KIMI_API_KEY") if settings["provider"] == "kimi" else env.get("SPARK_AI_API_KEY")
-                prompt = ("请将以下委员会会议整理为简洁、可执行的 Markdown 纪要，包含讨论摘要、决定、负责人和后续行动；"
-                          "不得编造缺失事实。\n\n决议：\n" + json.dumps(resolutions, ensure_ascii=False, indent=2) +
-                          "\n\n会议转写：\n" + transcript)
-                content, error = _call_ai("meeting_summary", settings["provider"], api_key, prompt,
                                                                settings["model"], timeout=120)
                 if error:
                     raise RuntimeError(error)
@@ -2707,12 +2924,6 @@ class Handler(BaseHTTPRequestHandler):
                     if TEAM_MODE:
                         raise PermissionError("团队模式由管理员为工作台账号绑定论坛身份")
                     legacy.set_forum_binding(username)
-                hf_token = str(data.get("hf_token") or "").strip()
-                if hf_token:
-                    from .setup import write_env
-                    env = load_env()
-                    env["SPARK_HF_TOKEN"] = hf_token
-                    write_env(env)
                 STORE.audit(session["username"], "forum_settings_updated", "",
                             {"talk_username": legacy.forum_binding()})
                 self.json(200, {"ok": True, **_forum_settings_payload()})
@@ -2773,10 +2984,7 @@ class Handler(BaseHTTPRequestHandler):
                 meeting_id = str(data.get("meeting_id") or "").strip()
                 resolutions = []
                 if meeting_id:
-                    meetings = legacy.load_data().get("meetings", [])
-                    meeting = next(
-                        (item for item in meetings
-                         if str(item.get("id")) == meeting_id), None)
+                    meeting = _find_meeting(meeting_id)
                     if meeting is None:
                         raise ValueError("所选会议不存在，请刷新页面后重试")
                     resolutions = meeting.get("resolutions") or []
@@ -2822,6 +3030,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = STORE.set_draft_publication(draft_id, revision, session["username"], post)
                 STORE.audit(session["username"], "review_publication_linked" if post else "review_publication_revoked",
                             str(draft_id), {"post_id": (post or {}).get("id") or draft["published_post_id"]})
+                self.json(200, _review_context(result, session))
+                return
+            if path == "/api/drafts/comment/apply":
+                result = review_suggestions.apply(STORE, session, self.body_json(), context=_review_context,
+                                                  authenticate=self.require_auth)
                 self.json(200, result)
                 return
             if path in {"/api/drafts/round", "/api/drafts/comment/resolve"}:
@@ -2840,11 +3053,13 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     if type(data.get("comment_id")) is not int:
                         raise ValueError("缺少批注编号")
+                    if data.get("disposition") != "不采纳":
+                        raise ReviewConflict("请刷新工作台，通过新版采纳按钮应用批注。")
                     fields = {"comment_id":data["comment_id"],"disposition":data.get("disposition")}
                     action = "review_comment_handled"
                 result = STORE.change_round(draft_id,data.get("round_token"),session["username"],**fields)
                 STORE.audit(session["username"],action,str(draft_id),fields)
-                self.json(200,_review_context(result))
+                self.json(200,_review_context(result, session))
                 return
             if path in {"/api/drafts/edit", "/api/drafts/comment", "/api/drafts/comment/update",
                         "/api/drafts/comment/delete"}:
@@ -2865,7 +3080,8 @@ class Handler(BaseHTTPRequestHandler):
                     if type(start) is not int or type(end) is not int or not isinstance(body, str):
                         raise ValueError("请选中正文并填写批注")
                     result = STORE.comment_on_review_draft(
-                        draft_id, revision, start, end, body, session["username"], withdraw=data.get("withdraw") is True)
+                        draft_id, revision, start, end, body, session["username"], withdraw=data.get("withdraw") is True,
+                        kind=data.get("kind", "note"))
                     action = "review_draft_commented"
                 else:
                     comment_id = data.get("comment_id")
@@ -2877,14 +3093,15 @@ class Handler(BaseHTTPRequestHandler):
                         if not isinstance(body, str):
                             raise ValueError("批注内容必须为文本")
                         result = STORE.update_review_comment(
-                            draft_id, comment_id, revision, body, session["username"], withdraw=data.get("withdraw") is True)
+                            draft_id, comment_id, revision, body, session["username"], withdraw=data.get("withdraw") is True,
+                            kind=data.get("kind"))
                         action = "review_comment_updated"
                     else:
                         result = STORE.delete_review_comment(
                             draft_id, comment_id, revision, session["username"])
                         action = "review_comment_deleted"
                 STORE.audit(session["username"], action, str(draft_id), details)
-                self.json(200, _review_context(result))
+                self.json(200, _review_context(result, session))
                 return
             if path in {"/api/drafts/reviewed", "/api/drafts/approve", "/api/drafts/endorse",
                         "/api/drafts/reopen"}:
@@ -2916,114 +3133,7 @@ class Handler(BaseHTTPRequestHandler):
                               "endorsed": "review_draft_endorsed"}[decision]
                     details = {"decision": decision, "target_username": target}
                 STORE.audit(session["username"], action, str(draft_id), details)
-                self.json(200, _review_context(result))
-                return
-            if path == "/api/transcribe/install":
-                global _asr_installing, _diarization_installing
-                if session["role"] == "viewer":
-                    raise PermissionError("只读用户不能安装组件")
-                data = self.body_json()
-                if data.get("component") == "diarization":
-                    if _diarization_installed():
-                        self.json(200, {"ok": True, "installed": True})
-                        return
-                    if _diarization_installing:
-                        self.json(200, {"ok": True, "installing": True})
-                        return
-                    threading.Thread(target=_install_diarization, daemon=True).start()
-                    self.json(200, {"ok": True, "started": True})
-                    return
-                if _asr_installed():
-                    self.json(200, {"ok": True, "installed": True})
-                    return
-                if _asr_installing:
-                    self.json(200, {"ok": True, "installing": True})
-                    return
-                threading.Thread(target=_install_asr, daemon=True).start()
-                self.json(200, {"ok": True, "started": True})
-                return
-            if path == "/api/transcribe":
-                global _asr_busy, _asr_progress_file
-                if not _asr_installed():
-                    raise RuntimeError("本地转写环境未安装，请在会议纪要页点击「安装本地转写」")
-                if _asr_busy:
-                    raise RuntimeError("已有转写任务进行中，请稍候")
-                query = urllib.parse.parse_qs(parsed.query)
-                filename = os.path.basename((query.get("filename") or ["recording.webm"])[0])
-                model = (query.get("model") or ["small"])[0]
-                if model not in {"tiny", "base", "small", "medium", "large-v3"}:
-                    raise ValueError("无效模型")
-                raw = self.body_bytes(300_000_000)
-                uploads = ROOT / "runtime_uploads"
-                uploads.mkdir(exist_ok=True)
-                suffix = os.path.splitext(filename)[1] or ".webm"
-                tmp = uploads / f"upload_{secrets.token_hex(8)}{suffix}"
-                tmp.write_bytes(raw)
-                glossary_path = None
-                glossary = (query.get("glossary") or [""])[0].strip()
-                if glossary:
-                    glossary_path = uploads / f"upload_{secrets.token_hex(8)}.txt"
-                    glossary_path.write_text(glossary, encoding="utf-8")
-                diarize = (query.get("diarize") or [""])[0] in {"1", "true", "yes"}
-                script = TRANSCRIBE_SCRIPT
-                env = _asr_env()
-                extra_args: list[str] = []
-                if diarize:
-                    if not _diarization_installed():
-                        raise RuntimeError("说话人分离组件未安装，请在会议纪要页点击「安装说话人分离」")
-                    token = _hf_token()
-                    if not token:
-                        raise RuntimeError("未配置 Hugging Face Token（设置页「语音转写」区块填写）")
-                    script = DIARIZE_SCRIPT
-                    env = _diarize_env()
-                    _asr_progress_file = uploads / f"asr_progress_{secrets.token_hex(6)}.txt"
-                    extra_args = ["--token", token, "--progress-file", str(_asr_progress_file)]
-                STORE.audit(session["username"], "transcribe_started", "",
-                            {"model": model, "bytes": len(raw), "diarize": diarize})
-                _asr_busy = True
-                try:
-                    import subprocess
-                    command = [str(ASR_PYTHON), str(script), "--audio", str(tmp),
-                               "--model", model, "--language", "zh"]
-                    if glossary_path:
-                        command += ["--glossary-file", str(glossary_path)]
-                    command += extra_args
-                    result = subprocess.run(command, capture_output=True, text=True,
-                                            timeout=7200, env=env, encoding="utf-8",
-                                            errors="replace", creationflags=_no_window_flags())
-                    if result.returncode != 0:
-                        err_tail = (result.stderr or result.stdout)[-800:]
-                        if "401" in err_tail or "gated" in err_tail.lower():
-                            raise RuntimeError("Hugging Face 模型授权失败：请在 huggingface.co 登录后接受 "
-                                               "pyannote/segmentation-3.0、pyannote/speaker-diarization-3.1 "
-                                               "与 pyannote/speaker-diarization-community-1 的模型协议，"
-                                               "并确认 Token 有效")
-                        raise RuntimeError(f"转写失败: {err_tail}")
-                    value = None
-                    for line in reversed((result.stdout or "").splitlines()):
-                        line = line.strip()
-                        if line.startswith("{"):
-                            try:
-                                value = json.loads(line)
-                            except ValueError:
-                                value = None
-                            if value is not None:
-                                break
-                    if value is None:
-                        raise RuntimeError(f"转写输出解析失败，原始输出末尾: {(result.stdout or '')[-300:]}")
-                    STORE.audit(session["username"], "transcribed", "",
-                                {"model": model, "seconds": value.get("duration"),
-                                 "diarized": bool(value.get("diarized"))})
-                    self.json(200, value)
-                finally:
-                    _asr_busy = False
-                    for item in (tmp, glossary_path, _asr_progress_file):
-                        if item:
-                            try:
-                                item.unlink()
-                            except OSError:
-                                pass
-                    _asr_progress_file = None
+                self.json(200, _review_context(result, session))
                 return
             if path == "/api/notion/test":
                 self.json(200, {"user": automation().notion.me()})
@@ -3257,8 +3367,12 @@ class Handler(BaseHTTPRequestHandler):
                     prompt = (
                         "请从以下会议记录中提取结构化信息，返回严格JSON格式：\n"
                         "{\"date\":\"日期\",\"title\":\"会议标题\",\"resolutions\":["
-                        "{\"project\":\"项目名称\",\"decision\":\"通过/拒绝/待定/关闭/完成\",\"budget\":\"预算金额\",\"note\":\"备注\"}"
+                        "{\"project\":\"项目名称\",\"decision\":\"通过/有条件通过/拒绝/待定/通过评审/未通过评审/同意拨款/通过评审 + 同意拨款/提醒更新/暂无沟通/关闭/完成\",\"budget\":\"预算金额\",\"note\":\"备注\"}"
                         "]}\n\n"
+                        "区分立项和里程碑评审，未通过评审绝不能写成通过。保留有条件通过及其条件。"
+                        "仅在明确同意拨款时填本期比例或美元金额，评审通过不代表拨款或已付款。"
+                        "立项预算只写本轮核准总额，未核准留空。"
+                        "申请额、委员建议、分期金额仅在备注中按原含义记录。\n"
                         f"会议记录：\n{text[:8000]}\n\n"
                         "请只返回JSON，不要解释。"
                     )
@@ -3271,7 +3385,15 @@ class Handler(BaseHTTPRequestHandler):
                         raise RuntimeError("AI 返回中未找到 JSON")
                     parsed = json.loads(match.group())
                     for res in parsed.get("resolutions", []):
-                        res["decision"] = legacy.standardize_decision(str(res.get("decision") or ""))
+                        raw = str(res.get("decision") or "").strip()
+                        for key in ("phase", "weekly_phase", "talk_file", *execution_decisions.REPLY_FIELDS):
+                            res.pop(key, None)
+                        if raw in ("有条件通过", "附条件通过", "无条件通过"):
+                            note = str(res.get("note") or "")
+                            if not note.startswith(raw):
+                                res["note"] = raw + "，" + note
+                            raw = "通过" if raw == "无条件通过" else "有条件通过"
+                        res["decision"] = raw if raw == "有条件通过" else legacy.standardize_decision(raw)
                     self.json(200, {"parsed": parsed})
                     return
                 self.json(200, {"parsed": legacy.parse_meeting_text(text)})
@@ -3315,6 +3437,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json(502, {"error": f"链上数据访问失败: {exc}"})
         except PermissionError as exc:
             self.json(403, {"error": str(exc)})
+        except review_suggestions.ConfirmAmount as exc:
+            self.json(409, {"error": str(exc), "usd_change": exc.change})
         except (PhraseConflict, ReviewConflict) as exc:
             self.json(409, {"error": str(exc)})
         except (ValueError, WorkflowInputError) as exc:

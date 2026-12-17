@@ -83,23 +83,29 @@ class Continuity(unittest.TestCase):
                 self.vote(FIRST,"zz_tovarishch","通过")
                 posts.extend([dict(post_number=2,username="Hanssen"),dict(post_number=3,username="guest"),
                               dict(post_number=4,username="Builder",deleted_at="yesterday")])
-                self.assertEqual(len(refresh(NEXT)["items"]),2)
+                rollover = refresh(NEXT)
+                recurring = stage == "in_progress"
+                self.assertEqual(len(rollover["items"]), 0 if recurring else 2)
+                self.assertEqual(rollover["number"], 2 if recurring else 1)
+                if recurring:
+                    self.vote(NEXT,"hanssen","待定")
                 posts.append(dict(post_number=5,username="builder",cooked="demo"))
                 self.assertFalse(refresh(NEXT)["items"])
-                self.assertEqual(refresh(NEXT)["number"],2)
+                self.assertEqual(refresh(NEXT)["number"], 3 if recurring else 2)
                 with self.assertRaises(ReviewConflict):
                     self.store.save_meeting_opinion("101",NEXT,"hanssen","通过","",round_number=1)
                 self.vote(NEXT,"hanssen","待定")
                 posts[-1]["cooked"]="<p>demo </p>"
                 self.assertEqual(len(refresh(NEXT)["items"]),1)
                 posts[-1]["cooked"]="new demo"
-                self.assertEqual(refresh(NEXT)["number"],3)
+                self.assertEqual(refresh(NEXT)["number"], 4 if recurring else 3)
                 self.vote(NEXT,"hanssen","拒绝")
                 posts[0]["cooked"]="updated proposal"
                 result = refresh(NEXT)
-                self.assertEqual([len(r["items"]) for r in result["past"]],[2,1,1])
+                self.assertEqual([len(r["items"]) for r in result["past"]],[1 if recurring else 2,1,1])
                 self.assertFalse(result["items"])
-                self.assertFalse(self.store.query("SELECT * FROM async_minutes"))
+                self.assertEqual(self.store.query("SELECT week,outcome FROM async_minutes"),
+                                 [{"week": FIRST, "outcome": "通过"}])
                 self.assertEqual(len(business_records.project(self.store,[])[0]["past_rounds"]),3)
 
     def test_pre_review_warns_only(self):

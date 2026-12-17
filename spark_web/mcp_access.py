@@ -127,10 +127,10 @@ def manage(store, session, address, bindings, data):
                 raise ValueError("连接请求已过期，请从 AI 客户端重试")
             req = json.loads(row[0])
             client, label = req["client_id"], req["name"]
-            prepare = PREPARE in req["scopes"]
+            requested_prepare = PREPARE in req["scopes"]
             redirect = req["redirect_uri"]
             if action == "inspect":
-                return {"label": label, "redirect": redirect, "prepare": prepare}
+                return {"label": label, "redirect": redirect, "prepare": requested_prepare}
             conn.execute("DELETE FROM ai_requests WHERE id=?", (key,))
             params = {"iss": os.environ["SPARK_TEAM_HTTPS_ORIGIN"].rstrip("/") + "/"}
             if req.get("state") is not None:
@@ -138,6 +138,10 @@ def manage(store, session, address, bindings, data):
             if action == "deny":
                 event(conn, owner, action, client)
                 return {"redirect": redirect + "?" + urlencode(dict(params, error="access_denied"))}
+            # Both the client request and the wallet consent must allow suggestions.
+            # Bind that same ceiling to the code and every future token refresh.
+            prepare = requested_prepare and prepare
+            req["scopes"] = [READ, PREPARE] if prepare else [READ]
         gid = secret()
         seconds = 30 * 86400
         conn.execute("INSERT INTO ai_grants VALUES(?,?,?,?,?,?,?,?,0)",

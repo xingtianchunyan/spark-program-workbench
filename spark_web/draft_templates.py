@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from . import execution_replies
 from .forum import _simplify_project_name, clean_html
 
 
@@ -75,7 +76,8 @@ PROPOSAL_REJECTION_TEMPLATES = {"立项 · 拒绝", "Rejection (拒绝通知)", 
 PROPOSAL_PENDING_FIRST = (
     "After review by the Spark Program committee, your proposal has been assigned a status of **Pending**."
 )
-PROPOSAL_PENDING_AGAIN = (
+PROPOSAL_PENDING_AGAIN = "Your proposal remains **Pending**."
+PROPOSAL_PENDING_LEGACY = (
     "After review by the Spark Program committee, your proposal still assigned a status of **Pending**."
 )
 PROPOSAL_PENDING_UNCERTAIN = "The status of your proposal is **Pending**."
@@ -117,6 +119,7 @@ def proposal_rejection_lines(title: str) -> dict:
 # These are instructions for individual sections; decisions and arrangements
 # are supplied separately for each draft.
 BUILTIN_REPLIES = {
+    **execution_replies.TEMPLATES,
     "Pending (打回待完善)": (
         "写明本轮待核的对象。只有本次明确决定进入或保留 Pending 时才说明项目标签。立项待定可用 “This is not a rejection” 澄清。",
         "把有依据的修改项写成「具体问题 + 建议」，有多个实际问题时可用 Main Revision Recommendations。",
@@ -124,7 +127,7 @@ BUILTIN_REPLIES = {
     "Approved (通过通知)": (
         "先写获批的对象（立项、预算或某期拨款）、项目名称及已批准的金额、币种。正式立项可用 “The Spark Program Committee has approved [proposal]”；有条件时接上已确认的条件。",
         "仅在决议记载时用一句话说明项目价值。拨款比例、分期金额、换算或时间只用本轮确认的数据。",
-        "如有安排，可按 Funding & Wallet Address、Weekly Sync、Proposal Content Lock 排列。仅请求尚缺且已要求的收款地址；只列已商定的周更渠道、频率或时间选择；仅在明确决定时说明锁定的提案版本。省略未约定整项。"),
+        "首段列出批准的 USD 金额、起草时 USD/CKB 单价及 CKB 总额。如仅调整金额，省去范围段，只请申请人确认调整后的金额。接着依次写资金与钱包、每周文字更新和提案锁定（Proposal Content Lock）。更新只在本帖以文字进行，已确认时间则不再询问。对额外安排，省略未约定整项。"),
     "Rejection (拒绝通知)": (
         "写明拒绝的具体申请或本轮事项；只有确有决定时才说维持旧结论。",
         "说明已确认且有区分度的理由，最多三条；仅认可对方实际做过的工作。",

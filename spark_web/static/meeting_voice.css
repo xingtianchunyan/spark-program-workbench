@@ -1,0 +1,29 @@
+/* The same controls travel with the card into the detached window. */
+.spark-voice { min-width:0; margin:8px 0; font-size:12px; line-height:1.55; color:var(--text); overflow-wrap:anywhere }
+.spark-voice [hidden], .sv-paragraph[hidden], #sv-review[hidden] {display:none!important}
+.spark-voice .sv-row { display:flex;align-items:center;flex-wrap:wrap;gap:6px }
+/* Keep the foreground/background pair from button.primary on confirmation actions. */
+.spark-voice button,.sv-paragraph { font-size:12px; padding:5px 9px; line-height:1.5 }
+.spark-voice .sv-mic,#sv-review,.sv-paragraph {display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.spark-voice .sv-mic {border-color:#45679e;color:#c0d6ff;background:#1a2b45}
+.spark-voice[data-state="on"] .sv-mic {border-color:#63904e;color:var(--green);background:#1d301f}
+.spark-voice .sv-status { color:var(--muted); font-size:12px; margin:5px 0 0 }
+.spark-voice .sv-status[data-warn="true"] {color:var(--amber)}
+.spark-voice .sv-subtle,.sv-paragraph { background:transparent; color:var(--blue); border-color:transparent; padding:4px }
+.spark-voice .sv-subtle:hover,.sv-paragraph:hover { border-color:var(--line); background:var(--panel2) }
+.sv-paragraph { display:flex; margin:5px 0 0; font-size:11px; color:#aebddb }
+.spark-voice progress { width:52px; height:6px; accent-color:var(--green) }
+.spark-voice .sv-box { margin:7px 0; padding:9px; border:1px solid var(--line); border-radius:8px; background:var(--panel2) }
+.spark-voice .sv-box > * + * {margin-top:7px}
+.spark-voice .sv-box label { display:grid; gap:4px; margin:0; color:#c4cedf;font-size:12px }
+.spark-voice .sv-box select,.spark-voice .sv-box input { min-width:0; max-width:100%; width:100%; padding:6px; font-size:12px }
+.spark-voice input::placeholder { color:var(--muted); opacity:1 }
+.spark-voice .sv-box .sv-row label { flex:1 1 86px; min-width:0 }
+.spark-voice .sv-box textarea { font-size:13px; width:100%; margin:0; min-height:76px }
+.spark-voice .sv-box p { margin:6px 0 0; color:#b9c2d4 }
+.spark-voice .sv-terms,.spark-voice .sv-original,.spark-voice .sv-preview { white-space:pre-wrap; overflow-y:auto; max-height:8em; user-select:text }
+.spark-voice .sv-preview { background:var(--bg); border-inline-start:3px solid var(--blue); padding:7px 9px; margin-top:5px; font-size:13px }
+.spark-voice .sv-preview em { color:#a1abc1; font-style:italic }
+.spark-voice .sv-original { color:var(--text); font-size:13px }
+.spark-voice .sv-terms { max-height:6em; color:#bdcef0 }
+#reviewCommentDialog:has(.spark-voice) {max-height:90vh;overflow-y:auto}

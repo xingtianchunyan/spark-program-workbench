@@ -13,9 +13,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import agenda_rounds, mcp_access
+from . import agenda_rounds, mcp_access, live_meeting, voice_vocabulary
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
+from .review_basis import clean_basis_markers
 
 
 PRE_REVIEW_META_PREFIX = "pre_review_decision:"
@@ -168,8 +169,58 @@ def review_text(content: str) -> str:
     return content.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def comment_body(body, kind):
+    if kind not in ("replace", "rewrite", "note"):
+        raise ValueError("请选择直接替换、按说明改写或仅讨论")
+    limit = 100_000 if kind == "replace" else 4_000
+    if not isinstance(body, str) or not body.strip() or len(body) > limit:
+        raise ValueError(f"批注内容须为 1–{limit:,} 个字符")
+    # Preserve deliberate indentation and Markdown line breaks in verbatim suggestions.
+    return review_text(body) if kind == "replace" else body.strip()
+
+
+def _visible_draft(content, comments=()):
+    """Display old drafts without rewriting signed-off text or mutating any review row."""
+    raw = review_text(content)
+    removed = []
+    text = clean_basis_markers(raw, removed=removed)
+    if not comments:
+        return text
+
+    def offset(pos):
+        return pos - sum(min(pos, end) - start for start, end in removed if start < pos)
+
+    for note in comments:
+        start, end = note.get("start_offset"), note.get("end_offset")
+        quote = note.get("quote") or ""
+        # The original quote survives a body edit for auditing, even after its markup is gone.
+        note["quote"] = clean_basis_markers(quote)
+        if not removed or not isinstance(start, int) or not isinstance(end, int):
+            continue
+        left, right = offset(start), offset(end)
+        excerpt = text[left:right]
+        # Stored quotes may predate cleanup, or have been created against the clean view.
+        if excerpt.strip() and quote in (raw[start:end], excerpt):
+            note.update(start_offset=left, end_offset=right, quote=excerpt)
+        else:
+            note.update(start_offset=None, end_offset=None)
+    return text
+
+
+def _stored_selection(raw, start, end):
+    """Map new selections back to the unchanged legacy text. Boundaries exclude markup."""
+    removed = []
+    clean_basis_markers(review_text(raw), removed=removed)
+    for left, right in removed:
+        if left <= start:
+            start += right - left
+        if left < end:
+            end += right - left
+    return start, end
+
+
 def _review_revision(row) -> str:
-    return checksum([review_text(row["draft_content"]), row["created_at"], row["edited_at"]])
+    return checksum([_visible_draft(row["draft_content"]), row["created_at"], row["edited_at"]])
 
 
 def _review_anchor(before: str, after: str, start: int, end: int, prefix: int, suffix: int):
@@ -275,7 +326,8 @@ class Store:
     def _init(self) -> None:
         conn = self._connect()
         try:
-            conn.executescript(SCHEMA+agenda_rounds.SCHEMA+mcp_access.SCHEMA)
+            conn.executescript(SCHEMA + agenda_rounds.SCHEMA + mcp_access.SCHEMA +
+                               live_meeting.SCHEMA + voice_vocabulary.SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
             draft_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}
             if "edited_at" not in draft_columns:
@@ -315,9 +367,15 @@ class Store:
                         (SELECT edited_at FROM review_drafts WHERE id=draft_id),'') THEN reviewed_at END
                     WHERE decision='approved'""")
             comment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_draft_comments)")}
-            for column in ("disposition","handled_by","handled_at","updated_by", "updated_at", "deleted_by", "deleted_at"):
+            for column in ("disposition","handled_by","handled_at","updated_by", "updated_at", "deleted_by", "deleted_at",
+                           "applied_text", "applied_quote", "applied_kind", "applied_instruction",
+                           "legacy_handled_by", "legacy_handled_at"):
                 if column not in comment_columns:
                     conn.execute(f"ALTER TABLE review_draft_comments ADD COLUMN {column} TEXT")
+            for column, sql_type in (("kind", "TEXT NOT NULL DEFAULT 'note'"),
+                                     ("applied_manually", "INTEGER"), ("superseded_by", "INTEGER")):
+                if column not in comment_columns:
+                    conn.execute(f"ALTER TABLE review_draft_comments ADD COLUMN {column} {sql_type}")
             conn.execute("""INSERT OR IGNORE INTO review_draft_reviews
                 (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
                 SELECT id,COALESCE(NULLIF(TRIM(reviewed_by),''),'legacy'),'reviewed',NULL,NULL,
@@ -409,8 +467,8 @@ class Store:
     def agenda_context(self,topic,week):
         with self.read_snapshot() as conn:
             info = agenda_rounds.read(conn,topic,week)
-            rows = agenda_rounds.effective(conn,topic,week)
-            return {**info,"closed":agenda_rounds.closed(conn,topic,week,info),
+            current, rows, prior = agenda_rounds.context(conn, topic, week, info)
+            return {**current,"prior_publication":prior,"closed":agenda_rounds.closed(conn,topic,week,info),
                     "token":checksum([info,rows,agenda_rounds.publications(conn,topic,week)]),"items":rows}
 
     def restart_agenda(self, topic, week, token, actor):
@@ -424,8 +482,15 @@ class Store:
             agenda_rounds.write(conn,topic,week,info)
 
     def meeting_opinion_weeks(self) -> list[str]:
-        return [row["week"] for row in self.query("""SELECT week FROM meeting_opinions UNION SELECT week FROM agenda_rounds
-            WHERE json_array_length(data,'$.inherited')>0 ORDER BY week DESC""")]
+        with self.read_snapshot() as conn:
+            weeks = {r[0] for r in conn.execute("SELECT DISTINCT week FROM meeting_opinions")}
+            published = agenda_rounds.publication_index(conn)
+            for topic, week, data in conn.execute("""SELECT topic_id,week,data FROM agenda_rounds
+                    WHERE json_array_length(data,'$.inherited')>0"""):
+                if week not in weeks and agenda_rounds.project_carry(
+                        json.loads(data), week, published.get(topic, ()))[0]["inherited"]:
+                    weeks.add(week)
+            return sorted(weeks, reverse=True)
 
     def weekly_meeting_opinions(self, week: str) -> dict:
         from .meeting_agenda import opinion_snapshot
@@ -502,9 +567,12 @@ class Store:
     def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
                           content: str, analysis: str = "", basis: dict | None = None,
                           replace_untouched: bool = True, *, reply_week: str = "",
-                          target_id: int | None = None, target_revision: str = "") -> int:
+                          target_id: int | None = None, target_revision: str = "", target_round_token: str = "",
+                          minutes_guard=None) -> int:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
-        content = review_text(content)
+        content = _visible_draft(content)
+        if not content.strip():
+            raise ValueError("没有可保存的草稿正文，请核对后再试")
         basis = basis or {}
         basis_json = json.dumps(basis, ensure_ascii=False, sort_keys=True)
         signer_account = ((basis.get("draft_context") or {}).get("signer") or {}).get("account", "")
@@ -512,7 +580,33 @@ class Store:
         week = opinions.get("week", "")
         now = utcnow()
         reply_week = reply_week or week_start(basis.get("meeting_date") or week or now)
+        minutes_batch = bool(basis.get("minutes_batch") or minutes_guard)
+        weekly = basis.get("meeting_id") == "async-" + reply_week
+        automatic = weekly and target_id is None
+        uses_round = weekly or basis.get("supplement_week") or opinions or (minutes_batch and not basis.get("meeting_id"))
         with self.transaction() as conn:
+            # Publication can be matched while the model is running. Independent
+            # imported resolutions and free-form drafts do not consume a carry.
+            if uses_round and agenda_rounds.prior_publication(conn, topic_id, reply_week):
+                raise ReviewConflict("此前评审已发布，请开启新一轮评审后再起草")
+            if minutes_batch and target_id is not None:
+                raise ReviewConflict("周纪要批量起草不能覆盖已有草稿")
+            if automatic or minutes_batch:
+                # Check inside BEGIN IMMEDIATE. A live host and a second tab can
+                # finish requests for the same topic at the same time.
+                replace_untouched = False
+                if conn.execute("SELECT 1 FROM review_drafts WHERE topic_id=? AND reply_week=? LIMIT 1",
+                                (topic_id, reply_week)).fetchone():
+                    raise ReviewConflict("该项目本周已有草稿，请在审阅队列中核对")
+                if live_meeting.pending(conn, topic_id, reply_week):
+                    raise ReviewConflict("该项目尚未完成会议评审，请等待主持人确认")
+            if minutes_guard is not None:
+                minutes_guard(conn)
+            if automatic:
+                from . import weekly_minutes
+                entries = weekly_minutes.resolutions(conn, reply_week)
+                if not basis.get("resolution") or basis["resolution"] not in entries:
+                    raise ReviewConflict("本周决议已更新，请重新读取后起草")
             if opinions:
                 from .meeting_agenda import opinion_snapshot
 
@@ -536,6 +630,8 @@ class Store:
                 if (not row or row["topic_id"] != topic_id or row["reply_week"] != reply_week
                         or row["published_post_id"] or _review_revision(row) != target_revision):
                     raise ReviewConflict("所选草稿已变更或已发布，请重新选择")
+                if target_round_token and self._review_document(conn, target_id)["round_token"] != target_round_token:
+                    raise ReviewConflict("起草期间审阅或批注发生变化，请刷新后再核对")
                 self._archive_round(conn, row, now)
                 conn.execute("""UPDATE review_drafts SET title=?,source_url=?,template=?,draft_content=?,
                     analysis=?,basis_json=?,round_base=NULL,decision_ack=NULL,status='pending',edited_at=?,reviewed_at=NULL,reviewed_by=NULL,
@@ -564,10 +660,14 @@ class Store:
             return int(cursor.lastrowid)
 
     def publication_drafts(self) -> list[dict]:
-        return self.query("""SELECT d.*, EXISTS (SELECT 1 FROM review_draft_reviews r
+        rows = self.query("""SELECT d.*, EXISTS (SELECT 1 FROM review_draft_reviews r
             WHERE r.draft_id=d.id AND r.decision IS NOT NULL AND
             (d.round_base IS NULL OR d.round_base=d.draft_content OR r.reviewed_at>=d.edited_at)) AS explicitly_reviewed
             FROM review_drafts d WHERE d.published_post_id IS NULL ORDER BY d.topic_id,d.id""")
+
+        for row in rows:
+            row["draft_content"] = _visible_draft(row["draft_content"])
+        return rows
 
     def set_draft_publication(self, draft_id: int, revision: str, actor: str,
                               post: dict | None, *, automatic: bool = False) -> dict:
@@ -622,7 +722,10 @@ class Store:
 
     def review_draft(self, draft_id: int) -> dict | None:
         rows = self.query("SELECT * FROM review_drafts WHERE id=?", (draft_id,))
-        return rows[0] if rows else None
+        if rows:
+            rows[0]["draft_content"] = _visible_draft(rows[0]["draft_content"])
+            return rows[0]
+        return None
 
     @staticmethod
     def _review_document(conn, draft_id: int, username: str = "local-admin") -> dict:
@@ -633,24 +736,39 @@ class Store:
                                (draft_id,)).fetchall()
         comments = [dict(c) for c in conn.execute(
             "SELECT * FROM review_draft_comments WHERE draft_id=? ORDER BY id", (draft_id,))]
+        text = _visible_draft(row["draft_content"], comments)
+        base = _visible_draft(row["round_base"]) if row["round_base"] is not None else None
         history = []
         for version in conn.execute("SELECT * FROM review_draft_versions WHERE draft_id=? ORDER BY saved_at", (draft_id,)):
             old = json.loads(version["snapshot_json"])
-            history.append(dict(content=old.get("round_base") or old["draft_content"],
-                                final=old["draft_content"], comments=old.get("comments", []),
+            final = _visible_draft(old["draft_content"], old.get("comments", []))
+            history.append(dict(content=_visible_draft(old["round_base"]) if old.get("round_base") else final,
+                                final=final, comments=old.get("comments", []),
                                 reviews=old.get("reviews", []), saved_at=version["saved_at"]))
         for i, version in enumerate(history):
-            after = history[i+1]["content"] if i+1<len(history) else row["round_base"] or row["draft_content"]
+            after = history[i+1]["content"] if i+1<len(history) else base or text
             version["diff"] = "\n".join(difflib.unified_diff(version["content"].splitlines(), after.splitlines(),
                                                         fromfile=f"V{i+1}", tofile=f"V{i+2}", lineterm=""))
         members = {u["username"]:u["forum_username"] for u in conn.execute("SELECT username,forum_username FROM users")}
         participants = sorted({name for r in reviews if r["decision"]
             if (name := (members.get(r["username"],r["username"]) or "").lower()) in VOTING_MEMBERS})
         doc = _review_view(row, reviews, username)
-        doc.update(draft_content=review_text(row["draft_content"]), revision=_review_revision(row),
+        context = doc["basis"].get("draft_context")
+        if isinstance(context, dict) and isinstance(context.get("minutes_summary"), str):
+            context["minutes_summary"] = clean_basis_markers(context["minutes_summary"])
+        mapped = doc["basis"].get("paragraph_evidence")
+        if isinstance(mapped, dict) and isinstance(mapped.get("paragraphs"), list):
+            paragraphs = []
+            for item in mapped["paragraphs"]:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    item["text"] = _visible_draft(item["text"]).strip()
+                    if item["text"]:
+                        paragraphs.append(item)
+            mapped["paragraphs"] = paragraphs
+        doc.update(draft_content=text, round_base=base, revision=_review_revision(row),
                    comments=comments, history=history, round_number=len(history)+1,
-                   reviewers=participants, round_token=checksum([dict(row),comments,[dict(r) for r in reviews]]),
-                   modified=row["round_base"] is not None and row["draft_content"]!=row["round_base"])
+                   reviewers=participants, round_token=checksum([dict(row, draft_content=text),comments,[dict(r) for r in reviews]]),
+                   modified=base is not None and text != base)
         return doc
 
     @staticmethod
@@ -664,6 +782,15 @@ class Store:
         conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?",key)
         conn.execute("DELETE FROM review_draft_comments WHERE draft_id=?",key)
 
+    @staticmethod
+    def _keep_legacy_acceptance(conn, draft_id, comment_ids):
+        """Preserve the original endorsement separately from the later edit or resolution."""
+        conn.executemany("""UPDATE review_draft_comments SET legacy_handled_by=handled_by,
+                         legacy_handled_at=handled_at WHERE draft_id=? AND id=?
+                         AND disposition='已采纳' AND applied_text IS NULL
+                         AND legacy_handled_at IS NULL AND legacy_handled_by IS NULL""",
+                         [(draft_id, cid) for cid in comment_ids])
+
     def change_round(self, draft_id, token, actor, *, comment_id=None, disposition=None, decision_ack=None):
         with self.transaction() as conn:
             doc = self._review_document(conn, draft_id, actor)
@@ -673,8 +800,10 @@ class Store:
             if comment_id is not None:
                 if disposition not in ("已采纳","不采纳"):
                     raise ValueError("无效的处理结果")
+                self._keep_legacy_acceptance(conn, draft_id, [comment_id])
                 if not conn.execute("""UPDATE review_draft_comments SET disposition=?,handled_by=?,handled_at=?
-                        WHERE id=? AND draft_id=? AND deleted_at IS NULL""",
+                        WHERE id=? AND draft_id=? AND deleted_at IS NULL
+                        AND applied_text IS NULL AND superseded_by IS NULL""",
                         (disposition,actor,now,comment_id,draft_id)).rowcount:
                     raise ReviewConflict("批注已变化")
             else:
@@ -702,7 +831,7 @@ class Store:
 
     def edit_review_draft(self, draft_id: int, revision: str, content: str,
                           actor: str = "local-admin") -> dict:
-        content = review_text(content)
+        content = _visible_draft(content)
         if not content.strip() or len(content) > 100_000:
             raise ValueError("草稿正文须为 1–100,000 字符")
         with self.transaction() as conn:
@@ -717,16 +846,25 @@ class Store:
                 prefix += 1
             while suffix < limit - prefix and before[-suffix-1] == content[-suffix-1]:
                 suffix += 1
-            conn.execute("UPDATE review_drafts SET round_base=COALESCE(round_base,draft_content), draft_content=?, edited_at=? WHERE id=?",
-                         (content, utcnow(), draft_id))
-            conn.execute("UPDATE review_draft_reviews SET approved_at=NULL WHERE draft_id=?", (draft_id,))
+            self._save_review_text(conn, draft_id, content, utcnow())
             for comment in document["comments"]:
+                if comment.get("deleted_at"):
+                    continue
                 start, end = comment["start_offset"], comment["end_offset"]
-                if start is not None and not comment.get("deleted_at"):
+                if start is not None:
                     start, end = _review_anchor(before, content, start, end, prefix, suffix)
-                    conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
-                                 (start, end, comment["id"]))
+                # Persist detached positions too, or old marker offsets will point into the edited text.
+                conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
+                             (start, end, comment["id"]))
             return self._review_document(conn, draft_id, actor)
+
+    @staticmethod
+    def _save_review_text(conn, draft_id, content, now):
+        # Wording approvals apply to a particular text. Completed reviews belong to the round.
+        conn.execute("""UPDATE review_drafts SET round_base=COALESCE(round_base,draft_content),
+                     draft_content=?, edited_at=?, publication_candidates=NULL WHERE id=?""",
+                     (content, now, draft_id))
+        conn.execute("UPDATE review_draft_reviews SET approved_at=NULL WHERE draft_id=?", (draft_id,))
 
     def set_review_approval(self, draft_id: int, actor: str, revision: str, approved: bool,
                             *, round_token: str = "", guard=None) -> dict:
@@ -757,9 +895,8 @@ class Store:
                          (utcnow(), document["id"], author))
 
     def comment_on_review_draft(self, draft_id: int, revision: str, start: int, end: int,
-                                body: str, author: str, *, guard=None, withdraw=False) -> dict:
-        if not body.strip() or len(body) > 4000:
-            raise ValueError("批注须为 1–4,000 字符")
+                                body: str, author: str, *, guard=None, withdraw=False, kind="note") -> dict:
+        body = comment_body(body, kind)
         with self.transaction() as conn:
             if guard:
                 guard(conn)
@@ -767,11 +904,13 @@ class Store:
             self._check_review_version(document, revision)
             self._withdraw_for_comment(conn, document, author, withdraw)
             text = document["draft_content"]
-            if not 0 <= start < end <= len(text) or end - start > 4000 or not text[start:end].strip():
-                raise ValueError("请选中 1–4,000 个正文字符后添加批注")
+            if not 0 <= start < end <= len(text) or end - start > 100_000 or not text[start:end].strip():
+                raise ValueError("请选择有效的草稿正文")
+            raw = conn.execute("SELECT draft_content FROM review_drafts WHERE id=?", (draft_id,)).fetchone()[0]
+            left, right = _stored_selection(raw, start, end) if raw != text else (start, end)
             conn.execute("""INSERT INTO review_draft_comments
-                (draft_id,start_offset,end_offset,quote,body,author,created_at) VALUES(?,?,?,?,?,?,?)""",
-                         (draft_id, start, end, text[start:end], body.strip(), author, utcnow()))
+                (draft_id,start_offset,end_offset,quote,body,author,created_at,kind) VALUES(?,?,?,?,?,?,?,?)""",
+                         (draft_id, left, right, text[start:end], body, author, utcnow(), kind))
             return self._review_document(conn, draft_id, author)
 
     def _editable_comment(self, conn, draft_id: int, comment_id: int,
@@ -783,20 +922,24 @@ class Store:
             raise KeyError("批注不存在")
         if comment["deleted_at"]:
             raise ReviewConflict("批注已删除，不能再次修改。")
+        if (comment["applied_text"] is not None or comment["superseded_by"] is not None
+                or comment["disposition"] == "已采纳" or comment["legacy_handled_at"] is not None):
+            raise ReviewConflict("这条批注已处理，请对最新正文重新批注。")
         if comment["author"] != actor:
             raise PermissionError("只能修改或删除自己添加的批注")
         return document, comment
 
     def update_review_comment(self, draft_id: int, comment_id: int, revision: str,
-                              body: str, actor: str, *, withdraw=False) -> dict:
-        if not body.strip() or len(body) > 4000:
-            raise ValueError("批注须为 1–4,000 字符")
+                              body: str, actor: str, *, withdraw=False, kind=None) -> dict:
         with self.transaction() as conn:
-            document, _ = self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            document, comment = self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            if kind is None:
+                kind = comment["kind"]
+            body = comment_body(body, kind)
             self._withdraw_for_comment(conn, document, actor, withdraw)
             conn.execute("""UPDATE review_draft_comments
-                SET body=?,updated_by=?,updated_at=?,disposition=NULL,handled_at=NULL,handled_by=NULL WHERE id=?""",
-                (body.strip(), actor, utcnow(), comment_id))
+                SET body=?,kind=?,updated_by=?,updated_at=?,disposition=NULL,handled_at=NULL,handled_by=NULL WHERE id=?""",
+                (body, kind, actor, utcnow(), comment_id))
             return self._review_document(conn, draft_id, actor)
 
     def delete_review_comment(self, draft_id: int, comment_id: int,

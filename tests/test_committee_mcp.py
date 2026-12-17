@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
@@ -163,6 +164,26 @@ class CommitteeTest(unittest.TestCase):
         self.assertNotIn(self.access, str(self.store.query("SELECT * FROM ai_tokens")))
         self.assertNotIn(self.access, str(self.store.audit_events()))
 
+    @patch.dict(os.environ, SPARK_TEAM_HTTPS_ORIGIN="https://test.example")
+    def test_consent_can_narrow_but_never_expand_client_scopes(self):
+        for requested, choice, allowed in [
+            (True, {}, False), (True, {"prepare": False}, False), (True, {"prepare": "true"}, False),
+            (False, {"prepare": True}, False), (True, {"prepare": True}, True),
+        ]:
+            request = dict(client_id="fixture", name="Client", redirect_uri="https://claude.ai/api/mcp/auth_callback",
+                           scopes=[auth.READ, auth.PREPARE] if requested else [auth.READ])
+            with self.store.transaction() as conn:
+                conn.execute("INSERT INTO ai_requests VALUES(?,?,?)", ("example", json.dumps(request), auth.now()+60))
+            self.assertEqual(self.web("inspect", id="example")["prepare"], requested)
+            callback = self.web("consent", id="example", **choice)["redirect"]
+            code = parse_qs(urlsplit(callback).query)["code"][0]
+            with self.store.read_snapshot() as conn:
+                grant, _, extra = auth.lookup(conn, code, "code", self.bindings)
+                self.assertEqual(bool(grant["prepare"]), allowed)
+                self.assertEqual(extra["scopes"], [auth.READ, auth.PREPARE] if allowed else [auth.READ])
+            with self.assertRaisesRegex(ValueError, "过期"):
+                self.web("consent", id="example", prepare=True)
+
     @unittest.skipUnless(importlib.util.find_spec("mcp"), "Railway SDK only")
     def test_transport(self):
         asyncio.run(self.transport())
@@ -182,7 +203,10 @@ class CommitteeTest(unittest.TestCase):
                 async def rpc(method, **params):
                     return await client.post("/mcp", headers=headers,
                         json={"jsonrpc":"2.0", "id":1, "method":method, "params":params})
-                self.assertEqual((await rpc("tools/list")).status_code, 401)
+                anonymous = await rpc("tools/list")
+                self.assertEqual(anonymous.status_code, 401)
+                self.assertIn(origin+"/.well-known/oauth-protected-resource/mcp",
+                              anonymous.headers["www-authenticate"])
                 headers["Authorization"] = "Bearer "+self.access
                 headers["Origin"] = "https://wrong.example"
                 self.assertEqual((await rpc("tools/list")).status_code, 403)
@@ -191,19 +215,39 @@ class CommitteeTest(unittest.TestCase):
                 self.assertEqual({r["name"] for r in value}, set(self.tools))
                 for t in value:
                     self.assertNotIn("grant", t["inputSchema"]["properties"])
+                    write = t["name"].startswith("prepare_")
+                    scopes = [auth.READ, auth.PREPARE] if write else [auth.READ]
+                    self.assertEqual(t["_meta"]["securitySchemes"], [{"type": "oauth2", "scopes": scopes}])
+                    self.assertEqual(t["annotations"]["readOnlyHint"], not write)
+                    self.assertFalse(t["annotations"]["destructiveHint"])
+                    self.assertFalse(t["annotations"]["openWorldHint"])
                 r = await rpc("tools/call", name="my_profile", arguments={})
                 self.assertIn("hanssen", r.text)
                 project = await rpc("tools/call", name="get_project", arguments={"topic_id":"101"})
                 self.assertIn("version", project.text)
+                # Exercise the real Streamable HTTP tool schema, not only the Python helpers.
+                self.store.save_meeting_opinion("101", self.week, "hanssen", "待定", "补充演示")
+                for tool, marker in (("weekly_brief", "委员会决议纪要"), ("list_meeting_weeks", "selectable"),
+                                     ("check_weekly_minutes", "actionable"), ("meeting_decisions", "row_id")):
+                    reply = (await rpc("tools/call", name=tool, arguments={})).json()["result"]
+                    self.assertFalse(reply.get("isError"))
+                    self.assertIn(marker, reply["content"][0]["text"])
                 resource = (await client.get("/.well-known/oauth-protected-resource/mcp")).json()
                 self.assertEqual(resource["resource"], origin+"/mcp")
+                self.assertEqual((await client.get("/.well-known/oauth-protected-resource")).json(), resource)
                 self.assertEqual(set(resource["scopes_supported"]), {auth.READ, auth.PREPARE})
-                issuer = (await client.get("/.well-known/oauth-authorization-server")).json()["issuer"]
+                discovery = (await client.get("/.well-known/oauth-authorization-server")).json()
+                issuer = discovery["issuer"]
+                self.assertIn("none", discovery["token_endpoint_auth_methods_supported"])
+                self.assertIn("S256", discovery["code_challenge_methods_supported"])
                 redirect = "https://chatgpt.com/connector/oauth/test-client"
                 opts = dict(redirect_uris=[redirect], token_endpoint_auth_method="none",
                             grant_types=["authorization_code","refresh_token"])
-                bad = await client.post("/register", json=dict(opts, redirect_uris=["https://wrong.example/"]))
-                self.assertEqual(bad.status_code, 400)
+                claude = "https://claude.ai/api/mcp/auth_callback"
+                for invalid in ("https://wrong.example/", claude+"/more", claude+"?next=test",
+                                "https://claude.ai.example.org/api/mcp/auth_callback"):
+                    bad = await client.post("/register", json=dict(opts, redirect_uris=[redirect, invalid]))
+                    self.assertEqual(bad.status_code, 400)
                 reg = await client.post("/register", json=opts)
                 cid = reg.json()["client_id"]
                 verifier = "v"*48
@@ -214,7 +258,7 @@ class CommitteeTest(unittest.TestCase):
                 key = parse_qs(urlsplit(result.headers["Location"]).fragment)["ai_authorize"][0]
                 with patch.dict(os.environ, SPARK_TEAM_HTTPS_ORIGIN=origin):
                     self.assertTrue(self.web("inspect", id=key)["prepare"])
-                    callback = self.web("consent", id=key)["redirect"]
+                    callback = self.web("consent", id=key, prepare=True)["redirect"]
                 params = parse_qs(urlsplit(callback).query)
                 self.assertEqual(params["iss"], [issuer])
                 data = dict(grant_type="authorization_code", code=params["code"][0], client_id=cid,
@@ -224,6 +268,7 @@ class CommitteeTest(unittest.TestCase):
                 self.assertEqual(wrong.status_code, 400)
                 token = (await client.post("/token",data=data)).json()
                 self.assertIn("access_token",token)
+                self.assertEqual(token["scope"], auth.READ + " " + auth.PREPARE)
                 self.assertEqual((await client.post("/token",data=data)).status_code,400)
                 headers["Authorization"] = "Bearer "+token["access_token"]
                 self.assertEqual((await rpc("tools/list")).status_code,200)
@@ -238,7 +283,68 @@ class CommitteeTest(unittest.TestCase):
                 args = dict(topic_id="101", version="invalid", decision="待定", note="核对授权")
                 blocked = await rpc("tools/call", name="prepare_vote", arguments=args)
                 self.assertIn("此连接仅限读取", blocked.text)
+                response = blocked.json()["result"]
+                self.assertTrue(response["isError"])
+                challenge = response["_meta"]["mcp/www_authenticate"][0]
+                self.assertIn('error="insufficient_scope"', challenge)
+                self.assertIn('scope="committee.read committee.prepare"', challenge)
+                self.assertIn(origin+"/.well-known/oauth-protected-resource/mcp", challenge)
                 self.assertEqual(self.web("list")["pending"], [])
+                self.assertEqual(new["scope"], auth.READ)
+                self.assertFalse(next(g for g in self.web("list")["grants"] if g["label"] == "ChatGPT")["prepare"])
+                # A personal bearer token must respect the same private-suggestion boundary.
+                headers["Authorization"] = "Bearer " + self.web("create")["token"]
+                self.assertIn("hanssen", (await rpc("tools/call", name="my_profile", arguments={})).text)
+                denied = await rpc("tools/call", name="prepare_vote", arguments=args)
+                self.assertTrue(denied.json()["result"]["isError"])
+                await self.check_clients(client, origin, opts, claude, verifier, headers, rpc)
         finally:
             await rx.put({"type":"lifespan.shutdown"})
             await task
+
+    async def check_clients(self, client, origin, opts, claude, verifier, headers, rpc):
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        for redirect, method, name in (
+            (claude, "none", "Claude"),
+            (claude, "client_secret_post", "Claude"),
+            ("https://chatgpt.com/connector_platform_oauth_redirect", "client_secret_basic", "ChatGPT"),
+        ):
+            registration = await client.post("/register", json=dict(opts, redirect_uris=[redirect],
+                                               token_endpoint_auth_method=method))
+            self.assertEqual(registration.status_code, 201)
+            client_id = registration.json()["client_id"]
+            args = dict(client_id=client_id, redirect_uri=redirect, resource=origin+"/mcp", state="example",
+                        code_challenge=challenge, code_challenge_method="S256", response_type="code")
+            response = await client.get("/authorize", params=args)
+            key = parse_qs(urlsplit(response.headers["Location"]).fragment)["ai_authorize"][0]
+            with patch.dict(os.environ, SPARK_TEAM_HTTPS_ORIGIN=origin):
+                self.assertEqual(self.web("inspect", id=key)["label"], name)
+                callback = self.web("consent", id=key)["redirect"]
+            self.assertTrue(callback.startswith(redirect+"?"))
+            params = parse_qs(urlsplit(callback).query)
+            self.assertEqual(params["state"], ["example"])
+            form, credentials = {"client_id": client_id}, {}
+            if method == "client_secret_post":
+                form["client_secret"] = registration.json()["client_secret"]
+            if method == "client_secret_basic":
+                credentials["auth"] = (client_id, registration.json()["client_secret"])
+                form.pop("client_id")  # Basic may supply the client ID in the header alone.
+            data = dict(form, grant_type="authorization_code", code=params["code"][0],
+                        code_verifier=verifier, redirect_uri=redirect, resource=origin+"/mcp")
+            if method == "client_secret_basic":
+                denied = await client.post("/token", data=data, auth=(client_id, "wrong"))
+                self.assertEqual(denied.status_code, 401)
+            token = (await client.post("/token", data=data, **credentials)).json()
+            self.assertEqual(token["scope"], auth.READ)
+            refresh = dict(form, grant_type="refresh_token", refresh_token=token["refresh_token"])
+            wider = await client.post("/token", data=dict(refresh, scope=auth.READ+" "+auth.PREPARE), **credentials)
+            self.assertEqual(wider.status_code, 400)
+            rotated = (await client.post("/token", data=refresh, **credentials)).json()
+            self.assertEqual(rotated["scope"], auth.READ)
+            headers["Authorization"] = "Bearer " + rotated["access_token"]
+            profile = await rpc("tools/call", name="my_profile", arguments={})
+            self.assertIn("hanssen", profile.text)
+            revoked = await client.post("/revoke", data=dict(form, token=rotated["refresh_token"]),
+                                        **credentials)
+            self.assertEqual(revoked.status_code, 200)
+            self.assertEqual((await rpc("tools/list")).status_code, 401)

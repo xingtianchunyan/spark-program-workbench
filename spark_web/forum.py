@@ -15,6 +15,10 @@ from .config import setting
 
 
 TALK_ORIGIN = "https://talk.nervos.org"
+# Discourse accepts /t/<id>/<floor> as well as /t/<slug>/<id>/<floor>.
+# A numeric first segment is the topic itself, never a slug.
+TALK_TOPIC_PREFIX = r"/t/(?:(?!\d+/)(?P<slug>[^/?#]+)/)?"
+TALK_TOPIC_PATH = TALK_TOPIC_PREFIX + r"(?P<topic>\d+)"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -123,6 +127,10 @@ def fetch_topic(topic_id: str) -> dict:
             topic["_fetch_incomplete"] = True
         topic.setdefault("post_stream", {})["posts"] = sorted(
             by_id.values(), key=lambda p: p.get("post_number", 0))
+    if str(topic.get("id")) == str(topic_id):
+        from . import liaison_corpus
+        liaison_corpus.ingest(topic_id, topic.get("post_stream", {}).get("posts", []),
+                              category_id=topic.get("category_id"))
     return topic
 
 
