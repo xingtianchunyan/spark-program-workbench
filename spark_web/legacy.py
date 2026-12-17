@@ -593,6 +593,25 @@ def build_ai_prompt(payload: dict) -> tuple[str, str, str]:
     return plan["provider"], plan["model"], plan["stages"][0]["prompt"] if plan["stages"] else ""
 
 
+def _completion_project(topic_id, resolution, post):
+    """Prefer a confirmed tracking name. Never copy links, mentions or draft markers into a fixed notice."""
+    from .topic_titles import usable_title
+
+    tracked = next((item.get("short_name") for item in project_tracking.load().get("projects") or []
+                    if isinstance(item, dict) and str(item.get("topic_id")) == str(topic_id)
+                    and item.get("short_name")), "")
+    for candidate in (tracked, resolution.get("project"), post.get("title")):
+        title = usable_title(candidate, topic_id)
+        title = re.sub(r"^[#＃]\d+\s+", "", title)
+        if re.search(r"https?://|www\.", title, re.I):
+            continue
+        name = draft_templates.reply_project_name(title)
+        if (name and len(name) <= 100 and not re.search(r"[@<>\[\]\x00-\x1f*~`\\]", name)
+                and name.casefold() not in ("spark program", "spark program proposal", "ckb eco fund")):
+            return name
+    return ""
+
+
 def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                   internal_pre_review: dict | None = None, forum_username: str | None = None,
                   committee_opinions: dict | None = None, target: dict | None = None,
@@ -941,7 +960,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         proof = settlement.receipt(resolution)
         if proof:
             context["settlement_receipt"] = proof
-        fixed = execution_replies.fixed_decision(resolution, options, language, receipt=proof)
+        project = _completion_project(topic_id, resolution, post) if short_completion else ""
+        fixed = execution_replies.fixed_decision(resolution, options, language, receipt=proof, project=project)
         if fixed:
             context["fixed_decision"] = fixed
         decision_instructions = execution_replies.reply_instructions(basis, fixed)

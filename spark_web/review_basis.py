@@ -479,7 +479,10 @@ def finish_draft(plan, content, sources):
         if decision_sources:
             if "G" in sources:
                 decision_sources.append("G")
-            paragraphs.insert(0, {"text": fixed_decision, "source_ids": decision_sources})
+            # The editor matches one paragraph at a time. Keep the whole notice
+            # protected as a single block in the context and published ledger.
+            paragraphs[:0] = [{"text": part, "source_ids": decision_sources}
+                              for part in _PARAGRAPH_BREAK.split(fixed_decision) if part.strip()]
     used = {key for item in paragraphs for key in item["source_ids"]}
     basis = plan.get("draft_basis")
     if basis is not None:

@@ -4,7 +4,7 @@ from copy import deepcopy
 import re
 from string import Formatter
 
-from . import draft_templates, first_payment
+from . import draft_templates, drafting_characters, execution_replies, first_payment
 
 # Each representative is also an existing route. A historical name remains a
 # first-class lookup key for saved drafts, even when absent from the picker.
@@ -38,7 +38,7 @@ _HINTS = {
     "周报互动-轻柔提醒": "首次、普通、加强和最终提醒共用措辞设置。强度、期限和后果以本轮决议为准。",
     "里程碑评审": "评审通过、暂缓、待补材料共用说明。拨款决定按纪要另行填入，无需写入正文。",
     PAYMENT: "首款与后续付款共用确认收款短句。保留交易信息和原有的进度提醒，仅填写一句英文查收请求。",
-    CONFIRMATION: "短回复只包含结项结论和已核对的资金安排。可选择回复语言。需要正式报告时请单独起草。",
+    CONFIRMATION: "完整验收时祝贺项目完成。部分通过时按已验收部分结项，未获批准的余款不再发放。仅在尾款已付时附上交易哈希并请申请人确认收款。正式报告另行起草。",
     REPORT: "仅调整报告正文的撰写要求，保留既有英文章节。标题、资金明细和结论由工作台填入。",
     "关闭 · 简短通知": "关停、关停并部分拨款或不再拨款共用公开说明。是否拨款和终止范围由决议决定。",
 }
@@ -73,6 +73,17 @@ def _base(key, structure):
     elif key == REPORT:
         sections["format"] = "以便于公开核验的方式简述实际交付、证据、差距和后续安排。"
     return result
+
+
+def _completion_preview(structure):
+    """Use the same renderer for a read-only example, never a saved decision."""
+    lang = structure["opening"]
+    amount = "{金额} CKB（占立项总额的 {比例}）" if lang == "zh" else "{金额} CKB ({比例} of the total grant)"
+    body = execution_replies.completion_notice("{项目简称}", amount, "{交易哈希}", zh=lang == "zh")
+    greeting = draft_templates.opening_text(structure, {}, "申请人", greeting_only=True)
+    signature = drafting_characters.reply_signature(
+        {"account": "", "name": "{署名}"}, lang, draft_templates.LIAISON_SIGNATURE, "reply")
+    return draft_templates.format_reply("", greeting, signature=signature, fixed_decision=body)
 
 
 def catalog(items, data):
@@ -124,6 +135,8 @@ def catalog(items, data):
                     target[field] = changes[field]
             item["shared_fields"] = dict(changes)
         item["structure"] = editor
+        if key == CONFIRMATION:
+            item["preview_text"] = _completion_preview(editor)
     return items
 
 
