@@ -90,7 +90,7 @@ class MeetingRehearsal(unittest.TestCase):
                 request(route, data, {"X-CSRF-Token": session["csrf_token"], **extra})
             self.assertEqual(error.exception.code, 403)
 
-    def test_committee_vote_host_confirm_minutes_and_six_drafts(self):
+    def test_committee_vote_host_confirm_minutes_and_four_drafts(self):
         try:
             from playwright.sync_api import sync_playwright, expect
         except ImportError:
@@ -152,18 +152,13 @@ class MeetingRehearsal(unittest.TestCase):
         find("#weeklyGenerate").click()
         expect(find("#weeklyMessage")).to_contain_text("已进入审阅队列 4 项 · 失败 0 项", timeout=12000)
         pending = request("drafts?status=pending")["drafts"]
-        self.assertEqual(len(pending), 6)
+        self.assertEqual(len(pending), 4)
         for name, payout in (("Aurora", "400,000 CKB"), ("Birch", "100,000 CKB")):
-            pair = [request("drafts/item?id=" + str(d["id"]))["draft_content"]
-                    for d in pending if name in d["title"]]
-            self.assertEqual(len(pair), 2)
-            short, report = sorted(pair, key=len)
+            short, = [request("drafts/item?id=" + str(d["id"]))["draft_content"]
+                      for d in pending if name in d["title"]]
             self.assertIn(payout, short)
             self.assertNotIn("Completion Report", short)
-            self.assertIn("## 2. Deliverables Checklist", report)
-            self.assertIn("## 4. Budget Utilization", report)
-            self.assertIn("## 5. Committee Assessment", report)
-            self.assertIn(payout, report)
+            self.assertNotIn("Budget Utilization", short)
         find("#weeklyReview").click()
         expect(find("#view-review")).to_be_visible()
         self.assertEqual(failures, [])

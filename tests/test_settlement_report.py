@@ -2,7 +2,7 @@
 import unittest
 
 import test_execution_scene_drafts as fixtures
-from spark_web import decision_guard, execution_decisions, review_basis, settlement
+from spark_web import decision_guard, execution_decisions, legacy, review_basis, settlement
 
 
 _HASH = "0x8f99" + "a" * 60
@@ -39,7 +39,9 @@ class SettlementReportTests(unittest.TestCase):
         case.row("final", "通过并结项", project="Tranfr",
                  grant_ckb="697634", paid_ckb="139527", reserved_ckb="0", notice_format="report",
                  note=f"成功结项，80%的剩余资助已拨付，金额 558,107 CKB，交易链接 {_URL}。已核对恢复操作。")
-        plan = case.f.generate()
+        plan = legacy.ai_draft_plan(dict(
+            meeting_id="m", topic_id="101", template="结项报告模板", knowledge_mode="off",
+            resolution_index=0, resolution_fingerprint=case.f.preview()["resolution_fingerprint"]))
         sources = review_basis.generation_sources(plan)
         prompt = review_basis.annotate_prompt(plan["stages"][0]["prompt"], sources)
         self.assertIn("已核对恢复操作", prompt)

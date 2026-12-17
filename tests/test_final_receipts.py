@@ -80,7 +80,7 @@ class FinalReceiptAPI(unittest.TestCase):
             post_stream=dict(posts=[dict(username="alice",post_number=1,cooked="Recovery")]))
         self.f.meeting.update(date="2026-12-17",resolutions=[deepcopy(BASE)])
 
-    def generate(self):
+    def generate(self, *, separate_report=True):
         status,data=self.f.call("/api/business-records")
         self.assertEqual(status,200,data)
         week=next(w for w in data["weeks"] if w["week"]=="2026-12-16")
@@ -95,6 +95,20 @@ class FinalReceiptAPI(unittest.TestCase):
         self.assertTrue(item["selected"],item)
         payload={**self.f.draft_payload(item),**selected,"opinion_fingerprint":entry["opinion_fingerprint"],
                  "knowledge_mode":"off"}
+        self.assertEqual(item["notice_format"], "short")
+        self.assertNotEqual(item["template"], "结项报告模板")
+        with patch.object(server, "_call_ai", side_effect=AssertionError("Report was not requested")) as model:
+            status, data = self.f.call("/api/ai/draft", payload)
+            self.assertEqual(status, 200, data)
+            model.assert_not_called()
+        self.assertNotIn("companion_id", data)
+        self.assertEqual(len(self.f.store.review_drafts()), 1)
+        short = self.f.store.review_document(data["draft_id"])
+        self.assertEqual(short["basis"]["notice_format"], "short")
+        self.assertEqual(short["basis"]["resolution"], self.f.meeting["resolutions"][0])
+        if not separate_report:
+            return short
+        payload = dict(topic_id="101", meeting_id="m1", template="结项报告模板", knowledge_mode="off")
         model_text="""## 1. Project Overview
 A recovery demo was reviewed.
 [[basis:V1]]
@@ -110,9 +124,39 @@ We verified the recovery path."""
             self.assertEqual(model.call_count,1)
             self.assertNotIn(TX,str(model.call_args))
             self.assertNotIn("DONT_SHOW",str(model.call_args))
-        return [self.f.store.review_document(data[k]) for k in ("draft_id","companion_id")]
+        self.assertNotIn("companion_id", data)
+        report = self.f.store.review_document(data["draft_id"])
+        self.assertEqual(report["basis"]["notice_format"], "report")
+        self.assertNotEqual(report["id"], short["id"])
+        self.assertEqual(self.f.store.review_document(short["id"])["revision"], short["revision"])
+        return short, report
 
-    def test_saved_legacy_minutes_give_a_pair_without_editing_existing_data(self):
+    def test_report_heading_failure_leaves_the_saved_reply_untouched(self):
+        self.f.meeting["resolutions"][0]["notice_format"] = "report"
+        short = self.generate(separate_report=False)
+        self.assertIn("558,107 CKB", short["draft_content"])
+        self.assertIn(URL, short["draft_content"])
+        self.assertNotIn("Completion Report", short["draft_content"])
+        single = dict(topic_id="101", meeting_id="m1", template="结项报告模板")
+        with patch.object(server, "_call_ai", return_value=("## Unknown heading\nBody.", None)):
+            status, result = self.f.call("/api/ai/draft", single)
+        self.assertEqual(status, 400, result)
+        self.assertIn("结项报告章节", result["error"])
+        self.assertEqual(len(self.f.store.review_drafts()), 1)
+        self.assertEqual(short["revision"], self.f.store.review_document(short["id"])["revision"])
+        status, _ = self.f.call("/api/ai/draft", dict(single, template=short["template"]))
+        self.assertEqual(status, 409)
+
+    def test_standalone_report_does_not_create_a_reply_or_duplicate_itself(self):
+        single = dict(topic_id="101", meeting_id="m1", template="结项报告模板")
+        status, result = self.f.call("/api/ai/draft", single)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["draft_basis"]["notice_format"], "report")
+        self.assertNotIn("companion_id", result)
+        self.assertEqual(self.f.call("/api/ai/draft", single)[0], 409)
+        self.assertEqual(len(self.f.store.review_drafts()), 1)
+
+    def test_saved_legacy_minutes_allow_two_independent_requests_without_editing_source(self):
         original=deepcopy(self.f.meeting["resolutions"])
         short,report=self.generate()
         self.assertEqual(self.f.meeting["resolutions"],original)

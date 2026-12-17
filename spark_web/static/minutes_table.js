@@ -21,9 +21,11 @@
   const noticeLabels = {short:'简短通知', report:'公开报告'};
   const scopeLabels = {project:'终止项目', funding:'终止资助'};
   const isCompletion = outcome => ['通过并结项', '部分通过并结项'].includes(outcome);
+  const isFinalCompletion = row => row.review_scene==='final' && isCompletion(row.decision || row.outcome);
+  const completionLabels = {short:'结项短回复', report:'正式结项报告'};
   function paymentReceipt(row) {
     const receipt=row.settlement_receipt;
-    if (row.review_scene==='final' && isCompletion(row.decision || row.outcome) &&
+    if (isFinalCompletion(row) &&
         receipt?.amount && /^0x[a-f0-9]{64}$/i.test(receipt.tx_hash)) return receipt;
   }
   function decisionLabel(row) {
@@ -35,16 +37,16 @@
     return row.decision || (row.status === '待定论 · 需回复' ? '待定论' :
       row.status === '本周无更新' ? '—' : row.majority ? '多数' + row.majority : '未决');
   }
-  function replyLabel(row) {
+  function replyLabel(row, draftFormat='short') {
     if (row.review_scene) {
-      const complete = row.review_scene === 'final' && isCompletion(row.decision || row.outcome);
+      const complete = isFinalCompletion(row);
       const receipt = paymentReceipt(row);
       const pay = {defer:'暂缓决定', all:'批准全部尾款', stop:'不再拨款', approve:complete?'批准部分尾款':'批准拨款'};
       const amount = receipt?.amount || row.payout_ckb;
       return [row.milestone_id, row.reminder_level === 'first' ? '首次更新提醒' : reminderLabels[row.reminder_level],
         receipt ? '尾款已付' : complete && amount==='0' ? '无新增尾款' : pay[row.funding_action],
         amount && amount!=='0' && amount + ' CKB',
-        complete ? '短回复及结项报告' : noticeLabels[row.notice_format]].filter(Boolean).join(' · ');
+        complete ? completionLabels[draftFormat] : noticeLabels[row.notice_format]].filter(Boolean).join(' · ');
     }
     return [row.milestone_id, row.reply_matter !== 'funding' && fundingLabels[row.funding_action],
       reminderLabels[row.reminder_level], scopeLabels[row.closure_scope], noticeLabels[row.notice_format]]
@@ -186,7 +188,8 @@
     }
     for (const d of record.drafts || []) {
       const state = d.floor ? '已发布' : typeof draftProgress === 'function' ? draftProgress(d) : '待审阅';
-      history.append(el('div', '', '回复 #' + d.number + ' · ' + state + (d.floor ? '' : ' ' + d.count + '/3')));
+      const label = completionLabels[d.notice_format] || '回复';
+      history.append(el('div', '', label + ' #' + d.number + ' · ' + state + (d.floor ? '' : ' ' + d.count + '/3')));
     }
     for (const pub of record.publications || []) {
       if (/^\d+$/.test(row.topic_id) && /^\d+$/.test(pub.floor)) {
@@ -474,7 +477,7 @@
         lastWasMemo=hidden;
       }
       const tips = [];
-      if (isCompletion(value)) tips.push('结项短回复与正式报告分别生成，分别审阅。');
+      if (isCompletion(value)) tips.push('会议纪要只生成结项短回复。正式结项报告可稍后在「AI 起草」中单独生成。');
       if (value === '部分通过并结项') tips.push('未完成部分不再要求交付，余下未获批准的资助不再发放。');
       if (funding==='all') tips.push('全部尾款按立项锁定总量扣除此前已发放和已批准未付的 CKB 计算。');
       if (funding==='approve') tips.push('比例只按立项总额计算。');
@@ -1089,5 +1092,6 @@
   }
 
   window.MinutesTable = {render, editResolution, isPrior, groups, decisionOptions, confirmOptions, validFunding,
-    decisionLabel, replyLabel, recordedReply, replyKeys, sceneNames, reviewCard, executionFields};
+    decisionLabel, replyLabel, recordedReply, replyKeys, sceneNames, reviewCard, executionFields,
+    isFinalCompletion, completionLabels};
 })();

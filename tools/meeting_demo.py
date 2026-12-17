@@ -297,7 +297,7 @@ CLIENT = """
       if(control)control.checked=false;
     }
     document.getElementById('view-meeting-items').insertAdjacentHTML('afterbegin',
-      '<p id="demo-help" class="panel">可在「回复模板」试改核心模板。已预填三位委员的模拟表决，可切换身份重投。主持人进入会议模式，逐项确认后，在会议纪要中勾选并生成草稿。结项将生成简短回复与公开报告。<br>所有身份共用本机演练状态。切换身份会刷新页面，请先保存。AI 使用固定示例，无法发帖或转账。结束演练将清空数据。</p>');
+      '<p id="demo-help" class="panel">可在「回复模板」试改核心模板。已预填三位委员的模拟表决，可切换身份重投。主持人进入会议模式，逐项确认后，在会议纪要中勾选并生成草稿。结项只生成简短回复，正式报告可另行起草。<br>所有身份共用本机演练状态。切换身份会刷新页面，请先保存。AI 使用固定示例，无法发帖或转账。结束演练将清空数据。</p>');
     switchView('meeting-items');
     // Keep all demo controls in the same tab on systems without picture-in-picture.
     const popupHint = '可在工作台内评审，或点击「项目浮窗」重试。';
