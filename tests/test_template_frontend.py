@@ -81,41 +81,23 @@ suite.catch(error => { console.error(error); process.exitCode = 1; });
                                 text=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def run_pre_review_week(self, scenario):
+    def run_agenda(self, scenario):
         node = shutil.which("node") or shutil.which("node.cmd")
         if node is None:
-            self.skipTest("Node.js is required for the pre-review week test")
+            self.skipTest("Node.js is required for the agenda projection test")
         script = Path(__file__).with_name("pre_review_week_test.js")
         result = subprocess.run([node, str(script), str(STATIC), scenario], capture_output=True,
                                 text=True, encoding="utf-8", timeout=10)
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, output)
-        self.assertIn("PRE_REVIEW_WEEK_TEST_OK", result.stdout, output)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_pre_review_week_defaults_to_latest_saved_results(self):
-        self.run_pre_review_week(
-            '{"current":"2026-12-09","weekly":"2026-12-02",'
-            '"decisions":[{"week":"2026-12-02"}],"imports":{"board":{"week":"2026-12-02"}},'
-            '"expected":"2026-12-02"}'
-        )
+    def test_agenda_projection_excludes_prior_week_candidates(self):
+        self.run_agenda("projection")
 
-    def test_pre_review_week_waits_for_initial_data_before_saving_default(self):
-        self.run_pre_review_week(
-            '{"current":"2026-12-09","weekly":"2026-12-02",'
-            '"decisions":[{"week":"2026-12-02"}],"imports":{"board":{"week":"2026-12-02"}},'
-            '"initialEmpty":true,"expected":"2026-12-02"}'
-        )
+    def test_empty_projection_cannot_restore_previous_cards(self):
+        self.run_agenda("empty")
 
-    def test_pre_review_week_restores_saved_user_choice(self):
-        self.run_pre_review_week(
-            '{"current":"2026-12-16","weekly":"2026-12-09",'
-            '"decisions":[{"week":"2026-12-09"}],"imports":{"board":{"week":"2026-12-09"}},'
-            '"stored":"2026-12-09","expected":"2026-12-09"}'
-        )
+    def test_current_report_only_adds_new_candidates_without_ai(self):
+        self.run_agenda("new")
 
-    def test_pre_review_week_works_when_browser_storage_is_denied(self):
-        self.run_pre_review_week(
-            '{"current":"2026-12-09","weekly":"2026-12-02",'
-            '"decisions":[{"week":"2026-12-02"}],"imports":{"board":{"week":"2026-12-02"}},'
-            '"storageDenied":true,"expected":"2026-12-02"}'
-        )
+    def test_legacy_cache_cannot_shadow_formal_stage(self):
+        self.run_agenda("duplicate")

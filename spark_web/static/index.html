@@ -20,7 +20,7 @@
 <div id="boardPreReviewTools" class="toolbar" hidden>
   <input id="boardPreReviewSearch" type="search" aria-label="搜索 Pre-review 提案" placeholder="按项目、作者或 Topic ID 搜索">
   <label class="inline-check" data-committee-only><input id="boardPreReviewSelectAll" class="check" type="checkbox">全选当前结果中的提案</label>
-  <button id="boardPreReviewImport" data-committee-only class="primary" type="button" disabled>导入上会预审</button>
+  <button id="boardPreReviewImport" data-committee-only class="primary" type="button" disabled>导入上会项目</button>
   <button id="boardPreReviewOpen" type="button" hidden>查看上会项目</button>
   <span id="boardPreReviewStatus" class="muted" role="status"></span>
 </div><div id="boardGrid" class="cards"></div></section>
@@ -59,7 +59,7 @@
         <label id="templateNameLabel">模板名称<input id="templateName" maxlength="120" readonly></label>
         <label>说明<textarea id="templateDesc" maxlength="2000" rows="2" readonly></textarea></label>
         <div class="form-row">
-          <label id="templateKindLabel">起草类型<select id="templateKind"><option value="reply">项目回帖</option><option value="pre_review">个人预审反馈</option><option value="report">报告 / 公告</option></select></label>
+          <label id="templateKindLabel">起草类型<select id="templateKind"><option value="reply">项目回帖</option><option value="report">报告 / 公告</option></select></label>
           <label id="templateOpeningLabel"><span id="templateOpeningCaption">开场</span><select id="templateOpening"><option id="templateOpenEn" value="en">按公开回复生成英文开场</option><option id="templateOpenZh" value="zh">按公开回复生成中文开场</option><option id="templateOpeningOff" value="off">由模板处理开场</option></select></label>
           <label id="templateKnowledgeLabel">技术知识<select id="templateKnowledge"><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label>
         </div>
@@ -109,8 +109,8 @@
     <button id="loadOpinionDraftPlan" type="button">读取会前意见并批量起草</button>
   </div>
   <div class="grid-2 draft-grid">
-    <section class="panel"><label>起草模板<select id="draftTemplate" aria-describedby="draftTemplateHint"></select></label><p id="draftTemplateHint" class="muted" aria-live="polite" hidden></p><div class="form-row"><label>人物风格<select id="draftCharacter"></select></label><label>AI 模型<select id="draftModel"></select></div><p id="draftSigner" class="muted" hidden></p><label>项目帖子<select id="draftProject"><option value="">手动输入 URL</option></select></label><label>项目帖子 URL<input id="draftUrl" placeholder="https://talk.nervos.org/t/.../12345"></label><label>关联会议<select id="draftMeeting"><option value="">不关联</option></select></label><div class="actions"><button id="loadResolution">📋 读取会议纪要并匹配</button><button id="openPreReviewAgenda" type="button">查看上会预审</button><span id="resolutionPreview" class="muted"></span></div><label>技术知识<select id="draftKnowledge"><option value="">按所选模板</option><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label><label class="inline-check"><input id="draftUseWeekly" class="check" type="checkbox" checked> 使用匹配的巡查周报</label><details class="draft-situation-choices"><summary>核对本次诉求与结论</summary><p class="muted">项目阶段取自 Talk 当前标签。</p><div class="form-row"><label>本次诉求<select id="draftMatter"></select></label><label>本次结论<select id="draftOutcome"></select></label></div></details><label>补充内容<textarea id="draftSupplement" class="short"></textarea></label><button id="generateDraft" class="primary wide">生成单帖草稿</button><div class="actions"><button id="refreshDraftPage">🔄 刷新本页</button><span id="draftStatus" class="muted"></span></div></section>
-    <section class="panel"><div class="panel-head"><h2>最终回复草稿</h2><div><button id="copyDraft">复制</button><button id="translateDraft">中英互译</button> <a id="draftOpenOriginal" target="_blank" rel="noreferrer" hidden>打开论坛原帖 ↗</a></div></div><textarea id="draftOutput" class="output"></textarea><details id="draftContext" hidden><summary>查看三项起草依据</summary><div id="draftContextContent" class="draft-context"></div></details><details><summary>查看生成 Prompt</summary><textarea id="draftPrompt" class="short" readonly></textarea></details><details id="analysisDetails" hidden><summary>预审分析报告（阶段一）</summary><textarea id="draftAnalysis" class="medium" readonly></textarea></details></section>
+    <section class="panel"><label>起草模板<select id="draftTemplate" aria-describedby="draftTemplateHint"></select></label><p id="draftTemplateHint" class="muted" aria-live="polite" hidden></p><div class="form-row"><label>人物风格<select id="draftCharacter"></select></label><label>AI 模型<select id="draftModel"></select></div><p id="draftSigner" class="muted" hidden></p><label>项目帖子<select id="draftProject"><option value="">手动输入 URL</option></select></label><label>项目帖子 URL<input id="draftUrl" placeholder="https://talk.nervos.org/t/.../12345"></label><label>关联会议<select id="draftMeeting"><option value="">不关联</option></select></label><div class="actions"><button id="loadResolution">📋 读取会议纪要并匹配</button><button id="openAgenda" type="button">查看上会项目</button><span id="resolutionPreview" class="muted"></span></div><label>技术知识<select id="draftKnowledge"><option value="">按所选模板</option><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label><label class="inline-check"><input id="draftUseWeekly" class="check" type="checkbox" checked> 使用匹配的巡查周报</label><details class="draft-situation-choices"><summary>核对本次诉求与结论</summary><p class="muted">项目阶段取自 Talk 当前标签。</p><div class="form-row"><label>本次诉求<select id="draftMatter"></select></label><label>本次结论<select id="draftOutcome"></select></label></div></details><label>补充内容<textarea id="draftSupplement" class="short"></textarea></label><button id="generateDraft" class="primary wide">生成单帖草稿</button><div class="actions"><button id="refreshDraftPage">🔄 刷新本页</button><span id="draftStatus" class="muted"></span></div></section>
+    <section class="panel"><div class="panel-head"><h2>最终回复草稿</h2><div><button id="copyDraft">复制</button><button id="translateDraft">中英互译</button> <a id="draftOpenOriginal" target="_blank" rel="noreferrer" hidden>打开论坛原帖 ↗</a></div></div><textarea id="draftOutput" class="output"></textarea><details id="draftContext" hidden><summary>查看三项起草依据</summary><div id="draftContextContent" class="draft-context"></div></details><details><summary>查看生成 Prompt</summary><textarea id="draftPrompt" class="short" readonly></textarea></details></section>
   </div>
   <section class="panel meeting-draft-plan" id="meetingDraftPlan" hidden>
     <div class="panel-head"><h2 id="meetingDraftPlanTitle">会议批量起草清单</h2><span id="meetingDraftSummary" class="muted"></span></div>
@@ -199,10 +199,10 @@
 </section>
 <div class="toolbar">
   <button id="miRefresh" class="primary">🔄 刷新上会项目</button>
-  <label class="inline-check">预审周次<select id="miPreReviewWeek" aria-label="预审周次"></select></label>
+  <span id="miAgendaWeek" class="muted"></span>
   <span id="miStatus" class="muted"></span>
 </div>
-<div id="recordProgress" class="actions" aria-label="项目进度，可多状态重叠"></div><div id="preReviewImports" class="pre-review-imports" aria-label="预审导入进度" hidden></div>
+<div id="recordProgress" class="actions" aria-label="项目进度，可多状态重叠"></div>
 <div class="mi-view-controls" role="group" aria-label="上会项目显示栏">
   <button type="button" data-mi-focus="all" aria-pressed="true" aria-controls="miLayout">全部</button>
   <button type="button" data-mi-focus="in_progress" aria-pressed="false" aria-controls="miCol-in_progress">In-Progress</button>
@@ -237,7 +237,13 @@
     <p class="muted">详情已在浮窗中。点击其他项目可切换浮窗内容。</p>
     <button id="miDetailRestore" type="button">收回浮窗</button>
   </div>
-</div></div></section>
+</div></div>
+<details class="panel" id="miPreArchive">
+  <summary>历史预审存档（只读）</summary>
+  <p class="muted">旧版 AI 预审记录仅供查阅，不参与本周评审、排序或起草。</p>
+  <div id="miPreArchiveBody" class="stack"></div>
+</details>
+</section>
 <section class="view" id="view-notion"><div class="metrics small"><article><span>待执行</span><strong id="nPending">—</strong></article><article><span>冲突</span><strong id="nConflict">—</strong></article><article><span>已核验</span><strong id="nVerified">—</strong></article></div><div class="split-row"><section class="panel split-main" id="notionPreviewPanel"><div class="panel-head"><h2>Notion 网页预览</h2><span class="flex-spacer"></span><button id="reconcileNotion">重新检索并对账</button></div><div id="previewTabs" class="subtabs"></div><div id="previewFrames"></div></section><section class="panel split-side" id="notionStatusPanel"><div class="panel-head"><h2>Notion 表单现状（对账）</h2></div><p id="notionOverviewStatus" class="muted"></p><div id="notionSources" class="stack"></div></section></div><section class="panel"><div class="panel-head"><h2>链上交易检索</h2><span class="muted">重要交易记录表 ← CKB 主网</span></div><div class="toolbar"><button id="scanChainMain">检索主钱包交易</button><button id="scanChainMultisig">检索多签钱包交易</button><button id="showChainMainCache">显示上次主钱包结果</button><button id="showChainMultisigCache">显示上次多签结果</button><span id="chainScanStatus" class="muted"></span></div><div id="chainPreview" class="chain-preview"></div></section><section class="panel"><div class="panel-head"><h2>同步作业（按项目）</h2></div><div id="projectJobs" class="stack"></div></section><section class="panel manual"><h2>手动修正与执行</h2><div class="form-row"><label>工作流<select id="workflow"><option value="new-project">新项目入库</option><option value="weekly">每周更新</option><option value="completion">结项 / 关停</option></select></label></div><textarea id="payload" class="medium mono" placeholder="粘贴或修正 JSON 对象"></textarea><button id="execute" class="primary">执行并回读验证</button></section></section>
 <section class="view" id="view-audit"><section class="panel table-wrap"><table><thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>详情</th></tr></thead><tbody id="auditRows"></tbody></table></section></section>
 <section class="view" id="view-settings">

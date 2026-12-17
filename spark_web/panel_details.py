@@ -156,7 +156,7 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
                               "ORDER BY week DESC LIMIT 1", (topic, week)).fetchone()
     if not (current or project or weekly_row or reviews or record_rows or historical):
         return None
-    is_current = bool(current or weekly_row or info.get("bucket") in _BUCKETS or week in reviews
+    is_current = bool(current or weekly_row or info.get("bucket") in _BUCKETS
                       or latest.get("week") == week and latest.get("roster"))
     when = week if is_current else max(latest.get("week", ""), max(reviews, default=""),
                                        historical[0] if historical else "") or week
@@ -167,6 +167,7 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
         pre = None
     if pre:
         pre = {k: pre.get(k) or "" for k in ("outcome", "reason", "analysis", "week", "source")}
+        pre["archived"] = True
     bucket = (info.get("bucket") or phase or weekly_row.get("bucket") or latest.get("phase")
               or ("pre_review" if pre else ""))
     signal = (cached.get("applicant_updates") or {}).get(topic) or {}
