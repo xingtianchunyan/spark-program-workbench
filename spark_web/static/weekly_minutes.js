@@ -376,11 +376,12 @@
         lines.push('', '### '+name+' · '+minutesCell(MinutesTable.sceneNames[row.review_scene]));
         const fields={request_floor:'申请楼层',request_summary:'申请人诉求',checklist:'交付核验',
           grant_source:'立项依据',grant_usd:'立项总额（USD）',grant_ckb:'立项总量（CKB）',
-          paid_ckb:'已付（CKB）',reserved_ckb:'已批未付（CKB）',payout_ckb:'本次批准（CKB）',
+          paid_ckb:'此前已付（CKB）',reserved_ckb:'此前已批未付（CKB）',payout_ckb:row.settlement_receipt?'本次已发放尾款（CKB）':'本次批准（CKB）',
           follow_up:'后续要求',internal_note:'内部备注'};
         for(const [key,label] of Object.entries(fields)){
           if(row[key])lines.push('',label+' · '+minutesCell(row[key]));
         }
+        if(row.settlement_receipt)lines.push('', '尾款交易 · '+minutesCell(row.settlement_receipt.tx_hash));
       }
       if('memo' in row)lines.push('', '### '+name+' · 内部备注','',
         [minutesCell(row.memo),row.memo_budget&&'待核预算 '+minutesCell(row.memo_budget),
