@@ -53,7 +53,7 @@ _REQUEST = re.compile(
     r"请(?:你|您|团队|申请人|开发者)?(?:进一步)?(?:补|提交|提供|说明|明确|确认|回复|修复|更新|分享|澄清|解释|上传|核对)|"
     r"要求(?:申请人|团队|开发者)|(?:需要|须|必须)(?:申请人|团队|开发者|补充|补交|提供|提交|说明|修复)|"
     r"\b(?:please|must|need you to|require you to|could you|would you)\b", re.I)
-_REASON = re.compile(r"因为|由于|原因|理由|因此|无法判断|不足以|\b(?:reason|because|due to|insufficient)\b", re.I)
+_REASON = re.compile(r"因为|由于|原因|理由|因此|无法判断|不足以|范围(?:太大|过大|过宽|过广|不符)|超出.{0,18}范围|\b(?:reason|because|due to|insufficient)\b", re.I)
 _OBSERVATION = re.compile(
     r"已(?:核对|验证|核实|确认|发布|提交|完成|实现|提供|上线|更新)|未(?:能|提供|完成)|无法|不能|失败|"
     r"发现|反馈|问题|较慢|过慢|太慢|耗时|太久|时间(?:太长|过长|较长)|不稳定|报错|体验|"
@@ -145,6 +145,9 @@ def _thread(plan, topic, context):
         post = visible[number]
         user = str(post.get("username") or "").casefold()
         if user not in (author, "xingtianchunyan") or str(post.get("topic_id", topic["id"])) != str(topic["id"]):
+            continue
+        # Never backfill an excluded latest reply with a superseded applicant plan.
+        if user == author and number != cutoff:
             continue
         if str(post.get("acting_username", user)).casefold() != user:
             continue

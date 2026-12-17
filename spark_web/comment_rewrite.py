@@ -8,7 +8,7 @@ from decimal import Decimal
 from . import ai_usage, committee_writing, decision_guard, legacy
 from .execution_decisions import FUNDING
 
-_INTERNAL = re.compile(r"\[\[\s*(?:/\s*)?(?:basis|minutes|decision|review|thanks|closing|grant)\b|"
+_INTERNAL = re.compile(r"\[\[\s*(?:/\s*)?(?:basis|minutes|decision|review|thanks|closing|grant|reason|ask|suggestion|point|offer|arrangement)\b|"
                        r"</?think\b|[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", re.I)
 _NUMBER = r"[+−-]?\d+(?:,\d{3}){0,8}(?:\.\d+)?"
 _CURRENCY = r"(?:USD[ICT]?|CKB|美元|美金|刀)"
