@@ -1,0 +1,138 @@
+"""Exercise a real host transaction through the weekly drafting API, offline."""
+from unittest.mock import patch
+import unittest
+
+from spark_web import (agenda_rounds, execution_decisions, execution_funds, legacy, live_meeting,
+                       server, weekly_minutes)
+from spark_web.storage import ReviewConflict, utcnow
+import test_meeting_draft_api as fixtures
+
+HOST, A, B = "xingtianchunyan", "hanssen", "zz_tovarishch"
+WEEK = "2026-12-09"
+LOCKED = dict(grant_usd="1000", grant_ckb="500000", grant_source="立项第 5 楼", paid_ckb="300000",
+              reserved_ckb="50000")
+
+
+class ExecutionWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.api = fixtures.MeetingDraftApiTests()
+        self.api.setUp()
+        self.addCleanup(self.api.tearDown)
+        self.store = self.api.store
+        self.api.data["meetings"] = []
+        legacy.fetch_topic.side_effect = lambda _: dict(id=101, title="Tranfr", tags=["In-Progress"],
+            post_stream=dict(posts=[dict(username="alice", post_number=1, cooked="Recovery"),
+                                    dict(username="alice", post_number=30, cooked="Please review the final delivery.")]))
+        with self.store.transaction() as conn:
+            agenda_rounds.sync(conn, WEEK, {"101": dict(title="Tranfr", bucket="in_progress")}, [], utcnow())
+        self.view = live_meeting.action(self.store, HOST, WEEK, dict(action="start", topics=["101"]))
+
+    def act(self, action, who=HOST, **data):
+        self.view = live_meeting.action(self.store, who, WEEK, dict(
+            action=action, **{k: self.view[k] for k in ("token", "session_id", "revision")}, **data))
+
+    def vote(self, member, scene, decision, budget=""):
+        self.store.save_meeting_opinion("101", WEEK, member, decision, "评审意见",
+                                        review_scene=scene, budget=budget,
+                                        round_number=self.view["current"]["number"])
+        self.view = live_meeting.state(self.store, HOST, WEEK)
+
+    def test_async_answer_keeps_the_reviewed_floor_and_rejects_ambiguous_questions(self):
+        request = dict(scene="progress", request_floor="30", request_hash="b"*64,
+                       request_summary="Where should we publish the demo?", requests=[{"floor": "30"}])
+        with patch.object(server.execution_signals, "describe", return_value=request):
+            for member in (A, B):
+                self.vote(member, "progress", "回应问题")
+        with self.store.read_snapshot() as db:
+            info = agenda_rounds.read(db, "101", WEEK)
+            ballots = weekly_minutes._snapshot(db, "101", WEEK)
+            row = weekly_minutes.automatic("101", info, ballots)
+            self.assertEqual(row["request_floor"], "30")
+            self.assertEqual(row["request_hash"], request["request_hash"])
+            self.assertIsNone(weekly_minutes.automatic("101", dict(info, execution_ambiguous=True), ballots))
+
+    def test_host_override_archives_ballots_and_cannot_promote_nonmajority(self):
+        self.vote(A, "progress", "提醒更新")
+        before = self.view
+        with self.assertRaises(PermissionError):
+            self.act("scene", A, review_scene="milestone")
+        self.act("scene", review_scene="milestone")
+        self.assertNotEqual(before["revision"], self.view["revision"])
+        self.assertEqual(self.view["missing"], sorted(live_meeting.meeting_agenda.VOTING_MEMBERS))
+        self.assertEqual(self.view["current"]["execution"]["scene"], "milestone")
+        self.assertEqual(self.store.agenda_context("101", WEEK)["past"][-1]["items"][0]["note"], "评审意见")
+        with self.assertRaises(ReviewConflict):
+            self.vote(A, "progress", "暂无沟通")
+        with self.assertRaises(ValueError):
+            self.act("next", decision="通过评审", review_scene="milestone", force=True)
+        self.vote(A, "milestone", "通过评审", "20%")
+        self.vote(B, "milestone", "通过评审", "30%")
+        self.assertTrue(self.view["budget_conflict"])
+        self.assertEqual(self.view["suggested_budget"], "")
+        with self.assertRaises(ValueError):
+            self.act("next", decision="通过评审", review_scene="milestone", force=True,
+                     funding_action="approve", **LOCKED)
+        self.act("next", decision="通过评审", review_scene="milestone", force=True, milestone_id="M2",
+                 funding_action="approve", budget="25%", **LOCKED)
+        with self.store.read_snapshot() as conn:
+            stored, = weekly_minutes.resolutions(conn, WEEK)
+            self.assertEqual(stored["payout_ckb"], "125000")
+            self.assertEqual(execution_funds.snapshot(conn, "101")["reserved_ckb"], "175000")
+        self.assertEqual(self.view["phase"], "review")
+
+    def test_approval_pair_atomic_independent_and_no_duplicate(self):
+        self.act("scene", review_scene="final")
+        for member in (A, B):
+            self.vote(member, "final", "通过并结项")
+        self.act("next", review_scene="final", decision="通过并结项", force=True,
+                 request_floor="30", checklist="已核验恢复操作", internal_note="PRIVATE_OPINION",
+                 funding_action="all", **LOCKED)
+        status, data = self.api.call("/api/business-records")
+        self.assertEqual(status, 200, data)
+        entry = next(x for x in data["weeks"] if x["week"] == WEEK)["rows"][0]
+        self.assertTrue(entry["selectable"], entry)
+        selected = dict(week=WEEK, meeting_id="async-"+WEEK, minutes_selection=[
+            dict(key=entry["key"], revision=entry["revision"])])
+        status, preview = self.api.call("/api/ai/meeting-drafts/plan", selected)
+        self.assertEqual(status, 200, preview)
+        item = preview["items"][0]
+        self.assertTrue(item["selected"], item)
+        payload = {**self.api.draft_payload(item), **selected,
+                   "opinion_fingerprint": entry["opinion_fingerprint"], "knowledge_mode": "off"}
+        with patch.object(server, "_call_ai", return_value=(None, "model unavailable")):
+            self.assertNotEqual(self.api.call("/api/ai/draft", payload)[0], 200)
+            self.assertFalse(self.store.review_drafts())
+        with patch.object(server, "_call_ai", return_value=("Recovery demo verified.\n[[basis:V1]]", None)) as model:
+            status, drafted = self.api.call("/api/ai/draft", payload)
+            self.assertEqual(status, 200, drafted)
+            self.assertEqual(model.call_count, 1)
+            self.assertNotIn("PRIVATE_OPINION", str(model.call_args))
+        short = self.store.review_document(drafted["draft_id"])
+        report = self.store.review_document(drafted["companion_id"])
+        self.assertEqual([short["basis"]["notice_format"], report["basis"]["notice_format"]], ["short", "report"])
+        self.assertIn("150,000 CKB", short["draft_content"])
+        self.assertNotIn("Recovery demo", short["draft_content"])
+        self.assertIn("Completion Report", report["draft_content"])
+        self.assertIn("Recovery demo verified", report["draft_content"])
+        self.assertNotIn("PRIVATE_OPINION", report["draft_content"])
+        with self.assertRaises(ValueError):
+            self.store.edit_review_draft(short["id"], short["revision"],
+                                         short["draft_content"].replace("150,000", "350,000"))
+        self.store.edit_review_draft(report["id"], report["revision"],
+                                     report["draft_content"].replace("Recovery demo", "Recovery walkthrough"))
+        self.assertEqual(short["revision"], self.store.review_document(short["id"])["revision"])
+        self.assertEqual(self.api.call("/api/ai/draft", payload)[0], 409)
+        self.assertEqual(len(self.store.review_drafts()), 2)
+
+    def test_scene_constraints_and_settings(self):
+        self.assertEqual(self.api.call("/api/execution-settings", {"first_days": 0})[0], 400)
+        self.assertEqual(self.api.call("/api/execution-settings", {"first_days": 8})[0], 200)
+        self.assertEqual(self.api.call("/api/execution-settings", {"topic_id": "101", "first_days": 5})[0], 200)
+        self.assertEqual(self.api.call("/api/execution-settings?topic_id=101")[1]["settings"]["first_days"], 5)
+        self.assertEqual(self.api.call("/api/execution-settings")[1]["settings"]["first_days"], 8)
+        for row in [dict(review_scene="milestone", decision="通过并结项", **LOCKED),
+                    dict(review_scene="final", decision="待补充说明", note=""),
+                    dict(review_scene="progress", decision="提醒更新", funding_action="approve", budget="20%"),
+                    dict(weekly_phase="pending", review_scene="progress", decision="暂无沟通")]:
+            with self.assertRaises(ValueError):
+                execution_decisions.check_record(row)
