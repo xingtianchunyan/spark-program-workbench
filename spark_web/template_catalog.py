@@ -86,12 +86,20 @@ def _completion_preview(structure):
     return draft_templates.format_reply("", greeting, signature=signature, fixed_decision=body)
 
 
+def retired_review(name, item):
+    """Old overrides may have changed the template kind, but a retired route stays read-only."""
+    return (name == "预审反馈" or (item.get("structure") or {}).get("kind") == "pre_review"
+            or (item.get("role_template") or {}).get("matter") == "pre_review")
+
+
 def catalog(items, data):
     """Annotate an in-memory catalog; never rewrite the user's older overrides."""
     profiles = data.get("core_templates") or {}
     for name, item in items.items():
         key = FAMILY.get(name, "")
-        if item.get("role_template"):
+        if retired_review(name, item):
+            group = "archive"
+        elif item.get("role_template"):
             group = "personal"
         elif name in GROUPS:
             group = "core"
@@ -111,6 +119,8 @@ def catalog(items, data):
         if group == "archive":
             item["hints"] = ("保留旧稿、历史决议和原有自定义内容。共用设置请编辑「" + title + "」。"
                              if key else "保留历史草稿及旧决议的模板引用。")
+            if retired_review(name, item):
+                item["hints"] = "预审决议模板已归档，仅供查看。新提案通过上会项目进行委员会立项评审。"
         if group != "core":
             continue
         fields = _EDITABLE.get(key, _FIELDS)

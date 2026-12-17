@@ -24,7 +24,9 @@ def sample_catalog():
     catalog["待定旧版"] = dict(template_group="archive", core_key="key1", source_text="历史措辞", display_name="待定旧版",
                                 can_edit=False, can_select=False, can_batch_select=False)
     catalog["自定义"] = dict(template_group="other", structure=dict(kind="reply", sections={"format": "<i>正文</i>"}))
-    catalog["预审反馈"] = dict(template_group="other", structure=dict(kind="pre_review"), can_batch_select=False)
+    # A stale catalog can still mark the retired pre-review template as selectable.
+    catalog["预审反馈"] = dict(template_group="other", structure=dict(kind="pre_review"),
+                               source_text="保留的预审指引", can_select=True, can_batch_select=True)
     catalog["限自动"] = dict(template_group="other", can_select=False, can_batch_select=False)
     catalog["仅单帖"] = dict(template_group="other", can_select=True, can_batch_select=False)
     for account in ["hanssen", "xingtianchunyan"]:
@@ -112,8 +114,9 @@ class TemplateCatalogBrowser(unittest.TestCase):
         self.assertNotIn("待定旧版", options)
         self.assertNotIn("限自动", options)
         self.assertIn("仅单帖", options)
-        find("#draftTemplate").select_option("预审反馈")
-        self.assertEqual(find("#generateDraft").text_content(), "生成内部预审决议")
+        self.assertNotIn("预审反馈", options)
+        self.assertEqual(find("#generateDraft").text_content(), "生成单帖草稿")
+        self.assertEqual(find('#templateKind option[value="pre_review"]').count(), 0)
 
     def test_completion_example_is_plain_text_and_never_submitted(self):
         page, find = self.page, self.page.locator
@@ -131,7 +134,12 @@ class TemplateCatalogBrowser(unittest.TestCase):
         page, find = self.page, self.page.locator
         page.set_viewport_size({"width":375, "height":760})
         find("#archiveTemplateTab").click()
-        self.assertEqual(find("#templateList button").all_text_contents(), ["待定旧版"])
+        self.assertEqual(find("#templateList button").all_text_contents(), ["待定旧版", "预审反馈"])
+        find('#templateList [data-template="预审反馈"]').click()
+        self.assertTrue(find("#draftFromTemplate").is_hidden())
+        self.assertTrue(find("#editTemplate").is_hidden())
+        self.assertEqual(find("#templateContent").input_value(), "保留的预审指引")
+        find('#templateList [data-template="待定旧版"]').click()
         self.assertTrue(find("#draftFromTemplate").is_hidden())
         self.assertTrue(find("#editTemplate").is_hidden())
         find("#templateOriginal summary").click()

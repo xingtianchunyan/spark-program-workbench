@@ -5,6 +5,8 @@ import re
 import unittest
 from urllib.parse import urlsplit, parse_qs
 
+from spark_web.meeting_agenda import ballot_rules
+
 
 STATIC = Path(__file__).resolve().parents[1] / "spark_web" / "static"
 LIAISON = "xingtianchunyan"
@@ -170,9 +172,9 @@ class MeetingUI(unittest.TestCase):
         p = self.page
         p.evaluate("""([member, week, queue])=>{
           state={session:{username:member,forum_username:member,role:'operator'},records:[]};
-          currentAgendaWeek=preReviewWeek=week;
-          lastMeetingItems={items:{in_progress:[{post_id:'32',title:'MeterNet'}],
+          state.agenda={week,items:{in_progress:[{post_id:'32',title:'MeterNet'}],
             pending:[{post_id:'11',title:'CellCat'}],pre_review:[{post_id:'90',title:'FiberVPN'}]}};
+          lastMeetingItems={items:{pre_review:[{post_id:'32',title:'Old'}, {post_id:'91',title:'Stale'}]}};
           $('#view-overview').classList.remove('active');
           $('#view-meeting-items').classList.add('active');
           renderMeetingItems();
@@ -381,6 +383,185 @@ class MeetingUI(unittest.TestCase):
         }""")
         p.keyboard.press("Escape")
         self.assertEqual(p.evaluate("reviewCloseCalls"), 1)
+
+    def test_mixed_weeks_show_one_current_card_per_topic_and_keep_formal_review(self):
+        page = self.page
+
+        def cards(ids):
+            return [dict(post_id=str(i), title="Topic " + str(i)) for i in ids]
+
+        items = dict(in_progress=cards(range(1, 11)), pending=cards([11, 12]), pre_review=[])
+        old = [dict(week="2026-12-09", topic_id=str(i), phase="pre_review", title="Old",
+                    history=[], formal=[], votes={}, publications=[{"floor": 3}], alerts=[], drafts=[])
+               for i in (1, 2, 11)]
+        current = [dict(r, week=WEEK, phase="pending" if r["topic_id"] == "11" else "in_progress",
+                        publications=[], new_floors=[4]) for r in old]
+        snapshot = dict(records=old + current, agenda=dict(week=WEEK, items=items))
+        requests = []
+        page.on("request", lambda req: requests.append(urlsplit(req.url).path))
+        page.route("**/api/business-records", lambda route: route.fulfill(json=snapshot))
+        page.evaluate("""() => {
+          state={session:{username:'xingtianchunyan',role:'operator'},records:[]};
+          localStorage.setItem('sparkPreReviewWeek','2026-12-09');
+          weeklyAgendaWeek='2026-12-02';
+          forumWeeklyAgenda=[{bucket:'pre_review',topic_id:'11',title:'Stale report',entries:[]}];
+          lastMeetingItems={items:{pre_review:[{post_id:'1',title:'Stale cache'}]}};
+          $('#view-overview').classList.remove('active');
+          $('#view-meeting-items').classList.add('active');
+          return refreshRecords('meeting-items');
+        }""")
+        self.assertEqual(page.evaluate("currentAgendaWeek"), WEEK)
+        self.assertEqual(page.locator("#miPreReviewWeek,.mi-pre-review-group").count(), 0)
+        self.assertEqual([page.locator(f"#mi-{key} .mi-item").count() for key in items], [10, 2, 0])
+        self.assertIn("全部项目 12", page.locator("#recordProgress").inner_text())
+        self.assertNotIn("已发布", page.locator("#recordProgress").inner_text())
+        page.get_by_text("申请人新回复 3", exact=True).click()
+        self.assertEqual(page.locator(".mi-item").evaluate_all("es=>es.map(e=>e.dataset.topic)"), ["1", "2", "11"])
+        page.get_by_text("全部项目 12", exact=True).click()
+        self.queue.append(dict(topic_id="90", title="New proposal", bucket="pre_review", number=1))
+        items["pre_review"] = cards([90])
+        page.evaluate("refreshRecords('meeting-items')")
+        self.assertEqual(page.locator("#mi-pre_review .mi-item").count(), 1)
+        self.assertNotRegex(page.locator("#mi-pre_review").inner_text(), "直接上会|建议优化|直接拒绝|待生成预审决议")
+        with page.expect_request("**/api/meeting-items/opinions?*") as review:
+            page.locator('#mi-pre_review [data-topic="90"]').click()
+        self.assertEqual(parse_qs(urlsplit(review.value.url).query)["week"], [WEEK])
+        page.locator(".mi-opinion-buttons button").filter(has_text="待定").wait_for()
+        self.assertTrue(page.get_by_text("按委员会评审起草", exact=True).is_visible())
+        self.assertNotRegex(page.locator("#miDetail").inner_text(), "生成预审决议|重新预审")
+        self.assertFalse([path for path in requests if "pre-review" in path])
+
+    def test_board_import_only_sends_ids_and_immediately_shows_candidate(self):
+        page = self.page
+        requests = []
+        page.on("request", lambda req: requests.append(urlsplit(req.url).path))
+        page.route("**/api/meeting-items/pre-review/import",
+                   lambda route: route.fulfill(json=dict(week=WEEK, count=1)))
+        items = dict(in_progress=[], pending=[], pre_review=[dict(post_id="90", title="New proposal")])
+        page.route("**/api/business-records", lambda route: route.fulfill(
+            json=dict(records=[], agenda=dict(week=WEEK, items=items))))
+        page.evaluate("""() => {
+          state={session:{role:'operator'},records:[],board:{classified:{spark_program:{
+            pre_review:[{id:90,title:'New proposal'}],non_proposal:[{id:91,title:'Discussion'}]}}}};
+          $('#view-overview').classList.remove('active');
+          $('#view-board').classList.add('active');
+          renderBoard();
+        }""")
+        self.assertEqual(page.locator(".board-import-check").count(), 1)
+        page.locator(".board-import-check").check()
+        with page.expect_request("**/api/meeting-items/pre-review/import") as submitted:
+            page.locator("#boardPreReviewImport").click()
+        self.assertEqual(submitted.value.post_data_json, {"ids": ["90"]})
+        page.locator('#mi-pre_review [data-topic="90"]').wait_for(state="attached")
+        self.assertEqual([path for path in requests if "pre-review" in path or "/api/ai/" in path],
+                         ["/api/meeting-items/pre-review/import"])
+
+    def test_historical_ai_review_is_on_demand_and_read_only(self):
+        page = self.page
+        calls = []
+        archived = dict(topic_id="11", week="2026-12-09", title="Earlier review",
+                        outcome="建议优化", analysis="Keep <b>historical text</b>")
+
+        def archive(route):
+            calls.append(route.request.method)
+            return route.fulfill(json=dict(items=[archived]))
+
+        page.route("**/api/meeting-items/pre-review", archive)
+        self.show()
+        self.assertEqual(calls, [])
+        page.locator("#miPreArchive > summary").click()
+        page.locator("#miPreArchiveBody summary").click()
+        self.assertEqual(calls, ["GET"])
+        self.assertIn("建议优化", page.locator("#miPreArchiveBody").inner_text())
+        self.assertIn(archived["analysis"], page.locator("#miPreArchiveBody").inner_text())
+        self.assertEqual(page.locator("#miPreArchiveBody :is(b, button, textarea, input)").count(), 0)
+        self.assertEqual(page.locator('#mi-pending [data-topic="11"]').count(), 1)
+        self.assertEqual(page.locator('#mi-pre_review [data-topic="11"]').count(), 0)
+        self.assertNotIn("建议优化", page.locator("#miLayout").inner_text())
+        self.assertIn("全部项目 3", page.locator("#recordProgress").inner_text())
+
+    def open_ballot(self, *, member=LIAISON, scene="", can_vote=False, closed=False, role="operator"):
+        page = self.page
+        bucket = "in_progress" if scene else "pending"
+        data = dict(topic_id="45", username=member, week=WEEK, bucket=bucket, number=2,
+                    items=[], votes={"待定": 1}, can_vote=can_vote, closed=closed, ballot_rules=ballot_rules())
+        if scene:
+            data["execution"] = dict(scene=scene, choices=data["ballot_rules"]["execution"][scene])
+        writes = []
+        page.on("request", lambda req: writes.append(urlsplit(req.url).path)
+                if req.method == "POST" and "/api/client/" not in req.url else None)
+        page.route("**/api/meeting-items/opinions*", lambda route: route.fulfill(json=data))
+        page.evaluate("""([member,role,week,bucket])=>{
+          state={session:{username:member,forum_username:member,role},records:[]};
+          currentAgendaWeek=week;
+          $('#view-overview').classList.remove('active');
+          $('#view-meeting-items').classList.add('active');
+          showMiDetail({post_id:'45',title:'Example'},MEETING_BUCKET_LABELS[bucket]);
+        }""", [member, role, WEEK, bucket])
+        page.locator(".mi-tally").wait_for()
+        return writes
+
+    def test_liaison_preview_never_writes_votes_or_marks_member_busy(self):
+        writes = self.open_ballot()
+        find = self.page.locator
+        self.assertIn("不计票", find(".mi-preview-hint").inner_text())
+        self.assertEqual(find(".mi-opinion-buttons button").all_text_contents(), ["通过", "待定", "拒绝"])
+        original = find(".mi-tally").inner_text()
+        find(".mi-opinion-buttons button").filter(has_text="待定").click()
+        find(".mi-lean").check()
+        find(".mi-preview-submit").click()
+        self.assertIn("预览", find(".mi-preview-status").inner_text())
+        self.assertIn("偏拒绝", find(".mi-preview-status").inner_text())
+        self.assertEqual(find(".mi-tally").inner_text(), original)
+        self.assertEqual(self.page.evaluate("meetingOpinionEdits.size"), 0)
+        self.assertTrue(find(".mi-submit-note").is_disabled())
+        self.assertEqual(writes, [])
+
+    def test_liaison_real_note_excludes_preview_decision_and_funding(self):
+        writes = self.open_ballot(scene="milestone")
+        find = self.page.locator
+        note = "请补充验收记录。"
+        find(".mi-own-opinion").fill(note)
+        find(".mi-opinion-buttons button").filter(has_text="通过评审").click()
+        find(".mi-vote-budget").fill("40%")
+        find(".mi-preview-submit").click()
+        self.assertIn("40%", find(".mi-preview-status").inner_text())
+        self.assertEqual(find(".mi-own-opinion").input_value(), note)
+        staged, = self.page.evaluate("[...meetingOpinionEdits.values()]")
+        self.assertEqual(staged["note"], note)
+        self.assertFalse(staged.get("decision") or staged.get("budget"))
+        self.assertEqual(writes, [])
+        with self.page.expect_request("**/api/meeting-items/opinions") as posted:
+            find(".mi-submit-note").click()
+        body = posted.value.post_data_json
+        self.assertEqual(writes, ["/api/meeting-items/opinions"])
+        self.assertEqual(body, dict(topic_id="45", week=WEEK, number=2, note=note, decision=""))
+
+    def test_voting_member_still_submits_real_ballot_and_funding(self):
+        writes = self.open_ballot(member="hanssen", scene="milestone", can_vote=True)
+        find = self.page.locator
+        self.assertTrue(find(".mi-preview-submit").is_hidden())
+        find(".mi-opinion-buttons button").filter(has_text="通过评审").click()
+        find(".mi-vote-budget").fill("40%")
+        self.assertEqual(writes, [])
+        with self.page.expect_request("**/api/meeting-items/opinions") as posted:
+            find(".mi-save-opinion").click()
+        body = posted.value.post_data_json
+        self.assertEqual((body["decision"], body["budget"], body["review_scene"]), ("通过评审", "40%", "milestone"))
+
+    def test_preview_is_restricted_to_the_liaison_in_a_writable_session(self):
+        for role, member in (("viewer", LIAISON), ("operator", "another-account")):
+            with self.subTest(role=role):
+                writes = self.open_ballot(member=member, role=role)
+                self.assertEqual(self.page.locator(".mi-opinion-buttons button").count(), 0)
+                self.assertTrue(self.page.locator(".mi-preview-submit").is_hidden())
+                self.assertEqual(writes, [])
+
+    def test_closed_round_does_not_offer_liaison_preview(self):
+        writes = self.open_ballot(closed=True)
+        self.assertTrue(self.page.locator(".mi-preview-submit").is_hidden())
+        self.assertTrue(self.page.locator(".mi-own-opinion").is_disabled())
+        self.assertEqual(writes, [])
 
     def test_host_approval_requires_fresh_confirmation_and_named_exceptions(self):
         self.show()

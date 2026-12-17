@@ -408,7 +408,7 @@ def merged_templates() -> dict:
         "structure": {"kind": "reply", "opening": "off", "knowledge": "off", "ending_language": "off",
                       "sections": {"format": first_payment.BODY, "closing": draft_templates.LIAISON_SIGNATURE}},
     }
-    merged.update(role_reply_templates.library())
+    merged.update(role_reply_templates.library(include_archived=True))
     for name, custom in (data.get("templates") or {}).items():
         info = custom if isinstance(custom, dict) else {"template": str(custom)}
         original = merged.get(name, {})
@@ -471,6 +471,8 @@ def save_template(name: str, original: str, desc: str, content: str,
             structure = custom[original].get("structure")
             if structure is not None:
                 structure = merged[original]["structure"]
+        if template_catalog.retired_review(name, {"structure": structure or draft_templates.defaults(name)}):
+            raise ValueError("个人预审模板已归档，请使用委员会立项评审模板")
         if structure:
             effective_format, _ = draft_templates.body_reference(structure, content)
             content = content if content.strip() else effective_format
@@ -613,7 +615,7 @@ def _completion_project(topic_id, resolution, post):
 
 
 def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
-                  internal_pre_review: dict | None = None, forum_username: str | None = None,
+                  initial_candidate: bool = False, forum_username: str | None = None,
                   committee_opinions: dict | None = None, target: dict | None = None,
                   weekly_meeting: dict | None = None) -> dict:
     """Build the draft from one Talk topic and, when supplied, one verified decision."""
@@ -626,6 +628,10 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     automatic = template_name == role_reply_templates.AUTO_TEMPLATE
     templates = merged_templates()
     signer = drafting_characters.identity(forum_username)
+    if (template_catalog.retired_review(template_name, templates.get(template_name, {}))
+            or payload.get("weekly_pre_review") or payload.get("board_pre_review")
+            or payload.get("pre_review_decision_id") or payload.get("draft_matter") == "pre_review"):
+        raise ValueError("个人预审决议已归档，请从上会项目按委员会立项评审起草")
     if not automatic and not templates.get(template_name, {}).get("template"):
         raise ValueError("请选择有效模板")
 
@@ -657,7 +663,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         raise KeyError("会议不存在")
     # A committee-card request has no meeting selector. Use only an unambiguous,
     # explicitly linked decision for this Topic and Beijing review week.
-    initial = meeting_drafts.initial_review_topic(topic_full, bool(internal_pre_review))
+    initial = meeting_drafts.initial_review_topic(topic_full, initial_candidate)
     if (not meeting_id and committee_opinions and (committee_opinions.get("confirmed_majority") or payload.get("confirm_formal_review"))
             and (committee_opinions.get("decision") == "通过"
             or payload.get("draft_outcome") == "approved") and (initial or
@@ -753,6 +759,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         confirm_formal_review=payload.get("confirm_formal_review") is True)
     template_name = choice["template"]
     template = templates[template_name]
+    if template_catalog.retired_review(template_name, template):
+        raise ValueError("个人预审决议已归档，请从上会项目按委员会立项评审起草")
     template_text = template["template"]
     basis, applicant_reply = choice["draft_situation"], choice["applicant_reply"]
     payment = choice.get("payment")
@@ -848,16 +856,6 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         missing = sorted(t for t in technical if t.casefold() not in evidence)
         if missing:
             writing["warnings"].append("技术资料未覆盖，请人工核实：" + "、".join(missing))
-    routine_pre_review = payload.get("weekly_pre_review")
-    if routine_pre_review or payload.get("board_pre_review"):
-        if kind != "pre_review" or meeting:
-            raise ValueError("周报预审须使用个人预审模板")
-        if any(tag.casefold() in weekly_report.STATUS_BUCKETS for tag in meeting_drafts.topic_tags(topic_full)):
-            raise weekly_report.PreReviewSkip("Talk 已有项目状态，请查看原帖后按该状态处理")
-        if routine_pre_review and (history["committee_posts"] or history["liaison_posts"]):
-            raise weekly_report.PreReviewSkip("已发现委员会或联络员公开回复，请查看原帖")
-        if not history["history_complete"]:
-            raise ValueError("未能核实完整的 Talk 回复历史，请人工核对")
     first_public_reply = history["opening_key"] == "first"
     history = draft_templates.check_opening_history(history, project_tracking.stage_history(topic_id))
     rejection = None
@@ -920,7 +918,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             signer or drafting_characters.identity("xingtianchunyan"), "en", draft_templates.LIAISON_SIGNATURE, "reply"
         ).replace("\n", "\\\n")
     proposal_excerpt = ""
-    if not approval and kind != "pre_review" and (not resolution_info or kind == "report" or sources):
+    if not approval and (not resolution_info or kind == "report" or sources):
         proposal_excerpt = str(post.get("content") or "")
     if writing and writing["mode"] == "edit":
         proposal_excerpt = proposal_excerpt[:600]
@@ -935,7 +933,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         materials["applicant_reply"] = applicant_reply
     if approval:
         materials["ckb_price_usd"] = approval["rate"]
-    elif not execution and kind != "pre_review" and resolution_info and ("Approved" in template_name or "通过" in template_name):
+    elif not execution and resolution_info and ("Approved" in template_name or "通过" in template_name):
         price, _ = get_ckb_usd_rate()
         if price:
             materials["ckb_price_usd"] = f"{price:.8g}"
@@ -969,8 +967,6 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         context["writing"] = writing
         if choice.get("formal_review"):
             writing["archive"] = True
-    if internal_pre_review and kind == "reply":
-        context["pre_review_recommendation"] = internal_pre_review["outcome"]
     opinion_guidance = ""
     if committee_opinions:
         draft_basis["committee_opinions"] = committee_opinions
@@ -1032,12 +1028,6 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         if shared.get("format"):
             fixed_body = template_catalog.payment_wording(fixed_body, payment["first"], shared["format"])
         stages = []
-    elif kind == "pre_review":
-        stages = [{"name": "分析", "prompt": _pre_review_analysis_prompt(
-            post,
-            supplement_content=supplement_content, sources=sources, topic=topic_full)
-            + "\n\n" + draft_situations.prompt_context(basis)
-            + ("\n\n" + opinion_guidance if opinion_guidance else "")}]
     else:
         stages = [{"name": "生成", "prompt": _standard_prompt(
             template_name, template_text, post,
@@ -1049,7 +1039,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             situation=({**basis, "matched_clauses": []} if writing else basis), writing=writing, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection),
             proposal_pending=bool(pending), rejection_reasons_only=reasons_only,
             fixed=bool(context.get("fixed_decision")))}]
-    if stages and not approval and kind != "pre_review":
+    if stages and not approval:
         guide = template_catalog.writing_guide(core_key, shared)
         if guide:
             stages[0]["prompt"] += "\n\n## 核心模板的共用措辞\n" + guide
@@ -1085,7 +1075,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         "fixed_body": fixed_body, "proposal_rejection": rejection, "proposal_pending": pending,
         "writing": writing, "rejection_reasons_only": reasons_only, "opinion_material": opinion_material,
         "post": {key: post.get(key, "") for key in ("title", "author", "full_url", "budget_amount")},
-        "meeting_date": meeting_date, "is_pre_review": kind == "pre_review",
+        "meeting_date": meeting_date, "is_pre_review": False,
         "topic_id": topic_id, "opening": opening, "style": style,
         "ending": ending, "signature": signature,
         "resolution_index": resolution_index, "draft_basis": draft_basis,
@@ -1143,6 +1133,7 @@ def read_pre_review_reference() -> dict[str, str]:
 def _pre_review_analysis_prompt(post: dict, supplement_content: str = "", sources=(), *,
                                 topic: dict | None = None) -> str:
     tracker = tracker_module()
+    # Historical prompt reconstruction only. No draft or import route invokes this.
     return pre_review.build_analysis_prompt(
         post, tracker.load_funding_rules_text(),
         review_knowledge=format_knowledge(sources), supplement=supplement_content, topic=topic,
@@ -2056,7 +2047,7 @@ def meeting_items_refresh() -> dict:
     _MEETING_ITEMS["applicant_updates"] = applicant_updates
     _MEETING_ITEMS["author_floors"] = author_floors
     _MEETING_ITEMS["items"] = meeting_items
-    _MEETING_ITEMS["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+    _MEETING_ITEMS["updated_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     return dict(_MEETING_ITEMS)
 
 
@@ -2177,14 +2168,11 @@ def add_whitelist(ids: list, target: str) -> dict:
 
 
 def auto_create_review_tasks(store) -> list[str]:
-    """根据看板缓存中的 spark_program 分类结果自动创建【预审】/【删除标签】任务。"""
+    """仅为非提案建标签核对任务。新提案由委员会评审，保留已有任务。"""
     cache = load_cache()
     classified = (cache or {}).get("classified") or {}
     spark = classified.get("spark_program") or {}
     specs = []
-    for post in spark.get("pre_review", []):
-        specs.append((f"【预审】{post.get('title', '未知帖子')}", "预审", post,
-                      f"帖子: {post.get('url', '')}\n作者: {post.get('author', '')}\n仅带Spark-Program标签，需要预审反馈"))
     for post in spark.get("non_proposal", []):
         specs.append((f"【删除标签】{post.get('title', '未知帖子')}", "删除标签", post,
                       f"帖子: {post.get('url', '')}\n作者: {post.get('author', '')}\nAI判断为非提案，需删除Spark-Program标签"))

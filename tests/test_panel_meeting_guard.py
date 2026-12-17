@@ -57,7 +57,7 @@ class PanelMeetingTests(unittest.TestCase):
         self.enterContext(patch.object(server, '_forum_weekly_payload', return_value=dict(agenda=rows)))
         # A signal from an already-answered thread is not itself an invitation.
         self.cached['applicant_updates'] = {'111': dict(bucket='pending', title='Recent reply')}
-        expected = ['900', '800', '500', '123', '300', '400', '600']
+        expected = ['900', '800', '500', '123', '600', '400', '300', '345']
         initial = self.panel()
         self.assertEqual(initial['build_version'], server.BUILD_VERSION)
         self.assertEqual(initial['meeting_topics'], expected)

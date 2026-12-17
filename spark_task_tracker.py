@@ -262,6 +262,15 @@ def _insert_grant(draft, funding, schedule=None):
     return draft[:heading.start()].rstrip() + " " + funding + "\n\n" + draft[heading.start():].replace("[[GRANT]]", "")
 
 
+_ARCHIVED_REVIEW_NOTE = "预审模板仅供查阅。新提案请在工作台的上会项目中评审。"
+
+
+def _archived_template(name, data=None):
+    custom = ((data or {}).get("templates") or {}).get(name)
+    structure = custom.get("structure") if isinstance(custom, dict) else None
+    return "预审" in name or (isinstance(structure, dict) and structure.get("kind") == "pre_review")
+
+
 TEMPLATES = {
     "预审反馈": {
         "desc": "联络员预审：根据申请人对问题的认知和投入、必要材料及交付证据进行筛选",
@@ -1197,7 +1206,8 @@ class SparkTaskTracker:
         # 合并用户自定义模板（覆盖硬编码的默认模板）
         for name, custom in self.data.get("templates", {}).items():
             if name in TEMPLATES:
-                TEMPLATES[name]["template"] = custom.get("template", TEMPLATES[name]["template"])
+                TEMPLATES[name]["template"] = (custom.get("template", TEMPLATES[name]["template"])
+                                                if isinstance(custom, dict) else str(custom))
         self.task_filter = tk.StringVar(value="未完成")
 
         self._setup_window()
@@ -1452,7 +1462,7 @@ class SparkTaskTracker:
         tk.Label(top_frame, text="起草模板:", bg=THEME["bg"], fg=THEME["accent"],
                  font=("Microsoft YaHei", 10, "bold")).pack(side=tk.LEFT)
         self.ai_template_var = tk.StringVar(value="-- 选择模板 --")
-        template_names = ["-- 选择模板 --"] + list(TEMPLATES.keys())
+        template_names = ["-- 选择模板 --"] + [name for name in TEMPLATES if not _archived_template(name, self.data)]
         self.ai_template_combo = ttk.Combobox(top_frame, textvariable=self.ai_template_var,
                                                values=template_names, width=40, state="readonly",
                                                font=("Microsoft YaHei", 10))
@@ -1673,7 +1683,7 @@ class SparkTaskTracker:
     def _on_ai_template_select(self, event=None):
         """模板下拉菜单选中事件。"""
         name = self.ai_template_var.get()
-        if name and name != "-- 选择模板 --":
+        if name and name != "-- 选择模板 --" and not _archived_template(name, self.data):
             info = TEMPLATES.get(name, {})
             self._ai_current_template = name
             self._ai_current_template_info = info
@@ -1713,7 +1723,7 @@ class SparkTaskTracker:
         self._refresh_ai_meeting_combo()
 
         # 刷新模板列表
-        template_names = ["-- 选择模板 --"] + list(TEMPLATES.keys())
+        template_names = ["-- 选择模板 --"] + [name for name in TEMPLATES if not _archived_template(name, self.data)]
         self.ai_template_combo['values'] = template_names
         cur_t = self.ai_template_var.get()
         if cur_t not in template_names:
@@ -1826,8 +1836,11 @@ class SparkTaskTracker:
 
     def _switch_to_ai_tab(self, template_name=None):
         """从模板页切换到AI起草标签页，并自动加载选中的模板。"""
-        self.notebook.select(self.tab_ai)
         if template_name:
+            if _archived_template(template_name, self.data):
+                messagebox.showinfo("历史归档", _ARCHIVED_REVIEW_NOTE)
+                return
+            self.notebook.select(self.tab_ai)
             self.ai_template_var.set(template_name)
             self._on_ai_template_select()
         else:
@@ -1872,6 +1885,9 @@ class SparkTaskTracker:
 
     def _ai_generate(self):
         """AI 生成草稿核心逻辑。"""
+        if self._ai_current_template and _archived_template(self._ai_current_template, self.data):
+            messagebox.showinfo("历史归档", _ARCHIVED_REVIEW_NOTE)
+            return
         if not self._ai_current_template:
             self.ai_status_label.config(text="❌ 未选择模板，请从下拉菜单选择模板")
             self.ai_status_label.config(fg=THEME["danger"])
@@ -1937,15 +1953,8 @@ class SparkTaskTracker:
         current_template = self._ai_current_template
         style_id = self._selected_style_id()
 
-        # AI 调用与 Prompt 构建都放到后台线程：Prompt 构建可能联网
-        # （预审参考帖、CKB 汇率），避免阻塞 UI
-        is_pre_review = "预审" in current_template
-        # 预审两阶段生成、zz 模板注入大段措辞 Skill，均显著拉长生成时间
-        api_timeout = 300 if (is_pre_review or "[zz]" in current_template) else 180
-
-        if is_pre_review:
-            self.ai_status_label.config(text="⏳ 正在获取官方模板帖与主帖规则（预审参考，三步分析）...")
-        elif resolution_info:
+        api_timeout = 300 if "[zz]" in current_template else 180
+        if resolution_info:
             self.ai_status_label.config(text=f"⏳ 已关联 {meeting_date} 决议，正在构建 Prompt...")
         else:
             self.ai_status_label.config(text="⏳ 正在构建 Prompt...")
@@ -1964,40 +1973,10 @@ class SparkTaskTracker:
                 draft, err = call_ai_api(provider, api_key, prompt, model, timeout=api_timeout)
                 if not err and funding:
                     draft = _insert_grant(draft, funding, schedule)
-                if err or not is_pre_review:
-                    self.root.after(0, lambda: self._ai_generate_finish(draft, err, analysis=None))
-                    return
-                # 预审反馈：两阶段生成。第一阶段产出中文分析报告，
-                # 第二阶段再按预审反馈模板格式化输出（Markdown）。
-                analysis = draft
-                try:
-                    analysis_file = os.path.join(_BASE_DIR, "pre_review_analysis_last.md")
-                    with open(analysis_file, "w", encoding="utf-8") as f:
-                        f.write(f"# 预审分析报告：{post.get('title', '')}\n\n{analysis}")
-                except Exception:
-                    pass
-                outcome = pre_review.recommendation(analysis)
-                if outcome not in pre_review.REPLY_OUTCOMES:
-                    def show_internal_decision():
-                        self.ai_result_text.config(state=tk.NORMAL)
-                        self.ai_result_text.delete("1.0", tk.END)
-                        self.ai_result_text.insert("1.0", analysis)
-                        status = "直接上会，由委员会判断" if outcome else "未得到有效的预审决议，请重试"
-                        self.ai_status_label.config(text=status, fg=THEME["success" if outcome else "warning"])
-                        self.ai_gen_btn.config(state=tk.NORMAL, text="🔄 重新生成")
-                    self.root.after(0, show_internal_decision)
-                    return
-                self.root.after(0, lambda: self.ai_status_label.config(
-                    text="⏳ 分析完成，正在按预审反馈模板格式化输出（Markdown）..."))
-                format_prompt = self._build_pre_review_format_prompt(
-                    analysis, current_template, template_info.get("template", ""), post,
-                    tone_knowledge=tone_knowledge, supplement_content=supplement_content)
-                self._ai_current_prompt = prompt + "\n\n===== 阶段二格式化 Prompt =====\n\n" + format_prompt
-                final_draft, err2 = call_ai_api(provider, api_key, format_prompt, model, timeout=api_timeout)
-                self.root.after(0, lambda: self._ai_generate_finish(final_draft, err2, analysis=analysis))
+                self.root.after(0, lambda: self._ai_generate_finish(draft, err))
             except Exception as e:
                 err_msg = str(e)
-                self.root.after(0, lambda: self._ai_generate_finish(None, f"后台生成异常: {err_msg}", analysis=None))
+                self.root.after(0, lambda: self._ai_generate_finish(None, f"后台生成异常: {err_msg}"))
 
         def start(funding, schedule=None):
             if funding is None:
@@ -2008,19 +1987,10 @@ class SparkTaskTracker:
 
         self._with_grant(self.root, current_template, post["title"], start)
 
-    def _ai_generate_finish(self, draft, err, analysis=None):
+    def _ai_generate_finish(self, draft, err):
         """AI 生成完成后的主线程收尾（由后台线程通过 root.after 调回）。"""
         if err or not draft:
-            if analysis:
-                # 阶段二失败时保底展示分析报告，不让白跑
-                self.ai_result_text.config(state=tk.NORMAL)
-                self.ai_result_text.delete("1.0", tk.END)
-                self.ai_result_text.insert("1.0", analysis)
-                self.ai_status_label.config(text=f"⚠️ 格式化输出失败（{err}），已显示分析报告，可点击重试")
-                self.ai_status_label.config(fg=THEME["warning"])
-            else:
-                self.ai_status_label.config(text=f"❌ {err or 'AI 返回了空内容'}")
-                self.ai_status_label.config(fg=THEME["danger"])
+            self.ai_status_label.config(text=f"❌ {err or 'AI 返回了空内容'}", fg=THEME["danger"])
             self.ai_gen_btn.config(state=tk.NORMAL, text="⚡ 重试")
             return
 
@@ -2034,8 +2004,7 @@ class SparkTaskTracker:
 
         self.root.clipboard_clear()
         self.root.clipboard_append(draft)
-        suffix = "（两阶段：分析+格式化）" if analysis else ""
-        self.ai_status_label.config(text=f"✅ 草稿已生成并复制到剪贴板{suffix}！共 {len(draft)} 字")
+        self.ai_status_label.config(text=f"✅ 草稿已生成并复制到剪贴板！共 {len(draft)} 字")
 
     def _ai_copy(self):
         content = self.ai_result_text.get("1.0", tk.END).strip()
@@ -5475,14 +5444,14 @@ class SparkTaskTracker:
             return
         name = self.template_listbox.get(sel[0])
         info = TEMPLATES.get(name, {})
-        self.template_desc.config(text=info.get("desc", ""))
+        self.template_desc.config(text=_ARCHIVED_REVIEW_NOTE if _archived_template(name, self.data) else info.get("desc", ""))
         # 如果正在编辑同一个模板，保持当前文本框内容
         if self._template_editing_name == name:
             return
         # 如果正在编辑不同模板，提示是否保存
         if self._template_editing_name is not None:
             if messagebox.askyesno("保存提示", f"正在编辑【{self._template_editing_name}】，是否先保存？"):
-                self.save_template()
+                self.save_template(self._template_editing_name)
             self._template_editing_name = None
         self.template_text.config(state=tk.NORMAL)
         self.template_text.delete("1.0", tk.END)
@@ -5501,16 +5470,22 @@ class SparkTaskTracker:
             messagebox.showinfo("提示", "请先在左侧选择一个模板")
             return
         name = self.template_listbox.get(sel[0])
+        if _archived_template(name, self.data):
+            messagebox.showinfo("历史归档", _ARCHIVED_REVIEW_NOTE)
+            return
         self._template_editing_name = name
         self.template_text.config(state=tk.NORMAL)
         messagebox.showinfo("编辑模式", f"正在编辑【{name}】，修改后请点击保存")
 
-    def save_template(self):
+    def save_template(self, editing=None):
         sel = self.template_listbox.curselection()
-        if not sel:
+        if not editing and not sel:
             messagebox.showinfo("提示", "请先在左侧选择一个模板")
             return
-        name = self.template_listbox.get(sel[0])
+        name = editing or self.template_listbox.get(sel[0])
+        if _archived_template(name, self.data):
+            messagebox.showinfo("历史归档", _ARCHIVED_REVIEW_NOTE)
+            return
         content = self.template_text.get("1.0", tk.END).strip()
         if not content:
             messagebox.showwarning("提示", "模板内容为空，无法保存")
@@ -5530,6 +5505,9 @@ class SparkTaskTracker:
         if not sel:
             return
         name = self.template_listbox.get(sel[0])
+        if _archived_template(name, self.data):
+            messagebox.showinfo("历史归档", _ARCHIVED_REVIEW_NOTE)
+            return
         self.quick_add_task(f"使用【{name}】模板回帖/发帖", "")
 
     def _ai_draft(self):
@@ -5539,6 +5517,9 @@ class SparkTaskTracker:
             messagebox.showwarning("提示", "请先从左侧选择一个回复模板")
             return
         template_name = self.template_listbox.get(sel[0])
+        if _archived_template(template_name, self.data):
+            messagebox.showinfo("历史归档", _ARCHIVED_REVIEW_NOTE)
+            return
         template_info = TEMPLATES.get(template_name, {})
         template_text = template_info.get("template", "")
         template_desc = template_info.get("desc", "")
@@ -6265,11 +6246,8 @@ class SparkTaskTracker:
 
     def _build_kimi_prompt(self, template_name, template_desc, template_text, post, resolution_info="", tone_knowledge="", supplement_content="", style=""):
         """构建完整的 Kimi AI Prompt。style: 风格人物 id（空=默认委员会口吻）。"""
-        # 预审反馈模板：走真实的三步分析法（格式比对 → 资金标准比对 → 逻辑分析）
-        if "预审" in template_name:
-            return self._build_pre_review_prompt(template_name, template_desc, template_text, post,
-                                                 tone_knowledge=tone_knowledge,
-                                                 supplement_content=supplement_content)
+        if _archived_template(template_name, getattr(self, "data", None)):
+            raise ValueError(_ARCHIVED_REVIEW_NOTE)
         extra_context = ""
         if resolution_info:
             extra_context += f"\n## 委员会最新决议\n{resolution_info}\n"
@@ -6365,21 +6343,6 @@ class SparkTaskTracker:
             prompt += ("\n资助金额句由系统填写。请在模板的金额位置单独写一行 [[GRANT]]，"
                        "保留已确认的分期和收款地址要求。全文禁止自行写出美元金额、单价、CKB 数额及其他金额占位符。")
         return prompt
-
-    def _build_pre_review_prompt(self, template_name, template_desc, template_text, post, tone_knowledge="", supplement_content=""):
-        """预审阶段一：输出内部分析报告。"""
-        return pre_review.build_analysis_prompt(
-            post, load_funding_rules_text(),
-            review_knowledge=retrieve_knowledge_context("预审", post, max_chars=7000),
-            supplement=supplement_content)
-
-    def _build_pre_review_format_prompt(self, analysis, template_name, template_text, post, tone_knowledge="", supplement_content=""):
-        """构建桌面版预审反馈提示词。"""
-        from spark_web.legacy import pre_review_format_prompt
-
-        return pre_review_format_prompt(template_name, template_text, analysis, post,
-                                        tone_knowledge=tone_knowledge, supplement_content=supplement_content,
-                                        outcome=pre_review.recommendation(analysis))
 
     def _load_project_cache_display(self):
         """启动时加载缓存的看板数据，仅显示，不自动刷新。"""
@@ -6934,16 +6897,7 @@ def auto_create_tasks_from_classified(classified, data):
     """根据分类结果自动创建任务。"""
     existing = {t.get("title", "") for t in data.get("tasks", [])}
     added = []
-    for post in classified["spark_program"]["pre_review"]:
-        title = f"【预审】{post.get('title', '未知帖子')}"
-        if title not in existing:
-            data.setdefault("tasks", []).append({
-                "title": title, "type": "预审", "project": post.get("title", ""),
-                "deadline": "", "note": f"帖子: {post.get('url', '')}\n作者: {post.get('author', '')}\n仅带Spark-Program标签，需要预审反馈",
-                "created": datetime.date.today().isoformat(), "done": False
-            })
-            added.append(title)
-    for post in classified["spark_program"]["non_proposal"]:
+    for post in classified["spark_program"].get("non_proposal", []):
         title = f"【删除标签】{post.get('title', '未知帖子')}"
         if title not in existing:
             data.setdefault("tasks", []).append({

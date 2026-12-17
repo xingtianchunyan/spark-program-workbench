@@ -92,7 +92,9 @@ The committee verified export. Batch import was unavailable for verification.
 def _seed(s):
     legacy = s.legacy
     topics, cards = {}, []
-    now = dt.datetime.now(dt.timezone.utc)
+    # The first payment date and forum posts must fall in the same Beijing
+    # reporting cycles, even when the machine is still on the previous UTC day.
+    now = dt.datetime.now(s.meeting_agenda.BEIJING)
     week = s._meeting_week(None)
     previous = (dt.date.fromisoformat(week) - dt.timedelta(days=28)).isoformat()
 

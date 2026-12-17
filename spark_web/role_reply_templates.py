@@ -28,11 +28,13 @@ _SCENARIO_RULES = {
 }
 
 
-def library() -> dict:
+def library(*, include_archived=False) -> dict:
     templates = {}
     for case in json.loads(_LIBRARY_PATH.read_text(encoding="utf-8")):
         key = f"角色 · {case['author']} · {case['title']}"
         kind = case.get("kind", "reply")
+        if kind == "pre_review" and not include_archived:
+            continue
         language = case.get("language", "en")
         sections = dict(case["sections"])
         if draft_templates.proposal_rejection_template(key, case):
@@ -66,7 +68,8 @@ def match(templates: dict, author: str, basis: dict, kind: str = "reply", *, pay
         return ""
     for key, template in templates.items():
         case = template.get("role_template")
-        if (case and case["author"] == author and template["structure"]["kind"] == kind
+        if (case and case["matter"] != "pre_review"
+                and case["author"] == author and template["structure"]["kind"] == kind
                 and (case["matter"] != "payment" or payment_record)
                 and subjects[0] == case["matter"] and outcome in case["outcomes"]):
             return key

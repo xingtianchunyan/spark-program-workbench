@@ -136,5 +136,6 @@ class ProposalDetails(unittest.TestCase):
             status, card = self.detail("600")
         self.assertEqual(status, 200)
         self.assertEqual(card["pre_review"]["analysis"], "已核验")
+        self.assertTrue(card["pre_review"]["archived"])
         self.assertNotIn("PRIVATE_PROMPT", json.dumps(card))
         self.assertEqual(card["weekly"]["entries"], [dict(summary="进展", links=[dict(floor=5)])])
