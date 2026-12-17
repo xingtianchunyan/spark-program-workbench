@@ -23,6 +23,15 @@ def plan(note="", **fields):
 
 
 class BriefTest(unittest.TestCase):
+    def test_project_scale_is_a_reason_and_referral_is_optional(self):
+        brief = reply_brief.build(plan("项目规模过大，建议去Community Fund DAO 申请"), {})
+        self.assertEqual([(i["kind"], i["text"]) for i in brief["items"]],
+                         [("reason", "项目规模过大"), ("suggestion", "建议去Community Fund DAO 申请")])
+
+    def test_uncertain_and_negative_remarks_are_not_affirmative_advice(self):
+        brief = reply_brief.build(plan("不建议申请社区基金。建议转向社区基金？"), {})
+        self.assertEqual([i["kind"] for i in brief["items"]], ["unclear", "unclear"])
+
     def test_seedsong_mixed_remarks_are_not_a_checklist(self):
         p = plan("暂不适合委员会协助宣传；Mint 耗时较长；UI/UX 仍有优化空间，委员会可以提供建议；"
                  "JoyID 钱包连接存在问题。\n仅供内部：SECRET_TAIL")
