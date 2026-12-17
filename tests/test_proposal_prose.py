@@ -68,3 +68,48 @@ class ProposalProseTests(unittest.TestCase):
                 comment_rewrite.validate_replacement(old, note, suggestion, ai=True)
         old["basis"]["resolution"]["note"] = "请考虑申请 Community Fund DAO。"
         self.assertEqual(comment_rewrite.validate_replacement(old, note, suggestion, ai=True), suggestion)
+
+    def test_referral_matches_mixed_script_minutes_in_generation_and_rewrites(self):
+        old = doc()
+        note = {"quote": REASON, "start_offset": len(FIXED) + 2, "end_offset": len(old["draft_content"])}
+        advice = "We suggest you apply to the Community Fund DAO."
+        for source in ("项目规模过大，建议去Community Fund DAO 申请", "建议向Community Fund DAO申请",
+                       "建议申请人去**Community\u00a0Fund  DAO**申请", "项目不适合Spark，建议去社区基金申请",
+                       "建议对方向Ｃｏｍｍｕｎｉｔｙ Ｆｕｎｄ ＤＡＯ申请", "We recommend the applicant apply to Community Fund DAO."):
+            with self.subTest(source=source):
+                old["basis"]["resolution"]["note"] = source
+                self.assertEqual(comment_rewrite.validate_replacement(old, note, advice, ai=True), advice)
+                self.assertEqual(proposal_prose.check_referral("建议去Community Fund DAO申请。",
+                                 {"N1": {"text": "范围过大"}, "C2": {"text": source}}), ["C2"])
+
+    def test_referral_cannot_be_inferred_from_mentions_or_unconfirmed_sources(self):
+        advice = "建议去Community Fund DAO申请。"
+        for source in ("不建议去Community Fund DAO申请", "是否建议去社区基金", "建议去Community Fund DAO申请？",
+                       "建议申请社区基金，待确认", "申请人建议去Community Fund DAO申请",
+                       "内部备注：建议转向社区基金", "拒绝。仅供核对，不得转化为本轮要求。建议转向社区基金",
+                       "建议去OtherCommunity Fund DAO申请", "建议去Community Fund DAOProxy申请",
+                       "建议缩小范围。Community Fund DAO", "Community Fund DAO；建议改进", "请考虑申请Nervos DAO"):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "社区基金"):
+                proposal_prose.check_referral(advice, {"C1": {"text": source}, "F": {"text": advice}})
+        with self.assertRaisesRegex(ValueError, "社区基金"):
+            proposal_prose.check_referral(advice, {"N1": {"text": "不建议转向社区基金"}, "C1": {"text": advice}})
+        with self.assertRaisesRegex(ValueError, "社区基金"):
+            proposal_prose.check_referral(advice, {k: {"text": advice} for k in ("D", "F", "P", "K1", "S1")})
+
+    def test_external_submission_is_checked_and_deduplicated_across_slots(self):
+        external = "We recommend you submit a revised proposal to the Community Fund DAO."
+        internal = "We recommend you submit a revised proposal to Spark."
+        basis = {"draft_context": {"kind": "reply"}, "resolution": {"decision": "拒绝"}}
+        plan = dict(draft_context=basis["draft_context"], draft_basis=basis, opening="", ending="", signature="",
+                    proposal_rejection={"decision": FIXED}, rejection_reasons_only=True,
+                    writing=dict(candidates=[], position="first", warnings=[]))
+        output = (f"{REASON} {internal}\n[[basis:N1]]\n\n[[suggestion]] {external}\n[[basis:F]]"
+                  f"\n\n[[closing]] {external}")
+        sources = {"N1": {"text": "范围过大"}, "F": {"text": external}}
+        with self.assertRaisesRegex(ValueError, "社区基金"):
+            review_basis.finish_draft(plan, output, sources)
+        sources["N2"] = {"text": "建议去Community Fund DAO申请"}
+        result = review_basis.finish_draft(plan, output, sources)
+        self.assertEqual(result.count(external), 1)
+        self.assertNotIn(internal, result)
+        self.assertIn(dict(text=external, source_ids=["N2"]), basis["paragraph_evidence"]["paragraphs"])

@@ -75,6 +75,33 @@ class DecisionPipelineTests(unittest.TestCase):
                 self.assertEqual(text.count("Best,\nxingtian"), 1)
                 self.assertEqual(doc["basis"]["resolution"], self.resolution)
 
+    def test_mixed_script_referral_is_linked_to_minutes_and_survives_edit(self):
+        self.resolution.update(project="Example", note="项目规模过大，建议去Community Fund DAO 申请")
+        self.topic["title"] = "Spark Program | Example"
+        plain = f"{ECHO} {REASON}\n\n{REFERRAL}"
+        structured = f"[[reason]] {REASON}\n[[basis:N1]]\n\n[[suggestion]] {REFERRAL}\n[[basis:F]]"
+        for single, output in ((False, plain), (True, structured)):
+            with self.subTest(single=single):
+                status, result = self.draft(output, single=single)
+                self.assertEqual(status, 200, result)
+                doc = self.read(result["draft_id"])
+                text = doc["draft_content"]
+                self.assertEqual(text.count("regrets to reject the Example proposal"), 1)
+                self.assertNotIn(ECHO, text)
+                self.assertEqual(text.count(REFERRAL), 1)
+                evidence = doc["basis"]["paragraph_evidence"]
+                links = {p["text"]: p["source_ids"] for p in evidence["paragraphs"]}
+                self.assertEqual(links[REFERRAL], ["N1"])
+                self.assertEqual(evidence["sources"]["N1"]["text"], self.resolution["note"])
+                edited = text.replace("too large", "too broad")
+                self.assertNotEqual(text, edited)
+                status, saved = self.app.call("/api/drafts/edit", dict(
+                    id=doc["id"], revision=doc["revision"], content=edited))
+                self.assertEqual(status, 200, saved)
+                latest = self.read(doc["id"])
+                self.assertEqual(latest["draft_content"], edited)
+                self.assertEqual(latest["basis"]["resolution"], self.resolution)
+
     def test_reason_and_reply_citations_survive_removal_and_manual_save(self):
         fact = "The revision describes a multisig wallet called Ringi."
         for paragraph in ("**We have decided not to proceed with your proposal.** " + REASON,
