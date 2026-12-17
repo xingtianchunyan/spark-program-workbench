@@ -3,6 +3,7 @@ from decimal import Decimal
 import re
 
 from .committee_writing import public_text
+from . import settlement
 from .execution_scenes import BALLOTS, COMMUNICATION, SCENES, SETTLEMENT
 
 COMBINED = "通过评审 + 同意拨款"
@@ -24,7 +25,7 @@ LEGACY_FIELDS = ("reply_matter", "funding_action", "milestone_id", "reminder_lev
                 "notice_format", "closure_scope")
 GRANT_FIELDS = ("grant_usd", "grant_ckb", "paid_ckb", "reserved_ckb", "grant_source", "payout_ckb")
 DETAIL_FIELDS = ("review_scene", "request_floor", "request_hash", "request_summary", "checklist", "follow_up", "internal_note")
-REPLY_FIELDS = LEGACY_FIELDS + GRANT_FIELDS + DETAIL_FIELDS
+REPLY_FIELDS = LEGACY_FIELDS + GRANT_FIELDS + DETAIL_FIELDS + settlement.FIELDS
 _MATTERS = {
     "通过评审": ("milestone",), COMBINED: ("milestone",),
     "未通过评审": ("milestone", "funding", "completion"),
@@ -36,7 +37,7 @@ def reply_options(row):
     """Interpret only explicit choices within a decision. Never infer authority from prose."""
     if row.get("review_scene"):
         return _scene_options(row)
-    if any(row.get(k) for k in GRANT_FIELDS + DETAIL_FIELDS):
+    if any(row.get(k) for k in GRANT_FIELDS + DETAIL_FIELDS + settlement.FIELDS):
         raise ValueError("请选择本次执行评审事项")
     chosen = {}
     for key in REPLY_FIELDS:
@@ -231,6 +232,11 @@ def _scene_options(row):
         options["payout_ckb"] = calculate(dict(row, **options))
         if requested.get("payout_ckb", options["payout_ckb"]) != options["payout_ckb"]:
             raise ValueError("本次 CKB 数量已变化，请重新核对")
+    if choice in SETTLEMENT and any(k in requested for k in settlement.FIELDS):
+        options.update({k: requested[k] for k in settlement.FIELDS if k in requested})
+        proof = settlement.receipt(dict(row, **options))
+        if proof:
+            options.update(settlement_tx=proof["tx_hash"], settlement_ckb=proof["amount"])
     if set(requested) - options.keys() or (
             "closure_scope" in requested and requested["closure_scope"] != "project"):
         raise ValueError("评审选项与当前事项不一致，请重新选择")
