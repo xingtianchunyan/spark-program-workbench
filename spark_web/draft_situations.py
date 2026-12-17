@@ -129,9 +129,10 @@ def _recorded_basis(stage, row, matter, outcome):
             ids += ("funding",)
         result = execution_replies.review_outcome(decision)
         detail = options.get("milestone_id", "")
-        if options.get("payout_ckb"):
+        if options.get("payout_ckb") and decision not in execution_replies.COMPLETIONS:
             detail = " · ".join(filter(None, (detail, "本次新增批准 " + options["payout_ckb"] + " CKB")))
-        options = {k: v for k, v in options.items() if k not in ("grant_source", "internal_note", "request_hash")}
+        options = {k: v for k, v in options.items() if k not in ("grant_source", "internal_note", "request_hash",
+                                                                 "settlement_tx", "settlement_ckb")}
         for key in ("request_summary", "checklist", "follow_up"):
             if key in options:
                 options[key] = public_text(options[key])

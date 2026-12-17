@@ -93,7 +93,22 @@ def _number(value):
     return result.rstrip("0").rstrip(".") if "." in result else result
 
 
-def settlement_balance(options):
+def _paid_line(options, receipt, zh):
+    amount = _number(receipt["amount"]) + " CKB"
+    percent = receipt.get("percent")
+    if percent:
+        exact = Decimal(options["grant_ckb"]) * Decimal(percent[:-1]) == Decimal(receipt["amount"]) * 100
+        if zh:
+            amount += f"（{'占' if exact else '约占'}立项总额的 {percent}）"
+        else:
+            amount += f" ({'' if exact else 'approximately '}{percent} of the total grant)"
+    url = "https://explorer.nervos.org/en/transaction/" + receipt["tx_hash"]
+    if zh:
+        return f"尾款 {amount} 已发放。[查看交易]({url})"
+    return f"The final payment of {amount} has been disbursed. [View transaction]({url})"
+
+
+def settlement_balance(options, receipt=None):
     """Public figures are from the same frozen record as the short confirmation."""
     lines = [
         f"The original grant of {_number(options['grant_usd'])} USD was fixed at {_number(options['grant_ckb'])} CKB.",
@@ -101,14 +116,16 @@ def settlement_balance(options):
     ]
     if Decimal(options["reserved_ckb"]):
         lines.append(f"A previously approved amount of {_number(options['reserved_ckb'])} CKB remains outstanding.")
-    if Decimal(options["payout_ckb"]):
+    if receipt:
+        lines.append(_paid_line(options, receipt, False))
+    elif Decimal(options["payout_ckb"]):
         lines.append(f"The committee approved a final payment of {_number(options['payout_ckb'])} CKB in this review.")
     else:
         lines.append("The entire grant was already covered by earlier approvals.")
     return " ".join(lines)
 
 
-def _review_decision(row, options, zh):
+def _review_decision(row, options, zh, receipt=None):
     """Render one immutable outcome from the approved record. No exchange-rate lookup."""
     decision = row["decision"]
     action, scene = options["funding_action"], options["review_scene"]
@@ -147,7 +164,9 @@ def _review_decision(row, options, zh):
     sentences = [outcome]
     if action in ("all", "approve"):
         ckb = Decimal(options["payout_ckb"])
-        if ckb:
+        if receipt:
+            sentences.append(_paid_line(options, receipt, zh))
+        elif ckb:
             amount = _number(ckb) + " CKB"
             if action == "approve":
                 term = _amount(row["budget"])
@@ -174,12 +193,12 @@ def _review_decision(row, options, zh):
     return ("" if zh else " ").join(sentences)
 
 
-def fixed_decision(resolution, options, language):
+def fixed_decision(resolution, options, language, receipt=None):
     """No amount, scope or milestone can come from the free-text note."""
     decision = resolution["decision"]
     zh = language == "zh"
     if options.get("review_scene"):
-        return _review_decision(resolution, options, zh)
+        return _review_decision(resolution, options, zh, receipt)
     matter = options.get("reply_matter")
     action = options.get("funding_action")
     sentences = []

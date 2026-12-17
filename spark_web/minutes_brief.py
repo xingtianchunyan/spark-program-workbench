@@ -85,7 +85,9 @@ def _outcome(row):
         choice += "，" + payment
     amount = _plain(row.get("budget"))
     if row.get("review_scene") and row.get("funding_action") in ("all", "approve"):
-        if row.get("payout_ckb") == "0":
+        if proof := row.get("settlement_receipt"):
+            choice += "，已发放尾款 " + proof["amount"] + " CKB"
+        elif row.get("payout_ckb") == "0":
             choice += "，无新增拨款"
         else:
             if row.get("funding_action") == "all":

@@ -607,6 +607,13 @@ class Store:
                     raise ReviewConflict("该项目尚未完成会议评审，请等待主持人确认")
             if minutes_guard is not None:
                 minutes_guard(conn)
+            proof = (basis.get("draft_context") or {}).get("settlement_receipt")
+            if proof:
+                from . import execution_funds, settlement
+                source = basis.get("resolution") or {}
+                if proof != settlement.receipt(source):
+                    raise ReviewConflict("结项付款凭据已变化，请核对后重新起草")
+                execution_funds.validate_snapshot(conn, topic_id, source, week=reply_week)
             if automatic:
                 from . import weekly_minutes
                 entries = weekly_minutes.resolutions(conn, reply_week)
@@ -676,6 +683,7 @@ class Store:
             source = basis.get("resolution") or {}
             if (not body.strip() or source.get("review_scene") != "final"
                     or source.get("decision") not in SETTLEMENT
+                    or (second.get("draft_context") or {}).get("settlement_receipt") != proof
                     or {basis.get("notice_format"), second.get("notice_format")} != {"short", "report"}
                     or any(second.get(k) != basis.get(k) for k in
                            ("meeting_id", "resolution_index", "resolution", "committee_opinions"))):

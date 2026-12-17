@@ -14,7 +14,7 @@ from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
 from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
-from . import execution_replies, template_catalog
+from . import execution_replies, template_catalog, settlement
 from .execution_decisions import FUNDING, INTERIM, check_execution, valid_funding
 
 
@@ -577,8 +577,12 @@ def format_resolution_info(meeting: dict | None, *, situation=None) -> tuple[str
         lines.append(f"决议: {decision}")
         lines.append(f"轮次: {r.get('round', '')}")
         label = "本期批准拨款" if r.get("decision") in FUNDING or r.get("review_scene") else "预算"
-        lines.append(f"{label}: {r.get('budget', '')}")
-        lines.append(f"备注: {committee_writing.public_text(str(r.get('note') or ''))}")
+        note = committee_writing.public_text(str(r.get("note") or ""))
+        if settlement.applicable(r):
+            note = settlement.public_evidence(note)
+        else:
+            lines.append(f"{label}: {r.get('budget', '')}")
+        lines.append(f"备注: {note}")
         lines.append("---")
     return "\n".join(lines), str(meeting.get("date", ""))
 
@@ -929,7 +933,10 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         if options.get("notice_format"):
             context["notice_format"] = options["notice_format"]
         language = "zh" if template_name == "关停通知" else structure["opening"]
-        fixed = execution_replies.fixed_decision(resolution, options, language)
+        proof = settlement.receipt(resolution)
+        if proof:
+            context["settlement_receipt"] = proof
+        fixed = execution_replies.fixed_decision(resolution, options, language, receipt=proof)
         if fixed:
             context["fixed_decision"] = fixed
         decision_instructions = execution_replies.reply_instructions(basis, fixed)
