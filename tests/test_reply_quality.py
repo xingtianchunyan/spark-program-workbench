@@ -23,6 +23,60 @@ def finish(plan, body):
 
 
 class ReplyQualityTests(unittest.TestCase):
+    def test_shared_subject_restatement_leaves_one_decision_and_the_verified_observation(self):
+        p = make_plan()
+        echo = ("The committee has reviewed the current state of the project and needs some clarification "
+                "before it can complete the final review.")
+        observation = "Minting takes a long time."
+        draft = finish(p, echo + "\n[[basis:D]]\n\n" + observation + "\n[[basis:V1]]")
+        self.assertEqual(draft.count("final review"), 1)
+        self.assertNotIn("current state", draft)
+        self.assertIn(observation, draft)
+        self.assertEqual([row["source_ids"] for row in p["draft_basis"]["paragraph_evidence"]["paragraphs"]],
+                         [["D"], ["V1"]])
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            finish(make_plan(), echo)
+
+    def test_decision_scope_and_subject_do_not_depend_on_a_single_preamble(self):
+        final = make_plan()["draft_context"]["draft_situation"]
+        milestone = make_plan(scene="milestone")["draft_context"]["draft_situation"]
+        for line in (
+                "After reviewing your submission, we need further clarification before we can conclude the final review.",
+                "We've reviewed the current state of your project and still need clarification to finish our final review.",
+                "We have reviewed your project but cannot yet complete the final review.",
+                "Further details are required before the committee can finalise the final assessment.",
+                "Before we can complete our final review, we need more information.",
+                "The final review remains pending clarification.",
+                "委员会已审阅项目当前情况，仍需要一些进一步说明，才能完成结项评审。"):
+            with self.subTest(line=line):
+                self.assertTrue(reply_quality.has_review_echo(line, final))
+                self.assertFalse(reply_quality.has_review_echo(line, milestone))
+                self.assertEqual(reply_quality.without_echo(line, final), "")
+                self.assertEqual(reply_quality.without_echo(line, milestone), line)
+        prefix = "The committee has reviewed the current state of the project and cannot finish the milestone review"
+        self.assertEqual(reply_quality.without_echo(prefix + " because the demo failed.", milestone), "The demo failed.")
+        self.assertEqual(reply_quality.without_echo(prefix + ".", final), prefix + ".")
+
+    def test_review_only_paraphrases_can_be_flagged_without_deleting_them(self):
+        final = make_plan()["draft_context"]["draft_situation"]
+        other = make_plan(scene="milestone")["draft_context"]["draft_situation"]
+        for line in ("We are waiting for more information before moving forward with the final review.",
+                     "The final review is still awaiting clarification.",
+                     "在完成结项评审之前，我们还需要进一步说明。"):
+            with self.subTest(line=line):
+                self.assertEqual(reply_quality.without_echo(line, final), line)
+                self.assertTrue(reply_quality.has_review_echo("A different point.\n\n" + line, final))
+                self.assertFalse(reply_quality.has_review_echo(line, other))
+                self.assertFalse(reply_quality.has_review_echo(line, dict(final, conclusion={"id": "completed"})))
+        for detail in ("The final review is awaiting information from the wallet team.",
+                       "We’ve reviewed the current state of the wallet and cannot yet complete the final review.",
+                       "The final review is pending until Friday.", "We need clarification on minting for the final review.",
+                       "The final review is not pending.", "We need clarification before we can complete the M3 review.",
+                       "在完成结项评审之前，我们还需要你说明具体的测试结果。"):
+            with self.subTest(detail=detail):
+                self.assertEqual(reply_quality.without_echo(detail, final), detail)
+                self.assertFalse(reply_quality.has_review_echo(detail, final))
+
     def test_final_echo_removed_but_arrangement_and_qualification_preserved(self):
         p = make_plan()
         explanation = ("The project is not yet in a position for the committee to assist with promotion, "
@@ -87,6 +141,7 @@ class ReplyQualityTests(unittest.TestCase):
                      "Could you explain why the final review is pending?"):
             with self.subTest(text=text):
                 self.assertEqual(reply_quality.without_echo(text, situation, "Alpha"), text)
+                self.assertFalse(reply_quality.has_review_echo(text, situation, "Alpha"))
 
     def test_generic_decision_and_greeting_are_not_reasons(self):
         for body in ("The final review remains pending.", "Hi @tester,\n\nWe cannot complete the final review.",
