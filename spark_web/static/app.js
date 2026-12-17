@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.31.3";
+const CLIENT_BUILD="2.32.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let preReviewDecisions=[],preReviewRequest=0,preReviewWeek='',currentAgendaWeek='';
@@ -330,7 +330,31 @@ function trackingOutcome(id){
 }
 function trackingCategory(row){const id=String(row.topic_id),c=boardClassified();if(relatedPostTarget(id)||row.current_status==='申请人有话说')return '申请人有话说';const outcome=trackingOutcome(id);if(outcome?.status)return outcome.status;for(const [bucket,label] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection']])if((c[bucket]||[]).some(post=>String(post.id)===id))return label;if((c.spark_program?.pre_review||[]).some(post=>String(post.id)===id))return 'Pre-review';return row.current_status||'Unknown'}
 function trackingLink(url,label){return /^https?:\/\//i.test(url||'')?`<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(label)}</a>`:'—'}
-function trackingShortTitle(raw){let value=String(raw||'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1');const prefixes=[...value.matchAll(/(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?\s*[|｜:：\-–—]\s*/gi)];if(prefixes.length){const last=prefixes[prefixes.length-1];value=value.slice(last.index+last[0].length)}value=value.replace(/^\s*\[\s*(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?\s*\]\s*/i,'').replace(/^\s*\[([^\]]+)\]\s*/,'$1 ').trim();for(let i=0;i<3&&/^(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?\s*(?:[|｜:：\-–—]\s*|$)/i.test(value);i++)value=value.replace(/^(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?\s*(?:[|｜:：\-–—]\s*|$)/i,'').trim();value=value.replace(/^(?:spark\s*program|ckb\s*eco\s*fund)\s*proposal\s+/i,'').split(/\s+[|｜–—-]\s+|[:：]\s*/)[0].trim();if(/^(?:(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*proposal)?|proposal)$/i.test(value))value='';return value.length>32?value.slice(0,31)+'…':value||'未命名项目'}
+// Match the reply parser without changing the stored Talk title or a manually set name.
+function replyTitleParts(raw){
+  const value=String(raw||'').trim().replace(/\s+/g,' ').replace(/^[#＃]\d+\s+/,'').replace(/^title\s*[:：]\s*(?=\[?(?:spark\s*program|ckb\s*eco\s*fund))/i,'');
+  const labels=/\[\s*(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*(?:proposal|申请|提案))?\s*\]\s*(?:[|｜:：–—-]\s*)?|(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*(?:proposal|申请|提案))?\s*[|｜:：–—-]\s*/gi;
+  let start=0,damaged=false;
+  for(const label of value.matchAll(labels)){
+    const fragment=value.slice(start,label.index),end=label.index+label[0].length;
+    if(fragment&&value.slice(end,end+fragment.length).toLowerCase()!==fragment.toLowerCase())break;
+    if(fragment||start)damaged=true;
+    start=end;
+  }
+  const name=value.slice(start).split(/[:：|｜–—]|\s+-\s+/)[0].trim();
+  return {name,damaged};
+}
+function replyDisplayTitle(raw){
+  const {name,damaged}=replyTitleParts(raw);
+  return damaged&&name?name:raw;
+}
+function trackingShortTitle(raw){
+  const plain=String(raw||'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1');
+  let value=replyTitleParts(plain).name.replace(/^\[([^\]]+)\]\s*/,'$1 ').trim();
+  value=value.replace(/^(?:spark\s*program|ckb\s*eco\s*fund)\s*proposal\s+/i,'');
+  if(/^(?:(?:spark\s*program|ckb\s*eco\s*fund)(?:\s*(?:proposal|申请|提案))?|proposal)$/i.test(value))value='';
+  return value.length>32?value.slice(0,31)+'…':value||'未命名项目';
+}
 function trackingProposalLink(row){const url=row.proposal_url||'',full=`#${row.topic_id||'—'} ${row.name||'未命名'}`,short=`#${row.topic_id||'—'} ${trackingShortTitle(row.name)}`;return /^https?:\/\//i.test(url)?`<a class="tracking-proposal" href="${esc(url)}" title="${esc(full)}" aria-label="${esc(full)}" target="_blank" rel="noreferrer">${esc(short)}</a>`:`<span class="tracking-proposal" title="${esc(full)}">${esc(short)}</span>`}
 function trackingActualAmount(row){const category=trackingCategory(row),source=category==='In-Progress'?'ongoing_projects.distributed':(['Completion','Closure'].includes(category)?'completed_projects.funding_amount':'');return source&&row.actual_amount_source===source?(row.actual_amount||'—'):'—'}
 function trackingVisible(row,column,value){const status=trackingCategory(row),early=['Pre-review','Submitted','Pending'].includes(status);if(status==='申请人有话说'&&['proposed','actual','start','planned','completion','updates'].includes(column))return '';if(status==='Completion'&&column==='updates')return '';if(status==='Rejection'&&['proposed','actual','start','planned','updates'].includes(column))return '';if(early&&['actual','start','planned','updates'].includes(column))return '';if(status==='Closure'&&['proposed','planned','updates'].includes(column))return '';return value}
@@ -656,7 +680,7 @@ function copyTemplateText(){
 /* ============================== AI 起草 ============================== */
 const AI_MODELS={"kimi":["moonshot-v1-8k","moonshot-v1-32k","moonshot-v1-128k","moonshot-v1-auto"],"siliconflow":["deepseek-ai/DeepSeek-V4-Flash","deepseek-ai/DeepSeek-V3","deepseek-ai/DeepSeek-R1","Qwen/Qwen3.6-27B","Qwen/Qwen3-235B-A22B","Qwen/QwQ-32B","Pro/moonshotai/Kimi-K2.6","Pro/Qwen/Qwen3-235B-A22B","zai-org/GLM-5.2","Pro/MiniMaxAI/MiniMax-M2.5"]};
 const DRAFT_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',submitted:'Submitted',pre_review:'Pre-review'};
-function draftProjects(){const c=boardClassified(),byId=new Map(),put=(p,bucket)=>{const labels=[DRAFT_BUCKET_LABELS[bucket],...(p.tags||[])].filter((x,i,a)=>x&&a.indexOf(x)===i);byId.set(String(p.id),{id:p.id,title:p.title,url:p.url,labels})};for(const bucket of['in_progress','pending','submitted'])for(const p of c[bucket]||[])put(p,bucket);for(const p of preReview())put(p,'pre_review');return [...byId.values()]}
+function draftProjects(){const c=boardClassified(),byId=new Map(),put=(p,bucket)=>{const labels=[DRAFT_BUCKET_LABELS[bucket],...(p.tags||[])].filter((x,i,a)=>x&&a.indexOf(x)===i);byId.set(String(p.id),{id:p.id,title:replyDisplayTitle(p.title),url:p.url,labels})};for(const bucket of['in_progress','pending','submitted'])for(const p of c[bucket]||[])put(p,bucket);for(const p of preReview())put(p,'pre_review');return [...byId.values()]}
 function renderDraftOptions(){
   const type=$("#draftTemplate"),character=$("#draftCharacter"),meeting=$("#draftMeeting"),model=$("#draftModel");
   const selected={type:type.value,character:character.value,meeting:meeting.value,model:model.value};
@@ -746,9 +770,10 @@ function renderMeetingDraftPlan(){
       opinions.map(item=>'<p class="pre-wrap">'+esc(describeCommitteeOpinion(item))+'</p>').join('')+'</details>':'';
     const history=row.reply_history;
     if(history)notes.push(history.history_complete?'委员会公开回复 '+history.committee_replies+' 条':'论坛回复记录可能不完整');
-    const project=row.title||row.project||'(未命名项目)';
+    const project=replyDisplayTitle(row.title||row.project)||'(未命名项目)';
+    const alias=replyDisplayTitle(row.project);
     const topic=row.main_post_url?`<a href="${esc(row.main_post_url)}" target="_blank" rel="noreferrer">${esc(project)}</a>`:esc(project);
-    return `<tr class="meeting-draft-row status-${esc(row.status||'pending')}" data-index="${index}"><td><input type="checkbox" class="check meeting-draft-check" data-index="${index}" ${row.selected?'checked':''} ${locked?'disabled':''} aria-label="选择 ${esc(row.title||row.project)}"></td><td>${topic}<br><small>${esc(row.project===project?'':row.project||'')}${row.topic_id&&row.project!=='#'+row.topic_id?` · #${esc(row.topic_id)}`:''}</small></td><td>${esc(row.decision||'—')}${stages.length?`<br><small>${esc(stages.join(' · '))}</small>`:''}</td><td class="meeting-draft-note">${esc(row.note||'')}${details||(!row.note?'—':'')}</td><td>${esc(row.round||'—')}<br><small>${esc(row.budget||'—')}</small></td><td>${row.current_tags?.length?row.current_tags.map(tag).join(' '):'<span class="muted">无标签</span>'}</td><td><select class="meeting-draft-template" data-index="${index}" ${locked?'disabled':''}>${draftTemplateOptions({row,opinions:fromOpinions})}</select></td><td><small>${esc(row.match_reason||'')}${notes.length?`<br><span class="meeting-draft-warning">${esc(notes.join('；'))}</span>`:''}</small></td><td><span class="meeting-draft-status">${esc(meetingDraftStatus(row))}</span>${row.draft_id?`<br><small>草稿 #${esc(row.draft_id)}</small>`:''}</td></tr>`
+    return `<tr class="meeting-draft-row status-${esc(row.status||'pending')}" data-index="${index}"><td><input type="checkbox" class="check meeting-draft-check" data-index="${index}" ${row.selected?'checked':''} ${locked?'disabled':''} aria-label="选择 ${esc(project)}"></td><td>${topic}<br><small>${esc(alias===project?'':alias||'')}${row.topic_id&&row.project!=='#'+row.topic_id?` · #${esc(row.topic_id)}`:''}</small></td><td>${esc(row.decision||'—')}${stages.length?`<br><small>${esc(stages.join(' · '))}</small>`:''}</td><td class="meeting-draft-note">${esc(row.note||'')}${details||(!row.note?'—':'')}</td><td>${esc(row.round||'—')}<br><small>${esc(row.budget||'—')}</small></td><td>${row.current_tags?.length?row.current_tags.map(tag).join(' '):'<span class="muted">无标签</span>'}</td><td><select class="meeting-draft-template" data-index="${index}" ${locked?'disabled':''}>${draftTemplateOptions({row,opinions:fromOpinions})}</select></td><td><small>${esc(row.match_reason||'')}${notes.length?`<br><span class="meeting-draft-warning">${esc(notes.join('；'))}</span>`:''}</small></td><td><span class="meeting-draft-status">${esc(meetingDraftStatus(row))}</span>${row.draft_id?`<br><small>草稿 #${esc(row.draft_id)}</small>`:''}</td></tr>`
   }).join('')||`<tr><td colspan="9">${fromOpinions?'该周暂无已保存的委员意见':'此会议没有决议'}</td></tr>`;
   $$('.meeting-draft-check').forEach(input=>input.onchange=()=>{
     const row=rows[Number(input.dataset.index)];if(!row)return;
@@ -901,7 +926,7 @@ function confirmApprovalTerms(data){
     const wallet=$('#approvalWallet'),time=$('#approvalTime');
     if(box.open)throw new Error('请先完成当前立项通知的核对。');
     form.reset();
-    $('#approvalProject').textContent=data.title||data.project||'';
+    $('#approvalProject').textContent=replyDisplayTitle(data.title)||data.project||'';
     const warnings=$('#approvalWarnings'),evidence=$('#approvalEvidence');
     warnings.textContent=(data.warnings||[]).join('\n');warnings.hidden=!warnings.textContent;
     $('#approvalNotes').textContent=(data.notes||[]).join('\n\n');
@@ -1048,10 +1073,10 @@ async function generateSelectedMeetingDrafts(){
   meetingDraftBusy=true;let succeeded=0,failed=0,cancelled=0;
   try{
     for(let i=0;i<rows.length;i++){
-      const row=rows[i];row.status='generating';row.error='';meetingDraftProgressText=`正在生成第 ${i+1}/${rows.length} 项：${row.project}`;renderMeetingDraftPlan();
+      const row=rows[i];row.status='generating';row.error='';meetingDraftProgressText=`正在生成第 ${i+1}/${rows.length} 项：${replyDisplayTitle(row.project)}`;renderMeetingDraftPlan();
       try{
         const payload=meetingDraftPayload(row,options);
-        const choice=await chooseDraftGeneration(payload,row.title||row.project);
+        const choice=await chooseDraftGeneration(payload,replyDisplayTitle(row.title||row.project));
         const result=choice?await requestReplyDraft({...payload,...choice}):null;
         if(!result){row.status='pending';row.error='本次已取消';cancelled++;continue}
         if(!result.content||!result.draft_id)throw new Error('未生成可入队草稿');
@@ -1102,6 +1127,7 @@ function draftContextLines(context){
   const opinions=context.committee_opinions;
   if(opinions)lines.push('会前意见 · '+opinions.count+' 位委员 · '+reviewWeekLabel(opinions.week)+
     (opinions.conflict?' · 表态有分歧':opinions.formal_review?' · 正式立项评审 '+opinions.decision:opinions.decision?' · 拟议'+opinions.decision:''));
+  for(const warning of context.writing?.warnings||context.quality_warnings||[])lines.push('⚠ '+warning);
   const weekly=context.materials?.forum_weekly;
   if(weekly)lines.push('巡查周报 · '+(weekly.period||weekly.title)+' · '+weekly.entries.length+' 条');
   if(context.ending)lines.push('收尾 · '+context.ending);
@@ -1113,12 +1139,35 @@ function showDraftContext(context){
   $('#draftContext').hidden=!context;
   $('#draftContextContent').textContent=draftContextLines(context).join('\n');
   appendLiaisonStyle($('#draftContextContent'),context?.liaison_style);
+  appendReplyBrief($('#draftContextContent'),context?.reply_brief);
+}
+function appendReplyBrief(container,brief){
+  if(!brief)return;
+  const labels={observation:'观察或核验',requirement:'已确认的请求',suggestion:'可选建议',assistance:'可提供的协助',
+    arrangement:'委员会安排',reason:'评审理由',unclear:'性质待核对'};
+  const panel=document.createElement('details'),summary=document.createElement('summary');
+  panel.className='liaison-style reply-brief';
+  summary.textContent='对外沟通提纲 · 对照本轮依据';
+  panel.append(summary);
+  const add=(title,body)=>{
+    const line=document.createElement('p'),heading=document.createElement('strong');
+    heading.textContent=title+'　';line.append(heading,document.createTextNode(body));panel.append(line);
+  };
+  for(const item of brief.items||[]){
+    const kind=item.condition?'明确条件':labels[item.kind]||'待核对';
+    add(item.source+' · '+kind,item.text);
+  }
+  for(const item of brief.thread||[]){
+    add('同帖 #'+item.floor+' · '+(item.role==='liaison'?'联络员':'申请人'),(item.signals||[]).join('、')+'（仅供语气参考）');
+  }
+  for(const warning of brief.warnings||[])add('需核对',warning);
+  if(panel.childElementCount>1)container.append(panel);
 }
 function appendLiaisonStyle(container,style){
   if(!style)return;
   const panel=document.createElement('details'),summary=document.createElement('summary');
   panel.className='liaison-style';
-  summary.textContent='xingtian 已发布回复 · 仅供措辞参考';
+  summary.textContent=style.match==='style_only'?'未匹配同场景回帖 · 仅使用通用指引':'xingtian 已发布回复 · 仅供措辞参考';
   panel.append(summary);
   if(style.guide){
     const guide=document.createElement('p');guide.textContent=style.guide;panel.append(guide);
@@ -3555,6 +3604,10 @@ function renderReviewBasis(value){
   const basis=value.basis||{},context=basis.draft_context||{},materials=context.materials||{};
   if(context.writing||context.approval)basisContent.append(writingDetails(value,context));
   appendLiaisonStyle(basisContent,context.liaison_style);
+  appendReplyBrief(basisContent,context.reply_brief);
+  for(const warning of context.quality_warnings||[]){
+    const item=document.createElement('p');item.textContent='⚠ '+warning;basisContent.append(item);
+  }
   const mapped=basis.paragraph_evidence;
   const paragraphs=splitReviewParagraphs(text);
   const counts=new Map();
@@ -3668,6 +3721,7 @@ async function showReviewItem(){
   setReviewEditing(false);reviewEditor().value='';$('#reviewProposal').textContent='';
   renderReviewBasis(null);renderReviewComments();renderReviewPeers(null);reviewControls();
   renderReviewPublication(null);
+  $('#reviewTitle').title='';
   if(!reviewList.length){
     reviewIndex=0;followReviewDraft();$('#reviewCounter').textContent='0 / 0';
     $('#reviewTitle').textContent=reviewQueueMode==='published'?'该周暂无已发布草稿':reviewQueueMode==='pending'?'该周暂无待审草稿':'该周暂无已审阅草稿';
@@ -3684,7 +3738,9 @@ async function showReviewItem(){
   const category=REVIEW_TOPIC_BUCKET_LABELS[d.topic_bucket]||'';
   $('#reviewReplyCategory').hidden=!category;
   $('#reviewReplyCategory').textContent=category;
-  $('#reviewTitle').textContent=`${d.title||'(无标题)'} · 回复 #${d.reply_number||d.id} · 模板 ${d.template||'无'}`;
+  const displayTitle=replyDisplayTitle(d.title);
+  if(displayTitle!==d.title)$('#reviewTitle').title=d.title;
+  $('#reviewTitle').textContent=`${displayTitle||'(无标题)'} · 回复 #${d.reply_number||d.id} · 模板 ${d.template||'无'}`;
   $('#reviewOpenOriginal').href=/^\d+$/.test(d.topic_id)?`https://talk.nervos.org/t/${d.topic_id}`:'#';
   reviewStatus('正在加载草稿…');reviewControls();
   renderReviewMeetings(null);
