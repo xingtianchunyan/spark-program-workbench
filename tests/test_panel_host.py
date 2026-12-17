@@ -260,3 +260,99 @@ class PanelHostTest(unittest.TestCase):
         self.show(s)
         p.keyboard.press("Escape")
         self.assertIsNone(p.evaluate("result"))
+
+    def execution(self, scene, majority, **override):
+        choices = dict(
+            progress=["肯定与鼓励", "提醒更新", "回应问题", "暂无沟通", "关停项目"],
+            milestone=["通过评审", "待补充说明", "关停并部分拨款", "关停且不再拨款"],
+            final=["通过并结项", "部分通过并结项", "待补充说明", "关停并部分拨款", "关停且不再拨款"])
+        ex = dict(scene=scene, choices=choices[scene], grant_source="立项 #3", grant_usd="1000",
+                  grant_ckb="500000", paid_ckb="250000", reserved_ckb="50000",
+                  request_floor="15", request_summary="请评审", checklist="核验材料", reminder_level="first")
+        ex.update(override)
+        self.show(dict(member=HOST, host=HOST, active=True, session_id="live", token="opinion-5",
+                       revision=5, phase="discussion", majority=majority,
+                       current=dict(bucket="in_progress", topic_id="510", title="Demo", execution=ex)))
+        p = self.page
+        self.assertTrue(p.locator("dialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        field = p.locator("select[name=decision]")
+        if majority:
+            self.assertEqual(field.locator("option").evaluate_all("items=>items.map(o=>o.value)"),
+                             ["", majority, "defer"])
+            field.select_option(majority)
+        return field
+
+    def test_approval_balances_are_fixed_and_partials_need_a_reason(self):
+        p = self.page
+        for decision in ("部分通过并结项", "关停并部分拨款"):
+            self.execution("final", decision)
+            self.assertFalse(p.locator("[name=grant_ckb]").is_editable())
+            self.assertEqual(p.locator("[name=grant_usd]").input_value(), "1000")
+            amount = p.locator("[name=budget]")
+            amount.fill("40%")
+            p.locator("[name=note]").fill("确认已提交部分")
+            self.click("写入纪要并继续")
+            self.assertIn("部分拨款", p.get_by_role("alert").inner_text())
+            amount.fill("20%")
+            self.assertIn("100000 CKB", p.locator(".host-fields .accent").inner_text())
+            amount.fill("200 USD")
+            self.assertIn("100000 CKB", p.locator(".host-fields .accent").inner_text())
+            p.locator("[name=note]").fill("")
+            self.click("写入纪要并继续")
+            self.assertIn("具体依据", p.get_by_role("alert").inner_text())
+            p.locator("[name=note]").fill("请以已核验部分为准")
+            p.get_by_text("核验事项与后续跟进").click()
+            p.locator("[name=internal_note]").fill("仅内部核对")
+            self.assertTrue(p.locator("dialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+            self.click("写入纪要并继续")
+            data = p.evaluate("result")
+            self.assertEqual((data["decision"], data["funding_action"], data["review_scene"]),
+                             (decision, "approve", "final"))
+            self.assertEqual((data["budget"], data["grant_ckb"], data["internal_note"]),
+                             ("200 USD", "500000", "仅内部核对"))
+            self.assertNotIn("仅内部核对", data["note"])
+            self.assertNotIn("payout_ckb", data)
+
+    def test_full_settlement_and_review_only_are_distinct(self):
+        p = self.page
+        self.execution("final", "通过并结项", paid_ckb="250000.00000001")
+        self.assertIn("199999.99999999 CKB", p.locator(".host-fields .accent").inner_text())
+        self.assertTrue(p.locator("[name=budget]").is_hidden())
+        self.click("写入纪要并继续")
+        data = p.evaluate("result")
+        self.assertEqual((data["notice_format"], data["funding_action"], data["budget"]), ("short", "all", ""))
+        for approve in (True, False):
+            self.execution("milestone", "通过评审")
+            p.locator("[name=milestone_id]").fill("M2")
+            if approve:
+                p.locator("[name=payout]").check()
+                p.locator("[name=budget]").fill("40%")
+            self.click("写入纪要并继续")
+            data = p.evaluate("result")
+            self.assertEqual(data["decision"], "通过评审")
+            self.assertEqual(data["milestone_id"], "M2")
+            self.assertEqual(data["funding_action"], "approve" if approve else "none")
+            self.assertEqual("grant_source" in data, approve)
+
+    def test_progress_and_clarification_have_separate_fields(self):
+        p = self.page
+        self.execution("progress", "提醒更新")
+        self.assertEqual(p.locator("[name=reminder_level]").input_value(), "first")
+        self.click("写入纪要并继续")
+        self.assertEqual(p.evaluate("result").get("reminder_level"), "first")
+        self.execution("milestone", "待补充说明")
+        self.click("写入纪要并继续")
+        self.assertIn("具体依据", p.get_by_role("alert").inner_text())
+        p.locator("[name=note]").fill("请补充视频")
+        self.click("写入纪要并继续")
+        data = p.evaluate("result")
+        self.assertEqual(data["funding_action"], "defer")
+        self.assertNotIn("reminder_level", data)
+        self.assertNotIn("grant_source", data)
+        no_majority = self.execution("final", "")
+        self.assertEqual(no_majority.locator("option").evaluate_all("items=>items.map(o=>o.value)"),
+                         ["", "待定论", "defer"])
+        no_majority.select_option("待定论")
+        self.click("写入纪要并继续")
+        self.assertEqual(p.evaluate("result")["note"], "")
+        self.assertEqual(p.evaluate("result")["request_floor"], "15")

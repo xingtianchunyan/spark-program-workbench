@@ -11,9 +11,14 @@
 <script defer src="voice.js"></script>
 <script defer src="host.js"></script>
 <script defer src="meeting.js"></script>
+<script defer src="proposal.js"></script>
 <script defer src="panel.js"></script>
 </head>
 <body>
+<div id="panelTabs" role="tablist" aria-label="侧栏视图" hidden>
+  <button type="button" role="tab" id="reviewTab" aria-selected="true" aria-controls="main">我的评审</button>
+  <button type="button" role="tab" id="proposalTab" aria-selected="false" aria-controls="proposalPane" tabindex="-1">提案详情</button>
+</div>
 <header>
   <div class="row">
     <button class="flat" id="home">我的待办</button>
@@ -44,7 +49,22 @@
 </header>
 <details id="saved" hidden><summary>已保留未提交意见 · 仅本次侧栏</summary><div id="previous"></div></details>
 <div id="notice" role="status" hidden></div>
-<main id="main">正在连接工作台…</main>
+<section id="proposalPane" role="tabpanel" aria-labelledby="proposalTab" hidden>
+  <div id="proposalControls">
+    <div class="row" id="proposalMode" hidden>
+      <button type="button" id="hostProposal">跟随主持人</button>
+      <button type="button" id="personalProposal">个人浏览</button>
+    </div>
+    <select id="proposalPicker" aria-label="选择提案"></select>
+    <div class="row">
+      <small id="proposalTarget"></small>
+      <button type="button" id="refreshProposal" class="flat link">刷新详情</button>
+    </div>
+    <p id="proposalEditing" class="warn" hidden></p>
+  </div>
+  <div id="proposalBody" tabindex="0" aria-label="提案资料"></div>
+</section>
+<main id="main" role="tabpanel" aria-labelledby="reviewTab">正在连接工作台…</main>
 <footer id="actions" hidden></footer>
 <dialog id="confirm">
   <form method="dialog">
