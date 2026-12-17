@@ -61,7 +61,7 @@
     if (p.body) add(fold(body,'提案主帖'),'p',p.body);
     const pre=p.pre_review;
     if (pre) {
-      add(body,'h2',pre.week && pre.week!==p.week?'沿用此前个人预审':'委员会内部预审决议');
+      add(body,'h2','历史预审存档（只读）');
       add(body,'p',[pre.outcome,pre.week].filter(Boolean).join(' · '),'accent');
       if (pre.reason) add(body,'p',pre.reason);
       if (pre.analysis) add(fold(body,'查看完整预审依据'),'p',pre.analysis);
