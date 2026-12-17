@@ -14,7 +14,7 @@ from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
 from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
-from . import execution_replies, template_catalog, settlement, reply_brief
+from . import execution_replies, template_catalog, settlement, reply_brief, clarification
 from .execution_decisions import FUNDING, INTERIM, check_execution, valid_funding
 
 
@@ -1096,8 +1096,17 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             context["reply_brief"] = brief
             if writing:
                 writing["warnings"].extend(brief["warnings"])
-            if guidance := reply_brief.prompt(brief):
+            if not clarification.applies(context) and (guidance := reply_brief.prompt(brief)):
                 stages[0]["prompt"] += "\n\n" + guidance
+        if clarification.applies(context):
+            from .review_basis import generation_sources
+            sections = structure["sections"]
+            defaults = draft_templates.defaults(template_name, builtin=True)["sections"]
+            custom = {k: sections[k] for k in ("format", "reasons", "next_steps")
+                      if sections.get(k) and sections[k] != defaults.get(k) and sections[k] != shared.get(k)}
+            guide = "\n".join(filter(None, (template_catalog.writing_guide(core_key, shared),
+                                              draft_templates.section_outline(custom))))
+            stages[0]["prompt"] = clarification.prepare(plan, brief, generation_sources(plan), guide)
     return plan
 
 

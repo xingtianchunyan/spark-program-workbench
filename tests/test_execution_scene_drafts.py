@@ -65,7 +65,7 @@ class SceneReplyTests(unittest.TestCase):
                         self.assertNotIn("approved the project’s completion", text)
                         self.assertEqual(category, "closed")
                     if decision == "待补充说明":
-                        self.assertIn("needs clarification", text)
+                        self.assertIn("we’d like to clarify", text)
                         self.assertNotRegex(text, "rejected|failed|terminated|approved")
                         self.assertEqual(category, "deferred")
                     if decision.endswith("结项"):

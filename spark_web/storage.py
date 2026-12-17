@@ -872,7 +872,20 @@ class Store:
                 return document
             if ((document.get("basis") or {}).get("resolution") or {}).get("review_scene"):
                 from .decision_guard import validate_edit
-                validate_edit(document, content)
+                revised = validate_edit(document, content, human_edit=True)
+                if revised:
+                    # Change just the displayed decision and its reference. The minutes and
+                    # every other archived source must remain byte-for-byte equivalent.
+                    raw = conn.execute("SELECT basis_json FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
+                    basis = json.loads(raw["basis_json"])
+                    context = basis["draft_context"]
+                    previous = context["fixed_decision"]
+                    context["fixed_decision"] = revised
+                    for entry in (basis.get("paragraph_evidence") or {}).get("paragraphs", []):
+                        if entry.get("text") == previous and "D" in entry.get("source_ids", []):
+                            entry["text"] = revised
+                    conn.execute("UPDATE review_drafts SET basis_json=? WHERE id=?",
+                                 (json.dumps(basis, ensure_ascii=False, sort_keys=True), draft_id))
             prefix = suffix = 0
             limit = min(len(before), len(content))
             while prefix < limit and before[prefix] == content[prefix]:

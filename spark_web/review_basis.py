@@ -4,7 +4,7 @@ import datetime as dt
 import re
 from collections import Counter
 
-from . import decision_guard, execution_replies, reply_quality, settlement
+from . import clarification, decision_guard, execution_replies, reply_quality, settlement
 from .committee_writing import public_text
 from .execution_decisions import FUNDING
 from .draft_templates import (
@@ -419,6 +419,7 @@ def finish_draft(plan, content, sources):
         project = reply_project_name((plan.get("post") or {}).get("title") or resolution.get("project") or "")
     seen = {}
     citation_target = None
+    collected = []
     for block in _PARAGRAPH_BREAK.split(content):
         special = re.match(r"^\s*\[\[(thanks|closing)\]\]\s*", block) if writing else None
         if special:
@@ -442,15 +443,22 @@ def finish_draft(plan, content, sources):
                 continue
             seen[key] = ids
         if text.strip():
-            if special:
-                extras[special[1]] = text.strip()
-            else:
-                kept.append(text)
-            body_parts.append((text, ids))
+            collected.append((text, ids, special[1] if special else ""))
             citation_target = ids
         elif ids and citation_target is not None:
             citation_target.extend(ids)
 
+    if check_prose and execution_line:
+        if context.get("clarification_body"):
+            collected = clarification.shape(collected, context, sources)
+        if any(reply_quality.has_review_echo(text, situation, project) for text, _, _ in collected):
+            raise ValueError("草稿待核对，正文仍在重复本轮评审决定，请核对具体问题。")
+    for text, ids, special in collected:
+        if special:
+            extras[special] = text.strip()
+        else:
+            kept.append(text)
+        body_parts.append((text, ids))
     clean_body = "\n\n".join(kept)
     if writing and writing["candidates"] and not clean_body.strip() and not extras:
         raise ValueError("未生成可用的委员评审正文，请核对意见后再生成")
