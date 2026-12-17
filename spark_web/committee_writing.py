@@ -7,7 +7,10 @@ MODES = {
     "compose": "综合整理。按实质理由分段，不按委员分段。相同理由合并，不同理由分别解释，写成自然完整的回复。",
     "brief": "简短起草。将已有判断写成简洁、礼貌的完整回复，无理由就不补理由。",
 }
-PRIVATE = re.compile(r"(?im)^\s*(?:【|\[)?(?:仅供内部|仅内部|内部讨论|不对外公开|internal only|do not publish)")
+PRIVATE = re.compile(
+    r"(?im)(?:^[\t *#>【\[•●+\d.．、()（）-]*|[【\[]\s*|(?<=[。；;，,])\s*)"
+    r"(?:内部备注|内部记录|内部意见|私人备注|仅供?内部|内部讨论|不对外公开|不公开[:：]|"
+    r"internal only|do not publish|private notes?)|\[\[\s*/?\s*minutes\b")
 ADDRESS = re.compile(r"感谢你|贵方|你[们的]|我们|委员会认为|\b(?:we|your?|thank you|the committee)\b", re.I)
 LOGIC = re.compile(r"但|因此|不过|然而|鉴于|基于|目前|由于|相比|however|because|therefore|given|although|instead", re.I)
 CONFLICT = re.compile(r"^(?:我(?:个人)?(?:倾向于?|建议|认为)?|建议|结论[:：]?)?\s*(通过|待定|拒绝|pending|reject|approve)", re.I)
@@ -79,14 +82,19 @@ def prepare(snapshot, outcome, payload, signer, profile, wording, recorded=False
     return {**snapshot, "items": rows}, info
 
 
-def instructions(info):
+def instructions(info, *, fixed=False):
     where = "理由之后、收尾之前" if info["position"] == "last" else "感谢之后、理由之前"
+    placement = ("工作台插入正式决定，正文不另写决定。" if fixed else "决议位置：" + where + "。决议仅一次。")
+    courtesy = "原稿有针对项目的感谢或自然收尾时，分别用独立段落 [[thanks]] 和 [[closing]] 开头。没有则省略。"
+    if info.get("role") == "xingtianchunyan" and info["mode"] != "edit":
+        courtesy = ("对本次具体提交或已核实的工作，可在独立首段用 [[thanks]] 简短回应，下一段直接写实质内容。"
+                    "不照搬标题，不增加泛泛感谢。确有依据的自然收尾才用 [[closing]]，不另加请处理上述所有问题等笼统要求。")
     return "\n".join([
         MODES[info["mode"]], "正文底稿：" + (info["base"] or "无，综合相容材料"),
-        "决议位置：" + where + "。决议仅一次。正式会议决议优先。只采用已记录且相容的判断。"
+        placement + "正式会议决议优先。只采用已记录且相容的判断。"
         "保留其他委员独立理由，不编造事实、建议、条件或承诺。只去情绪，不改变判断强度、时间范围、否定、可能性或证据状态。"
         "不得泄露内部讨论、身份、票数或未公开信息。矛盾或公开性存疑时另起一行写 [[review]]，不公开争议内容。",
-        "原稿有针对项目的感谢或自然收尾时，分别用独立段落 [[thanks]] 和 [[closing]] 开头。没有则省略。",
+        courtesy,
         "把重复或重叠的委员意见合成清晰的问题清单，区分本次所需材料与未授权的新要求。" if info["outcome"] == "待定" and info["mode"] != "edit" else "",
         "有依据的贡献上游或联系团队等建议可以保留，不能暗示本案继续审核。" if info["outcome"] == "拒绝" else "",
     ])

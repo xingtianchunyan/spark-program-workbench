@@ -184,6 +184,22 @@ class ApprovalFrontend(unittest.TestCase):
             }""", style)
             self.assertEqual(page.locator("#reviewBasis .liaison-style a").count(), 3)
             self.assertEqual(page.locator("#reviewBasis select").count(), 0)
+            page.evaluate("""() => {
+              const brief={items:[{source:'N1',kind:'suggestion',text:'<img src=x> UI'}],
+                thread:[{floor:8,role:'applicant',signals:['回应进展']}]};
+              const context={reply_brief:brief,quality_warnings:['建议待核对'],
+                liaison_style:{match:'style_only',guide:'通用指引',sources:[]}};
+              showDraftContext(context);
+              Object.assign(reviewDocument.basis.draft_context,context);
+              reviewAlignedText=null;renderReviewBasis(reviewDocument);
+            }""")
+            for container in ('#draftContextContent', '#reviewBasis'):
+                panel = page.locator(container + ' .reply-brief')
+                self.assertIn("N1 · 可选建议", panel.text_content())
+                self.assertIn("同帖 #8", panel.text_content())
+                self.assertEqual(panel.locator('img').count(), 0)
+                self.assertIn("建议待核对", page.locator(container).text_content())
+                self.assertIn("未匹配同场景", page.locator(container).text_content())
             page.evaluate("() => {window.done=$('#reviewBasis details button').onclick()}")
             submit.click()
             page.evaluate("window.done")

@@ -4,12 +4,12 @@ import datetime as dt
 import re
 from collections import Counter
 
-from . import decision_guard, execution_replies, settlement
+from . import decision_guard, execution_replies, reply_quality, settlement
 from .committee_writing import public_text
 from .execution_decisions import FUNDING
 from .draft_templates import (
     PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN, PROPOSAL_PENDING_LEGACY,
-    PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply, reply_project_name,
+    PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply, reply_display_title, reply_project_name,
 )
 from .meeting_agenda import OPINION_GROUP
 
@@ -242,7 +242,8 @@ def generation_sources(plan, analysis=""):
             else:
                 add("FX", "起草时换算参考", f"1 CKB = {price} USD")
         post = plan.get("post") or {}
-        add("P", "提案主帖", materials.get("proposal_excerpt") or post.get("title"), post.get("full_url") or "")
+        add("P", "提案主帖", materials.get("proposal_excerpt") or reply_display_title(post.get("title") or ""),
+            post.get("full_url") or "")
         if applicant_reply := materials.get("applicant_reply"):
             floor = applicant_reply["floor"]
             add("F", f"申请人跟帖 #{floor}", applicant_reply["text"],
@@ -349,6 +350,7 @@ def finish_draft(plan, content, sources):
         content = _completion_prose(content)
     content = _postfix_paired_sources(content)
     writing = plan.get("writing")
+    check_prose = reply_quality.applies(context, writing) and not closing
     if "[[review]]" in content:
         if (plan.get("draft_context") or {}).get("draft_situation", {}).get("recorded_decision"):
             raise ValueError("草稿待核对，生成内容存在冲突或公开范围不清，请核对周纪要")
@@ -392,7 +394,10 @@ def finish_draft(plan, content, sources):
             patterns.extend(_REJECTION_ECHOES)
         echoes = re.compile("|".join(patterns), re.I)
         blocks = []
+        dropped = False
         for original in _PARAGRAPH_BREAK.split(content):
+            if dropped and not _MARKER.sub("", original).strip():
+                continue
             block = echoes.sub("", original)
             if pending:
                 block = _PENDING_BOILERPLATE.sub("", block.lstrip())
@@ -402,10 +407,18 @@ def finish_draft(plan, content, sources):
                 block = _check_sentences(block, writing)
             if block == original or _MARKER.sub("", block).strip():
                 blocks.append(block)
+                dropped = False
+            else:
+                dropped = check_prose
         content = "\n\n".join(blocks)
     body_parts = []
     extras = {}
     kept = []
+    project = ""
+    if check_prose and execution_line:
+        project = reply_project_name((plan.get("post") or {}).get("title") or resolution.get("project") or "")
+    seen = {}
+    citation_target = None
     for block in _PARAGRAPH_BREAK.split(content):
         special = re.match(r"^\s*\[\[(thanks|closing)\]\]\s*", block) if writing else None
         if special:
@@ -415,14 +428,28 @@ def finish_draft(plan, content, sources):
         )
         ids = [key for key in cited if key in sources]
         text = clean_basis_markers(block).strip("\n")
+        if check_prose and text.strip():
+            if execution_line:
+                text = reply_quality.without_echo(text, situation, project)
+                if not text.strip():
+                    # Never attach a removed decision's references to the prior reason.
+                    citation_target = None
+                    continue
+            key = (special[1] if special else "", text.strip())
+            if key in seen:
+                citation_target = seen[key]
+                citation_target.extend(ids)
+                continue
+            seen[key] = ids
         if text.strip():
             if special:
                 extras[special[1]] = text.strip()
             else:
                 kept.append(text)
             body_parts.append((text, ids))
-        elif ids and body_parts:
-            body_parts[-1][1].extend(ids)
+            citation_target = ids
+        elif ids and citation_target is not None:
+            citation_target.extend(ids)
 
     clean_body = "\n\n".join(kept)
     if writing and writing["candidates"] and not clean_body.strip() and not extras:
@@ -440,6 +467,8 @@ def finish_draft(plan, content, sources):
         # Check generated prose before adding any trusted decision or signature.
         verified = {"decision": "待定" if pending else "拒绝"} if pending or rejection else resolution
         decision_guard.validate_body("\n".join([clean_body, *extras.values()]), verified)
+    if check_prose and body_parts:
+        reply_quality.inspect(body_parts, context, sources, writing)
     if execution_line and context.get("kind") == "report" and clean_body.startswith("# "):
         # Keep the Markdown title first without moving the decision into a generated section.
         opening, _, clean_body = clean_body.partition("\n")
@@ -452,6 +481,10 @@ def finish_draft(plan, content, sources):
     else:
         formatted = clean_basis_markers(format_reply(clean_body, opening, ending, plan["signature"],
                                                     fixed_decision=fixed_decision, decision_last=last))
+        # Greetings or sign-offs removed during formatting aren't an explanation.
+        if (check_prose and execution_line and execution_replies.requires_explanation(situation)
+                and formatted == format_reply("", opening, ending, plan["signature"], fixed_decision=fixed_decision)):
+            raise ValueError("草稿待核对，缺少本次决定的公开理由或核验材料")
     if writing:
         context = (plan.get("draft_basis") or {}).get("draft_context", {})
         context.update(opening=opening, ending=ending)

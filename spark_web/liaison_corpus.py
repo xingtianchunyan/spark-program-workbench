@@ -16,6 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import config, forum
+from .liaison_patterns import PATTERNS
 
 _AUTHOR = "xingtianchunyan"
 _PERSONAS = Path(__file__).with_name("personas")
@@ -51,6 +52,11 @@ def _seed():
                 cases[key].add((matter, outcome))
     keys = {key for entries in index.values() for key in entries} | cases.keys()
     keys = {key for key in keys if key.split("/")[0] not in exclude}
+    # A template defines the range of possible outcomes, not what actually
+    # happened in each cited reply. Only curated floors can narrow that range.
+    for key, pattern in PATTERNS.items():
+        if key in keys:
+            cases[key] = {(pattern.matter, pattern.outcome)}
     return keys, cases, exclude
 
 
@@ -145,6 +151,10 @@ def _features(key, post):
     if not body:
         return []
     features = {name for name, pattern in _SIGNALS.items() if re.search(pattern, body, re.I)}
+    chinese = len(re.findall(r"[一-鿿]", body))
+    english = len(re.findall("[A-Za-z]+", body))
+    if chinese or english:
+        features.add("zh" if chinese > english else "en")
     if re.search(r"<(?:ul|ol)\b", text, re.I):
         features.add("items")
     if not (post.get("raw") or post.get("cooked")):
@@ -160,7 +170,9 @@ def _features(key, post):
         if re.search(r"approv(?:ed|e)\b.{0,150}\bproposal|\bproposal\b.{0,60}has been approved|通过立项|批准.{0,30}立项",
                      intro, re.I | re.S):
             matter = "application"
-    outcomes = {name for name, pattern in _DECISIONS.items() if re.search(pattern, intro, re.I)}
+    # A common Pending explanation explicitly negates rejection.
+    verdict = re.sub(r"\bnot (?:a )?rejection\b|并?不是拒绝", "", intro, flags=re.I)
+    outcomes = {name for name, pattern in _DECISIONS.items() if re.search(pattern, verdict, re.I)}
     if re.search(r"not approved|不(?:予)?批准", intro, re.I):
         outcomes.discard("approved")
     if not outcomes:
@@ -172,6 +184,8 @@ def _features(key, post):
             outcomes.add("confirmed")
         elif matter == "closure":
             outcomes.add("closed")
+    if len(outcomes) > 1:
+        features.add("mixed")
     if len(outcomes) == 1 and matter:
         outcome = outcomes.pop()
         if matter == "completion" and outcome == "approved":
@@ -276,32 +290,71 @@ def sync(topic_ids=()):
         _SYNC.release()
 
 
-def reference(matter, outcome, topic_id, conditional=False):
-    """Select other threads only. No drafting-time network access, model calls or post text."""
+def reference(matter, outcome, topic_id, conditional=False, language="en", decision=""):
+    """Return bounded, editorial wording cues, never forum prose or same-topic facts."""
+    if isinstance(matter, (tuple, list)):
+        # Execution can also include an installment. Its terms are rendered
+        # separately, so match only the main substantive part of the reply.
+        subjects = set(matter)
+        if len(subjects) > 1:
+            subjects.discard("funding")
+        matter = next(iter(subjects)) if len(subjects) == 1 else ""
+    if matter == "completion" and outcome == "approved":
+        outcome = "completed"
+    if outcome == "closed" and matter in ("completion", "milestone", "progress"):
+        # The recorded request retains its original review scene, even when
+        # the committee's action was to close the project.
+        matter = "closure"
+    language = "zh" if language == "zh" else "en"
     state = _load()
     rows = state["rows"]
     _, cases, _ = _seed()
-    if matter == "completion" and outcome == "approved":
-        outcome = "completed"
-    matches = []
     prefix = f"{topic_id}/"
-    for key in cases.keys() | rows.keys():
-        if key.startswith(prefix) or rows.get(key, []) is None:
-            continue
+    route = f"{matter}:{outcome}"
+    matches = []
+    # The full and partial settlement outcomes share an ID. There is no
+    # verified partial example yet, so don't borrow full acceptance wording.
+    candidates = () if decision == "部分通过并结项" else cases.keys() | rows.keys()
+    for key in candidates:
         row = rows.get(key, [])
+        if key.startswith(prefix) or row is None or "mixed" in row:
+            continue
+        pattern = PATTERNS.get(key)
+        if pattern and (pattern.matter, pattern.outcome) != (matter, outcome):
+            pattern = None
+        # An observed change takes priority over the shipped mapping. Older
+        # signal-only rows carry no reliable decision, so never guess one.
         if row:
-            if f"{matter}:{outcome}" not in row:
+            if route not in row:
                 continue
-        elif cases[key] != {(matter, outcome)}:
+        elif cases.get(key) != {(matter, outcome)}:
             continue
         if matter == "application" and outcome == "approved":
             if bool(conditional) != ("condition" in row or key in _CONDITIONAL):
                 continue
-        matches.append(key)
-    counts = Counter(f for key in matches for f in rows.get(key, []))
+        if decision and matter == "progress" and (not pattern or pattern.decision != decision):
+            # A generic follow_up signal alone cannot distinguish a reminder,
+            # an answer and a note of encouragement.
+            continue
+        native = pattern.language in ("both", language) if pattern else language in row
+        # Prefer same-language, fully observed or hand-reviewed examples.
+        # Stable coordinates break ties. A local excerpt cannot outrank a
+        # curated complete example simply by having a more recent topic ID.
+        rank = (native, "excerpt" not in row, bool(row), bool(pattern), *map(int, key.split("/")))
+        matches.append((rank, key, pattern))
+
+    matches.sort(reverse=True)
+    selected = matches[:3]
+    if not any(pattern for _, _, pattern in selected):
+        # An index of fresh signal-only rows should not crowd out every
+        # reviewed wording example. The selected floors also drive attribution.
+        reviewed = next((entry for entry in matches[3:] if entry[2]), None)
+        if reviewed:
+            selected[-1] = reviewed
+    counts = Counter(f for _, key, _ in selected for f in rows.get(key, []))
     tips = []
     opening = ""
-    if matches:
+    if selected:
         tips.append("只借用 xingtian 公开回帖句式，事实和安排以本轮为准。")
         if matter == "application" and outcome == "approved":
             # The renderer owns the greeting and decision. Guide the scope only.
@@ -316,6 +369,15 @@ def reference(matter, outcome, topic_id, conditional=False):
             tips.append("独立要点逐点列出，省去重复引言。")
         elif counts["short"] or counts["thanks"]:
             tips.append("简短礼貌，直入本轮事项，每段只说一件事。")
-    matches.sort(key=lambda k: (k in rows, "excerpt" not in rows.get(k, []), *map(int, k.split("/"))), reverse=True)
-    sources = [dict(zip(("topic_id", "floor"), map(int, k.split("/")))) for k in matches[:3]]
-    return dict(_counts(state), guide="".join(tips), sources=sources, opening=opening)
+        if matter == "completion" and outcome == "deferred":
+            tips.append("若记录了体验问题，先说具体哪一步有困难。建议有明确目的时再说明用意，未要求补材料时不要套用索要材料的问句。")
+        examples = [getattr(pattern, language) for _, _, pattern in selected if pattern]
+        if examples:
+            tips.append("以下为脱敏句式，任选适用部分。方括号必须换成本次依据，缺对应依据时整句省略。"
+                        "不要照抄示例、重述固定决定或借用其他项目的要求。")
+            tips.extend(examples[:2])
+    elif matter and outcome not in ("itemized", "unknown"):
+        tips.append("本场景没有可用的同类措辞。只根据本轮材料自然回应，无依据的评价、问题和安排均省略。")
+    sources = [dict(zip(("topic_id", "floor"), map(int, key.split("/")))) for _, key, _ in selected]
+    return dict(_counts(state), guide="\n".join(tips), sources=sources, opening=opening,
+                match="exact" if selected else "style_only" if tips else "none")

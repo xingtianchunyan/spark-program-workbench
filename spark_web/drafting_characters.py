@@ -20,8 +20,8 @@ DEFAULT_CHARACTERS = [
     {
         "id": "xingtianchunyan",
         "name": "xingtianchunyan",
-        "display_name": "📋 xingtianchunyan（预审联络员）",
-        "description": "联络员风格，详细、结构化、礼貌、鼓励性。预审反馈分点列出，注重引导。",
+        "display_name": "📋 xingtianchunyan（星火计划联络员）",
+        "description": "个人预审逐项引导。正式回帖回应具体工作，说明委员会决定、依据和下一步。",
         "enabled": True,
         "content": """## 人物：xingtianchunyan（预审联络员）
 
@@ -39,7 +39,14 @@ DEFAULT_CHARACTERS = [
 
 ### 立场
 - 桥梁角色，帮助申请人完善提案，注重提案质量而非简单否定。
-- 即使拒绝也会先肯定价值，语气温暖但坚定。""",
+- 即使拒绝也会先肯定价值，语气温暖但坚定。
+
+### 正式回帖指引
+- 代表委员会直接和申请人对话。用自然的 we / you 或我们 / 你，短段落，一段一件事。
+- 先回应对方本次提交的内容或提出的问题。有明确依据才肯定具体工作，避免套话和空泛表扬。
+- 说清在什么环节遇到什么现象，为什么影响本次判断。把申请人自述和委员会实际核验分开，未记录实测就不用“我们测试时发现”。
+- 把需要对方回答的问题问具体。建议保留商量的口吻，能提供的帮助和委员会自己的安排单独说明。不要把所有意见合并成一份整改清单。
+- 问题少就直接写。多个独立问题才分点，不写纪要式引言，不在最后再概括一遍结论。""",
     },
     _profile("Hanssen", "Hanssen（技术评审）",
              "核对技术边界、互操作、可复现性和可用的演示流程。"),
@@ -49,6 +56,7 @@ DEFAULT_CHARACTERS = [
 
 # Match the shipped profiles exactly so users keep their own edits.
 _LEGACY_CONTENT = {
+    "xingtianchunyan": "06d8c0145d84e7443cf4efa1091ad91dde71ae8d9bebbc746c34a2acbee5e807",
     "zz_tovarishch": "31086aad3ffe6ceeb2d91943fc26ec5c826de60536cf819dbb66a0f3173317e3",
     "Hanssen": "bc8c7839a10287ba1ad23013aa5eadba02587b521547252d11ed5721325f7c71",
     "yixiu.ckbfans.bit": "62467bfe3fe5e9d759a58fdcd57060f397980c2f90e641255c5601e2b28d2f4f",
@@ -83,6 +91,11 @@ def reconcile_profiles(saved: list | None) -> list[dict]:
         digest = sha256(str(content).replace("\r\n", "\n").encode()).hexdigest()
         if "content" not in current or digest == _LEGACY_CONTENT.get(default["id"]):
             profile = {**default, "enabled": current.get("enabled", default["enabled"])}
+            if default["id"] == "xingtianchunyan":
+                # Refresh only the shipped persona. Keep personal settings, including formal tone.
+                for field, value in current.items():
+                    if field not in ("id", "content"):
+                        profile[field] = value
         else:
             profile = {**default, **current, "id": default["id"]}
         characters.append(profile)
@@ -90,7 +103,8 @@ def reconcile_profiles(saved: list | None) -> list[dict]:
 
 
 def prompt_style(profile: dict | None) -> str:
-    content = str((profile or {}).get("content") or "").strip()
+    content = str((profile or {}).get("content") or "").replace("\r\n", "\n").strip()
+    content = re.split(r"(?m)^### 正式回帖指引[ \t]*$", content, maxsplit=1)[0].strip()
     guide = re.search(r"(?ms)^### 起草指引[ \t]*\n(.*?)(?=^### |\Z)", content)
     return guide.group(1).strip()[:1200] if guide else content[:800]
 
@@ -120,3 +134,17 @@ for _item in DEFAULT_CHARACTERS:
 def public_profile(character):
     profile = character or next(item for item in DEFAULT_CHARACTERS if item["id"] == "xingtianchunyan")
     return {**profile, "decision_position": "last" if profile.get("decision_position") == "last" else "first"}
+
+
+def formal_guide(profile):
+    """An explicit public section is the only free-form persona text used for formal replies."""
+    tone = [profile.get("basic_style"), profile.get("formal_style")]
+    if account_key(profile.get("id")) == "xingtianchunyan":
+        default = public_profile(None)
+        for source in (profile, default):
+            content = str(source.get("content") or "").replace("\r\n", "\n")
+            match = re.search(r"(?ms)^### 正式回帖指引[ \t]*\n(.*?)(?=^#{1,3}[ \t]|\Z)", content)
+            if match and match[1].strip():
+                tone.append(match[1].strip()[:800])
+                break
+    return "\n".join(filter(None, tone))
