@@ -304,32 +304,11 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 
 .topbar { min-height: 90px; height: auto; gap: 16px; flex-wrap: wrap; padding-block: 12px; }
 .top-actions { flex-wrap: wrap; justify-content: flex-start; }
-.top-actions button { flex: 0 0 auto; }
-#extensionGuideOpen svg{vertical-align:-3px;margin-right:6px;color:var(--blue)}
-#extensionGuide{width:min(580px,calc(100vw - 28px));max-height:90dvh;overflow:auto;border-color:#424b5d;line-height:1.65}
-#extensionGuide .ext-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px}
-#extensionGuide h2{font-size:18px}
-#extensionGuide form button{padding:0;width:30px;height:30px;font-size:19px;line-height:1}
-#extensionGuide section{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
-#extensionGuide h3{color:var(--text);font-size:15px;margin:0}
-#extensionGuide p,#extensionGuide dl{margin:8px 0 0;color:#c0c9da;font-size:13px}
-#extensionGuide .ext-download{display:inline-block;margin:14px 0 6px;padding:7px 13px;background:var(--green);color:#10130b;border-radius:8px;font-weight:650;text-decoration:none}
-#extensionGuide .ext-download[hidden]{display:none}
-#extensionGuide .ext-download:hover{filter:brightness(1.08)}
-#extensionGuide .ext-address{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-#extensionGuide code{color:var(--text);user-select:all;overflow-wrap:anywhere}
-#extensionGuide .ext-address button{font-size:12px;padding:3px 8px}
-#extensionGuide dl{display:grid;grid-template-columns:max-content 1fr;gap:9px 12px;margin-top:14px}
-#extensionGuide dt{color:var(--text);font-weight:600}
-#extensionGuide dd{margin:0}
-#extensionGuide .ext-note{color:var(--amber);margin-top:12px}
-#extensionGuideStatus{font-size:12px;color:#aab4c7}
-#extensionGuideStatus.connected{color:var(--green)}
-@media(max-width:480px){
-  #extensionGuide{padding:15px}
-  #extensionGuide dl{grid-template-columns:1fr;gap:2px}
-  #extensionGuide dd+dt{margin-top:8px}
-}
+.top-actions button, .top-actions .button-link { flex: 0 0 auto; }
+#extensionStoreOpen svg{vertical-align:-3px;margin-right:6px;color:var(--blue)}
+#extensionStoreOpen:hover,#extensionStoreSettings:hover{border-color:#596276}
+#extensionStatus{font-size:12px;color:#aab4c7;margin-left:6px}
+#extensionStatus.connected{color:var(--green)}
 .team-login { width: min(440px, calc(100vw - 32px)); }
 .team-login .login-error:empty { display: none; }
 .wallet-picker { inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }

@@ -1,5 +1,4 @@
 """Offline browser tests of the real meeting controls and the existing project card."""
-import json
 import os
 from pathlib import Path
 import re
@@ -319,61 +318,60 @@ class MeetingUI(unittest.TestCase):
         self.assertNotIn("/api/drafts/item", requests)
         self.assertFalse(self.calls)
 
-    def test_extension_guide_keeps_store_and_manual_install_separate(self):
+    def test_extension_links_open_only_the_official_store_and_keep_the_workbench_open(self):
         p = self.page
-        downloads = []
-        p.on("download", lambda item: downloads.append(item.suggested_filename))
-        p.on("request", lambda req: downloads.append(req.url)
-             if req.url.endswith(("/api/talk-follow.zip", "/api/review-panel.zip")) else None)
-        p.locator(".topbar #extensionGuideOpen[data-committee-only]").click()
-        guide = p.locator("dialog#extensionGuide[open]")
-        guide.wait_for()
-        self.assertIn("安装/更新扩展", guide.inner_text())
         store = "https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca"
-        self.assertEqual(guide.locator(f'a[href="{store}"]:not([download])').count(), 1)
-        package = guide.locator('a[href="/api/talk-follow.zip"][download]')
-        manifest = STATIC.parents[1] / "browser-extension" / "spark-talk-follow" / "manifest.json"
-        version = json.loads(manifest.read_text("utf-8"))["version"]
-        self.assertIn("v" + version, package.inner_text())
+        # A popup's first navigation must be intercepted at the context level.
+        p.context.route(store, lambda route: route.fulfill(body="store", content_type="text/plain"))
+        self.assertEqual(p.locator('#extensionGuide, a[href$=".zip"][download]').count(), 0)
+
+        def check_link(link):
+            self.assertIn("安装/更新扩展", link.inner_text())
+            self.assertEqual(link.get_attribute("href"), store)
+            self.assertEqual(link.get_attribute("target"), "_blank")
+            self.assertEqual(set(link.get_attribute("rel").split()), {"noopener", "noreferrer"})
+            self.assertIsNone(link.get_attribute("download"))
+            with p.context.expect_page(timeout=3800) as opened:
+                link.click()
+            tab = opened.value
+            tab.wait_for_url(store, timeout=3800)
+            self.assertTrue(tab.evaluate("window.opener === null && document.referrer === ''"))
+            tab.close()
+            self.assertEqual(p.url, "https://workbench.invalid/")
+
+        check_link(p.locator(".topbar #extensionStoreOpen[data-committee-only]"))
         p.evaluate("""() => {
-          window.copied = [];
-          Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>copied.push(text)}});
-        }""")
-        guide.locator("#copyExtensionManager").click()
-        self.assertEqual(p.evaluate("copied"), ["chrome://extensions"])
-        status = guide.locator("#extensionGuideStatus")
-        self.assertIn("未检测到", status.inner_text())
-        # Older Talk bridges only announce availability, not the installed version.
-        p.evaluate("window.postMessage({source:'spark-talk-extension',type:'available'},location.origin)")
-        status.filter(has_text="已连接").wait_for()
-        self.assertNotIn(version, status.inner_text())
-        self.assertNotIn("最新版", status.inner_text())
-        side_panel = guide.locator('a[href="/api/review-panel.zip"][download]')
-        self.assertFalse(side_panel.is_visible())
-        p.set_viewport_size(dict(width=360, height=630))
-        self.assertTrue(guide.evaluate("d=>d.scrollWidth<=d.clientWidth"))
-        p.keyboard.press("Escape")
-        guide.wait_for(state="hidden")
-        p.evaluate("""() => {
-          state = {session:{role:'operator', forum_username:'hanssen', auth_method:'wallet'}};
           $('#view-overview').classList.remove('active');
           $('#view-settings').classList.add('active');
-          const panel = $('#extensionGuideSettings').closest('details');
-          if (panel) panel.open = true;
+          $('#extensionStoreSettings').closest('details').open = true;
         }""")
-        p.locator("#extensionGuideSettings").click()
-        guide.wait_for()
-        side_panel.wait_for()
-        panel_manifest = STATIC.parents[1] / "browser-extension" / "spark-review-panel" / "manifest.json"
-        panel_version = json.loads(panel_manifest.read_text("utf-8"))["version"]
-        self.assertIn("v" + panel_version, side_panel.inner_text())
-        p.evaluate("""version=>window.postMessage({source:'spark-talk-extension',type:'available',
-                      kind:'review-panel',version}, location.origin)""", panel_version)
-        status.filter(has_text=f"评审侧栏 v{panel_version} 已连接").wait_for()
-        self.assertTrue(guide.evaluate("d=>d.scrollWidth<=d.clientWidth"))
-        self.assertEqual(downloads, [])
+        p.set_viewport_size(dict(width=360, height=630))
+        check_link(p.locator('#extensionStoreSettings'))
+        self.assertIn("添加至 Chrome", p.locator("#view-settings").inner_text())
+        with p.context.expect_page(timeout=3800) as floating:
+            p.evaluate("""() => {
+              miPreferPictureInPicture=false;
+              showMiTopicHeader('MeterNet','https://talk.nervos.org/t/32');
+              return openMiDetailWindow();
+            }""")
+        install = floating.value.locator("#miFollowInstall")
+        check_link(install)
 
-    def test_extension_guide_escape_only_dismisses_dialog_in_review(self):
+        status = p.locator("#extensionStatus")
+        self.assertIn("未检测到", status.inner_text())
+        p.evaluate("window.postMessage({source:'spark-talk-extension',type:'available'},location.origin)")
+        status.filter(has_text="已连接").wait_for()
+        self.assertNotIn("评审侧栏 v", status.inner_text())
+        self.assertTrue(install.is_hidden())
+        p.evaluate("""window.postMessage({source:'spark-talk-extension',type:'available',
+                      kind:'review-panel',version:'2.1.0'}, location.origin)""")
+        status.filter(has_text="评审侧栏 v2.1.0 已连接").wait_for()
+        p.evaluate("window.postMessage({source:'spark-talk-extension',type:'unavailable'},location.origin)")
+        status.filter(has_text="未检测到").wait_for()
+        self.assertTrue(install.is_visible())
+        p.evaluate("closeMiDetailWindow()")
+
+    def test_review_escape_shortcut_still_closes_the_review(self):
         p = self.page
         p.evaluate("""() => {
           $('#view-overview').classList.remove('active');
@@ -381,12 +379,6 @@ class MeetingUI(unittest.TestCase):
           window.reviewCloseCalls = 0;
           closeReview = () => { window.reviewCloseCalls++ };
         }""")
-        p.locator("#extensionGuideOpen").click()
-        guide = p.locator("#extensionGuide")
-        guide.wait_for()
-        p.keyboard.press("Escape")
-        guide.wait_for(state="hidden")
-        self.assertEqual(p.evaluate("reviewCloseCalls"), 0)
         p.keyboard.press("Escape")
         self.assertEqual(p.evaluate("reviewCloseCalls"), 1)
 
