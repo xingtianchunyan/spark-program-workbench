@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from spark_web import agenda_rounds, live_meeting, weekly_minutes
+from spark_web import agenda_rounds, execution_signals, live_meeting, weekly_minutes
 from spark_web.storage import ReviewConflict, Store, utcnow
 
 
@@ -92,6 +92,102 @@ class HostedMeeting(unittest.TestCase):
         with self.assertRaises(ReviewConflict):
             self.send(view, "next", session_id="wrong")
         self.assertEqual(view, self.view())
+
+    def test_quiet_and_no_update_projects_wait_for_manual_skip_without_writing_minutes(self):
+        with self.store.transaction() as conn:
+            execution_signals._save(conn, "execution_history:103", dict(
+                week=WEEK, observed=WEEK, events=[], tracking={}, incomplete=False))
+        draft = self.draft("103")
+        rows = self.store.query("SELECT * FROM agenda_rounds ORDER BY topic_id")
+        original = self.store.review_document(draft)
+        self.assertFalse(self.view()["can_skip"])
+        first = self.start("102", "103")
+        self.assertEqual([c["topic_id"] for c in first["queue"]], ["103", "102"])
+        self.assertTrue(first["current"]["execution"]["quiet"])
+        self.assertTrue(first["can_skip"])
+        self.assertFalse(self.view(A)["can_skip"])
+        self.assertTrue(first["missing"])
+        second = self.send(first, "skip")
+        self.assertEqual(second["current"]["topic_id"], "102")
+        self.assertEqual(live_meeting.state(Store(self.store.path), B, WEEK)["current"], second["current"])
+        self.assertEqual(second["revision"], first["revision"] + 1)
+        finished = self.send(second, "skip")
+        self.assertFalse(finished["can_skip"])
+        self.assertEqual(finished["phase"], "review")
+        self.assertEqual(finished["review_topics"], [])
+        self.assertTrue(all(c["skipped"] and not c["defer"] and not c["decision"]
+                            for c in finished["completed"]))
+        with self.assertRaises(ReviewConflict):
+            self.send(finished, "skip")
+        with self.assertRaises(ValueError):
+            self.send(finished, "draft", draft_id=draft)
+        self.send(finished, "end")
+        self.assertEqual(rows, self.store.query("SELECT * FROM agenda_rounds ORDER BY topic_id"))
+        self.assertFalse(self.store.query("SELECT * FROM async_minutes"))
+        self.assertFalse(self.store.query("SELECT * FROM meeting_opinions"))
+        self.assertEqual(self.store.review_document(draft), original)
+        self.assertEqual(len(self.store.query("SELECT * FROM audit_events WHERE action='live_meeting_skip'")), 2)
+        self.assertEqual(self.start("103", "102")["queue"], first["queue"])
+
+    def test_skip_requires_host_fresh_view_and_busy_confirmation_but_no_ballots(self):
+        first = self.start("102", "106")
+        with self.assertRaises(PermissionError):
+            self.send(first, "skip", A, force=True)
+        for invalid in (dict(token="wrong"), dict(session_id="wrong"), dict(revision=0)):
+            with self.assertRaises(ReviewConflict):
+                self.send(first, "skip", force=True, **invalid)
+        for invalid in (dict(defer=True), dict(decision="拒绝"), dict(force="true")):
+            with self.assertRaises(ValueError):
+                self.send(first, "skip", **invalid)
+        self.send(first, "heartbeat", B, busy=True, client_id="speech")
+        with self.assertRaises(ReviewConflict):
+            self.send(first, "skip", force=True)
+        busy = self.view()
+        with self.assertRaisesRegex(ValueError, "录入") as err:
+            self.send(busy, "skip")
+        self.assertNotIn("尚未表决", str(err.exception))
+        after = self.send(busy, "skip", force=True)
+        self.assertEqual(after["busy"], [])
+        with self.assertRaises(ReviewConflict):
+            self.send(busy, "skip", force=True)
+        self.assertEqual(self.view()["index"], 1)
+        self.send(after, "end", force=True)
+        with self.store.read_snapshot() as conn:
+            for topic in ("102", "106"):
+                self.assertNotIn("deferred_fingerprint", agenda_rounds.read(conn, topic, WEEK))
+
+    def test_skip_keeps_live_majority_unconfirmed_across_refresh_end_and_reopen(self):
+        self.start("102", "101")
+        for member in (A, B):
+            self.save(member, "拒绝", "102", note="不符合要求")
+        rows = self.store.query("SELECT * FROM async_minutes ORDER BY id")
+        votes = self.store.query("SELECT * FROM meeting_opinions ORDER BY username")
+        self.assertTrue(rows)
+        second = self.send(self.view(), "skip")
+        self.sync(WEEK)
+        self.send(second, "end", force=True)
+        self.sync(WEEK)
+        self.assertEqual(self.store.query("SELECT * FROM async_minutes ORDER BY id"), rows)
+        self.assertEqual(self.store.query("SELECT * FROM meeting_opinions ORDER BY username"), votes)
+        with self.store.read_snapshot() as conn:
+            self.assertFalse(weekly_minutes.resolutions(conn, WEEK))
+            self.assertNotIn("deferred_fingerprint", agenda_rounds.read(conn, "102", WEEK))
+        reopened = self.start("102")
+        self.assertEqual(reopened["current"]["topic_id"], "102")
+        confirmed = self.send(reopened, "next", force=True, decision="拒绝")
+        self.assertEqual(confirmed["review_topics"], ["102"])
+        with self.store.read_snapshot() as conn:
+            self.assertEqual(weekly_minutes.resolutions(conn, WEEK)[0]["decision"], "拒绝")
+            self.assertNotIn("skipped_ballot", agenda_rounds.read(conn, "102", WEEK))
+
+    def test_skip_does_not_block_new_async_votes(self):
+        self.start("102")
+        for member in (A, B):
+            self.save(member, "拒绝", "102")
+        self.send(self.send(self.view(), "skip"), "end")
+        self.save(C, "拒绝", "102")
+        with self.store.read_snapshot() as conn:
+            self.assertEqual(weekly_minutes.resolutions(conn, WEEK)[0]["decision"], "拒绝")
 
     def test_host_election_atomic_across_connections_and_recoverable(self):
         second = Store(self.store.path)
@@ -194,6 +290,9 @@ class HostedMeeting(unittest.TestCase):
         self.store.restart_agenda("102", WEEK, self.store.agenda_context("102", WEEK)["token"], HOST)
         current = self.view()
         self.assertTrue(current["stale"])
+        self.assertFalse(current["can_skip"])
+        with self.assertRaises(ReviewConflict):
+            self.send(current, "skip", force=True)
         with self.assertRaises(ReviewConflict):
             self.send(original, "next", force=True, defer=True)
         with self.assertRaises(ReviewConflict):

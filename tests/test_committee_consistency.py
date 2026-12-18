@@ -25,6 +25,59 @@ class Coordination(unittest.TestCase):
         self.api = {}
         mcp_tools.register_tools(lambda fn: self.api.setdefault(fn.__name__, fn))
 
+    def test_upgrade_recovers_quiet_projects_without_creating_votes(self):
+        f = self.f
+        grants = ["41", "42", "43", "44"]
+        self.enterContext(patch.object(legacy, "meeting_items_get", return_value={}))
+        f.classified.update(in_progress=[dict(id=int(i), title="Project "+i) for i in grants],
+                            pending=[dict(id=51), dict(id=52)])
+        for topic in grants:
+            f.sync(topic, "in_progress", floor=7)
+            evidence = dict(week=WEEK, observed="2026-12-10", tracking={}, events=[
+                dict(floor=6, date=WEEK, applicant=False, approval=True,
+                     funding_notice=dict(grant=["400", "307692"]))])
+            f.store.set_meta("execution_history:" + topic, json.dumps(evidence))
+        for topic in ("51", "52"):
+            f.sync(topic, "pending")
+        with f.store.transaction() as db:
+            weekly_roster.capture(db, WEEK, panel=["51"], classified=f.classified)
+        f.store.set_meta("panel_agenda", json.dumps(dict(week=WEEK, order=dict(pending=["51"]))))
+        member = dict(owner=fixture.A, member=fixture.A)
+        result = f.read(self.api["list_projects"], member, agenda_only=True)
+        web = server._current_agenda()["items"]
+        panel = server._review_panel(dict(forum_username=fixture.A, csrf_token="x"))["projects"]
+        for cards in (result["items"], panel, web["in_progress"] + web["pending"]):
+            self.assertEqual([r.get("topic_id") or r.get("post_id") for r in cards], grants + ["51", "52"])
+            self.assertEqual([r["agenda_label"] for r in cards], ["立项跟进"]*4 + ["", "本周无更新"])
+            self.assertEqual([r["review_optional"] for r in cards], [True]*4 + [False, True])
+        self.assertTrue(all(r["votable"] for r in result["items"]))
+        self.assertEqual([r["topic_id"] for r in result["items"] if r["needs_vote"]], ["51"])
+        self.assertEqual(f.read(self.api["my_pending"], member)["projects"]["total"], 1)
+        self.assertEqual(f.read(self.api["get_project"], member, "41")["agenda_label"], "立项跟进")
+        self.assertEqual(f.store.meeting_opinions("41", WEEK), [])
+        evidence["events"].append(dict(floor=8, date="2026-12-10", applicant=False, first_payment=""))
+        f.store.set_meta("execution_history:41", json.dumps(evidence))
+        self.assertNotEqual(f.read(self.api["get_project"], member, "41")["agenda_label"], "立项跟进")
+        f.votes("52", "通过")
+        self.assertFalse(f.read(self.api["get_project"], member, "52")["review_optional"])
+
+    def test_new_stage_visible_before_refresh_without_using_old_ballot(self):
+        f = self.f
+        self.enterContext(patch.object(legacy, "meeting_items_get", return_value={}))
+        f.sync("71", "pending")
+        f.votes("71", "通过")
+        f.classified.update(in_progress=[dict(id=71), dict(id=72)])
+        panel = server._review_panel(dict(forum_username=fixture.A, csrf_token="x"))["projects"]
+        member = dict(owner=fixture.A, member=fixture.A)
+        cards = f.read(self.api["list_projects"], member, agenda_only=True)["items"]
+        self.assertEqual([r["topic_id"] for r in cards], ["71", "72"])
+        self.assertTrue(all(r["closed"] and not r["voted"] for r in panel))
+        self.assertTrue(all(r["bucket"] == "in_progress" and r["agenda_label"] == "待同步" for r in cards + panel))
+        self.assertTrue(all(not (r["votes"] or r["votable"] or r["needs_vote"]) for r in cards))
+        with f.store.read_snapshot() as db:
+            self.assertEqual(agenda_rounds.read(db, "71", WEEK)["bucket"], "pending")
+            self.assertFalse(agenda_rounds.read(db, "72", WEEK))
+
     def test_deferred_reply_consistent_across_clients_but_never_a_vote(self):
         f = self.f
         f.classified.update(in_progress=[dict(id=81, title="Example")])

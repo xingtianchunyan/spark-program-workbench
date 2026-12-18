@@ -193,7 +193,10 @@ class PublishedHistory(unittest.TestCase):
             self.link(conn, decision="待补充说明", note="请提供测试结果\n仅供内部：测试隐私")
             posts.append(post(3, "Committee response", "2026-12-03", False))
             posts.append(post(4, "Thanks!", "2026-12-09"))
-            self.assertFalse(self.refresh(conn, WEEK, posts))
+            waiting, = self.refresh(conn, WEEK, posts)
+            self.assertTrue(waiting["execution"]["waiting"])
+            self.assertTrue(waiting["execution"]["quiet"])
+            self.assertFalse(waiting["execution"]["needs_reply"])
         with self.store.transaction() as conn:
             result = signals.describe(conn, "101", WEEK, meetings=[])
             self.assertTrue(result["waiting"])
