@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import agenda_rounds, mcp_access, live_meeting, settlement, voice_vocabulary
+from . import agenda_rounds, mcp_access, live_meeting, settlement, voice_vocabulary, task_archive
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
 from .review_basis import clean_basis_markers
@@ -334,7 +334,7 @@ class Store:
     def _init(self) -> None:
         conn = self._connect()
         try:
-            conn.executescript(SCHEMA + agenda_rounds.SCHEMA + mcp_access.SCHEMA +
+            conn.executescript(SCHEMA + task_archive.SCHEMA + agenda_rounds.SCHEMA + mcp_access.SCHEMA +
                                live_meeting.SCHEMA + voice_vocabulary.SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
             draft_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}
@@ -393,6 +393,11 @@ class Store:
         finally:
             conn.close()
         self.import_legacy_once()
+        with self.transaction() as conn:
+            # Only tasks present at upgrade can originate from the retired generator.
+            now = utcnow()
+            if conn.execute("INSERT OR IGNORE INTO meta VALUES('pre_review_task_archive_v1',?)", (now,)).rowcount:
+                task_archive.migrate(conn, now)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -419,7 +424,7 @@ class Store:
                 shutil.copy2(DATA_PATH, backup)
             data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
             for index, task in enumerate(data.get("tasks", [])):
-                conn.execute(
+                inserted = conn.execute(
                     """INSERT OR IGNORE INTO tasks
                     (legacy_index, topic_id, title, type, project, deadline, note, link, done,
                      automation_step, verification_gated, created_at, completed_at)
@@ -430,6 +435,13 @@ class Store:
                      task.get("automation_step"), int(task.get("automation_step") in {"project_list", "fund_pool"}),
                      task.get("created", "") or utcnow(), task.get("completed_at"))
                 )
+                if inserted.rowcount and task.get("pre_review_restored_at"):
+                    row = conn.execute("SELECT * FROM tasks WHERE id=?", (inserted.lastrowid,)).fetchone()
+                    conn.execute("""INSERT INTO pre_review_task_archive
+                        (task_id,snapshot,archived_at,restored_at,restored_by) VALUES(?,?,?,?,?)""",
+                        (inserted.lastrowid, json.dumps(dict(row), ensure_ascii=False),
+                         task.get("pre_review_archived_at") or task["pre_review_restored_at"],
+                         task["pre_review_restored_at"], "legacy_import"))
             for topic_id, job in data.get("notion_sync_jobs", {}).items():
                 key = job.get("idempotency_key") or f"nervos:{topic_id}:in-progress:v1"
                 project_page_ids = job.get("steps", {}).get("project_list", {}).get("notion_page_ids", [])
@@ -450,6 +462,9 @@ class Store:
                         (key, step, state.get("status", "pending"),
                          json.dumps(state.get("notion_page_ids", [])), state.get("verified_at"))
                     )
+            if conn.execute("SELECT 1 FROM meta WHERE key='pre_review_task_archive_v1'").fetchone():
+                # A desktop JSON file can arrive after a first empty startup.
+                task_archive.migrate(conn, utcnow(), imported_only=True)
             conn.execute("INSERT INTO meta VALUES ('legacy_imported_v1', ?)", (utcnow(),))
 
     @contextmanager
@@ -1232,8 +1247,13 @@ class Store:
         self.export_legacy_status()
         return self.query("SELECT * FROM tasks WHERE id=?", (task_id,))[0]
 
+    def restore_pre_review_task(self, task_id: int, actor: str) -> None:
+        with self.transaction() as conn:
+            task_archive.restore(conn, task_id, actor, utcnow())
+        self.export_legacy_status()
+
     def update_task(self, task_id: int, value: dict) -> dict:
-        rows = self.query("SELECT * FROM tasks WHERE id=?", (task_id,))
+        rows = self.query("SELECT * FROM active_tasks WHERE id=?", (task_id,))
         if not rows:
             raise KeyError("任务不存在")
         current = rows[0]
@@ -1248,18 +1268,22 @@ class Store:
             changes["completed_at"] = utcnow() if changes["done"] else None
         columns = ",".join(f"{key}=?" for key in changes)
         with self.transaction() as conn:
-            conn.execute(f"UPDATE tasks SET {columns} WHERE id=?", (*changes.values(), task_id))
+            if not conn.execute(f"UPDATE tasks SET {columns} WHERE id IN (SELECT id FROM active_tasks WHERE id=?)",
+                                (*changes.values(), task_id)).rowcount:
+                raise KeyError("任务不存在或已归档")
         self.export_legacy_status()
         return self.query("SELECT * FROM tasks WHERE id=?", (task_id,))[0]
 
     def delete_task(self, task_id: int) -> None:
-        rows = self.query("SELECT * FROM tasks WHERE id=?", (task_id,))
+        rows = self.query("SELECT * FROM active_tasks WHERE id=?", (task_id,))
         if not rows:
             raise KeyError("任务不存在")
         if rows[0]["verification_gated"]:
             raise PermissionError("Notion 自动化任务不能手动删除")
         with self.transaction() as conn:
-            conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+            if not conn.execute("DELETE FROM tasks WHERE id IN (SELECT id FROM active_tasks WHERE id=?)",
+                                (task_id,)).rowcount:
+                raise KeyError("任务不存在或已归档")
         self.export_legacy_status()
 
     def audit_events(self, limit: int = 200) -> list[dict]:
@@ -1348,7 +1372,8 @@ class Store:
             data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
             legacy_tasks = data.get("tasks", [])
             mirrored_tasks = []
-            for row in self.query("SELECT * FROM tasks ORDER BY id"):
+            for row in self.query("""SELECT t.*,a.archived_at,a.restored_at FROM tasks t
+                                     LEFT JOIN pre_review_task_archive a ON t.id=a.task_id ORDER BY t.id"""):
                 index = row.get("legacy_index")
                 base = dict(legacy_tasks[index]) if isinstance(index, int) and 0 <= index < len(legacy_tasks) else {}
                 base.update({
@@ -1361,6 +1386,11 @@ class Store:
                     base["nervos_topic_id"] = row["topic_id"]
                 if row.get("automation_step"):
                     base["automation_step"] = row["automation_step"]
+                for field in ("archived_at", "restored_at"):
+                    if row[field]:
+                        base["pre_review_" + field] = row[field]
+                    else:
+                        base.pop("pre_review_" + field, None)
                 mirrored_tasks.append(base)
             data["tasks"] = mirrored_tasks
             rows = self.query("""SELECT j.topic_id,s.step,s.status,s.remote_ids_json,s.verified_at
@@ -1394,7 +1424,10 @@ class Store:
             temp.replace(DATA_PATH)
 
     def list_state(self) -> dict:
-        tasks = self.query("SELECT * FROM tasks ORDER BY done, created_at DESC, id DESC")
+        with self.read_snapshot() as conn:
+            tasks = [dict(row) for row in conn.execute(
+                "SELECT * FROM active_tasks ORDER BY done, created_at DESC, id DESC")]
+            archived_tasks = task_archive.archived(conn)
         jobs = self.query("SELECT * FROM sync_jobs ORDER BY updated_at DESC")
         steps = self.query("SELECT * FROM sync_steps ORDER BY idempotency_key, step")
         grouped: dict[str, list[dict]] = {}
@@ -1406,7 +1439,8 @@ class Store:
             if job.get("payload_json"):
                 job["payload"] = json.loads(job["payload_json"])
             job.pop("payload_json", None)
-        return {"tasks": tasks, "jobs": jobs, "projects": self.query("SELECT * FROM projects ORDER BY updated_at DESC")}
+        return {"tasks": tasks, "archived_tasks": archived_tasks, "jobs": jobs,
+                "projects": self.query("SELECT * FROM projects ORDER BY updated_at DESC")}
 
     @staticmethod
     def hash_password(password: str, salt: bytes | None = None) -> str:

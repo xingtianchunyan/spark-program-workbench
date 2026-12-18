@@ -3,7 +3,7 @@ import json
 import re
 
 from . import agenda_rounds, business_records, legacy, mcp_access as auth, meeting_agenda as agenda, weekly_report
-from . import execution_context, execution_decisions, minutes_brief, weekly_roster
+from . import committee_agenda, execution_context, execution_decisions, minutes_brief, weekly_roster
 from .storage import Store, checksum, utcnow
 
 VOTABLE = ("pre_review", "pending", "in_progress")
@@ -85,9 +85,7 @@ def board(conn):
     summaries = {}
     source = legacy.load_cache() or {}
     classified = source.get("classified") or {}
-    cache["stages"] = {str(post.get("id")): key.replace("-", "_")
-                       for key in weekly_report.STATUS_BUCKETS
-                       for post in classified.get(key.replace("-", "_")) or []}
+    cache["stages"] = committee_agenda.stages(classified)
     if report and agenda.report_week(report) == current():
         for item in weekly_report.agenda(report, source):
             if item["bucket"] in agenda_rounds.BUCKETS:
@@ -121,7 +119,7 @@ def context(conn, topic, week, cache=None):
                 majority=snapshot.get("decision", "") if snapshot.get("confirmed_majority") else "")
 
 
-def projects(conn, grant, agenda_only, mine, bucket, offset):
+def projects(conn, grant, agenda_only, mine, bucket, offset, *, followups=None):
     cache = board(conn)
     result = {}
     if not agenda_only and not mine:
@@ -131,7 +129,9 @@ def projects(conn, grant, agenda_only, mine, bucket, offset):
             for row in source.get(group) or []:
                 topic = str(row.get("id"))
                 if topic.isdigit():
-                    result[topic] = dict(topic_id=topic, title=row.get("title"), bucket=group)
+                    stage = cache["stages"].get(topic, group)
+                    if stage == group:
+                        result[topic] = dict(topic_id=topic, title=row.get("title"), bucket=stage)
         for row in conn.execute("SELECT topic_id,title,lifecycle AS bucket FROM projects"):
             result.setdefault(row[0], dict(row))
     for row in conn.execute("SELECT topic_id FROM agenda_rounds WHERE week=? ORDER BY topic_id DESC", (current(),)):
@@ -145,6 +145,13 @@ def projects(conn, grant, agenda_only, mine, bucket, offset):
         item["inherited_from"] = own.get("origin_week")
         item["needs_vote"] = (grant["member"] in agenda.VOTING_MEMBERS and item["votable"]
                               and (not item["my_vote"] or bool(item.get("warning") and item["inherited_from"])))
+        if followups is not None:
+            if not item["on_agenda"] or item["closed"]:
+                continue
+            record = followups.get(topic) or {}
+            item.update(business_records.liaison_followup(record))
+            if not item.get("followup_required"):
+                continue
         if (mine and not item["needs_vote"]) or (agenda_only and not item["on_agenda"]):
             continue
         result[topic] = item
@@ -380,9 +387,14 @@ def register_tools(register):
 
     @register
     def my_pending(conn, grant, offset: int = 0):
-        """本周本人尚需表决的项目和待审阅草稿，分别分页。无快照时请在网页刷新上会项目。"""
-        return dict(projects=projects(conn, grant, True, True, "", offset),
-                    drafts=list_drafts(conn, grant, offset=offset))
+        """本人待表决项目、待审稿及联络员跟进分别分页。暂缓跟进不代表同意回复、表决或付款。"""
+        queue = dict(projects=projects(conn, grant, True, True, "", offset),
+                     drafts=list_drafts(conn, grant, offset=offset))
+        if grant["member"] == "xingtianchunyan":
+            records = {r["topic_id"]: r for r in mcp_weekly.snapshot(conn)["records"]
+                       if r["week"] == current() and r.get("followup_required")}
+            queue["followups"] = projects(conn, grant, True, False, "", offset, followups=records)
+        return queue
 
     @register
     def get_project(conn, grant, topic_id: str):
@@ -465,9 +477,14 @@ def register_tools(register):
     @register
     def list_tasks(conn, grant, topic_id: str = "", offset: int = 0):
         """未完成任务的摘要，不含私人备注和链接。"""
-        rows = conn.execute("""SELECT id,topic_id,title,deadline FROM tasks WHERE done=0
+        rows = conn.execute("""SELECT id,topic_id,title,deadline FROM active_tasks WHERE done=0
             AND (?='' OR topic_id=?) ORDER BY id DESC""", (topic_id, topic_id))
-        return page([dict(r) for r in rows], offset)
+        result = page([dict(r) for r in rows], offset)
+        if not topic_id:
+            ids = [r[0] for r in conn.execute(
+                "SELECT task_id FROM pre_review_task_archive WHERE restored_at IS NULL ORDER BY task_id")]
+            result.update(archived_pre_review_count=len(ids), archived_pre_review_ids=ids[:100])
+        return result
 
     @register
     def search_knowledge(conn, grant, query: str):

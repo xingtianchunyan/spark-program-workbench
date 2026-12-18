@@ -129,7 +129,7 @@ def _item(number, row):
     if not notes:
         status = row.get("status")
         fallback = status if status in {"本周无更新", "已暂缓", "需重新评审", "待核对", "等待补充材料",
-                                         "等待更新", "无需回复"} else "未决"
+                                         "等待更新", "无需回复", "已拒绝", "已结项", "已关停"} else "未决"
         if status == "待定论 · 需回复":
             fallback = "待定论"
         return line + (choice or fallback)

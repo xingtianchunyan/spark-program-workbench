@@ -15,6 +15,13 @@ from .execution_scenes import COMMUNICATION, SCENES
 from .topic_titles import usable_title
 
 _Source = namedtuple("_Source", "meeting_id index resolution automatic")
+_ENDED = {"completion": "已结项", "closure": "已关停", "rejection": "已拒绝"}
+
+
+def _ended(row, record):
+    row.update(reopen_required=True, terminal_stage=record["terminal_stage"],
+               needs_reply=False, selectable=False, confirmable=False)
+    return _ENDED[row["terminal_stage"]], "项目已结束，仅保留本周记录和备注。"
 
 
 def prepare_legacy_round(conn, record, week):
@@ -35,6 +42,10 @@ def _status(row, record, duplicate):
         return "待关联", "请点击「编辑」关联有效的 Nervos Talk 主帖"
     if duplicate:
         return "待核对", "同轮有不同人工决议，请在原纪要中核对"
+    if record.get("publication_warning"):
+        row["publication_warning"] = record["publication_warning"]
+        row["published_floors"] = [d["floor"] for d in record["drafts"] if d.get("floor")]
+        return "待核对", row["publication_warning"]
     drafts = record.get("drafts") or []
     if (any(d.get("notice_format") == "report" for d in drafts)
             and any(d.get("notice_format") == "short" for d in drafts)):
@@ -49,6 +60,8 @@ def _status(row, record, duplicate):
     if record.get("prior_publication"):
         post = row["prior_publication"] = record["prior_publication"]
         return "此前已发布", f"{post['reply_week']} 周的回复已发布在第 {post['floor']} 楼，本周不重复起草"
+    if record.get("terminal_stage") and row["source"] == "pending":
+        return _ended(row, record)
     if record.get("live_pending"):
         return "会议中", "本项正等待会议主持人确认"
     if record.get("earlier_request") and row.get("decision") != "暂无沟通":
@@ -83,7 +96,9 @@ def _status(row, record, duplicate):
                 return "等待更新", evidence.get("reason") or "已提醒申请人，等待更新"
             if not evidence.get("quiet") and evidence.get("request_floor"):
                 return "待表决", evidence.get("reason") or "请核对最新申请并评审"
-            if evidence.get("quiet") and (evidence.get("request_floor") or evidence.get("last_update")):
+            if evidence.get("quiet") and not evidence.get("manual") and (
+                    evidence.get("request_floor") or evidence.get("last_update") or record.get("since")
+                    or record.get("new_floors")):
                 return "无需回复", evidence.get("reason") or "本次进展无需回复，可手动补录决议"
         if (record.get("roster") and row["source"] == "pending" and not row["needs_reply"]
                 and not record.get("opinions") and not row["majority"] and not record.get("since")):
@@ -170,6 +185,8 @@ def _row(week, topic, number, record, source, current, duplicate):
             info["legacy"] = True
         row["execution"] = info
     row["status"], row["reason"] = _status(row, record, duplicate)
+    if number == current and record.get("followup_required") and not row.get("reopen_required"):
+        row.update({k: record[k] for k in ("followup_floor", "followup_reason", "followup_deferred")})
     raw = json.dumps([row, record.get("agenda_revision")], sort_keys=True)
     row["revision"] = hashlib.sha256(raw.encode()).hexdigest()
     return row
@@ -255,6 +272,8 @@ def build(meetings, records, *, memos=None):
                 seat.update(key=memo_key,
                             reopen_required=True, selectable=False, confirmable=False, status="需重新评审",
                             reason="此前回复已发布，可保存本周备注。如需新决议，请先在上会项目开启新一轮评审")
+                if record.get("terminal_stage"):
+                    seat["status"], seat["reason"] = _ended(seat, record)
                 seat["revision"] = hashlib.sha256(json.dumps(seat, sort_keys=True).encode()).hexdigest()
                 rows.append(seat)
             memo = (memos or {}).get(row["key"])
