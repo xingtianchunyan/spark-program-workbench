@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.33.1";
+const CLIENT_BUILD="2.34.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -204,14 +204,61 @@ function quickTaskType(title){if(/Notion/.test(title))return"更新 Notion Dashb
 function renderQuickAdd(){$("#quickAddBar").innerHTML=QUICK_TASKS.map(t=>`<button class="quick-add-btn" data-title="${esc(t)}">＋ ${esc(t)}</button>`).join('');$$('.quick-add-btn').forEach(x=>x.onclick=async()=>{const title=x.dataset.title;try{await api('/api/tasks',{method:'POST',body:JSON.stringify({title,type:quickTaskType(title),project:'',deadline:'',note:'',link:''})});await load();toast(`已添加任务：${title}`)}catch(e){toast(e.message,true)}})}
 function taskMatches(t){const q=$("#taskSearch").value.toLowerCase(),f=$("#taskFilter").value;if(f==='open'&&t.done)return false;if(f==='done'&&!t.done)return false;return !q||[t.title,t.type,t.project,t.note].join(' ').toLowerCase().includes(q)}
 function updateTaskSelectionUI(){const rows=$$("#taskRows .row-check");const visible=[...rows].map(x=>Number(x.dataset.id));const selVisible=visible.filter(id=>selectedTasks.has(id));$("#selectAllTasks").checked=rows.length>0&&selVisible.length===rows.length;$("#selectedTaskCount").textContent=`已选 ${selectedTasks.size} 项`}
-function renderTasks(){renderRecordTasks();renderQuickAdd();const rows=(state.tasks||[]).filter(taskMatches);$("#taskRows").innerHTML=rows.map(t=>`<tr class="task-row" data-id="${t.id}"><td><input class="check row-check" data-id="${t.id}" type="checkbox" ${selectedTasks.has(t.id)?'checked':''}></td><td><input class="check task-toggle" data-id="${t.id}" type="checkbox" ${t.done?'checked':''} ${t.verification_gated?'disabled title="由 Notion 回读验证自动完成"':''}></td><td><span class="task-title" data-detail="${t.id}">${esc(t.title)}</span>${t.note?`<br><small>${esc(t.note.slice(0,160))}</small>`:''}</td><td>${esc(t.type)}</td><td>${esc(t.project)}</td><td>${esc(t.deadline)}</td><td><button class="task-edit" data-id="${t.id}">编辑</button> ${!t.verification_gated?`<button class="task-delete danger" data-id="${t.id}">删除</button>`:''}${t.link?` <a href="${esc(t.link)}" target="_blank" rel="noreferrer">打开</a>`:''}</td></tr>`).join('')||`<tr><td colspan="7">${empty('没有符合条件的任务')}</td></tr>`;
+function renderTaskArchive(rows){
+  const canRestore=state.session.role!=='viewer';
+  $("#archivedTaskRows").innerHTML=rows.map(t=>`
+    <article class="item">
+      <details>
+        <summary>#${t.id} · ${esc(t.title)} · ${t.done?'已完成':'未完成'}</summary>
+        <p>${esc(t.project||'')} · 创建于 ${esc(fmtDate(t.created_at))} · 归档于 ${esc(fmtDate(t.archived_at))}</p>
+        ${t.deadline?`<p>截止日期 ${esc(t.deadline)}</p>`:''}
+        ${t.completed_at?`<p>完成于 ${esc(fmtDate(t.completed_at))}</p>`:''}
+        <p class="pre-wrap">${esc(t.note||'无备注')}</p>
+        ${/^https?:\/\//i.test(t.link)?`<a href="${esc(t.link)}" target="_blank" rel="noreferrer">打开原帖</a>`:''}
+      </details>
+      ${canRestore?`<button data-restore-task="${t.id}">恢复任务</button>`:''}
+    </article>`).join('')||empty('没有符合条件的归档任务');
+  $$('#archivedTaskRows [data-restore-task]').forEach(button=>button.onclick=async()=>{
+    if(!confirm('恢复到原来的任务列表并保留原完成状态？'))return;
+    button.disabled=true;
+    try{
+      await api('/api/tasks/'+button.dataset.restoreTask+'/restore',{method:'POST',body:'{}'});
+      await load();
+      toast('已恢复原任务');
+    }catch(e){toast(e.message,true)}finally{button.disabled=false}
+  });
+  const save=$("#exportTaskArchive");
+  save.disabled=!rows.length;
+  save.textContent='导出归档 JSON（'+rows.length+'）';
+  save.onclick=()=>{
+    const url=URL.createObjectURL(new Blob([JSON.stringify(rows,null,2)],{type:'application/json'}));
+    const a=document.createElement('a');
+    a.href=url;
+    a.download='spark-pre-review-archive.json';
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+}
+function renderTasks(){
+  renderRecordTasks();
+  const archived=state.archived_tasks||[],showArchive=$("#taskFilter").value==='archive';
+  $('#taskFilter option[value="archive"]').textContent='旧预审归档（'+archived.length+'）';
+  $('#activeTaskList').hidden=$('#addTask').hidden=showArchive;
+  $('#archivedTasks').hidden=!showArchive;
+  if(showArchive){
+    selectedTasks.clear();
+    $('#taskDetail').hidden=true;
+    renderTaskArchive(archived.filter(taskMatches));
+    return;
+  }
+  renderQuickAdd();const rows=(state.tasks||[]).filter(taskMatches);$("#taskRows").innerHTML=rows.map(t=>`<tr class="task-row" data-id="${t.id}"><td><input class="check row-check" data-id="${t.id}" type="checkbox" ${selectedTasks.has(t.id)?'checked':''}></td><td><input class="check task-toggle" data-id="${t.id}" type="checkbox" ${t.done?'checked':''} ${t.verification_gated?'disabled title="由 Notion 回读验证自动完成"':''}></td><td><span class="task-title" data-detail="${t.id}">${esc(t.title)}</span>${t.note?`<br><small>${esc(t.note.slice(0,160))}</small>`:''}</td><td>${esc(t.type)}</td><td>${esc(t.project)}</td><td>${esc(t.deadline)}</td><td><button class="task-edit" data-id="${t.id}">编辑</button> ${!t.verification_gated?`<button class="task-delete danger" data-id="${t.id}">删除</button>`:''}${t.link?` <a href="${esc(t.link)}" target="_blank" rel="noreferrer">打开</a>`:''}</td></tr>`).join('')||`<tr><td colspan="7">${empty('没有符合条件的任务')}</td></tr>`;
 $$('.task-toggle').forEach(x=>x.onchange=()=>toggleTask(x));$$('.task-edit').forEach(x=>x.onclick=()=>openTask(state.tasks.find(t=>t.id===Number(x.dataset.id))));$$('.task-delete').forEach(x=>x.onclick=async()=>{if(!confirm('确定删除此任务？'))return;try{await api(`/api/tasks/${x.dataset.id}`,{method:'DELETE'});selectedTasks.delete(Number(x.dataset.id));await load()}catch(e){toast(e.message,true)}});
 $$('.row-check').forEach(x=>x.onchange=()=>{const id=Number(x.dataset.id);if(x.checked)selectedTasks.add(id);else selectedTasks.delete(id);updateTaskSelectionUI()});
 $$('.task-title').forEach(x=>x.onclick=()=>showTaskDetail(Number(x.dataset.detail)));
 $$('tr.task-row').forEach(tr=>tr.ondblclick=e=>{if(e.target.closest('input,button,a'))return;const id=Number(tr.dataset.id);openTaskLink(id)});updateTaskSelectionUI()}
 function showTaskDetail(id){const t=(state.tasks||[]).find(x=>x.id===id);if(!t)return;const el=$("#taskDetail");el.hidden=false;el.innerHTML=`<div class="panel-head"><h2>${esc(t.title)}</h2><div><button id="copyTaskNote">复制备注</button><button id="closeTaskDetail">关闭</button></div></div><div class="facts"><div><span>类型</span><strong>${esc(t.type||'—')}</strong></div><div><span>项目</span><strong>${esc(t.project||'—')}</strong></div><div><span>截止</span><strong>${esc(t.deadline||'—')}</strong></div><div><span>链接</span><strong>${t.link?`<a href="${esc(t.link)}" target="_blank" rel="noreferrer">${esc(t.link)}</a>`:'—'}</strong></div><div><span>创建</span><strong>${esc(fmtDate(t.created_at))}</strong></div><div><span>完成</span><strong>${esc(fmtDate(t.completed_at))}</strong></div></div><p class="pre-wrap">${esc(t.note||'无备注')}</p>`;$("#copyTaskNote").onclick=()=>navigator.clipboard.writeText(t.note||t.title||'').then(()=>toast('已复制'));$("#closeTaskDetail").onclick=()=>el.hidden=true}
 async function openTaskLink(id){try{const v=await api('/api/tasks/open-link',{method:'POST',body:JSON.stringify({id})});if(v.mode==='private')toast('已在无痕窗口打开（请手动登录论坛）')}catch(e){toast(e.message,true)}}
-async function batchTasks(action){if(selectedTasks.size===0)return toast('请先勾选任务',true);if(action==='delete'&&!confirm(`确定删除选中的 ${selectedTasks.size} 个任务？`))return;try{const v=await api('/api/tasks/batch',{method:'POST',body:JSON.stringify({ids:[...selectedTasks],action})});selectedTasks.clear();await load();const parts=[];if(v.completed)parts.push(`完成 ${v.completed.length}`);if(v.deleted)parts.push(`删除 ${v.deleted.length}`);if(v.skipped)parts.push(`跳过 ${v.skipped.length}（Notion 验证门控）`);toast('批量操作：'+parts.join('，'))}catch(e){toast(e.message,true)}}
+async function batchTasks(action){if(selectedTasks.size===0)return toast('请先勾选任务',true);if(action==='delete'&&!confirm(`确定删除选中的 ${selectedTasks.size} 个任务？`))return;try{const v=await api('/api/tasks/batch',{method:'POST',body:JSON.stringify({ids:[...selectedTasks],action})});selectedTasks.clear();await load();const parts=[];if(v.completed)parts.push(`完成 ${v.completed.length}`);if(v.deleted)parts.push(`删除 ${v.deleted.length}`);if(v.skipped)parts.push(`跳过 ${v.skipped.length}（已归档、不可用或需 Notion 核验）`);toast('批量操作：'+parts.join('，'))}catch(e){toast(e.message,true)}}
 function exportTasksMd(){const rows=(state.tasks||[]).filter(taskMatches);const lines=['# 任务清单','',`| 状态 | 任务 | 类型 | 项目 | 截止 |`,'| --- | --- | --- | --- | --- |',...rows.map(t=>`| ${t.done?'✅':'⬜'} | ${t.title.replace(/\|/g,'/')} | ${t.type||''} | ${(t.project||'').replace(/\|/g,'/')} | ${t.deadline||''} |`)].join('\n');const blob=new Blob([lines],{type:'text/markdown'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='spark-tasks.md';a.click();URL.revokeObjectURL(a.href)}
 async function toggleTask(el){try{await api(`/api/tasks/${el.dataset.id}/toggle`,{method:'POST',body:'{}'});await load()}catch(e){toast(e.message,true);await load()}}
 function openTask(t={}){$("#taskDialogTitle").textContent=t.id?'编辑任务':'新增任务';for(const [id,key] of [['taskId','id'],['taskTitle','title'],['taskType','type'],['taskProject','project'],['taskDeadline','deadline'],['taskLink','link'],['taskNote','note']])$(`#${id}`).value=t[key]||'';$("#taskDialog").showModal()}
@@ -1322,8 +1369,11 @@ function recordStatus(r){
   if(r.publications.length||r.prior_publication)tags.push('已发布');
   for(const d of r.drafts)if(!d.floor&&!tags.includes(draftProgress(d)))tags.push(draftProgress(d));
   const result=r.formal[0]?.outcome||r.weekly_resolution?.decision;
+  if(r.followup_deferred)tags.push('已暂缓');
   if(result==='暂无沟通')tags.push('无需回复');
   else if(!r.drafts.length&&(result==='待定论'||r.needs_reply&&!result))tags.push('待回复');
+  else if(r.followup_deferred||r.terminal_stage)return tags;
+  else if(!result&&r.execution?.quiet&&!r.execution.manual&&!r.opinions?.length)tags.push('无需回复');
   else if(r.requires_discussion&&!r.formal.length)tags.push('待讨论');
   else if(r.since&&['pending','in_progress'].includes(r.phase)&&!r.drafts.some(d=>d.created_at>=r.since))
     tags.push(r.majority?'多数意见 · '+r.majority:Object.keys(r.votes).length>1?'待讨论':'待评审');

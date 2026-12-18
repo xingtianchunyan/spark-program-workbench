@@ -34,6 +34,7 @@
       if (row.reply_matter === 'completion') return '结项待补材料';
     }
     if (row.decision === '提醒更新' && row.reply_matter === 'progress') return '回应日常进展';
+    if (row.terminal_stage || (!row.decision && ['无需回复','已暂缓'].includes(row.status))) return row.status;
     return row.decision || (row.status === '待定论 · 需回复' ? '待定论' :
       row.status === '本周无更新' ? '—' : row.majority ? '多数' + row.majority : '未决');
   }
@@ -881,7 +882,8 @@
         selected ? '保存手动决议' : '保存备注');
       if (!weekly) return;
       if (row.reopen_required) {
-        hint.textContent = '此前已发布，本周仅可保存内部备注。如需重新决议，请先在上会项目开启新一轮评审。';
+        hint.textContent = row.terminal_stage ? row.reason :
+          '此前已发布，本周仅可保存内部备注。如需重新决议，请先在上会项目开启新一轮评审。';
         return;
       }
       if (isPrior(row)) {
@@ -1081,9 +1083,16 @@
       note.title = summary || '';
       const status = el('div', 'wm-state');
       const progress = {working:'起草中', success:'已起草', error:'起草失败'}[result?.status];
-      const color = result?.status === 'error' ? 'wm-hint' : row.selectable ? 'wm-ready' :
+      const color = result?.status === 'error' || row.publication_warning ? 'wm-hint' : row.selectable ? 'wm-ready' :
         row.confirmable || row.needs_reply ? 'wm-hint' : '';
       status.append(el('strong', color, progress || row.status));
+      if (row.publication_warning) {
+        status.append(withReferences(row.publication_warning, row.topic_id, 'wm-hint'));
+      } else if (row.followup_reason) {
+        const floor = row.followup_floor;
+        status.append(floor ? link(row.topic_id, row.followup_reason + ' #' + floor, floor) :
+          el('span', 'wm-hint', row.followup_reason));
+      }
       if (prior && /^\d+$/.test(row.topic_id) && /^\d+$/.test(prior.floor)) {
         const reply = link(row.topic_id, '第 ' + prior.floor + ' 楼', prior.floor);
         reply.title = '查看 ' + prior.reply_week + ' 当周的公开回复';
