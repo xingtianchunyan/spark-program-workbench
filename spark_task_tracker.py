@@ -1,7 +1,7 @@
 import json, os, sys, time, atexit, datetime, webbrowser, urllib.request, urllib.error, json as jsonlib, tkinter as tk, threading, re, socket
 from tkinter import ttk, messagebox, simpledialog, scrolledtext
 
-from spark_web import grant_quote, pre_review
+from spark_web import grant_quote, pre_review, task_archive
 from spark_web.drafting_characters import DEFAULT_CHARACTERS, reconcile_profiles
 
 # ============================================================
@@ -5093,6 +5093,8 @@ class SparkTaskTracker:
             self.task_tree.delete(item)
         filt = self.task_filter.get()
         for idx, task in enumerate(self.data.get("tasks", [])):
+            if task_archive.is_legacy_review(task):
+                continue
             status = "✅" if task.get("done") else "⏳"
             if filt == "已完成" and not task.get("done"):
                 continue

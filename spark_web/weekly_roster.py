@@ -42,7 +42,13 @@ def capture(conn, week, *, classified=None, panel=None, host=None, refreshed=Non
     data = json.loads(old[0]) if old else {}
     if classified is not None:
         # Keep earlier members even if a project closes before the meeting.
-        data.setdefault("members", {}).update(_board_members(classified))
+        members = data.setdefault("members", {})
+        members.update(_board_members(classified))
+        for stage in ("rejection", "completion", "closure"):
+            for post in classified.get(stage) or []:
+                topic = str(post.get("id"))
+                if topic in members:
+                    members[topic]["terminal_stage"] = stage
     if panel is not None:
         data["panel"] = panel
     if host is not None:

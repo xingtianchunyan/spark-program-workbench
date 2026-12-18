@@ -113,6 +113,7 @@ def _item(week, row, record, *, full=False):
     tasks = record.get("tasks", []) if active else []
     template = meeting_drafts._template_choice(row)[1] if row["selectable"] else ""
     result = mcp_tools.pick(row, "topic_id phase source status selectable confirmable past_round needs_reply majority")
+    result.update(mcp_tools.pick(row, "terminal_stage followup_floor followup_reason followup_deferred published_floors"))
     result.update(week=week, row_id=checksum(row["key"]), version=row["revision"],
                   project=_public(title, 300), round=_public(row["round"], 60),
                   decision=_public(row["decision"], 80), decision_label=_public(minutes_brief.decision_label(row), 80),
@@ -185,10 +186,11 @@ def check(conn, week="", offset=0):
         counts["total"] += 1
         counts["quiet"] += status == "本周无更新"
         counts["no_reply"] += status == "无需回复"
-        counts["published"] += status == "已发布"
+        counts["published"] += status == "已发布" or bool(row.get("published_floors"))
         counts["drafted"] += status == "已起草"
         if (row["past_round"] or row.get("reopen_required")
-                or status in ("本周无更新", "历史记录", "沿用", "会议中", "已暂缓")
+                or status in ("本周无更新", "历史记录", "沿用", "会议中")
+                or status == "已暂缓" and not (row["needs_reply"] or row.get("followup_reason"))
                 or status == "已发布" and not row.get("review_scene")):
             continue
 
@@ -200,7 +202,7 @@ def check(conn, week="", offset=0):
         followups = [t for t in record.get("tasks", []) if not t.startswith(("起草", "回复 #", "核对并回复申请人"))]
         checks = dict(ready=row["selectable"], missing_link=not row["topic_id"],
                       missing_decision=not row["decision"] and status not in (
-                          "已起草", "已发布", "无需回复", "等待补充材料", "等待更新"),
+                          "已起草", "已发布", "无需回复", "等待补充材料", "等待更新", "已暂缓"),
                       needs_reply=row["needs_reply"], recheck=status == "待核对",
                       followups=bool(followups), stale_drafts=len(stale))
         flags = [name for name, value in checks.items() if value]
@@ -218,7 +220,8 @@ def check(conn, week="", offset=0):
         item = mcp_tools.pick(_item(week, row, record),
             "row_id version topic_id project phase round status source decision decision_label budget "
             "reason selectable confirmable suggested_template requires_grant_confirmation "
-            "review_scene execution funding_action payout_ckb")
+            "review_scene execution funding_action payout_ckb needs_reply followup_floor "
+            "followup_deferred followup_reason published_floors")
         item.update(flags=flags, warnings=[_public(w, 300) for w in warnings[:5]], followups=followups[:8],
                     stale_draft_count=len(stale), stale_drafts=[
                         mcp_tools.pick(d, "id number modified unresolved reasons notices") for d in stale[-5:]])
