@@ -750,12 +750,19 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     resolution_only = bool(resolution and (draft_situations.structured(resolution) or resolution.get("weekly_phase")
                                            or payload.get("minutes_batch")))
     opinion_material = None if resolution_only else committee_opinions
+    manual_payment = None
+    if (template_name in (first_payment.GENERAL_NAME, first_payment.NAME) and not meeting_id
+            and not payload.get("minutes_batch") and not payload.get("opinion_batch")):
+        manual_payment = first_payment.single_record(supplement_content, topic_id,
+                                                     payload.get("first_payment_confirmation"))
+    elif "first_payment_confirmation" in payload:
+        raise ValueError("首次打款核对仅适用于单帖的实际拨款通知。")
     choice = meeting_drafts.resolve_draft_inputs(
         templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
         resolution=resolution, opinions=committee_opinions, supplement=supplement_content,
         minutes_batch=payload.get("minutes_batch", False), minutes_phase=payload.get("minutes_phase", ""),
         matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
-        initial_review=initial,
+        initial_review=initial, manual_payment=manual_payment,
         confirm_formal_review=payload.get("confirm_formal_review") is True)
     template_name = choice["template"]
     template = templates[template_name]

@@ -19,7 +19,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import approval_notice, grant_quote, liaison_corpus, mcp_access
+from . import approval_notice, first_payment, grant_quote, liaison_corpus, mcp_access
 from .config import AUTO_NOTION, BUILD_VERSION, DATA_DIR, DISPLAY_HOST, HOST, NOTION_TOKEN, PORT, ROOT, SESSION_SECRET, TEAM_MODE, load_workspace_config, load_env, setting_bool
 from . import access_codes, ai_usage, chain, data_export, draft_situations, template_catalog, drafting_characters, role_reply_templates
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
@@ -2719,6 +2719,9 @@ class Handler(BaseHTTPRequestHandler):
                                     "draft_id": draft_id,
                                     "topic_id": topic_id, "draft_basis": plan.get("draft_basis"),
                                     "draft_context": plan["draft_context"]})
+                    return
+                except first_payment.ConfirmFirstPayment as exc:
+                    self.json(409, {"error": str(exc), "first_payment_confirmation": exc.details})
                     return
                 except approval_notice.ConfirmTerms as exc:
                     exc.details.update(grant_quote.preview())
