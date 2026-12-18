@@ -1914,12 +1914,14 @@ def applicant_snapshot():
 
 
 def meeting_items_refresh() -> dict:
-    """刷新上会项目列表：获取帖子详情、判断是否需要上会。结果带时间戳缓存。"""
-    from . import execution_signals
+    """获取完整的进行中和 Pending 名单，单独判断每个项目是否需要沟通。"""
+    from . import committee_agenda, execution_signals
     global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT
     cache = load_cache()
     classified = (cache or {}).get("classified") or {}
-    all_posts = [(key, post) for key in _MEETING_STATUS_BUCKETS for post in classified.get(key, [])]
+    stages = committee_agenda.stages(classified)
+    all_posts = [(key, post) for key in _MEETING_STATUS_BUCKETS for post in classified.get(key, [])
+                 if stages.get(str(post.get("id"))) == key]
     spark = classified.get("spark_program") or {}
     with_status = {
         str(post.get("id")) for key in (*_MEETING_STATUS_BUCKETS, "rejection", "completion", "closure")
@@ -1938,11 +1940,13 @@ def meeting_items_refresh() -> dict:
                 if isinstance(item, dict)}
     meeting_items: dict[str, list] = {key: [] for key in _MEETING_BUCKETS}
 
+    seen = set()
     for cat_key, post in all_posts:
         post_id = post.get("id")
         url = post.get("url", "")
-        if not post_id or not url:
+        if not post_id or not url or str(post_id) in seen:
             continue
+        seen.add(str(post_id))
         if cat_key == "in_progress":
             # A partial or failed refresh may flag a recheck, never a missed deadline.
             failed = execution_signals.observe([], "", tracking.get(str(post_id), {}), incomplete=True)
@@ -1986,8 +1990,8 @@ def meeting_items_refresh() -> dict:
             for p in sorted(op_posts, key=lambda x: x["post_number"])
             if p is main or p["post_number"] in author_floors[str(post_id)][-5:]
         ]
-        # Pre-approval categories keep the prior response rule. For active
-        # projects, the applicant's agreed schedule and open requests govern.
+        # Keep the existing response rule for candidates. For recurring
+        # projects it affects the status label only, never attendance.
         needs_meeting = False
         if cat_key != "in_progress":
             committee_after_op = any(p["post_number"] > last_op_post_number and
@@ -1998,7 +2002,7 @@ def meeting_items_refresh() -> dict:
                       (last_topic_post.get("username") or "").lower() in {"zz_tovarishch", "xingtianchunyan"})
             needs_meeting = not committee_after_op and not recent
 
-        if needs_meeting or cat_key == "in_progress":
+        if needs_meeting or cat_key in ("in_progress", "pending"):
             latest_op_content = clean_html(last_op_post.get("cooked", ""))
             irrelevant_mark = ""
             if len(op_posts) > 1:
@@ -2035,9 +2039,9 @@ def meeting_items_refresh() -> dict:
                 summary = execution_signals.evaluate(observed, execution_signals.defaults(),
                                                      now=dt.date.fromisoformat(observed["observed"]))
                 card.update(execution=summary, overdue_7d=summary["recommendation"] == "提醒更新")
-                needs_meeting = not summary["quiet"]
-            if needs_meeting:
-                meeting_items[cat_key].append(card)
+            elif cat_key == "pending":
+                card["quiet"] = not needs_meeting
+            meeting_items[cat_key].append(card)
 
     for key in meeting_items:
         meeting_items[key].sort(key=lambda x: x.get("last_op_time", ""), reverse=False)
@@ -2059,7 +2063,7 @@ def meeting_items_get(*, refresh_if_empty: bool = True) -> dict:
 
 
 def meeting_items_summarize() -> dict:
-    """对缓存中尚无 AI 总结的上会项目逐条生成一句话总结（≤30字）。"""
+    """仅对需要讨论且尚无 AI 总结的项目生成一句话总结（≤30字）。"""
     items = _MEETING_ITEMS.get("items") or {}
     provider, key, model = ai_credentials()
     if not key:
@@ -2072,7 +2076,9 @@ def meeting_items_summarize() -> dict:
     summarized = 0
     for cat_key in _MEETING_BUCKETS:
         for item in items.get(cat_key, []):
-            if item.get("ai_summary"):
+            # Showing a quiet project must not send previously excluded
+            # applicant confirmations to the model or incur a new call.
+            if item.get("ai_summary") or item.get("quiet") or (item.get("execution") or {}).get("quiet"):
                 continue
             content = item.get("latest_op_content", "")
             if not content:

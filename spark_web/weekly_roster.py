@@ -1,7 +1,7 @@
 """Per-week attendance and ordering for minutes, independent of voting eligibility.
 
-The board also includes quiet projects. Keep their IDs and titles, but never put
-them on the live discussion queue or synthesize a vote or formal resolution.
+The meeting includes quiet projects too. Attendance alone must not imply a
+request for a reply, a vote or a formal resolution.
 """
 import json
 import re
@@ -35,11 +35,15 @@ def current_agenda(week, cached):
     return cached
 
 
-def capture(conn, week, *, classified=None, panel=None, host=None, refreshed=None):
+def snapshot(conn, week):
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (_PREFIX + week,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def capture(conn, week, *, classified=None, panel=None, host=None, refreshed=None, quiet_pending=None):
     """Update only this week's snapshot, in the caller's write transaction."""
     key = _PREFIX + week
-    old = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-    data = json.loads(old[0]) if old else {}
+    data = snapshot(conn, week)
     if classified is not None:
         # Keep earlier members even if a project closes before the meeting.
         members = data.setdefault("members", {})
@@ -51,6 +55,8 @@ def capture(conn, week, *, classified=None, panel=None, host=None, refreshed=Non
                     members[topic]["terminal_stage"] = stage
     if panel is not None:
         data["panel"] = panel
+    if quiet_pending is not None:
+        data["quiet_pending"] = quiet_pending
     if host is not None:
         # This is the original order, before settled cards are split off.
         data["host"] = host
@@ -63,7 +69,7 @@ def capture(conn, week, *, classified=None, panel=None, host=None, refreshed=Non
         for row in (refreshed.get("items") or {}).get("in_progress", []):
             topic = str(row["post_id"])
             floor = row.get("latest_op_floor") or 0
-            if row.get("overdue_7d"):
+            if row.get("overdue_7d") or (row.get("execution") or {}).get("quiet"):
                 waiting.pop(topic, None)
             elif floor > 1:
                 waiting[topic] = floor

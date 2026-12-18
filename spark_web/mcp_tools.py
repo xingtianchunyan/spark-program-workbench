@@ -3,8 +3,9 @@ import json
 import re
 
 from . import agenda_rounds, business_records, legacy, mcp_access as auth, meeting_agenda as agenda, weekly_report
-from . import committee_agenda, execution_context, execution_decisions, minutes_brief, weekly_roster
+from . import agenda_status, committee_agenda, execution_context, execution_decisions, minutes_brief, weekly_roster
 from .storage import Store, checksum, utcnow
+from .config import BUILD_VERSION
 
 VOTABLE = ("pre_review", "pending", "in_progress")
 PRIVATE = re.compile(
@@ -68,7 +69,7 @@ def save_agenda(conn, refreshed, snapshots):
         conn.execute("INSERT OR REPLACE INTO meta VALUES('mcp_board',?)", (json.dumps(data, ensure_ascii=False),))
 
 
-def board(conn):
+def board(conn, *, include_agenda=True):
     row = conn.execute("SELECT value FROM meta WHERE key='mcp_board'").fetchone()
     cache = json.loads(row[0]) if row else {}
     row = conn.execute("SELECT value FROM meta WHERE key=?", (weekly_report.META_KEY,)).fetchone()
@@ -77,20 +78,32 @@ def board(conn):
     # establishes eligibility, not the full list of projects in the minutes.
     if not weekly_roster.current_agenda(current(), {"updated_at": cache.get("at")}):
         cache["visible"] = []
-    roster = conn.execute("SELECT value FROM meta WHERE key=?", ("weekly_roster:" + current(),)).fetchone()
-    if roster:
-        panel = json.loads(roster[0]).get("panel")
-        if panel is not None:
-            cache["panel"] = {str(v) for v in panel}
+    week = current()
+    roster = weekly_roster.snapshot(conn, week)
+    if "panel" in roster:
+        cache["panel"] = {str(v) for v in roster["panel"]}
+    weekly = []
     summaries = {}
     source = legacy.load_cache() or {}
     classified = source.get("classified") or {}
     cache["stages"] = committee_agenda.stages(classified)
-    if report and agenda.report_week(report) == current():
-        for item in weekly_report.agenda(report, source):
+    if report and (report.get("agenda_week") or agenda.report_week(report)) == week:
+        weekly = weekly_report.agenda(report, source)
+        for item in weekly:
             if item["bucket"] in agenda_rounds.BUCKETS:
                 summaries[str(item["topic_id"])] = [r["summary"] for r in item["entries"]]
     cache["summaries"] = summaries
+    if include_agenda:
+        # MCP runs in a separate process. Rebuild the same projection from the
+        # persisted inputs, including a pre-upgrade panel with only active items.
+        selections = {}
+        for raw, in conn.execute("SELECT value FROM meta WHERE key GLOB ? ORDER BY rowid",
+                                 (f"agenda_candidate:{week}:*",)):
+            entry = json.loads(raw)
+            selections[entry["topic_id"]] = entry["title"]
+        source = committee_agenda.Agenda(week, {}, classified, weekly, selections)
+        projected = source.project(conn, *agenda_rounds.weekly_context(conn, week))
+        cache["cards"] = {c["post_id"]: c for group in projected["items"].values() for c in group}
     return cache
 
 
@@ -105,11 +118,25 @@ def context(conn, topic, week, cache=None):
         visible = topic in cache["panel"]
     stage = (cache or {}).get("stages", {}).get(topic)
     visible = visible and (not stage or stage == info.get("bucket"))
-    eligible = visible and info.get("bucket") in VOTABLE and not closed
+    card = (cache or {}).get("cards", {}).get(topic) if week == current() else None
     snapshot = agenda.opinion_snapshot(week, rows) or {}
     extra = {}
+    if card:
+        visible = True
+        if card["bucket"] != info.get("bucket"):
+            # The next explicit sync creates the real round. Do not let an old
+            # stage lend its ballot, votes or version to this new board seat.
+            return dict(topic_id=topic, week=week, title=card["title"], bucket=card["bucket"],
+                        closed=False, on_agenda=True, votable=False, version="", opinions=[],
+                        votes={}, leaning_votes={}, majority="", review_optional=True,
+                        agenda_label="待同步", agenda_hint="刷新上会项目后可评审。")
+        extra.update({k: card[k] for k in agenda_status.FIELDS if k in card})
     if info.get("bucket") == "in_progress" and week == current():
-        extra["execution"] = execution_view(execution_context.describe(conn, topic, week), full=cache is None)
+        evidence = (card or {}).get("execution") or execution_context.describe(conn, topic, week)
+        extra["execution"] = execution_view(evidence, full=cache is None)
+        if evidence.get("terminal") and not card:
+            visible = False
+    eligible = visible and info.get("bucket") in VOTABLE and not closed
     return dict(topic_id=topic, week=week, closed=closed, on_agenda=visible, votable=eligible,
                 version=checksum([info, rows, posts, (cache or {}).get("summaries", {}).get(topic), eligible, extra]),
                 **pick(info, "title bucket number floor warning change"),
@@ -134,8 +161,10 @@ def projects(conn, grant, agenda_only, mine, bucket, offset, *, followups=None):
                         result[topic] = dict(topic_id=topic, title=row.get("title"), bucket=stage)
         for row in conn.execute("SELECT topic_id,title,lifecycle AS bucket FROM projects"):
             result.setdefault(row[0], dict(row))
-    for row in conn.execute("SELECT topic_id FROM agenda_rounds WHERE week=? ORDER BY topic_id DESC", (current(),)):
-        topic = row[0]
+    topics = dict.fromkeys(cache["cards"])
+    topics.update(dict.fromkeys(row[0] for row in conn.execute(
+        "SELECT topic_id FROM agenda_rounds WHERE week=? ORDER BY topic_id DESC", (current(),))))
+    for topic in topics:
         item = context(conn, topic, current(), cache)
         if topic in result and cache["stages"].get(topic, item.get("bucket")) != item.get("bucket"):
             continue
@@ -144,6 +173,7 @@ def projects(conn, grant, agenda_only, mine, bucket, offset, *, followups=None):
         item["my_counted_vote"] = agenda.OPINION_GROUP.get(item["my_vote"])
         item["inherited_from"] = own.get("origin_week")
         item["needs_vote"] = (grant["member"] in agenda.VOTING_MEMBERS and item["votable"]
+                              and not item.get("review_optional")
                               and (not item["my_vote"] or bool(item.get("warning") and item["inherited_from"])))
         if followups is not None:
             if not item["on_agenda"] or item["closed"]:
@@ -377,12 +407,12 @@ def register_tools(register):
                     prepare=bool(grant["prepare"]), week=current(), choices=list(agenda.BALLOTS),
                     execution_choices=execution_decisions.SCENES,
                     can_prepare_minutes=_can_prepare_minutes(conn, grant),
-                    forum_snapshot_at=board(conn).get("at"),
+                    build_version=BUILD_VERSION, forum_snapshot_at=board(conn, include_agenda=False).get("at"),
                     counted_as=agenda.BALLOTS)
 
     @register
     def list_projects(conn, grant, agenda_only: bool = False, bucket: str = "", offset: int = 0):
-        """列出项目。agenda_only 只看本周上会。bucket 可选 pre_review/pending/in_progress 等。"""
+        """列出项目。agenda_only 返回本周完整议程，含无需回复的进行中和无更新的 Pending。review_optional 表示可主动讨论，不计入待表决。"""
         return projects(conn, grant, agenda_only, False, bucket, offset)
 
     @register
@@ -417,7 +447,7 @@ def register_tools(register):
     def applicant_updates(conn, grant, topic_id: str):
         """本地缓存的主帖和申请人最近五次发言，单条最多 24000 字。缺失表示未缓存，勿推断无更新。"""
         agenda.opinion_key(topic_id, current())
-        cache = board(conn)
+        cache = board(conn, include_agenda=False)
         return dict(as_of=cache.get("at"), posts=cache.get("posts", {}).get(topic_id, []))
 
     @register

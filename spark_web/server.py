@@ -26,7 +26,7 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
                     fetch_topic, normalized_posts)
 from . import legacy, meeting_agenda, meeting_drafts, committee_agenda, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
-from . import notion_preview, business_records, panel_details
+from . import notion_preview, business_records, panel_details, agenda_status
 from . import execution_context, execution_signals, execution_funds
 from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
 from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
@@ -778,7 +778,8 @@ def _sync_agenda(refreshed):
         agenda_rounds.sync(conn, week, cards, (), utcnow())
         agenda = source.project(conn, *agenda_rounds.weekly_context(conn, week))
         panel = committee_agenda.topics(agenda)
-        weekly_roster.capture(conn, week, classified=source.board, panel=panel, refreshed=refreshed)
+        weekly_roster.capture(conn, week, classified=source.board, panel=panel, refreshed=refreshed,
+                              quiet_pending=[r["post_id"] for r in agenda["items"]["pending"] if r.get("quiet")])
         if refreshed.get("updated_at"):
             # _MEETING_ITEMS is in memory. Keep just the visible, ordered IDs
             # across deploys, never treating the whole project tracker as due.
@@ -828,23 +829,31 @@ def _review_panel(session):
             records = {r["topic_id"]: r for r in _records(connection=conn)["records"] if r["week"] == week}
         for topic in topics:
             info = rounds.get(topic)
-            if not info or info["bucket"] != visible[topic]["bucket"]:  # GET must not create or change a round.
+            card = visible[topic]
+            if not info or info["bucket"] != card["bucket"]:
+                # A board read can precede round sync. Show the new seat, but
+                # do not allow an action against an absent or superseded round.
+                if topic in source.formal and card["bucket"] in weekly_roster.RECURRING:
+                    cards.append(dict(topic_id=topic, title=card["title"], bucket=card["bucket"],
+                                      summary="", update="", closed=True, number=0, floor=None,
+                                      inherited=False, voted=False, review_optional=True,
+                                      agenda_label="待同步", agenda_hint="刷新上会项目后可评审。",
+                                      warning="当前阶段尚未同步评审轮次"))
                 continue
             own = next((v for v in opinions.get(topic, []) if v["username"] == member), {})
-            card = visible.get(topic, {})
             cards.append(dict(topic_id=topic, title=info.get("title") or topic, bucket=info["bucket"],
                               summary=notes.get(topic) or card.get("ai_summary") or "",
                               update=str(card.get("latest_op_content") or "")[:1600],
-                              closed=agenda_rounds.closed(conn, topic, week, info),
+                              closed=bool(info.get("prior_publication") or agenda_rounds.closed(conn, topic, week, info)),
                               number=info["number"], floor=info.get("floor"), warning=info.get("warning"),
                               inherited=bool(own.get("origin_week")), voted=bool(own.get("decision"))))
+            cards[-1].update({k: card[k] for k in agenda_status.FIELDS if k in card})
             record = records.get(topic, {})
             if record:
                 cards[-1].update(business_records.liaison_followup(record, closed=cards[-1]["closed"]))
             if info["bucket"] == "in_progress":
-                cards[-1]["execution"] = record.get("execution") or execution_context.describe(
-                    conn, topic, week, meetings=meetings)
-    # Include quiet formal projects for lookup, but no obsolete candidate or withdrawn topic.
+                cards[-1]["execution"] = record.get("execution") or card.get("execution") or {}
+    # Include the full agenda in the detail directory, without reviving archived candidates.
     directory = [row for row in panel_details.choices(topics, rounds, agenda, weekly)
                  if row["topic_id"] in visible or
                  source.stages.get(row["topic_id"], row["bucket"]) in weekly_roster.RECURRING]
