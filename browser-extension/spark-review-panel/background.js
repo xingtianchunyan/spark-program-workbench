@@ -84,7 +84,9 @@ async function handleWorkbenchMessage(message, tab) {
   }
   const location = parseTalkLocation(message.url);
   if (!location) throw new Error('Invalid Nervos Talk topic URL');
-  if (message.reuse === true) {
+  if (message.floorJump === true) {
+    await focusTalkFloor(location.topicId, location.floor, tab.windowId);
+  } else if (message.reuse === true) {
     const previous = pendingNavigation.get(tab.id) || Promise.resolve();
     const navigation = previous.catch(() => {}).then(() => openMeetingTopic(tab, location.url));
     pendingNavigation.set(tab.id, navigation);
@@ -99,8 +101,24 @@ async function handleWorkbenchMessage(message, tab) {
   await chrome.windows.update(tab.windowId, {focused: true}).catch(console.warn);
 }
 
+function fromWorkbench(sender) {
+  if (!sender.tab || sender.frameId !== 0 || sender.id !== chrome.runtime.id) return false;
+  // The Talk scroll listener is also part of this extension. Only a trusted
+  // workbench document may subscribe to tab changes or request navigation.
+  try {
+    const origin = new URL(sender.url || sender.tab.url || sender.origin).origin;
+    return ['https://spark-workbench-pilot-production.up.railway.app',
+            'http://localhost:8765', 'http://127.0.0.1:8765'].includes(origin) &&
+      (!sender.origin || sender.origin === origin) &&
+      (!sender.tab.url || new URL(sender.tab.url).origin === origin) &&
+      (!sender.tab.pendingUrl || new URL(sender.tab.pendingUrl).origin === origin);
+  } catch {
+    return false;
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (!sender.tab || sender.frameId !== 0 || sender.id !== chrome.runtime.id ||
+  if (!fromWorkbench(sender) ||
       !['subscribe', 'open-topic'].includes(message?.type)) return false;
   handleWorkbenchMessage(message, sender.tab).then(
     () => respond({ok: true}),
