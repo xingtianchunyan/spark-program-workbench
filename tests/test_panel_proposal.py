@@ -51,6 +51,7 @@ class ProposalPanelTest(unittest.TestCase):
           let active='101', tabEvent;
           window.chrome=window.chrome || {};
           window.opened=[];window.writes=[];window.reads=[];window.requests=[];
+          window.fixture={alpha,beta,profile};
           window.setProposal=fields=>Object.assign(alpha,fields);
           window.asLiaison=async(closed=false)=>{
             alpha.closed=closed;
@@ -93,7 +94,8 @@ class ProposalPanelTest(unittest.TestCase):
                 weekly:{entries:[{summary:'Weekly brief',links:[{floor:8,url:'https://untrusted.invalid/'}]}]},
                 history:[{week:'2026-12-09',outcome:'待定',text:'Previously discussed'}]});
             }
-            if (path==='drafts'||path.startsWith('voice')) return json({});
+            if (path==='drafts') return json({drafts:window.pendingDrafts||[]});
+            if (path.startsWith('voice')) return json({});
             throw new Error('Unexpected request '+address);
           };
         """)
@@ -230,6 +232,81 @@ class ProposalPanelTest(unittest.TestCase):
         p.wait_for_function("writes.length===1")
         self.assertEqual(p.evaluate("writes[0].topic_id"),"101")
         self.assertEqual(p.evaluate("writes[0].budget"),"40%")
+
+    def test_liaison_todo_counts_followups_and_draft_ids_without_votes(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          const {alpha,beta,profile}=fixture;
+          Object.assign(alpha,{floor:21,followup_floor:21,followup_required:true,followup_deferred:true,
+            execution:{scene:'final',request_floor:19,choices:['通过并结项','待补充说明']}});
+          Object.assign(beta,{floor:3,followup_floor:3,followup_required:true});
+          profile.projects.push({...alpha});
+          const draft={topic_id:'101',id:9,reply_number:1,reply_week:profile.week,title:'Draft one'};
+          window.pendingDrafts=[draft,{...draft},{...draft,id:10,reply_number:2,title:'Draft two'}];
+          await asLiaison();
+        }""")
+        p.get_by_text("待办 4",exact=True).wait_for()
+        p.get_by_text("申请人跟进 · 2",exact=True).wait_for()
+        p.get_by_text("待审稿 · 2",exact=True).wait_for()
+        self.assertFalse(p.get_by_text("待表决",exact=False).count())
+        self.assertEqual(p.locator("main .card").count(),4)
+        alpha=p.locator("main .followup").filter(has_text="Alpha")
+        self.assertIn("已暂缓 · 仅跟进",alpha.inner_text())
+        self.assertTrue(p.locator("main").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        link=alpha.locator("a")
+        self.assertEqual(link.get_attribute("href"),"https://talk.nervos.org/t/101/21")
+        p.evaluate("requests.length=0")
+        link.click()
+        p.wait_for_function("opened.length===1")
+        self.assertEqual(p.evaluate("opened"),["https://talk.nervos.org/t/101/21"])
+        self.assertFalse(p.evaluate("requests.length"))
+        alpha.locator("button").click()
+        p.get_by_text("委员评审 · 仅预览，不计票",exact=True).wait_for()
+        p.get_by_role("button",name="待补充说明",exact=True).click()
+        p.get_by_text("模拟提交评审",exact=True).click()
+        self.assertFalse(p.evaluate("writes"))
+        p.locator("#home").click()
+        p.get_by_text("待办 4",exact=True).wait_for()
+        p.get_by_text("已处理",exact=True).click()
+        self.assertFalse(p.locator("main .followup").count())
+        p.get_by_text("全部项目",exact=True).click()
+        self.assertEqual(p.locator("main .followup").count(),2)
+        p.get_by_text("待办 4",exact=True).click()
+        p.evaluate("""async()=>{
+          const {alpha,beta,profile}=fixture;
+          window.pendingDrafts=[];
+          profile.projects=[alpha,beta];
+          alpha.closed=true;
+          beta.followup_required=false;
+          await refresh(false);
+        }""")
+        p.get_by_text("待办 0",exact=True).wait_for()
+        self.assertFalse(p.locator("main .followup").count())
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_followup_flags_do_not_change_voters_or_old_profiles(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          const {alpha,beta}=fixture;
+          Object.assign(alpha,{floor:19,followup_required:true,followup_deferred:true,voted:true});
+          Object.assign(beta,{followup_required:true,floor:3});
+          await refresh(false);
+        }""")
+        p.get_by_text("待办 1",exact=True).wait_for()
+        p.get_by_text("待表决 · 1",exact=True).wait_for()
+        self.assertFalse(p.locator("main .followup").count())
+        self.assertEqual(p.locator("main .card").count(),1)
+        self.assertIn("Beta",p.locator("main .card").inner_text())
+        p.evaluate("""async()=>{
+          const {alpha,beta}=fixture;
+          delete alpha.followup_required;
+          alpha.execution.needs_reply=true;
+          beta.followup_required='false';
+          await asLiaison();
+        }""")
+        p.get_by_text("待办 0",exact=True).wait_for()
+        self.assertFalse(p.locator("main .followup").count())
+        self.assertFalse(p.evaluate("writes"))
 
     def test_liaison_preview_is_local_and_separate_from_real_comment(self):
         p=self.page

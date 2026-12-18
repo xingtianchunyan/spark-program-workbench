@@ -30,6 +30,12 @@ nav button.flat[aria-pressed=true]{color:var(--lime);box-shadow:inset 0 -2px var
 .card,.box{display:block;width:100%;text-align:left;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:12px;margin:9px 0}
 .card small{display:block;margin-top:4px}
 .card.current{background:#1d2922;border-color:#5a7847}
+.card.followup{position:relative;padding:0}
+.card.followup button{width:100%;overflow-wrap:anywhere;text-align:left;background:none;border-color:transparent;padding:8px 10px}
+.card.followup button:hover{border-color:var(--blue)}
+.card.followup button span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.card.followup button:not(:last-child) small{padding-right:86px}
+.card.followup .talk-floor{position:absolute;right:9px;bottom:2px;padding:7px 2px;max-width:82px;overflow-wrap:anywhere;white-space:normal;font-size:12px}
 .box p,.quote,p{white-space:pre-wrap}
 .box p:last-child{margin:0}
 details{padding:9px 0;border-bottom:1px solid var(--line)}
