@@ -6,7 +6,7 @@ import json
 import hashlib
 import re
 
-from . import first_payment, project_tracking
+from . import first_payment, funding_notices, project_tracking
 from .forum import clean_html
 from .meeting_agenda import BEIJING
 
@@ -175,6 +175,10 @@ def observe(posts, author, project, *, incomplete=False):
                          progress=progress, supplement=bool(progress or _EVIDENCE.search(text) or
                                                           ("https://" in text and not _RECEIPT.search(text))))
         elif user != author:
+            # Retain compact, topic-scoped committee evidence for notices which
+            # predate draft tracking. Never scan an applicant's confirmation.
+            if floor > 1 and (notice := funding_notices.extract(text)):
+                event["funding_notice"] = notice
             transfer = _PAID_ON.search(text)
             first = bool((first_payment._FIRST.search(text) or "首款" in text) and
                          (transfer or first_payment._PAID.search(text)) and not first_payment._UNCONFIRMED.search(text))

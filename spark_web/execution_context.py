@@ -11,10 +11,13 @@ def describe(conn, topic, week, *, meetings=None):
     scene = manual or info.get("execution_scene") or suggested
     funds = execution_funds.snapshot(conn, topic, week=week, round_number=str(info.get("number", 1)),
                                      meetings=meetings)
+    notices = funds.pop("funding_evidence", "")
     result = dict(reason="", request_floor="", request_summary="", recommendation="", reminder_level="gentle",
                   needs_reply=False, waiting=False, checklist="", follow_up="")
     result.update(signal)
     result.update(funds)
+    if notices:
+        result["evidence"] = "\n".join(filter(None, [notices, result.get("evidence")]))
     result.update(scene=scene, suggested_scene=suggested, manual=bool(manual),
                   has_evidence=bool(signal or manual or info.get("execution_scene")),
                   scenes=execution_scenes.SCENES, choices=execution_scenes.SCENES[scene],

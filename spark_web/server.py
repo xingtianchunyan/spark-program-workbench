@@ -821,6 +821,11 @@ def _review_panel(session):
         agenda = source.project(conn, opinions, rounds, meetings=meetings)
         topics = committee_agenda.topics(agenda)
         visible = {item["post_id"]: item for rows in agenda["items"].values() for item in rows}
+        # Use the same publication, deferral and reply gates as minutes and MCP.
+        # Do not expose general task records or synthesize a vote for the liaison.
+        records = {}
+        if member == "xingtianchunyan" and topics:
+            records = {r["topic_id"]: r for r in _records(connection=conn)["records"] if r["week"] == week}
         for topic in topics:
             info = rounds.get(topic)
             if not info or info["bucket"] != visible[topic]["bucket"]:  # GET must not create or change a round.
@@ -833,8 +838,12 @@ def _review_panel(session):
                               closed=agenda_rounds.closed(conn, topic, week, info),
                               number=info["number"], floor=info.get("floor"), warning=info.get("warning"),
                               inherited=bool(own.get("origin_week")), voted=bool(own.get("decision"))))
+            record = records.get(topic, {})
+            if record:
+                cards[-1].update(business_records.liaison_followup(record, closed=cards[-1]["closed"]))
             if info["bucket"] == "in_progress":
-                cards[-1]["execution"] = execution_context.describe(conn, topic, week, meetings=meetings)
+                cards[-1]["execution"] = record.get("execution") or execution_context.describe(
+                    conn, topic, week, meetings=meetings)
     # Include quiet formal projects for lookup, but no obsolete candidate or withdrawn topic.
     directory = [row for row in panel_details.choices(topics, rounds, agenda, weekly)
                  if row["topic_id"] in visible or
@@ -2406,6 +2415,13 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "task_created", str(value["id"]), value)
                 self.json(200, value)
                 return
+            if re.fullmatch(r"/api/tasks/[0-9]+/restore", path):
+                if session["role"] == "viewer":
+                    raise PermissionError("只读用户不能恢复任务")
+                self.body_json()
+                STORE.restore_pre_review_task(int(path.split("/")[3]), session["username"])
+                self.json(200, {"ok": True})
+                return
             if path.startswith("/api/tasks/") and path.endswith("/update"):
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能修改任务")
@@ -3111,14 +3127,12 @@ class Handler(BaseHTTPRequestHandler):
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能修改任务")
                 task_id = int(path.split("/")[3])
-                tasks = STORE.query("SELECT * FROM tasks WHERE id=?", (task_id,))
-                if not tasks:
-                    self.json(404, {"error": "task not found"})
-                    return
-                task = tasks[0]
-                if task["verification_gated"]:
-                    raise PermissionError("该任务只能在 Notion 回读验证成功后自动完成")
                 with STORE.transaction() as conn:
+                    task = conn.execute("SELECT * FROM active_tasks WHERE id=?", (task_id,)).fetchone()
+                    if not task:
+                        raise KeyError("任务不存在或已归档")
+                    if task["verification_gated"]:
+                        raise PermissionError("该任务只能在 Notion 回读验证成功后自动完成")
                     conn.execute("UPDATE tasks SET done=?,completed_at=? WHERE id=?",
                                  (0 if task["done"] else 1, None if task["done"] else utcnow(), task_id))
                 STORE.audit(session["username"], "task_toggled", str(task_id), {"done": not bool(task["done"])})
@@ -3132,15 +3146,12 @@ class Handler(BaseHTTPRequestHandler):
                 action = str(data.get("action") or "")
                 if action == "complete":
                     completed, skipped = [], []
-                    for task_id in ids:
-                        rows = STORE.query("SELECT * FROM tasks WHERE id=?", (task_id,))
-                        if not rows or rows[0]["verification_gated"]:
-                            skipped.append(task_id)
-                            continue
-                        with STORE.transaction() as conn:
-                            conn.execute("UPDATE tasks SET done=1, completed_at=? WHERE id=?",
-                                         (utcnow(), task_id))
-                        completed.append(task_id)
+                    with STORE.transaction() as conn:
+                        for task_id in ids:
+                            changed = conn.execute("""UPDATE tasks SET done=1,completed_at=?
+                                WHERE verification_gated=0 AND id IN (SELECT id FROM active_tasks WHERE id=?)""",
+                                (utcnow(), task_id))
+                            (completed if changed.rowcount else skipped).append(task_id)
                     STORE.audit(session["username"], "tasks_batch_completed", "", {"ids": completed})
                     self.json(200, {"completed": completed, "skipped": skipped})
                     return
@@ -3159,7 +3170,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/tasks/open-link":
                 data = self.body_json()
                 task_id = int(data.get("id"))
-                rows = STORE.query("SELECT * FROM tasks WHERE id=?", (task_id,))
+                rows = STORE.query("SELECT * FROM active_tasks WHERE id=?", (task_id,))
                 if not rows:
                     self.json(404, {"error": "task not found"})
                     return
@@ -3315,7 +3326,7 @@ class Handler(BaseHTTPRequestHandler):
             self.require_csrf(session)
             if session["role"] == "viewer":
                 raise PermissionError("只读用户不能删除数据")
-            if path.startswith("/api/tasks/"):
+            if re.fullmatch(r"/api/tasks/[0-9]+", path):
                 task_id = int(path.split("/")[3])
                 STORE.delete_task(task_id)
                 STORE.audit(session["username"], "task_deleted", str(task_id), {})

@@ -111,9 +111,29 @@ def decision_fields(res):
     return fields + tuple(pair for pair in reply_options_key(res) if pair[0] != "internal_note")
 
 
+def liaison_followup(record, *, closed=False):
+    """A coordination reminder is neither a ballot nor a decision to send a reply."""
+    if (closed or record.get("terminal_stage") or record.get("prior_publication")
+            or record.get("earlier_request") or record.get("drafts") or record.get("live_pending")):
+        return {}
+    pending_update = (record.get("phase") == "pending" and record.get("new_floors")
+                      and "核对申请人新增回复" in record.get("tasks", ())
+                      and not record.get("formal") and not record.get("weekly_resolution"))
+    if not pending_update and not record.get("needs_reply"):
+        return {}
+    # Preserve the original request as evidence. Navigation must land on the
+    # newest applicant update, even if it answers an older payment request.
+    floors = [record.get("current_floor"), (record.get("execution") or {}).get("request_floor"),
+              *(record.get("new_floors") or [])]
+    floor = max((int(f) for f in floors if re.fullmatch(r"[1-9][0-9]{0,8}", str(f))), default=None)
+    return dict(followup_required=True, followup_deferred=bool(record.get("deferred")),
+                followup_floor=floor, followup_reason="需回复" if record.get("needs_reply") else "申请人新回复")
+
+
 def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, board=None, current_week=None):
     """One read snapshot, no writes on page load. Historical records need no data rewrite."""
-    from . import execution_context
+    from . import committee_agenda, execution_context, publication_coverage
+    stages = committee_agenda.stages((board or {}).get("classified") or {})
 
     groups = {}
     def group(week, topic, title=""):
@@ -178,8 +198,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             prior = agenda_rounds.inactive_publication(info, key[0], post, effective)
             revision = hashlib.sha256(cycle["data"].encode()).hexdigest()
             if info["bucket"] in weekly_roster.RECURRING:
-                slots[key] = dict(phase=info["bucket"], title=info["title"], round_number=info["number"],
-                                  current_floor=info.get("floor"), agenda_revision=revision)
+                slots.setdefault(key, {}).update(phase=info["bucket"], title=info["title"], round_number=info["number"],
+                                                 current_floor=info.get("floor"), agenda_revision=revision)
             elif key in groups:
                 # A linked import can be on the pre-review panel even before
                 # anyone votes. Keep the original document's round labels.
@@ -253,8 +273,10 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             if r["member"] in VOTING_MEMBERS:
                 completed[r["draft_id"]].add(r["member"])
         requests = defaultdict(list)
+        coverage = defaultdict(list)
         for draft in conn.execute("""SELECT id,topic_id,title,reply_week,reply_number,basis_json,
                 published_floor,published_at,decision_ack,edited_at,created_at,
+                CASE WHEN published_floor IS NOT NULL THEN draft_content END AS published_body,
                 round_base IS NOT NULL AND round_base<>draft_content AS modified FROM review_drafts ORDER BY id"""):
             topic, week = draft["topic_id"], draft["reply_week"]
             if not topic.isdigit() or not week:
@@ -320,6 +342,9 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                          published=bool(floor), number=draft["reply_number"]))
             row["drafts"].append(entry)
             if floor:
+                if row["formal"] or row.get("weekly_resolution"):
+                    coverage[week, topic].append(publication_coverage.evidence(
+                        floor, draft["published_body"], basis, linked))
                 actual = date_week(draft["published_at"]) or week
                 pub = dict(floor=floor, date=draft["published_at"], reply_week=week)
                 row["publications"].append(pub)
@@ -327,6 +352,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                     group(actual, topic, draft["title"])["publications"].append(pub)
         for (week, topic), card in slots.items():
             row = group(week, topic, card["title"])
+            if card.get("terminal_stage") and (week != current_week or topic not in stages):
+                row["terminal_stage"] = card["terminal_stage"]
             if not row.get("round_number") and "round_number" in card:
                 row.update({key: value for key, value in card.items() if key != "title"})
             if not row.get("round_number"):
@@ -359,6 +386,16 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
         # Only the active week can follow live evidence or the latest ledger.
         # Older minutes display their own recorded terms and decision only.
         for (when, topic), row in groups.items():
+            if when == current_week and stages.get(topic) in ("rejection", "completion", "closure"):
+                # Keep this week's original seat and notes even after a label change.
+                row["terminal_stage"] = stages[topic]
+            elif when == current_week and topic in stages:
+                row.pop("terminal_stage", None)
+            if notices := coverage.get((when, topic)):
+                warning = publication_coverage.warning(row, formal_resolutions.get((when, topic)), notices)
+                if warning:
+                    row["publication_warning"] = warning
+                    row["alerts"].append(warning)
             if row.get("phase") == "in_progress" and when == current_week:
                 evidence = execution_context.describe(conn, topic, when, meetings=meetings)
                 row["execution"] = evidence
@@ -454,7 +491,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
         if (not structured and evidence.get("has_evidence") and not row.get("opinions")
                 and (evidence.get("quiet") or evidence.get("waiting"))):
             row.pop("needs_reply", None)
-        if no_reply or row["drafts"] or row.get("prior_publication") or row.get("earlier_request"):
+        if (no_reply or row["drafts"] or row.get("prior_publication") or row.get("earlier_request")
+                or row.get("terminal_stage")):
             row.pop("needs_reply", None)
         if (active and not row.get("prior_publication") and (row["formal"] or
                 not row.get("origin_week") and row["outcome"] and not row.get("requires_discussion")
@@ -486,4 +524,6 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             if key not in done:
                 row["task_keys"][task] = key
         row["tasks"] = list(row["task_keys"])
+        if row["week"] == current_week:
+            row.update(liaison_followup(row))
     return sorted(groups.values(), key=lambda x:x["week"], reverse=True)
