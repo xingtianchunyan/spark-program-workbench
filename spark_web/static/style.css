@@ -423,6 +423,8 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #reviewOpenOriginal,#reviewPublishedLink{white-space:nowrap}
 
 #recordProgress,.record-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.record-badges .mi-onboarding{background:#24384f;color:#bddcff;border:1px solid #456285}
+.mi-agenda-hint{margin:6px 0;padding:7px 10px;border-left:3px solid var(--blue);background:#182335;color:#c7dfff;font-size:12px;line-height:1.6}
 #recordProgress button{font-size:12px;padding:4px 9px}
 #recordProgress .active{color:var(--accent);border-color:currentColor}
 .record-link{color:#bbef73;font-size:12px;text-decoration:underline}

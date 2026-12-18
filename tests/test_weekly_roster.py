@@ -1,11 +1,12 @@
 """Exercise board snapshots, host order, editing and publication boundaries offline."""
 from copy import deepcopy
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from spark_web import (agenda_rounds, legacy, live_meeting, minutes_edit,
+from spark_web import (agenda_rounds, committee_agenda, legacy, live_meeting, minutes_edit,
                        minutes_view, server, weekly_roster)
 from spark_web.storage import ReviewConflict, Store
 
@@ -74,6 +75,95 @@ class WeeklyRoster(unittest.TestCase):
         self.assertEqual(rows[0]["memo"], "本周备注")
         self.assertEqual(rows[-1]["decision"], "暂无沟通")
         self.assertFalse(any(row["selectable"] for row in rows))
+
+    def test_complete_order_from_old_panel_after_restart_and_without_side_effects(self):
+        # The old display held five ongoing, two pending and one candidate.
+        active = ["5", "3", "2", "1", "4"]
+        quiet = ["6", "7", "8", "9"]
+        self.board["classified"] = board = dict(
+            in_progress=[post(i) for i in range(1, 10)] + [post(9), post(14)],
+            pending=[post(10), post(11), post(12), post(9), post(15)],
+            completion=[post(14)], rejection=[post(15)])
+        order = dict(in_progress=active, pending=["11", "10"], pre_review=["13"])
+        self.store.set_meta("panel_agenda", json.dumps(dict(week=WEEK, order=order)))
+        rows = {str(i): dict(bucket="in_progress" if i < 10 else "pending" if i < 13 else "pre_review",
+                             title=f"Project {i}") for i in range(1, 14)}
+        with self.store.transaction() as conn:
+            agenda_rounds.sync(conn, WEEK, rows, [], WEEK)
+            weekly_roster.capture(conn, WEEK, classified=board, panel=active+["11", "10", "13"])
+        before = self.store.query("SELECT * FROM agenda_rounds")
+        expected = active + quiet + ["11", "10", "12", "13"]
+        self.enterContext(patch.object(legacy, "meeting_items_get", return_value={}))
+        self.enterContext(patch.object(server, "_meeting_week", return_value=WEEK))
+        agenda = server._current_agenda()
+        self.assertEqual(committee_agenda.topics(agenda), expected)
+        self.assertEqual([c["quiet"] for c in agenda["items"]["pending"]], [False, False, True])
+        self.assertEqual([c["review_optional"] for c in agenda["items"]["pending"]], [False, False, True])
+        self.assertEqual(self.store.query("SELECT * FROM agenda_rounds"), before)
+        with patch.object(legacy, "load_cache", return_value={}):
+            self.assertEqual(committee_agenda.topics(server._current_agenda()), expected)
+        self.assertEqual(committee_agenda.topics(server._sync_agenda({})), expected)
+        self.assertEqual([c["quiet"] for c in server._current_agenda()["items"]["pending"]],
+                         [False, False, True])
+        room = live_meeting.action(self.store, HOST, WEEK, dict(action="start", topics=expected))
+        self.assertEqual([card["topic_id"] for card in room["queue"]], expected)
+        self.assertFalse(room["skipped"])
+        for table in ("meeting_opinions", "async_minutes", "review_drafts"):
+            self.assertFalse(self.store.query(f"SELECT * FROM {table}"))
+
+    def test_filtered_status_is_not_attendance_or_an_unanswered_request(self):
+        def board_post(i):
+            return post(i, url=f"https://talk.nervos.org/t/{i}")
+        self.board["classified"] = dict(
+            in_progress=[board_post(1), board_post(1), board_post(4)],
+            pending=[board_post(1), board_post(2), board_post(3)], closure=[board_post(4)])
+        def thread(topic):
+            first = dict(post_number=1, username="builder", cooked="Original proposal", created_at=WEEK)
+            if topic == "3":
+                return [first]
+            return [first, dict(post_number=2, username="builder" if topic == "1" else "hanssen",
+                                cooked="Week 1 update. Implemented new features.", created_at=WEEK)]
+        self.enterContext(patch.object(server, "_meeting_week", return_value=WEEK))
+        self.enterContext(patch.object(legacy, "_MEETING_ITEMS", {}))
+        self.enterContext(patch.object(legacy, "_EXECUTION_SNAPSHOT", (None, {})))
+        self.enterContext(patch.object(legacy, "_APPLICANT_SNAPSHOT", {}))
+        with patch.object(legacy, "fetch_topic_posts", side_effect=thread) as fetch:
+            refreshed = legacy.meeting_items_refresh()
+        self.assertEqual([c.args[0] for c in fetch.call_args_list], ["1", "2", "3"])
+        refreshed["updated_at"] = WEEK
+        agenda = server._sync_agenda(refreshed)
+        self.assertEqual(committee_agenda.topics(agenda), ["1", "2", "3"])
+        self.assertTrue(agenda["items"]["in_progress"][0]["execution"]["quiet"])
+        self.assertTrue(agenda["items"]["in_progress"][0]["review_optional"])
+        self.assertEqual([c["quiet"] for c in agenda["items"]["pending"]], [True, False])
+        with self.store.read_snapshot() as conn:
+            self.assertEqual(weekly_roster.snapshot(conn, WEEK)["waiting"], {})
+            self.assertTrue(committee_agenda.is_quiet_pending(conn, "2", WEEK, {}, []))
+            self.assertFalse(committee_agenda.is_quiet_pending(conn, "3", WEEK, {}, []))
+            self.assertFalse(committee_agenda.is_quiet_pending(conn, "2", WEEK, {}, [{"decision": "通过"}]))
+            report = [dict(topic_id="2", bucket="pending", title="Reported")]
+            cold = committee_agenda.Agenda(WEEK, {}, self.board["classified"], report, {})
+            replay = cold.project(conn, *agenda_rounds.weekly_context(conn, WEEK))
+            self.assertEqual([c["review_optional"] for c in replay["items"]["pending"]], [True, False])
+        self.assertFalse(any(row["needs_reply"] for row in self.view()[WEEK]))
+        with patch.object(legacy, "ai_credentials", return_value=("provider", "fixture", "model")), \
+             patch.object(legacy, "tracker_module") as tracker:
+            tracker.return_value.call_ai_api.return_value = ("Review", "")
+            result = legacy.meeting_items_summarize()
+        self.assertEqual(result["summarized"], 1)
+        tracker.return_value.call_ai_api.assert_called_once()
+        self.assertEqual([c["ai_summary"] for c in result["items"]["pending"]], ["", "Review"])
+        self.assertEqual(result["items"]["in_progress"][0]["ai_summary"], "")
+
+    def test_closed_seat_never_returns_from_saved_order_when_board_unavailable(self):
+        self.board["classified"] = dict(pending=[post(6)])
+        self.sync(WEEK, pending=[card(6)])
+        with self.store.transaction() as conn:
+            weekly_roster.capture(conn, WEEK, classified=dict(closure=[post(6)]))
+        self.board.clear()
+        with patch.object(server, "_meeting_week", return_value=WEEK), \
+             patch.object(legacy, "meeting_items_get", return_value={}):
+            self.assertEqual(committee_agenda.topics(server._current_agenda()), [])
 
     def test_weekly_snapshot_without_meeting_and_no_current_board_bleed(self):
         with self.store.transaction() as db:

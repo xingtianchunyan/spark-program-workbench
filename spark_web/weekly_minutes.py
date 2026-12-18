@@ -133,10 +133,25 @@ def _milestone_pass(snapshot):
     return ""
 
 
+def preserve_skipped_ballot(conn, topic, week):
+    """Don't turn a live majority into a resolution when the cursor moves on.
+
+    A quiet card with no majority needs no write at all. The guard only
+    matches these exact ballots in this round, so edits and new rounds can
+    be evaluated normally. Explicit confirmation remains available.
+    """
+    snapshot = _snapshot(conn, topic, week)
+    if snapshot and snapshot["confirmed_majority"]:
+        info = agenda_rounds.read(conn, topic, week)
+        info["skipped_ballot"] = [info["number"], snapshot["fingerprint"]]
+        agenda_rounds.write(conn, topic, week, info)
+
+
 def automatic(topic, info, snapshot):
     """A quick vote records a direction, never a grant amount or payout."""
     if (not info or info.get("warning") or not snapshot or not snapshot["confirmed_majority"]
             or info.get("deferred_fingerprint") == snapshot["fingerprint"]
+            or info.get("skipped_ballot") == [info.get("number"), snapshot["fingerprint"]]
             or len(snapshot["votes"]) != 1):
         return None
     items = snapshot["items"]
@@ -218,11 +233,11 @@ def carry(conn, topic, prior, old):
     return _current(old, snapshot, latest(conn, topic, prior)) or automatic(topic, old, snapshot)
 
 
-def defer(conn, topic, week):
+def defer(conn, topic, week, *, only_with_opinions=False):
     """Keep the vote history, but do not treat it as a finished discussion."""
     info = agenda_rounds.read(conn, topic, week)
     snapshot = _snapshot(conn, topic, week)
-    if info and (snapshot or info["bucket"] in ("in_progress", "pending")):
+    if info and (snapshot or (not only_with_opinions and info["bucket"] in ("in_progress", "pending"))):
         info["deferred_fingerprint"] = snapshot["fingerprint"] if snapshot else ""
         agenda_rounds.write(conn, topic, week, info)
 
@@ -282,9 +297,10 @@ def confirm(conn, topic, week, member, data, now):
         agenda_rounds.write(conn, topic, week, info)
     else:
         resolution.update(execution_decisions.recorded_options(dict(resolution, **options)))
-    if "deferred_fingerprint" in info or info.get("warning"):
+    if "deferred_fingerprint" in info or "skipped_ballot" in info or info.get("warning"):
         # The host has explicitly checked this version of the applicant material.
         info.pop("deferred_fingerprint", None)
+        info.pop("skipped_ballot", None)
         info["warning"] = ""
         agenda_rounds.write(conn, topic, week, info)
     old = latest(conn, topic, week)

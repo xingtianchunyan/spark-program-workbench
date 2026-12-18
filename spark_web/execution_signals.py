@@ -454,7 +454,7 @@ def describe(conn, topic, week, *, meetings=None):
 
 
 def capture(conn, week, refreshed, *, cards=None):
-    """Keep quiet projects on the weekly roster, outside the active agenda."""
+    """Retain quiet projects in the meeting, without reopening finished work."""
     from . import legacy
     observations = legacy.execution_snapshot(refreshed)
     if not observations:
@@ -490,7 +490,7 @@ def capture(conn, week, refreshed, *, cards=None):
         summary_key = f"execution_snapshot:{topic}:{week}"
         if summary != _read(conn, summary_key):
             _save(conn, summary_key, summary)
-        if not summary["quiet"]:
+        if not summary.get("terminal"):
             active.append(dict(card, execution=summary, ai_summary=summaries.get(topic) or "",
                                overdue_7d=summary["recommendation"] == "提醒更新"))
     active.sort(key=lambda x: x.get("last_op_time") or "")

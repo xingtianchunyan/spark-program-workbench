@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 
-from . import agenda_rounds, live_meeting, topic_titles, weekly_minutes, weekly_roster, settlement
+from . import agenda_rounds, agenda_status, live_meeting, topic_titles, weekly_minutes, weekly_roster, settlement
 from .execution_decisions import FUNDING, INTERIM, REPLY_FIELDS, reply_options_key
 from .execution_scenes import SETTLEMENT
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
@@ -119,7 +119,10 @@ def liaison_followup(record, *, closed=False):
     pending_update = (record.get("phase") == "pending" and record.get("new_floors")
                       and "核对申请人新增回复" in record.get("tasks", ())
                       and not record.get("formal") and not record.get("weekly_resolution"))
-    if not pending_update and not record.get("needs_reply"):
+    onboarding = (record.get("agenda_label") == "立项跟进" and record.get("review_optional")
+                  and "核对申请人新增回复" in record.get("tasks", ())
+                  and not record.get("formal") and not record.get("weekly_resolution"))
+    if not (pending_update or onboarding or record.get("needs_reply")):
         return {}
     # Preserve the original request as evidence. Navigation must land on the
     # newest applicant update, even if it answers an older payment request.
@@ -127,7 +130,8 @@ def liaison_followup(record, *, closed=False):
               *(record.get("new_floors") or [])]
     floor = max((int(f) for f in floors if re.fullmatch(r"[1-9][0-9]{0,8}", str(f))), default=None)
     return dict(followup_required=True, followup_deferred=bool(record.get("deferred")),
-                followup_floor=floor, followup_reason="需回复" if record.get("needs_reply") else "申请人新回复")
+                followup_floor=floor, followup_reason="需回复" if record.get("needs_reply") else
+                ("立项跟进" if onboarding else "申请人新回复"))
 
 
 def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, board=None, current_week=None):
@@ -401,6 +405,10 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row["execution"] = evidence
                 if evidence.get("has_evidence"):
                     row["needs_reply"] = bool(evidence.get("needs_reply"))
+            if when == current_week and row.get("phase") in weekly_roster.RECURRING and not row.get("terminal_stage"):
+                info = agenda_rounds.read(conn, topic, when) or dict(bucket=row["phase"])
+                row.update(agenda_status.describe(conn, topic, when, info, row.get("opinions"),
+                                                  execution=row.get("execution")))
             # A new Wednesday alone does not justify another reply to the same
             # request. Compare exact floors and content when available. An
             # interim receipt or a request for evidence may lead to a verdict.

@@ -1,8 +1,9 @@
 """One committee meeting at a time, shared across tabs and server restarts.
 
 Only the discussion cursor lives here. A confirmation writes the minutes and
-moves the cursor in the same SQLite transaction. Audio and interim text never
-enter the session or its audit log.
+moves the cursor in the same SQLite transaction. A manual skip only advances
+the discussion, without recording a deferral or decision. Audio and interim
+text never enter the session or its audit log.
 """
 import json
 import secrets
@@ -98,7 +99,7 @@ def _view(conn, member, week, session, host_seen, now):
     from .storage import checksum
 
     view = dict(active=bool(session), member=member, week=week, session_id="", revision=0,
-                host="", can_takeover=False, phase="idle", queue=[], completed=[], skipped=[],
+                host="", can_takeover=False, can_skip=False, phase="idle", queue=[], completed=[], skipped=[],
                 index=0, current=None, votes={}, opinions=[], missing=[], busy=[], majority="",
                 stale=False, token="", warning="", draft_id=0, review_topics=[], meeting_id="")
     if not session:
@@ -107,7 +108,8 @@ def _view(conn, member, week, session, host_seen, now):
     view["can_takeover"] = member != session["host"] and now - host_seen >= HOST_TTL
     view["busy"] = [r[0] for r in conn.execute(
         "SELECT DISTINCT member FROM live_meeting_busy WHERE seen>? ORDER BY member", (now - BUSY_TTL,))]
-    view["review_topics"] = [card["topic_id"] for card in session["completed"] if not card["defer"]]
+    view["review_topics"] = [card["topic_id"] for card in session["completed"]
+                             if not card["defer"] and not card.get("skipped")]
     view["review_topics"].extend(card["topic_id"] for card in session["skipped"] if card["settled"])
     index = len(session["completed"])
     view["index"] = index
@@ -130,6 +132,7 @@ def _view(conn, member, week, session, host_seen, now):
     if stale:
         warning = "本轮已发布或评审轮次已变更，请暂缓此项，重新核对项目"
     view.update(phase="discussion", stale=stale, warning=warning, opinions=opinions,
+                can_skip=member == session["host"] and not stale,
                 missing=sorted(meeting_agenda.VOTING_MEMBERS - voters), **summary)
     view["current"] = dict(card, majority=summary["majority"],
                            suggested_note="" if stale else weekly_minutes.suggested_note(conn, topic, week))
@@ -200,19 +203,25 @@ def _advance(conn, week, member, session, view, data, at):
 
     if view["phase"] != "discussion" or view["token"] != data.get("token"):
         raise ReviewConflict("项目、委员意见或录入状态已变更，请重新核对")
+    skip = data["action"] == "skip"
     defer = data.get("defer", False)
+    if skip and (defer or any(data.get(k) for k in ("decision", "budget", "note"))):
+        raise ValueError("跳过本项时不能同时暂缓或提交决议")
     if view["stale"] and not defer:
         raise ReviewConflict(view["warning"])
-    if (view["missing"] or view["busy"]) and not data.get("force"):
+    if (view["busy"] or (view["missing"] and not skip)) and not data.get("force"):
         messages = []
-        if view["missing"]:
+        if view["missing"] and not skip:
             messages.append("尚未表决：" + "、".join(view["missing"]))
         if view["busy"]:
             messages.append("仍在录入或尚未提交：" + "、".join(view["busy"]))
         raise ValueError("。".join(messages) + "。请核对后再确认")
     card = session["queue"][view["index"]]
     result = dict(card, defer=defer, decision="", meeting_id="", resolution_index=None)
-    if defer:
+    if skip:
+        result["skipped"] = True
+        weekly_minutes.preserve_skipped_ballot(conn, card["topic_id"], week)
+    elif defer:
         if not view["stale"]:
             weekly_minutes.defer(conn, card["topic_id"], week)
     else:
@@ -228,13 +237,14 @@ def _end(conn, week, session, view, data):
     remaining = session["queue"][view["index"]:]
     if (remaining or view["busy"]) and not data.get("force"):
         raise ValueError("尚有未完成的评审或录入，请确认是否结束会议")
-    # A partial meeting must not turn live votes into automatic approvals on the next sync.
+    # A partial meeting must not turn live votes into automatic approvals on
+    # the next sync. Untouched cards keep their original weekly status.
     for card in remaining:
         topic = card["topic_id"]
         info = agenda_rounds.read(conn, topic, week)
         if (info.get("number") == card["number"] and info.get("bucket") == card["bucket"]
                 and not agenda_rounds.closed(conn, topic, week, info)):
-            weekly_minutes.defer(conn, topic, week)
+            weekly_minutes.defer(conn, topic, week, only_with_opinions=True)
     return dict(remaining=len(remaining), busy=view["busy"])
 
 
@@ -288,7 +298,7 @@ def action(store, member, week, data):
                 if member != session["host"]:
                     raise PermissionError("仅当前主持人可控制会议进度")
                 view = _view(conn, member, week, session, host_seen, now)
-                if op == "next":
+                if op in ("next", "skip"):
                     details.update(_advance(conn, week, member, session, view, data, at))
                 elif op == "scene":
                     if view["stale"] or view["phase"] != "discussion" or view["token"] != data.get("token"):
@@ -312,7 +322,7 @@ def action(store, member, week, data):
         conn.execute("INSERT INTO audit_events(actor,action,target,details_json,created_at) VALUES(?,?,?,?,?)",
                      (member, "live_meeting_" + op, session["session_id"],
                       json.dumps(details, ensure_ascii=False), at))
-        if op in ("start", "next", "end"):
+        if op in ("start", "next", "skip", "end"):
             conn.execute("DELETE FROM live_meeting_busy")
         if op == "end":
             conn.execute("DELETE FROM live_meeting")

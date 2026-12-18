@@ -6,7 +6,7 @@ current source or an actual committee review, never an archived AI opinion.
 import json
 import re
 
-from . import agenda_rounds, execution_signals, live_meeting, weekly_roster
+from . import agenda_rounds, agenda_status, execution_context, live_meeting, weekly_roster
 
 TOPIC = re.compile(r"[1-9][0-9]{0,14}")
 BUCKETS = live_meeting.BUCKETS
@@ -25,18 +25,45 @@ def stages(classified):
     return phase
 
 
+def is_quiet_pending(conn, topic, week, info, opinions, *, active=None):
+    """An unanswered update or a real review takes priority over an idle seat.
+
+    Before the complete roster, Pending cards appeared in panel only when
+    there was something to discuss. Preserve this distinction on upgrade.
+    """
+    if opinions or info.get("warning") or info.get("change") == "重新评审":
+        return False
+    if active is not None:
+        return not active
+    roster = weekly_roster.snapshot(conn, week)
+    if "panel" in roster:
+        return str(topic) not in roster["panel"] or str(topic) in roster.get("quiet_pending", ())
+    saved = conn.execute("SELECT value FROM meta WHERE key='panel_agenda'").fetchone()
+    if saved:
+        old = json.loads(saved[0])
+        if old.get("week") == week:
+            return str(topic) not in old.get("order", {}).get("pending", ())
+    return True
+
+
 class Agenda:
     def __init__(self, week, refreshed, classified, weekly, selections):
         self.week = week
         self.cached = weekly_roster.current_agenda(week, refreshed or {})
         self.board = classified
         self.stages = stages(classified)
+        self.formal = {}
+        for phase in weekly_roster.RECURRING:
+            for post in classified.get(phase) or []:
+                topic = str(post.get("id"))
+                if self.stages.get(topic) == phase and TOPIC.fullmatch(topic):
+                    self.formal.setdefault(topic, post)
         self.weekly = {str(r["topic_id"]): r for r in weekly if r["bucket"] in agenda_rounds.BUCKETS}
         self.selections = selections
         self.index_cards()
 
     def index_cards(self):
-        """Execution assessment may replace the active In-Progress list during sync."""
+        """Execution assessment may replace cached In-Progress cards during sync."""
         self.live = {}
         self.order = {}
         for bucket in agenda_rounds.BUCKETS:
@@ -49,7 +76,7 @@ class Agenda:
                 self.order[bucket] = ids
 
     def cards(self, rounds):
-        """Capture quiet projects for minutes without scheduling a discussion."""
+        """Sync rounds for the complete roster independently of reply needs."""
         cards = {topic: dict(bucket="pre_review", title=title) for topic, title in self.selections.items()}
         for topic, row in self.weekly.items():
             cards[topic] = dict(bucket=row["bucket"], title=row.get("title"))
@@ -58,9 +85,8 @@ class Agenda:
                 cards[str(topic)] = dict(signal)
         for topic, row in self.live.items():
             cards[topic] = {**cards.get(topic, {}), **row}
-        for phase in weekly_roster.RECURRING:
-            for post in self.board.get(phase) or []:
-                cards.setdefault(str(post["id"]), dict(bucket=phase, title=post.get("title")))
+        for topic, post in self.formal.items():
+            cards.setdefault(topic, dict(bucket=self.stages[topic], title=post.get("title")))
         for topic in list(cards):
             card = cards[topic]
             previous = rounds.get(topic, {}).get("bucket")
@@ -83,6 +109,20 @@ class Agenda:
         sequence = dict.fromkeys(str(t) for key in BUCKETS for t in order.get(key, []))
         sequence.update(dict.fromkeys(self.weekly))
         sequence.update(dict.fromkeys(self.selections))
+        # A pre-upgrade panel snapshot lists only discussions. Append the
+        # remaining active board projects without reordering existing cards.
+        sequence.update(dict.fromkeys(self.formal))
+        roster = weekly_roster.snapshot(conn, self.week)
+        ended = set()
+        if not self.board:
+            # A cold read may have only the persisted weekly roster. A round
+            # by itself cannot prove membership or override a known closure.
+            for topic, member in roster.get("members", {}).items():
+                if member.get("terminal_stage"):
+                    ended.add(topic)
+                elif (member.get("phase") in weekly_roster.RECURRING
+                        and rounds.get(topic, {}).get("bucket") == member["phase"]):
+                    sequence.setdefault(topic)
         for topic, info in rounds.items():
             if info["bucket"] == "pre_review" and (opinions.get(topic) or info.get("since")
                                                    or info.get("warning") or info.get("past")):
@@ -93,7 +133,7 @@ class Agenda:
             sequence.setdefault(topic)
         groups = {key: [] for key in BUCKETS}
         for topic in sequence:
-            if not TOPIC.fullmatch(topic):
+            if topic in ended or not TOPIC.fullmatch(topic):
                 continue
             info = rounds.get(topic, {})
             report = self.weekly.get(topic)
@@ -102,15 +142,33 @@ class Agenda:
                 report["bucket"] if report else "pre_review")
             if bucket not in groups:
                 continue
-            if topic not in frozen:
-                if bucket == "pre_review" and info.get("prior_publication"):
-                    continue
-                if (bucket == "in_progress" and not opinions.get(topic) and not info.get("execution_override")
-                        and execution_signals.describe(conn, topic, self.week, meetings=meetings).get("quiet")):
-                    continue
-            title = (source.get("title") or info.get("title") or (report or {}).get("title")
+            if topic not in frozen and bucket == "pre_review" and info.get("prior_publication"):
+                continue
+            board = self.formal.get(topic, {})
+            title = (source.get("title") or board.get("title") or info.get("title") or (report or {}).get("title")
                      or self.selections.get(topic) or "#" + topic)
             card = dict(source, post_id=topic, title=title, bucket=bucket)
+            if board:
+                card.setdefault("author", board.get("original_poster_username") or board.get("author") or "")
+                card.setdefault("url", board.get("url") or "https://talk.nervos.org/t/" + topic)
+            if bucket == "in_progress":
+                signal = execution_context.describe(conn, topic, self.week, meetings=meetings)
+                if signal.get("terminal") and topic not in frozen:
+                    continue
+                if signal:
+                    card["execution"] = signal
+            elif bucket == "pending":
+                # The independent MCP process has no in-memory forum cards.
+                # A weekly report must not override a later observed answer.
+                observed = True if report and topic not in roster.get("quiet_pending", ()) else None
+                if source.get("bucket") == bucket:
+                    observed = not source.get("quiet")
+                card["quiet"] = is_quiet_pending(conn, topic, self.week, info, opinions.get(topic),
+                                                active=observed)
+            if bucket in weekly_roster.RECURRING:
+                card.update(agenda_status.describe(conn, topic, self.week, dict(info, bucket=bucket),
+                                                   opinions.get(topic), execution=card.get("execution"),
+                                                   pending_quiet=card.get("quiet")))
             if report:
                 card["weekly"] = report
             groups[bucket].append(card)
