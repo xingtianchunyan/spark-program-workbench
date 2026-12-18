@@ -368,7 +368,7 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
                          role_author: str = "", fallback: str = "", batch: bool = False,
                          resolution=None, opinions=None, supplement="", matter="", outcome="",
                          initial_review=False, confirm_formal_review=False, minutes_batch=False,
-                         minutes_phase="") -> dict:
+                         minutes_phase="", manual_payment=None) -> dict:
     if resolution:
         # A manually imported row may acquire its phase only in the weekly view.
         # The server binds minutes_phase to the checked row, not to the client payload.
@@ -460,9 +460,10 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     payment_template = (requested in {first_payment.NAME, first_payment.GENERAL_NAME}
                         or (preferred or {}).get("role_template", {}).get("matter") == "payment")
     if kind == "reply" and decision not in ("完成", "关闭") and (not requested or automatic or payment_template):
-        notes = [str((resolution or {}).get("note") or ""), supplement,
+        notes = [str((resolution or {}).get("note") or ""), "" if manual_payment else supplement,
                  *(row["note"] for row in (opinions or {}).get("items", []))]
-        payment = first_payment.facts(notes, required=requested == first_payment.NAME and not batch)
+        payment = first_payment.facts(notes, required=requested == first_payment.NAME and not batch,
+                                      manual=manual_payment)
         if requested != first_payment.NAME:
             later_payment = first_payment.later_facts(notes, required=not payment and payment_template and not batch)
             if payment and later_payment:

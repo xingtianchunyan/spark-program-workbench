@@ -4,6 +4,7 @@ import re
 from datetime import date
 from decimal import Decimal
 
+from . import settlement
 from .chain import ADDRESS_RE, ChainError, decode_address
 
 
@@ -38,35 +39,89 @@ _NUMBERED = re.compile(r"第([二三四五六七八九2-9])\s*(?:次|笔|期)|�
 _PAID_CLAUSES = re.compile(r"[。！？；\n]|(?<=[.!?;])\s+|(?<=[，,])\s*(?=第[二三四五六七八九2-9]|(?:the\s+)?(?:second|third|final)\s)", re.I)
 _UPDATE_DATE = re.compile(r"(?im)^\s*(?:下次更新(?:日期|时间)|next update(?: date)?)\s*[：:]\s*"
                           r"(\d{4}-\d{2}-\d{2})\s*$")
+_FIRST_LABEL = re.compile(r"首款|首笔款项|(?:首期|首笔|首次|第[一1](?:次|笔|期))\s*(?:支付|拨付|转账)")
+_NOT_PAID = re.compile(
+    r"计划|拟(?:于|在|首|打款|付款|拨款|发放|支付|转账)|预计|准备|尚未|还未|未(?:能|经|曾|实际|完成)?"
+    r"(?:确认|打款|付款|拨款|发放|支付|转账|付清|付|到账)|待(?:打款|付款|拨款|发放|支付|转账|核实|确认)"
+    r"|是否|不确定|如果|假设|示例|失败|撤回|退回|取消|测试网|仅批准|待审批|仅供内部|[?？]"
+    r"|\b(?:planned|pending|proposed|failed|reversed|unconfirmed|not|never|testnet|example|if|will)\b", re.I)
 
 
 class FirstPaymentError(ValueError):
     pass
 
 
-def facts(notes, *, required=False) -> dict | None:
+class ConfirmFirstPayment(FirstPaymentError):
+    def __init__(self, details):
+        super().__init__("请核对首次打款记录，并确认款项已实际发放。")
+        self.details = details
+
+
+def single_record(note, topic_id, confirmation=None):
+    """Only the operator's own single-post input can prompt for a missing payment assertion."""
+    if not (_FIRST.search(note) or _FIRST_LABEL.search(note)):
+        if confirmation is not None:
+            raise FirstPaymentError("首款材料已变化，请重新核对。")
+        return None
+    if _NUMBERED.search(note):
+        raise FirstPaymentError("补充内容中包含多个期次，请单独填写本次首次打款记录。")
+    wording = re.sub(r"https?://[^\s，。；]+", "", note, flags=re.I)
+    if (_UNCONFIRMED.search(wording) or _NOT_PAID.search(wording)
+            or (not _PAID.search(wording) and re.search(r"批准|审批|同意拨款|\bapproved\b", wording, re.I))):
+        raise FirstPaymentError("首款记录含计划、未付款或不确定信息。仅在实际打款后填写本次付款凭据。")
+    payment = _parse(note, preview=True)
+    if _PAID.search(wording) and payment["wallet"] and confirmation is None:
+        return payment
+    # A receipt link alone is not proof that a transfer succeeded. Bind the
+    # explicit confirmation to the same project and re-parsed payment details.
+    details = dict(topic_id=str(topic_id), **payment)
+    if confirmation is None:
+        raise ConfirmFirstPayment(details)
+    if not isinstance(confirmation, dict) or confirmation.get("confirmed") is not True:
+        raise FirstPaymentError("请先确认首款已实际发放。")
+    wallet = confirmation.get("wallet")
+    if (not isinstance(wallet, str) or not wallet.startswith("ckb1") or not ADDRESS_RE.fullmatch(wallet)):
+        raise FirstPaymentError("请填写项目的完整 CKB 主网多签地址。")
+    _check_wallet(wallet)
+    if confirmation != dict(details, wallet=payment["wallet"] or wallet, confirmed=True):
+        raise FirstPaymentError("项目、金额、比例、交易或多签地址已变化，请重新核对。")
+    return dict(payment, wallet=wallet)
+
+
+def facts(notes, *, required=False, manual=None) -> dict | None:
     scoped = [note for note in notes if _FIRST.search(note) and not _NUMBERED.search(note)]
     candidates = [note for note in scoped if _PAID.search(note) and not _UNCONFIRMED.search(note)]
-    if not candidates:
+    if not candidates and not manual:
         if required:
             raise FirstPaymentError("请明确记录本次是已完成的首次打款，并附上比例、CKB 金额、多签地址和交易哈希。")
         return None
     if any(_UNCONFIRMED.search(note) for note in scoped):
         raise FirstPaymentError("首次打款材料互相冲突，请核对是否已实际发放。")
-    parsed = [_parse(note) for note in candidates]
+    parsed = ([manual] if manual else []) + [_parse(note) for note in candidates]
     if any(fields != parsed[0] for fields in parsed[1:]):
         raise FirstPaymentError("首次打款材料互相冲突，请核对后再生成。")
     return parsed[0]
 
 
-def _parse(note: str) -> dict:
+def _parse(note: str, *, preview=False) -> dict:
     percent = _one((Decimal(value) for value in _PERCENT.findall(note)), "比例")
+    if preview and any(unit.upper() != "CKB" for _, unit in _PAID_AMOUNT.findall(note)):
+        raise FirstPaymentError("请单独填写本次首款的实际 CKB 金额。")
     amount = _one((Decimal(value.replace(",", "")) for value in _AMOUNT.findall(note)), "CKB 金额")
     if not 0 < percent <= 100 or amount <= 0:
         raise FirstPaymentError("首次打款比例或 CKB 金额无效。")
-    wallet = _one((value for value in ADDRESS_RE.findall(note) if value.startswith("ckb1")), "主网多签地址")
-    _check_wallet(wallet)
-    tx_hash = _one((value.lower() for value in _HASH.findall(note)), "交易哈希")
+    wallet = _one(ADDRESS_RE.findall(note), "主网多签地址", optional=preview) or ""
+    if wallet:
+        if not wallet.startswith("ckb1"):
+            raise FirstPaymentError("请使用项目的 CKB 主网多签地址。")
+        _check_wallet(wallet)
+    if preview and not wallet and re.search(r"(?:ckb|ckt)1[a-z0-9]+", note, re.I):
+        raise FirstPaymentError("请核对补充内容中的 CKB 主网多签地址。")
+    try:
+        hashes = settlement._note_hashes(note)
+    except ValueError as exc:
+        raise FirstPaymentError("请提供完整的首款交易哈希（0x 加 64 位）或 Nervos 主网交易链接。") from exc
+    tx_hash = _one(hashes, "交易哈希")
     return {"percent": _number(percent), "amount": _number(amount, ",f"), "currency": "CKB",
             "wallet": wallet, "tx_hash": tx_hash, "first": True}
 
