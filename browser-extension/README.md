@@ -1,8 +1,9 @@
 # Spark Committee · 浏览器扩展
 
-本分支维护评审侧栏，当前源码版本为 **v2.4.0**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
+本分支维护评审侧栏，当前源码版本为 **v2.4.1**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
 
 - [评审侧栏源码](spark-review-panel/) · [使用说明](spark-review-panel/README.md) · [隐私说明](spark-review-panel/PRIVACY.md)
+- [v2.4.1 开发包](spark-review-panel-v2.4.1.zip) 配合工作台 v2.33.1，评审侧栏、提案详情和浮窗显示简短摘要与合并后的楼层依据。点击楼层优先在同一窗口的原提案页定位。
 - [v2.4.0 开发包](spark-review-panel-v2.4.0.zip) 配合工作台 v2.33.0，联络员可试选与委员相同的评审选项和拨款金额。模拟选择只在本页显示，不保存、不计票。留言和会议主持仍然生效。
 - [v2.3.1 开发包](spark-review-panel-v2.3.1.zip) 配合工作台 v2.31.0，新增「提案详情」。开会时可以在「跟随主持人」与「个人浏览」间切换，保留当前表态、文字和听写。
 - [v2.3.0 开发包](spark-review-panel-v2.3.0.zip) 配合工作台 v2.30.0，支持主持人调整评审事项、委员分场景表决、交付依据核对和固定总额拨款预览。
@@ -12,6 +13,7 @@
 
 | 文件 | SHA-256 |
 | --- | --- |
+| spark-review-panel-v2.4.1.zip | `e93531b90794e0824e016060369494d8fda2d9dd508d82619c75cbb2d2c4f656` |
 | spark-review-panel-v2.4.0.zip | `5f8a1674a48b420d9b542a84e7ecd63365075f427b81d39214c3a25b487af10c` |
 | spark-review-panel-v2.3.1.zip | `e30d54bbe486c5b21bafbd98f68386817e1609b684ba15eaa0907ce5d04a884a` |
 | spark-review-panel-v2.3.0.zip | `9f3c0de0964a441451141ff9e667abcd25941ffad8984f80e34707f8b31c9f40` |
