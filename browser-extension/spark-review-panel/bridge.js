@@ -27,11 +27,12 @@
     window.addEventListener('message', async event => {
       if (event.source !== window || event.origin !== window.location.origin ||
           event.data?.source !== 'spark-workbench') return;
-      const {type, enabled, url, reuse} = event.data;
+      const {type, enabled, url, reuse, floorJump} = event.data;
       if (type === 'hello') { toPage('available',{kind:'review-panel',version:chrome.runtime.getManifest().version}); return; }
       if (!['subscribe', 'open-topic'].includes(type)) return;
       try {
-        const result = await chrome.runtime.sendMessage({type, enabled, url, reuse: reuse===true});
+        const result = await chrome.runtime.sendMessage({type, enabled, url, reuse: reuse===true,
+          floorJump: type==='open-topic' && floorJump===true});
         if (!result?.ok) toPage('failed', {request: type});
       } catch {
         toPage('unavailable');

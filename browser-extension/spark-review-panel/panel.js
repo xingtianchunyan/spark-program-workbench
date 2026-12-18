@@ -184,15 +184,62 @@ function list() {
     button(actions,'继续当前帖子 →',()=>openProject(active),'primary');
   }
 }
+function floorLink(parent,topic,floor,label) {
+  const id=TalkBrief.number(topic), n=TalkBrief.number(floor);
+  if (!id || !n) return null;
+  const link=add(parent,'a',label || '#'+n,'talk-floor');
+  link.href='https://talk.nervos.org/t/'+id+'/'+n;
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+  link.title='在 Nervos Talk 定位第 '+n+' 楼';
+  link.onclick=async event=>{
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    try { await focusTalkFloor(id,n); }
+    catch { status('定位失败，请重试或右键打开楼层链接。',true); }
+  };
+  return link;
+}
+
+// Never submit, detach the editor or switch the active vote to follow a reference.
+function linkedText(parent,topic,text) {
+  for (const part of TalkBrief.references(text,topic)) {
+    if (!part.floor || !floorLink(parent,topic,part.floor,part.text.startsWith('https:')?'#'+part.floor:part.text))
+      parent.append(part.text);
+  }
+}
+
+function briefRows(parent,topic,rows) {
+  if (!rows.length) return;
+  const list=add(parent,'div','','brief-list');
+  for (const {floor,label,text,url} of rows) {
+    const row=add(list,'div','','brief-row');
+    if (floor) floorLink(row,topic,floor);
+    if (label) add(row,'span',label,'brief-label');
+    if (url) {
+      const link=add(row,'a',text+' ↗');
+      link.href=url;
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+    } else if (text) linkedText(add(row,'span','','brief-text'),topic,text);
+  }
+}
+
+function applicantBrief(parent,p,summary) {
+  const topic=String(p.topic_id), floor=TalkBrief.number(p.floor);
+  const excerpt=TalkBrief.brief(summary) || TalkBrief.brief(p.update);
+  if (!excerpt && !floor) return;
+  const box=add(parent,'div','','box applicant-brief');
+  if (floor) floorLink(box,topic,floor,'#'+floor+(floor==='1'?' 主帖':' 申请人更新'));
+  else add(box,'span',p.update?'申请人更新':'项目摘要','brief-label');
+  if (excerpt) add(box,'span',excerpt,'brief-text');
+}
+
 function title(p, caption) {
   add(main,'h1',p.title || '#'+p.topic_id);
   const row=add(main,'div','','row meta');
   add(row,'span',caption);
-  const topic = String(p.topic_id);
-  if (/^[1-9]\d{0,14}$/.test(topic)) {
-    const floor = Number.isSafeInteger(p.floor) && p.floor>0 ? '/'+p.floor : '';
-    button(row,'定位原帖 ↗',()=>chrome.tabs.create({url:'https://talk.nervos.org/t/'+topic+floor}),'flat link');
-  }
+  if (String(p.floor)!=='1') floorLink(row,p.topic_id,1,'#1 主帖');
 }
 function opinions(parent,items) {
   for (const v of items) {
@@ -223,31 +270,39 @@ function executionSummary(ex, meeting, topic, parent=main) {
   }
   if (ex.manual && ex.suggested_scene !== ex.scene && PanelHost.scenes[ex.suggested_scene])
     add(box,'p','原建议 · '+PanelHost.scenes[ex.suggested_scene],'meta');
-  if (ex.reason) add(box,'p',ex.reason,'meta');
-  if (ex.request_summary) add(box,'p',ex.request_summary);
-  if (/^[1-9]\d{0,14}$/.test(topic) && /^[1-9]\d{0,10}$/.test(ex.request_floor))
-    button(box,'查看申请 #'+ex.request_floor+' ↗',()=>chrome.tabs.create({
-      url:'https://talk.nervos.org/t/'+topic+'/'+ex.request_floor}),'flat link');
+  if (ex.reason) linkedText(add(box,'p','','meta'),topic,ex.reason);
+  const requests=TalkBrief.groups([{label:'申请',floor:ex.request_floor,text:ex.request_summary}],topic);
+  briefRows(box,topic,requests);
   if (ex.waiting) add(box,'p','等待申请人补充材料','meta');
-  if (ex.recommendation) add(box,'p','建议处理 · '+ex.recommendation,'meta');
-  if (ex.warning) add(box,'p',ex.warning,'warn');
+  if (ex.recommendation) linkedText(add(box,'p','','meta'),topic,'建议处理 · '+ex.recommendation);
+  if (ex.warning) linkedText(add(box,'p','','warn'),topic,ex.warning);
+  const amounts=[
+    ['资助',ex.grant_usd && ex.grant_usd+' USD',ex.grant_ckb && ex.grant_ckb+' CKB'],
+    ['已付',ex.paid_ckb && ex.paid_ckb+' CKB'],
+    ['已批未付',ex.reserved_ckb && ex.reserved_ckb+' CKB']
+  ].filter(([,a,b])=>a||b);
+  const dates=[ex.start_date && '起始 '+ex.start_date,ex.start_basis,
+    ex.last_update && '上次更新 '+ex.last_update, ex.due_date && '应更新 '+ex.due_date].filter(Boolean);
   const facts=[
-    ['起始日期',[ex.start_date,ex.start_basis].filter(Boolean).join(' · ')],
-    ['最近更新',ex.last_update],['约定更新日',ex.due_date],
-    ['立项通知',ex.grant_source], ['资助总额',ex.grant_usd && ex.grant_usd+' USD'],
-    ['资助总量',ex.grant_ckb && ex.grant_ckb+' CKB'], ['已付',ex.paid_ckb && ex.paid_ckb+' CKB'],
-    ['已批未付',ex.reserved_ckb && ex.reserved_ckb+' CKB'],['核验要求',ex.checklist],
-    ['待核材料',ex.evidence],['后续跟进',ex.follow_up]
-  ].filter(([,value])=>value);
-  if (Array.isArray(ex.requests)) for (const item of ex.requests) {
-    if (item.summary && String(item.floor)!==String(ex.request_floor)) facts.push(['申请 #'+item.floor,item.summary]);
+    {label:'立项通知',text:ex.grant_source},
+    {label:'核验要求',text:ex.checklist,keep:true},
+    {label:'待核材料',text:ex.evidence,resources:true},
+    {label:'后续跟进',text:ex.follow_up,keep:true}
+  ];
+  for (const item of ex.requests || []) {
+    if (!requests.some(row=>row.floor===String(item.floor)))
+      facts.push({label:'申请',floor:item.floor,text:item.summary});
   }
-  if (facts.length) {
+  const rows=TalkBrief.groups(facts,topic);
+  if (rows.length || dates.length || amounts.length) {
     const detail=fold(box,'查看依据与资金');
-    for (const [label,value] of facts) {
-      add(detail,'small',label);
-      add(detail,'p',value);
+    for (const [label,...values] of amounts) {
+      const row=add(detail,'div','','fund-row');
+      add(row,'span',label,'meta');
+      add(row,'span',values.filter(Boolean).join(' · '));
     }
+    if (dates.length) linkedText(add(detail,'p','','meta'),topic,dates.join(' · '));
+    briefRows(detail,topic,rows);
   }
 }
 // The preview and the real form use identical server choices. Without a
@@ -340,13 +395,9 @@ async function openProject(p,meeting=null) {
   state.editor=null;
   page('project',topic,topic);
   title(p,labels[p.bucket]+' · 第 '+data.number+' 轮');
-  if (data.warning||data.change) add(main,'p',data.warning||data.change,'warn');
+  if (data.warning||data.change) linkedText(add(main,'p','','warn'),topic,data.warning||data.change);
   if (context) executionSummary(context,meeting,topic);
-  if (p.summary||p.update) {
-    const box=add(main,'div','','box');
-    if (p.summary) add(box,'p',p.summary);
-    if (p.update) add(fold(box,'申请人更新'+(p.floor?' · #'+p.floor:'')),'p',p.update);
-  }
+  applicantBrief(main,p,p.summary);
   const drafts=meeting ? [] : state.drafts.filter(d=>String(d.topic_id)===topic);
   for (const draft of drafts) button(main,'审阅 '+draft.reply_week+' · '+reply(draft)+' →',async()=>{
     await openDraft(draft.id);

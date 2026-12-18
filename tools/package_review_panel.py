@@ -23,7 +23,7 @@ def build():
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('Invalid panel version')
     references = [manifest['background']['service_worker'], manifest['side_panel']['default_path'],
-                  *manifest['icons'].values(), *manifest['content_scripts'][0]['js'],
+                  *manifest['icons'].values(), *(name for script in manifest['content_scripts'] for name in script['js']),
                   *re.findall(r'(?:href|src)="([^"]+)"', contents['panel.html'].decode())]
     if not set(references) <= set(contents):
         raise ValueError('Missing panel resource')

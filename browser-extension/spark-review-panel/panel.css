@@ -115,3 +115,21 @@ textarea::placeholder,input::placeholder{color:#a4b5c8}
 .practice {border-color:#526a8b}
 .practice h2 {margin-top:0;color:var(--blue)}
 .practice>button {width:100%;color:var(--blue)}
+
+/* The forum stays beside the panel. Reserve the narrow column for review. */
+.talk-floor{display:inline-block;color:var(--blue);font-weight:650;line-height:1.65;text-decoration:underline;text-decoration-color:#557197;text-underline-offset:3px;white-space:nowrap;cursor:pointer}
+.talk-floor:hover{color:#d4e6ff;text-decoration-color:currentColor}
+.talk-floor:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:3px}
+.brief-list,.applicant-brief,.fund-row{font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.applicant-brief{padding:9px 11px}
+.brief-list{display:grid;gap:0}
+.brief-row{padding:4px 0;min-width:0}
+.brief-row+.brief-row{border-top:1px solid var(--line)}
+.brief-label{color:var(--sub);font-size:12px;font-weight:550}
+.brief-row>*+*,.applicant-brief>*+*{margin-inline-start:6px}
+.brief-text{white-space:pre-line}
+.fund-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums;padding:2px 0}
+.fund-row .meta{flex:none}
+.fund-row span:last-child{text-align:right}
+.execution details[open] summary{margin-bottom:6px}
+.execution details .brief-list{margin-top:5px}

@@ -258,7 +258,11 @@
     element(dialog, 'h2', '确认评审完毕').id = 'host-title';
     element(dialog, 'strong', '#' + card.topic_id + ' ' + card.title);
     if (ex) {
-      element(dialog,'p', scenes[ex.scene] + (ex.request_floor ? ' · 申请 #' + ex.request_floor : ''),'accent');
+      const scene=element(dialog,'p',scenes[ex.scene],'accent');
+      if (ex.request_floor && typeof floorLink==='function') {
+        scene.append(' · ');
+        floorLink(scene,card.topic_id,ex.request_floor,'申请 #'+ex.request_floor);
+      }
       if (ex.reason) element(dialog,'p',ex.reason,'meta');
     }
     if (opinions.length) {

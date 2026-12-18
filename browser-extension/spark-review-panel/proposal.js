@@ -1,4 +1,4 @@
-/* global $, state, main, api, add, fold, labels, opinions, executionSummary, login,
+/* global $, state, main, api, add, fold, labels, opinions, executionSummary, login, floorLink, briefRows, applicantBrief, linkedText, TalkBrief,
    PanelMeeting, PanelVoice */
 // A separate read-only view. Changing what is displayed must never retarget an editor.
 (() => {
@@ -39,14 +39,6 @@
     sync();
   }
 
-  function talk(parent, topic, floor, text) {
-    if (!valid(topic) || (floor && !valid(floor))) return;
-    const link=add(parent,'button',text,'flat link');
-    link.type='button';
-    link.onclick=()=>chrome.tabs.create({
-      url:'https://talk.nervos.org/t/'+topic+(floor?'/'+floor:'')});
-  }
-
   function render(p) {
     const body=pane(), topic=String(p.topic_id);
     body.replaceChildren();
@@ -54,11 +46,8 @@
     const info=[labels[p.bucket] || p.bucket, p.author && '@'+p.author,
       p.number && '第 '+p.number+' 轮',p.archived?'归档记录':p.closed?'本轮已发布':''];
     add(body,'p',info.filter(Boolean).join(' · '),'meta');
-    const links=add(body,'div','','row');
-    talk(links,topic,null,'打开主帖 ↗');
-    if (Number(p.floor)>1) talk(links,topic,p.floor,'申请人 #'+p.floor+' ↗');
-    if (p.warning) add(body,'p',p.warning,'warn');
-    if (p.body) add(fold(body,'提案主帖'),'p',p.body);
+    if (String(p.floor)!=='1') floorLink(body,topic,1,'#1 主帖');
+    if (p.warning) linkedText(add(body,'p','','warn'),topic,p.warning);
     const pre=p.pre_review;
     if (pre) {
       add(body,'h2','历史预审存档（只读）');
@@ -68,22 +57,17 @@
     }
     if (p.execution) executionSummary(p.execution,null,topic,body);
     const weeklySummary=(p.weekly?.entries || []).map(entry=>entry.summary).filter(Boolean).join('\n');
-    if (p.summary && p.summary!==weeklySummary) {
-      add(body,'h2','项目摘要');
-      add(body,'p',p.summary);
-    }
-    if (p.update) {
-      if (!p.execution && p.overdue_7d) add(body,'p','委员会回复超过 7 天，尚未收到发帖人回应。','meta');
-      add(body,'h2','发帖人最新消息'+(p.floor?' · #'+p.floor:''));
-      add(body,'p',p.update);
-    }
+    if (!p.execution && p.overdue_7d) add(body,'p','委员会回复超过 7 天，尚未收到发帖人回应。','meta');
+    applicantBrief(body,p,p.summary!==weeklySummary?p.summary:'');
     if (p.weekly?.entries?.length) {
-      add(body,'h2','本期周报');
+      const facts=[];
       for (const entry of p.weekly.entries) {
-        if (entry.summary) add(body,'p',entry.summary);
-        for (const ref of entry.links || [])
-          talk(body,topic,ref.floor,ref.floor>1?'查看跟帖 #'+ref.floor+' ↗':'查看主帖 ↗');
+        const refs=(entry.links || []).filter(ref=>valid(ref.floor) && (ref.topic_id==null || String(ref.topic_id)===topic));
+        if (!refs.length) facts.push({text:TalkBrief.brief(entry.summary)});
+        refs.forEach((ref,index)=>facts.push({floor:ref.floor,text:index?'':entry.summary}));
       }
+      add(body,'h2','本期周报');
+      briefRows(body,topic,TalkBrief.groups(facts,topic));
     }
     const votes=Object.entries(p.votes || {}).map(([k,v])=>k+' '+v+' 票');
     add(body,'h2',p.archived?'对应周委员意见':'本轮委员意见');

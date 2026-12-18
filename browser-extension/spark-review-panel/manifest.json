@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Spark Committee · 评审侧栏",
   "description": "在 Nervos Talk 旁查看提案详情、跟随主持人评审项目、快速表决、用文字或语音提交个人意见。决议后可前往工作台审阅草稿。仅供 Spark 委员会使用。",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "permissions": [
     "sidePanel",
     "storage"
@@ -26,6 +26,15 @@
       ],
       "js": [
         "bridge.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://talk.nervos.org/*"
+      ],
+      "js": [
+        "talk.js"
       ],
       "run_at": "document_idle"
     }
