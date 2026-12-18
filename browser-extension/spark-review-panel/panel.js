@@ -150,11 +150,28 @@ async function load() {
   }
 }
 const project = topic => state.user.projects.find(p=>p.topic_id===topic);
-const needsVote = p => state.user.can_vote && !p.closed && (!p.voted || (p.warning && p.inherited));
+// Optional discussion changes which tasks are due, never who can vote.
+const needsVote = p => state.user.can_vote && !p.closed && !p.archived &&
+  p.review_optional!==true && (!p.voted || (p.warning && p.inherited));
 const liaison = () => state.user.member==='xingtianchunyan' && state.user.can_vote===false;
 // An older server may send a floor even for an already answered post.
 const needsFollowup = p => liaison() && !p.closed && !p.archived && p.followup_required===true;
 const followupLabel = p => p.followup_deferred===true ? '已暂缓 · 仅跟进' : '仅跟进';
+// The board may already show a new phase before its first round has synced.
+const awaitingRound = p => p.closed===true && p.number===0 && !p.archived;
+function agendaLabel(p) {
+  if (awaitingRound(p)) return p.agenda_label || '待同步';
+  if (p.closed || p.archived) return '';
+  return p.agenda_label || (p.review_optional===true ? '可选评审' : p.execution?.needs_reply===true ? '需回复' : '');
+}
+function agendaNote(parent,p) {
+  const label=agendaLabel(p);
+  if (!label) return;
+  const note=add(parent,'div','','agenda-note');
+  add(note,'strong',label,p.review_optional===true?'meta':'accent');
+  if (p.agenda_hint && p.agenda_hint!==label && p.agenda_hint!==p.execution?.reason)
+    add(note,'span',p.agenda_hint);
+}
 const reply = d => '回复 #' + (d.reply_number || d.id);
 function list() {
   state.editor=null;
@@ -166,8 +183,13 @@ function list() {
     const tab = button(nav,title,()=>{state.filter=value;list()},'flat');
     tab.setAttribute('aria-pressed', String(value===state.filter));
   }
+  const optional=cards.filter(p=>p.review_optional===true && !p.closed && !p.archived).length;
+  if (optional && state.filter!=='done') {
+    add(main,'p','本周上会 '+cards.length+' 项，含 '+optional+' 项可选评审。'+
+      (state.filter==='todo'?'点击「全部项目」查看完整名单。':''),'meta');
+  }
   const items = state.filter==='todo' ? due : state.filter==='all' ? cards :
-    cards.filter(p=>p.closed || (p.voted && !needsVote(p) && !needsFollowup(p)));
+    cards.filter(p=>!awaitingRound(p) && (p.closed || (p.voted && !needsVote(p) && !needsFollowup(p))));
   function card(topic,title,detail,open) {
     const current = topic===state.talk?.topicId;
     const el = button(main,title,open,'card'+(current?' current':''));
@@ -177,13 +199,17 @@ function list() {
     const heading = state.filter!=='todo' ? '本周项目' : liaison() ? '申请人跟进' : '待表决';
     add(main,'h2',heading+' · '+items.length);
     for (const p of items) {
-      const parts=[PanelHost.scenes[p.execution?.scene] || labels[p.bucket], '第 '+p.number+' 轮'];
+      if (awaitingRound(p)) {
+        card(p.topic_id,p.title,labels[p.bucket]+' · '+agendaLabel(p),()=>openProject(p));
+        continue;
+      }
+      const parts=[labels[p.bucket],agendaLabel(p) || PanelHost.scenes[p.execution?.scene], '第 '+p.number+' 轮'];
       if (needsFollowup(p)) {
         const current=p.topic_id===state.talk?.topicId;
         const box=add(main,'div','','card followup'+(current?' current':''));
         const open=button(box,'',()=>openProject(p));
         add(open,'span',p.title).title=p.title;
-        add(open,'small',[current?'当前帖子':'',parts[0],followupLabel(p),p.warning].filter(Boolean).join(' · '));
+        add(open,'small',[current?'当前帖子':'',parts[0],parts[1],followupLabel(p),p.warning].filter(Boolean).join(' · '));
         // A separate link keeps opening the forum distinct from opening the editor.
         const floor=TalkBrief.number(p.followup_floor || p.floor);
         if (floor) floorLink(box,p.topic_id,floor,'#'+floor+(floor==='1'?' 主帖':' 申请人'));
@@ -408,6 +434,20 @@ function ballotControls(parent,{primary,options,execution,countedAs,choice='',am
 }
 async function openProject(p,meeting=null) {
   const week=meeting?.week || state.user.week, topic=p.topic_id;
+  if (!meeting && awaitingRound(p)) {
+    if (state.editor) await PanelVoice.detach();
+    state.editor=null;
+    page('project',topic,topic);
+    title(p,labels[p.bucket]);
+    agendaNote(main,p);
+    button(main,'刷新上会项目',async()=>{
+      status('正在同步本周上会项目…');
+      await api('meeting-items/refresh',{});
+      await refresh();
+      status();
+    });
+    return;
+  }
   const data=await api('meeting-items/opinions?'+new URLSearchParams({week,topic_id:topic}));
   if (data.username!==state.user.member || data.bucket!==p.bucket || data.number!==p.number)
     throw Error('身份或评审轮次已变，请刷新。');
@@ -420,6 +460,7 @@ async function openProject(p,meeting=null) {
   page('project',topic,topic);
   const followup=!meeting && !data.closed && !data.archived && needsFollowup(p);
   title(p,labels[p.bucket]+' · 第 '+data.number+' 轮'+(followup?' · '+followupLabel(p):''));
+  if (!data.closed && !data.archived) agendaNote(main,p);
   if (data.warning||data.change) linkedText(add(main,'p','','warn'),topic,data.warning||data.change);
   if (context) executionSummary(context,meeting,topic);
   applicantBrief(main,p,p.summary);

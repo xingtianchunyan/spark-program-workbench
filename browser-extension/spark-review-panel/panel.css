@@ -72,6 +72,10 @@ footer{padding:10px 14px}
 #tally{color:#d9e3f5;line-height:1.45;overflow-wrap:anywhere}
 #chairActions{margin-top:8px;justify-content:space-between}
 #room #end{color:var(--warn)}
+#room #skip{color:var(--blue);border-color:#536781}
+.agenda-note{display:flex;gap:2px 8px;flex-wrap:wrap;align-items:baseline;margin:6px 0;font-size:13px}
+.agenda-note strong{color:var(--blue)}
+.agenda-note strong.accent{color:var(--lime)}
 #syncError{color:var(--warn);margin:6px 0 0}
 #saved{margin:0;padding:7px 14px;max-height:26dvh;overflow:auto;overflow-wrap:anywhere}
 #saved summary{color:var(--warn)}
