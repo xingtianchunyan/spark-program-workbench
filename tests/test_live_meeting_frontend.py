@@ -39,6 +39,7 @@ class MeetingUI(unittest.TestCase):
         self.page.route("**/*", self.serve)
         self.page.goto("https://workbench.invalid/")
         js = (STATIC / "app.js").read_text("utf-8")
+        self.page.add_script_tag(path=STATIC / "talk_brief.js")
         self.page.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
         self.page.add_script_tag(path=STATIC / "minutes_table.js")
         self.queue = [dict(topic_id="32", bucket="in_progress", title="MeterNet", number=2),
@@ -168,9 +169,9 @@ class MeetingUI(unittest.TestCase):
                          current=self.queue[i] if i < len(self.queue) else None,
                          review_topics=[q["topic_id"] for q in self.queue[:i]])
 
-    def show(self):
+    def show(self, *, popup=False):
         p = self.page
-        p.evaluate("""([member, week, queue])=>{
+        p.evaluate("""([member, week, popup])=>{
           state={session:{username:member,forum_username:member,role:'operator'},records:[]};
           state.agenda={week,items:{in_progress:[{post_id:'32',title:'MeterNet'}],
             pending:[{post_id:'11',title:'CellCat'}],pre_review:[{post_id:'90',title:'FiberVPN'}]}};
@@ -178,18 +179,131 @@ class MeetingUI(unittest.TestCase):
           $('#view-overview').classList.remove('active');
           $('#view-meeting-items').classList.add('active');
           renderMeetingItems();
-          openMiDetailWindow=async()=>{}; // popup blocked
+          if (popup) miPreferPictureInPicture=false; // exercise the real detached window
+          else openMiDetailWindow=async()=>{}; // popup blocked
           window.fixture={speech:false,called:[],talk:[],stop:0};
           window.SparkVoice={attachOpinion:()=>{},busy:()=>fixture.speech,stop:()=>fixture.stop++,session:s=>fixture.session=s};
           window.SparkMinutes={open:(s,a)=>fixture.called.push([a,s.finishedTopic])};
           miFollowAvailable=true;
-          talkFollowMessage=(type,data)=>{if(type==='open-topic')fixture.talk.push(data)};
-        }""", [self.room["member"], WEEK, self.queue])
+          if (popup) window.addEventListener('message', event=>{
+            if (event.source===window && event.origin===location.origin &&
+                event.data?.source==='spark-workbench' && event.data.type==='open-topic') {
+              const {source,type,...details}=event.data;
+              fixture.talk.push(details);
+            }
+          });
+          else talkFollowMessage=(type,data)=>{if(type==='open-topic')fixture.talk.push(data)};
+        }""", [self.room["member"], WEEK, popup])
         p.add_script_tag(path=STATIC / "live_meeting.js")
         p.locator("#liveEnter:enabled").wait_for()
 
     def step(self, name):
         self.page.locator(f".live-main [data-live-action={name}]").click()
+
+    def cellcat(self, *, popup=False):
+        proposal = ["合约测试", "预算与里程碑", "交付验收标准", "M1", "https://example.invalid/image.png", "主帖附件"]
+        update = ["测试网合约部署完成", "共 4 个 Rust 合约", "配置验证", "下一步计划",
+                  "Weekly Update", "https://example.invalid/" + "a" * 130, "补充材料", "代码仓库", "测试结果"]
+        lines = (["#9 委员会范围调整，待核对 · 分阶段拨款", "#9 委员会范围调整，待核对 · 已确认预算"] +
+                 ["#1 原提案，须核对最终约定 · " + part for part in proposal] +
+                 ["#12 申请人提交，待核验 · 已更新预算", "#18 申请人提交，待核验 · 公测地址"] +
+                 ["#19 申请人提交，待核验 · " + part for part in update])
+        execution = dict(scene="progress", choices=ballot_rules()["execution"]["progress"],
+                         request_floor="18", request_summary="#18 公测地址",
+                         requests=[dict(floor="18", summary="公测地址"), dict(floor="12", summary="已更新预算")],
+                         grant_usd="580", grant_ckb="645160", grant_source="立项通知第 9 楼",
+                         checklist="#19 复核合约地址", follow_up="#19 请补充收款地址", warning="付款记录待核对", evidence="\n".join(lines))
+        self.queue[0].update(topic_id="11308", title="CellCat", execution=execution, floor=19)
+        self.show(popup=popup)
+        self.page.evaluate("""item=>{
+          miPanelVersion='2.4.1';
+          state.agenda.items.in_progress=[item];
+          renderMeetingItems();
+        }""", dict(post_id="11308", title="CellCat", latest_op_floor=19, ai_summary="CellCat 完成合约部署。",
+                   weekly=dict(entries=[dict(summary="周报提到预算调整。", links=[
+                       dict(topic_id="11308", floor=12), dict(topic_id="11308", floor=12),
+                       dict(topic_id="9999", floor=88)])]),
+                   latest_op_content="Hi @committee,\n" + "本周进展详情。" * 150 + "末尾原文不应铺开"))
+
+    def test_meeting_popup_keeps_one_link_per_floor_and_unsent_opinion(self):
+        self.cellcat(popup=True)
+        p = self.page
+        with p.context.expect_page(timeout=5000) as detached:
+            p.locator("#liveEnter").click()
+        popup = detached.value
+        self.addCleanup(popup.close)
+        popup.set_default_timeout(3800)
+        popup.on("pageerror", lambda err: self.errors.append(str(err)))
+        popup.locator("body.mi-floating-detail .execution-card").wait_for()
+        latest = popup.locator(".mi-update")
+        self.assertIn("CellCat 完成合约部署", latest.inner_text())
+        self.assertNotIn("末尾原文不应铺开", popup.locator("#miDetail").text_content())
+        self.assertNotIn("[object Object]", popup.locator("#miDetail").text_content())
+        self.assertLess(len(latest.text_content()), 160)
+        self.assertEqual(latest.locator("details").count(), 0)
+        self.assertIn("付款记录待核对", popup.locator(".execution-card").inner_text())
+        popup.locator(".execution-card details > summary").click()
+        evidence = popup.locator(".execution-card details")
+        for value in ("580", "645160", "复核合约地址", "请补充收款地址"):
+            self.assertIn(value, evidence.inner_text())
+        self.assertNotIn("a" * 100, evidence.inner_text())
+        links = evidence.locator(".wm-source a")
+        topic = "https://talk.nervos.org/t/11308"
+        self.assertEqual(popup.locator(".mi-weekly-line a").evaluate_all("nodes=>nodes.map(n=>n.href)"),
+                         [topic + "/12"])
+        floors = [1, 9, 12, 18, 19]
+        self.assertCountEqual(links.evaluate_all("nodes=>nodes.map(n=>n.href)"),
+                              [f"{topic}/{floor}" for floor in floors])
+        self.assertCountEqual(re.findall(r"#\d+", evidence.inner_text()), [f"#{floor}" for floor in floors])
+        editor = popup.locator(".mi-own-opinion")
+        editor.fill("请核对部署记录。")
+        self.assertEqual(p.evaluate("fixture.talk"), [dict(url=topic, reuse=True)])
+        jumps = [(19, latest.locator("a")), (18, popup.locator(".execution-card .wm-line a"))]
+        jumps.extend((n, evidence.locator(f'.wm-source a[href="{topic}/{n}"]')) for n in floors)
+        for index, (floor, anchor) in enumerate(jumps, 2):
+            anchor.click()
+            p.wait_for_function("n=>fixture.talk.length===n", arg=index)
+            self.assertEqual(p.evaluate("fixture.talk.at(-1).url"), f"{topic}/{floor}")
+            self.assertTrue(p.evaluate("fixture.talk.at(-1).floorJump"))
+        self.assertEqual(p.evaluate("fixture.talk.length"), 3 + len(floors))
+        self.assertEqual(editor.input_value(), "请核对部署记录。")
+        self.assertEqual(p.evaluate("fixture.session.current.topic_id"), "11308")
+        self.assertEqual(len(p.context.pages), 2)
+        self.assertTrue(all(c["action"] in ("start", "heartbeat") for c in self.calls))
+        # An extension reload can disconnect the bridge while a popup is still open.
+        p.evaluate("miFollowAvailable=false")
+        self.check_direct_link(latest.locator("a"), topic + "/19")
+        self.assertEqual(p.evaluate("fixture.talk.length"), 3 + len(floors))
+        self.assertEqual(editor.input_value(), "请核对部署记录。")
+
+    def check_direct_link(self, anchor, url):
+        context = self.page.context
+        context.route(url, lambda route: route.fulfill(body="Testnet", content_type="text/html"))
+        with context.expect_page(timeout=5000) as opened:
+            anchor.click()
+        original = opened.value
+        self.addCleanup(original.close)
+        original.wait_for_url(url, timeout=3800)
+        self.assertTrue(original.evaluate("window.opener === null"))
+
+    def test_agenda_floor_link_still_opens_original_without_extension(self):
+        self.cellcat()
+        p = self.page
+        p.evaluate("""() => {
+          miFollowAvailable=false;miPanelVersion='';
+          state.agenda.items.in_progress[0].ai_summary='';
+          renderMeetingItems();
+        }""")
+        p.locator("#mi-in_progress .mi-item").click()
+        latest = p.locator(".mi-update").inner_text()
+        self.assertIn("本周进展详情", latest)
+        self.assertNotIn("Hi @committee", latest)
+        self.assertLess(len(latest), 160)
+        p.locator(".execution-card details > summary").click()
+        url = "https://talk.nervos.org/t/11308/19"
+        self.check_direct_link(p.locator('.execution-card details a[href="' + url + '"]'), url)
+        self.assertEqual(p.evaluate("fixture.talk"), [])
+        self.assertEqual(p.locator("#miDetailBody").get_attribute("data-topic"), "11308")
 
     def review_room(self):
         self.start()

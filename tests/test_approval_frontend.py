@@ -66,6 +66,7 @@ class ApprovalFrontend(unittest.TestCase):
             page.route("**/*", serve)
             page.goto("https://workbench.invalid/")
             js = (STATIC / "app.js").read_text("utf-8")
+            page.add_script_tag(path=STATIC / "talk_brief.js")
             page.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
             page.evaluate("""() => {
               state={session:{role:'operator',draft_identity:{

@@ -124,7 +124,43 @@
     a.href = 'https://talk.nervos.org/t/' + topic + (floor ? '/' + floor : '');
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
+    if (typeof handleMiTalkLink === 'function') a.onclick=handleMiTalkLink;
     return a;
+  }
+
+  // Keep warnings and non-post material intact. A floor is only meaningful
+  // within its own topic, including in the detached meeting window.
+  function withReferences(text, topic, cls) {
+    const line=el('div',cls);
+    for (const part of TalkBrief.references(text,topic)) {
+      line.append(part.floor && TalkBrief.number(topic)
+        ? link(topic,part.text.startsWith('https:') ? '#'+part.floor : part.text,part.floor)
+        : part.text);
+    }
+    return line;
+  }
+
+  function sourceLines(parent, topic, facts, primary=false) {
+    for (const {floor,label,text,url} of TalkBrief.groups(facts,topic)) {
+      if (url) {
+        const external=el('a','wm-link',label+' · '+text+' ↗');
+        external.href=url;
+        external.target='_blank';
+        external.rel='noopener noreferrer';
+        const row=el('div','wm-source');
+        row.append(external);
+        parent.append(row);
+        continue;
+      }
+      const excerpt=primary && !floor ? TalkBrief.brief(text) || text : text;
+      const line=withReferences(excerpt,topic,primary?'wm-line wm-source':'wm-source');
+      if (label && !primary) line.prepend(el('span','wm-meta',label),text?' · ':'');
+      if (floor) {
+        const title=(primary?'申请 ':'')+'#'+floor;
+        line.prepend(TalkBrief.number(topic)?link(topic,title,floor):title,' ');
+      }
+      parent.append(line);
+    }
   }
 
   function originals(items) {
@@ -215,29 +251,27 @@
     if (onSettings) line.append(button('execution-settings', '跟进规则', onSettings));
     panel.append(line);
     const add = (parent, text, cls='wm-text') => { if (text) parent.append(el('div', cls, text)); };
-    const request = el('div', 'wm-line');
-    if (/^\d+$/.test(topic) && /^[1-9]\d*$/.test(info.request_floor)) {
-      request.append(link(topic,'申请人第 ' + info.request_floor + ' 楼', info.request_floor));
-    }
-    if (info.request_summary) request.append(el('span', '', info.request_summary));
-    if (request.children.length) panel.append(request);
-    if (info.recommendation) add(panel, '建议 · ' + info.recommendation, 'wm-ready');
-    if (info.warning) add(panel, info.warning, 'wm-hint');
+    sourceLines(panel,topic,[{floor:info.request_floor,text:info.request_summary}],true);
+    if (info.recommendation) panel.append(withReferences('建议 · ' + info.recommendation,topic,'wm-ready'));
+    if (info.warning) panel.append(withReferences(info.warning,topic,'wm-hint'));
     const more = el('details');
-    more.append(el('summary','','进度、交付依据与资金'));
-    for (const request of info.requests || []) {
-      if (request.summary && request.summary !== info.request_summary) add(more, '第 ' + request.floor + ' 楼 · ' + request.summary);
-    }
-    add(more, [info.start_date && (info.start_basis || '开始') + ' ' + info.start_date,
-      info.last_update && '上次更新 ' + info.last_update, info.due_date && '应更新 ' + info.due_date].filter(Boolean).join(' · '));
-    if (info.follow_up) add(more, '跟进要求\n' + info.follow_up);
-    if (info.checklist) add(more, '交付核验\n' + info.checklist);
-    if (info.evidence) add(more, '待核对材料\n' + info.evidence);
+    more.append(el('summary','','查看依据与资金'));
+    const dates=[info.start_date && (info.start_basis || '开始') + ' ' + info.start_date,
+      info.last_update && '上次更新 ' + info.last_update, info.due_date && '应更新 ' + info.due_date].filter(Boolean).join(' · ');
+    if (dates) more.append(withReferences(dates,topic,'wm-text'));
+    sourceLines(more,topic,[
+      ...(info.requests || []).filter(r=>r.summary && r.summary!==info.request_summary)
+        .map(r=>({floor:r.floor,text:r.summary})),
+      {label:'待核对材料',text:info.evidence,resources:true},
+      {label:'立项依据',text:info.grant_source},
+      {label:'交付核验',text:info.checklist,keep:true},
+      {label:'跟进要求',text:info.follow_up,keep:true}
+    ]);
     add(more, info.grant_usd && info.grant_ckb ? '立项总额 ' + info.grant_usd + ' USD · ' + info.grant_ckb + ' CKB' : '立项总额待核对');
     const receipt=paymentReceipt(info);
     add(more, [info.paid_ckb && (receipt?'尾款前实付 ':'实付 ') + info.paid_ckb + ' CKB',
       info.reserved_ckb && '已批未付 ' + info.reserved_ckb + ' CKB',
-      receipt && '本次实付 ' + receipt.amount + ' CKB', info.grant_source].filter(Boolean).join(' · '));
+      receipt && '本次实付 ' + receipt.amount + ' CKB'].filter(Boolean).join(' · '));
     panel.append(more);
     return panel;
   }
@@ -398,7 +432,7 @@
     milestone.placeholder='例如 M2（选填）';
     const payment = field('funding_action','资金处理',{none:'本次不涉及拨款', approve:'批准本期拨款'});
     const format = field('notice_format','通知形式',noticeLabels);
-    if (info.warning) options.append(el('div','wm-hint execution-wide',info.warning));
+    if (info.warning) options.append(withReferences(info.warning,row.topic_id,'wm-hint execution-wide'));
     for (const [key,label] of Object.entries({
       grant_usd:'立项总额（USD）', grant_ckb:'锁定总量（CKB）',
       paid_ckb:'已发放（CKB）', reserved_ckb:'已批准未付（CKB）', grant_source:'立项通知依据'
@@ -426,7 +460,8 @@
     field('request_summary','申请人的诉求','text',true);
     if (info.evidence) {
       const details=el('details','execution-wide');
-      details.append(el('summary','','查看待核对材料'),el('div','wm-text',info.evidence));
+      details.append(el('summary','','查看待核对材料'));
+      sourceLines(details,row.topic_id,[{label:'待核对材料',text:info.evidence,resources:true}]);
       options.append(details);
     }
     const checklist=field('checklist','交付核验记录','text',true);

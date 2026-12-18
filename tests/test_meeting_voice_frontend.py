@@ -37,6 +37,7 @@ class MeetingVoiceTests(unittest.TestCase):
         page.route("**/*", self.serve)
         page.goto("https://workbench.invalid/")
         js = (STATIC / "app.js").read_text("utf-8")
+        page.add_script_tag(path=STATIC / "talk_brief.js")
         page.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
         page.evaluate("""([user,week])=>{
           state={session:{username:user,forum_username:user,role:'viewer'},records:[]};
@@ -282,6 +283,7 @@ class MeetingVoiceTests(unittest.TestCase):
         # Simulate unsupported browsers before the controller initializes.
         p.reload()
         js = (STATIC / "app.js").read_text("utf-8")
+        p.add_script_tag(path=STATIC / "talk_brief.js")
         p.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
         p.evaluate("""()=>{
           window.SpeechRecognition=window.webkitSpeechRecognition=undefined;
