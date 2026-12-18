@@ -51,6 +51,7 @@ class ProposalPanelTest(unittest.TestCase):
           let active='101', tabEvent;
           window.chrome=window.chrome || {};
           window.opened=[];window.writes=[];window.reads=[];window.requests=[];
+          window.setProposal=fields=>Object.assign(alpha,fields);
           window.asLiaison=async(closed=false)=>{
             alpha.closed=closed;
             profile.member=room.member='xingtianchunyan';
@@ -86,7 +87,7 @@ class ProposalPanelTest(unittest.TestCase):
               if (window.expired) return json({},401);
               if (!p) return json({},404);
               return json({...p, member:profile.member, week:profile.week, author:'alice',
-                body:'<em>plain text</em>', update:'Update '+p.title, majority:'通过',
+                body:p.body||'<em>plain text</em>', update:p.update||'Update '+p.title, majority:'通过',
                 opinions:[{username:'B',decision:'通过',note:'Checked'}],
                 pre_review:p===old?{outcome:'已预审',analysis:'Preliminary notes'}:null,
                 weekly:{entries:[{summary:'Weekly brief',links:[{floor:8,url:'https://untrusted.invalid/'}]}]},
@@ -101,6 +102,105 @@ class ProposalPanelTest(unittest.TestCase):
 
     def tearDown(self):
         self.assertFalse(self.errors)
+
+    def test_cellcat_floor_links_keep_the_current_tab_vote_and_meeting(self):
+        p=self.page
+        proposal = "#1 原提案，须核对最终约定 · "
+        update = "#19 申请人提交，待核验 · "
+        scope = "#9 委员会范围调整，待核对 · "
+        p.evaluate("fields=>setProposal(fields)",dict(
+            title="CellCat", floor=19, summary="CellCat 完成 CKB 测试网合约部署。",
+            update="Hi @committee,\n本周完成合约部署。\n" + "合约 OutPoint 和部署细节\n"*75+"更新正文尾部",
+            body="CellCat 提案\n" + "原始说明\n"*140+"主帖正文尾部",
+            execution=dict(scene="milestone", choices=["通过评审","待补充说明"],
+                request_floor="18",request_summary="#18 公测地址 Beta Test",
+                requests=[dict(floor="18",summary="公测地址"),dict(floor="12",summary="预算修订")],
+                warning="第 9 楼未核实的金额请人工确认", grant_usd="580",grant_ckb="645160",
+                paid_ckb="125000",reserved_ckb="33333",grant_source="https://talk.nervos.org/t/101/9",
+                checklist="\n".join([scope+"拨款按里程碑划分",scope+"请核对金额",proposal+"合约测试",
+                                      proposal+"里程碑和预算计划",scope+"核对交付范围"]),
+                evidence="\n".join([proposal+"M1 验收", "#12 申请人提交，待核验 · 预算修订",
+                                     "#18 申请人提交，待核验 · 公测地址",update+"Testnet 部署与内测",
+                                     update+"Testnet 部署与内测",update+"合约测试已通过",
+                                     update+"https://cellcat.invalid/"+"1"*210,update+"下期计划"]),
+                follow_up="#19 跟进钱包地址")))
+        p.get_by_role("button",name="加入会议").click()
+        p.locator("main h1").filter(has_text="CellCat").wait_for()
+        p.get_by_role("button",name="通过评审",exact=True).click()
+        p.locator("[name=suggested_budget]").fill("40%")
+        p.locator("main>textarea").fill("核对交付后再确认")
+        # A loaded post can scroll immediately. Discourse must load virtualized
+        # posts by URL, while keeping the very same tab in the same window.
+        p.evaluate("""() => {
+          const tab={id:5,windowId:7,url:'https://talk.nervos.org/t/cellcat/101/2',active:true};
+          window.opened.length=0;
+          window.scrolled=[];window.navigated=[];
+          chrome.windows={getCurrent:async()=>({id:7})};
+          Object.assign(chrome.tabs,{
+            query:async()=>[tab],get:async id=>id===tab.id?tab:null,
+            sendMessage:async(id,msg)=>{
+              if(msg.type!=='focus-floor'||msg.topicId!=='101'||!['1','19'].includes(msg.floor))return {ok:false};
+              scrolled.push([id,msg.floor]);
+              return {ok:true};
+            },
+            update:async(id,fields)=>{
+              if(fields.url){
+                navigated.push([id,fields.url]);
+                tab.url=fields.url;
+                await talk('101');
+              }
+              return tab;
+            }
+          });
+        }""")
+        for view in ("main","#proposalBody"):
+            if view=="#proposalBody":
+                p.locator("#proposalTab").click()
+            card=p.locator(view)
+            summary=card.locator(".applicant-brief")
+            summary.wait_for()
+            self.assertLess(len(summary.inner_text()),180)
+            self.assertIn("部署",summary.inner_text())
+            self.assertNotIn("正文尾部",card.text_content())
+            self.assertFalse(summary.locator("details").count())
+            link=summary.locator("a.talk-floor")
+            self.assertEqual(link.get_attribute("href"),"https://talk.nervos.org/t/101/19")
+            link.click()
+            p.wait_for_function("scrolled.length===1")
+            self.assertEqual(p.evaluate("scrolled"),[[5,"19"]])
+            warning=card.locator(".execution .warn a.talk-floor")
+            self.assertEqual(warning.get_attribute("href"),"https://talk.nervos.org/t/101/9")
+            details=card.locator(".execution details")
+            details.locator("summary").click()
+            self.assertNotIn("cellcat.invalid",details.inner_text())
+            self.assertEqual(details.inner_text().count("Testnet 部署与内测"),1)
+            rows=details.locator(".brief-row")
+            targets=rows.locator("a.talk-floor").evaluate_all("a=>a.map(x=>x.href)")
+            self.assertCountEqual(targets,[f"https://talk.nervos.org/t/101/{n}" for n in (1,9,12,18,19)])
+            for floor in (1,9,12,18,19):
+                row=rows.filter(has=p.locator(f'a[href$="/101/{floor}"]'))
+                self.assertEqual(row.locator("a.talk-floor").count(),1)
+                self.assertEqual(row.locator(":scope > :first-child").inner_text(),f"#{floor}")
+                self.assertLess(len(row.inner_text()),220)
+            for expected in ("580","645160","125000","33333","跟进钱包地址","未核实的金额请人工确认"):
+                self.assertIn(expected,card.inner_text().replace(",",""))
+            rows.locator('a[href$="/101/1"]').click()
+            rows.locator('a[href$="/101/9"]').click()
+            p.wait_for_function("navigated.length===1")
+            self.assertEqual(p.evaluate("scrolled"),[[5,"19"],[5,"1"]])
+            self.assertEqual(p.evaluate("navigated"),[[5,"https://talk.nervos.org/t/101/9"]])
+            self.assertEqual(p.evaluate("opened"),[])
+            self.assertEqual(p.context.pages,[p])
+            self.assertTrue(card.evaluate("el=>el.scrollWidth<=el.clientWidth"))
+            self.assertTrue(details.evaluate("el=>el.open"))
+            p.evaluate("scrolled.length=navigated.length=0")
+        p.locator("#reviewTab").click()
+        self.assertEqual(p.locator("main>textarea").input_value(),"核对交付后再确认")
+        self.assertEqual(p.locator("[name=suggested_budget]").input_value(),"40%")
+        self.assertIn("通过评审",p.evaluate("state.editor.choice()"))
+        self.assertTrue(p.evaluate("state.dirty && PanelMeeting.joined()"))
+        self.assertEqual(p.evaluate("PanelMeeting.current().current.topic_id"),"101")
+        self.assertEqual(p.evaluate("writes"),[])
 
     def test_read_other_topic_preserving_vote_text_amount_and_speech(self):
         p=self.page
@@ -191,7 +291,12 @@ class ProposalPanelTest(unittest.TestCase):
         p.evaluate("talk('202')")
         p.get_by_text("Update Beta").wait_for()
         p.evaluate("release()")
-        p.get_by_text("查看跟帖 #8 ↗").click()
+        # Ignore an untrusted supplied URL. Only the verified topic and floor
+        # form the target, even if the browser has no reusable tab.
+        target=p.locator('#proposalBody a[href="https://talk.nervos.org/t/202/8"]')
+        self.assertIn("#8",target.inner_text())
+        target.click()
+        p.wait_for_function("opened.length===1")
         self.assertEqual(p.evaluate("opened"),["https://talk.nervos.org/t/202/8"])
         p.locator("#proposalPicker").select_option("303")
         p.get_by_text("Update Archived").wait_for()
