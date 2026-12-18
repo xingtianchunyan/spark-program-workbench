@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.34.0";
+const CLIENT_BUILD="2.35.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -1381,16 +1381,27 @@ function recordStatus(r){
     tags.push(r.carried_outcome?'沿用上轮结论':r.outcome||r.formal.length?'已决议未起草':Object.keys(r.votes).length>1?'待讨论':'待评审');
   return tags;
 }
-function recordBadges(r){
-  if(!r)return '';
-  const result=r.formal.length?r.formal.map(f=>f.outcome).filter(Boolean).join(' / '):r.requires_discussion?'':r.outcome||r.carried_outcome;
+function agendaNotice(item,record){
+  const optional=item?.review_optional??record?.review_optional;
+  const label=(item?.agenda_label??record?.agenda_label)||(optional?'可选评审':'');
+  const hint=(item?.agenda_hint??record?.agenda_hint)||
+    (label==='立项跟进'?'核对资助条件、收款钱包、约定更新时间和首款发放记录。':'');
+  return {optional,label,hint};
+}
+function agendaTags(item,record){
+  const {optional,label}=agendaNotice(item,record);
+  const tags=recordStatus(record).filter(tag=>!optional||tag!=='待评审');
+  return label?[label,...tags.filter(tag=>tag!==label)]:tags;
+}
+function recordBadges(r,tags=agendaTags(null,r)){
+  const result=!r?'':r.formal.length?r.formal.map(f=>f.outcome).filter(Boolean).join(' / '):r.requires_discussion?'':r.outcome||r.carried_outcome;
   const link=(n,label)=>'<a class="record-link" href="https://talk.nervos.org/t/'+esc(r.topic_id)+'/'+Number(n)+'" target="_blank" rel="noreferrer">'+label+' · '+Number(n)+' 楼 ↗</a>';
   return (result?'<span class="tag">'+esc(result)+'</span> ':'')+
-    r.publications.map(p=>link(p.floor,'已发布')).join(' ')+
-    (r.new_floors||[]).map(n=>link(n,'申请人回复')).join(' ')+
-    recordStatus(r).filter(t=>!['已发布','申请人新回复'].includes(t)).map(t=>{
-      const n=r.drafts.filter(d=>!d.floor&&draftProgress(d)===t).length;
-      return ' <span class="tag">'+t+(n>1?' '+n:'')+'</span>';
+    (r?.publications||[]).map(p=>link(p.floor,'已发布')).join(' ')+
+    (r?.new_floors||[]).map(n=>link(n,'申请人回复')).join(' ')+
+    tags.filter(t=>!['已发布','申请人新回复'].includes(t)).map(t=>{
+      const n=(r?.drafts||[]).filter(d=>!d.floor&&draftProgress(d)===t).length;
+      return ' <span class="tag'+(t==='立项跟进'?' mi-onboarding':'')+'">'+esc(t)+(n>1?' '+n:'')+'</span>';
     }).join('');
 }
 function opinionLines(items){
@@ -1453,7 +1464,7 @@ function renderRecordTasks(){
 function renderProgress(seen){
   const el=$('#recordProgress');
   const stats=new Map([['',seen.size]]);
-  for(const r of seen.values())for(const key of recordStatus(r))stats.set(key,(stats.get(key)||0)+1);
+  for(const tags of seen.values())for(const key of tags)stats.set(key,(stats.get(key)||0)+1);
   if(agendaFilter&&!stats.has(agendaFilter))stats.set(agendaFilter,0);
   el.replaceChildren();
   for(const [key,count] of stats){
@@ -2139,10 +2150,10 @@ function renderMeetingItems(){
     const list=groups[key];
     const record=item=>recordFor(item.post_id,currentAgendaWeek);
     for(const item of list){
-      seen.set(item.post_id,record(item));
+      seen.set(item.post_id,agendaTags(item,record(item)));
       miDetailsByTopic.set(item.post_id,{item,label,weekly:item.weekly});
     }
-    const shown=list.filter(item=>!agendaFilter||recordStatus(record(item)).includes(agendaFilter))
+    const shown=list.filter(item=>!agendaFilter||seen.get(item.post_id).includes(agendaFilter))
       .filter(item=>!filter||[item.title,item.post_id,item.ai_summary,...(item.weekly?.entries||[]).map(entry=>entry.summary)]
         .join(' ').toLowerCase().includes(filter));
     const pane=$('#mi-'+key);
@@ -2163,9 +2174,9 @@ function renderMeetingItems(){
         const hint=document.createElement('small');
         hint.textContent='沿用此前评审 · '+data.opinions.filter(v=>v.origin_week).length+' 条意见';row.append(hint);
       }
-      if(data){
+      if(data||item.agenda_label||item.review_optional){
         const badges=document.createElement('span');badges.className='record-badges';
-        badges.innerHTML=recordBadges(data);
+        badges.innerHTML=recordBadges(data,seen.get(item.post_id));
         for(const link of badges.querySelectorAll('a')){
           link.onclick=e=>{e.stopPropagation();handleMiTalkLink(e)};
           link.ondblclick=e=>e.stopPropagation();
@@ -2530,6 +2541,11 @@ function showMiDetail(item,label,weekly){
     const node=document.createElement(tag);node.textContent=text;pane.append(node);return node;
   };
   line('p',['分类：'+label,item.author?'作者：'+item.author:''].filter(Boolean).join(' · ')).className='muted';
+  if(!item.archived&&!item.fromReview){
+    const notice=agendaNotice(item,recordFor(topicId,miDetailWeek(item)));
+    if(notice.label||notice.hint)
+      line('p',[notice.label,notice.hint].filter(Boolean).join(' · ')).className='mi-agenda-hint';
+  }
   if(item.latest_op_content||item.ai_summary||latest){
     const update=line('p','');update.className='mi-update';
     const excerpt=TalkBrief.brief(item.ai_summary)||TalkBrief.brief(item.latest_op_content);
