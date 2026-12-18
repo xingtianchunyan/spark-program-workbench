@@ -69,6 +69,10 @@
 .mi-detail-floors[hidden],.mi-follow-control[hidden]{display:none}
 .mi-detail-floors a{white-space:nowrap}
 .mi-current-floor{font-weight:700}
+.mi-detail .mi-update,.mi-detail .mi-weekly-line{font-size:13px;line-height:1.55;margin:6px 0}
+.mi-detail .mi-update a,.mi-weekly-line a,.wm-source a{display:inline;white-space:nowrap;font-weight:600}
+.wm-source{color:#d9e3f2;font-size:12px;line-height:1.55;white-space:pre-line;overflow-wrap:anywhere}
+.wm-source + .wm-source{margin-top:5px}
 .mi-follow-control .check{width:16px;height:16px;margin:0}
 .mi-follow-control span{flex:1}
 
