@@ -39,7 +39,7 @@ REQUIRED_WEEKLY = ("topic_id", "project_name", "update_key", "date", "progress")
 REQUIRED_COMPLETION = ("topic_id", "project_name", "team", "start_date", "completion_date",
                        "funding_amount", "wallet", "total_funding", "expected_completion", "status")
 REVIEW_PANEL_FILES = ("manifest.json", "icon32.png", "icon48.png", "icon128.png",
-                      "talk.js", "panel.html", "proposal.js", "panel.js", "panel.css", "host.js", "host.css",
+                      "talk.js", "talk_brief.js", "panel.html", "proposal.js", "panel.js", "panel.css", "host.js", "host.css",
                       "voice.js", "voice.css", "voice-worklet.js", "background.js", "bridge.js", "meeting.js")
 
 
