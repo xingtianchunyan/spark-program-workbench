@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.35.0";
+const CLIENT_BUILD="2.35.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -15,7 +15,7 @@ function clientSignal(action){return fetch(`/api/client/${action}`,{method:'POST
 window.addEventListener('pageshow',()=>clientSignal('open'));
 window.addEventListener('pagehide',()=>{const body=new Blob([JSON.stringify({client_id:pageClientId})],{type:'application/json'});if(!navigator.sendBeacon('/api/client/close',body))clientSignal('close')});
 setInterval(()=>clientSignal('heartbeat'),15000);
-async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,approvalConfirmation:v.approval_confirmation,usd_change:v.usd_change,status:r.status});return v}
+async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,approvalConfirmation:v.approval_confirmation,firstPaymentConfirmation:v.first_payment_confirmation,usd_change:v.usd_change,status:r.status});return v}
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
 function tag(s){return `<span class="tag ${esc(s)}">${esc(s||"unknown")}</span>`}
 function empty(text){return `<div class="empty">${esc(text)}</div>`}
@@ -772,6 +772,8 @@ function updateDraftAction(){
   const button=$('#generateDraft'),hint=$('#draftTemplateHint'),value=$('#draftTemplate').value;
   const item=state.templates?.[value];
   hint.textContent=value===AUTO_ROLE_TEMPLATE?'根据项目阶段、本次诉求和已确认的决议匹配模板。':
+    value==='打款通知'||value==='首次打款通知'?
+      '在补充内容填写本次已打款的期次、金额、币种和交易哈希或 Nervos 交易链接。首款还需比例和项目主网多签地址。可分行填写，简写「首次打款」会提示核对。':
     [item?.category,minutesOnlyTemplates.has(value)&&!$('#draftMeeting').value?'请先关联相应周纪要':'',
       item?.hints||item?.desc].filter(Boolean).join(' · ');
   hint.hidden=!hint.textContent;
@@ -1095,6 +1097,45 @@ function confirmApprovalTerms(data){
     else if(scope.required&&!scope.value)scope.focus();
   });
 }
+function confirmFirstPayment(data){
+  return new Promise(resolve=>{
+    const box=document.createElement('dialog');
+    box.id='firstPaymentDialog';
+    box.className='comment-dialog';
+    box.setAttribute('aria-labelledby','firstPaymentTitle');
+    box.innerHTML=`<form>
+      <h3 id="firstPaymentTitle">核对首次打款</h3>
+      <strong></strong>
+      <p class="comment-hint">交易哈希 · <a target="_blank" rel="noopener noreferrer"></a></p>
+      <label>项目主网多签地址<textarea name="wallet" required spellcheck="false" placeholder="粘贴已核对的 ckb1… 多签地址"></textarea></label>
+      <p class="comment-hint">请先核对链上交易、金额和多签地址。确认后仅生成待审草稿，不会转账或发帖。</p>
+      <p role="alert"></p>
+      <div class="actions"><button type="button">取消</button>
+        <button type="submit" class="primary">确认已打款并起草</button></div>
+    </form>`;
+    box.querySelector('strong').textContent=`项目 #${data.topic_id} · 首款 ${data.percent}% · ${data.amount} CKB`;
+    const link=box.querySelector('a'),wallet=box.querySelector('textarea');
+    link.href='https://explorer.nervos.org/en/transaction/'+data.tx_hash;
+    link.textContent=data.tx_hash;
+    wallet.value=data.wallet||'';
+    wallet.readOnly=!!data.wallet;
+    function finish(value){box.close();box.remove();resolve(value)}
+    const cancel=box.querySelector('[type=button]');
+    cancel.onclick=()=>finish(null);
+    box.oncancel=event=>{event.preventDefault();finish(null)};
+    box.querySelector('form').onsubmit=event=>{
+      event.preventDefault();
+      const address=wallet.value.trim();
+      if(!/^ckb1[a-z0-9]{20,}$/.test(address)){
+        box.querySelector('[role=alert]').textContent='请填写完整的 CKB 主网多签地址。';
+        wallet.focus();return;
+      }
+      finish({...data,wallet:address,confirmed:true});
+    };
+    document.body.append(box);box.showModal();
+    (data.wallet?cancel:wallet).focus();
+  });
+}
 async function requestReplyDraft(payload){
   const send=async terms=>await api('/api/ai/draft',{method:'POST',body:JSON.stringify({
     ...payload,approval_preview:true,...(terms?{approval_terms:terms}:{})
@@ -1276,12 +1317,18 @@ async function generateDraft(){
     try{
       result=await submit({});
     }catch(error){
-      const confirmation=error.reviewConfirmation;
-      if(!confirmation)throw error;
-      const outcome=await confirmCommitteeReview(confirmation);
-      if(!outcome){$('#draftStatus').textContent='已取消起草';return}
-      result=await submit({draft_outcome:outcome,confirm_formal_review:true,
-        opinion_fingerprint:confirmation.fingerprint});
+      if(error.status===409&&error.firstPaymentConfirmation){
+        const receipt=await confirmFirstPayment(error.firstPaymentConfirmation);
+        if(!receipt){$('#draftStatus').textContent='已取消起草';return}
+        result=await submit({first_payment_confirmation:receipt});
+      }else{
+        const confirmation=error.reviewConfirmation;
+        if(!confirmation)throw error;
+        const outcome=await confirmCommitteeReview(confirmation);
+        if(!outcome){$('#draftStatus').textContent='已取消起草';return}
+        result=await submit({draft_outcome:outcome,confirm_formal_review:true,
+          opinion_fingerprint:confirmation.fingerprint});
+      }
     }
     if(!result){$('#draftStatus').textContent='已取消起草';return}
     $('#draftOutput').value=result.content;$('#draftPrompt').value=result.prompt;
