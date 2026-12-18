@@ -135,39 +135,63 @@ async function load() {
   const user = await api('review-panel');
   if (!user.member || !user.csrf_token || !Array.isArray(user.projects)) throw Error('工作台需要更新到 2.22.0 或以上');
   if (state.user && (state.user.csrf_token !== user.csrf_token || state.user.member!==user.member)) login();
+  // Each agenda topic counts once. Multiple replies for that topic can still
+  // require separate reviews, so pending drafts have their own identity.
+  user.projects = [...new Map(user.projects.map(p=>[p.topic_id,p])).values()];
   state.user = user;
   state.drafts = [];
   if (!PanelMeeting.joined()) {
     // The meeting is usable even when draft retrieval is unavailable.
-    try { state.drafts = (await api('drafts?status=pending')).drafts || []; }
+    try {
+      const pending = (await api('drafts?status=pending')).drafts || [];
+      state.drafts = [...new Map(pending.map(d=>[d.id,d])).values()];
+    }
     catch (err) { if (err.signedOut) throw err; status('待审稿暂时无法读取，仍可参会。',true); }
   }
 }
 const project = topic => state.user.projects.find(p=>p.topic_id===topic);
 const needsVote = p => state.user.can_vote && !p.closed && (!p.voted || (p.warning && p.inherited));
+const liaison = () => state.user.member==='xingtianchunyan' && state.user.can_vote===false;
+// An older server may send a floor even for an already answered post.
+const needsFollowup = p => liaison() && !p.closed && !p.archived && p.followup_required===true;
+const followupLabel = p => p.followup_deferred===true ? '已暂缓 · 仅跟进' : '仅跟进';
 const reply = d => '回复 #' + (d.reply_number || d.id);
 function list() {
   state.editor=null;
   page('list');
   const cards = state.user.projects;
-  const due = cards.filter(needsVote);
+  const due = cards.filter(liaison() ? needsFollowup : needsVote);
   const nav = add(main,'nav');
   for (const [value,title] of [['todo','待办 '+(due.length+state.drafts.length)],['all','全部项目'],['done','已处理']]) {
     const tab = button(nav,title,()=>{state.filter=value;list()},'flat');
     tab.setAttribute('aria-pressed', String(value===state.filter));
   }
   const items = state.filter==='todo' ? due : state.filter==='all' ? cards :
-    cards.filter(p=>p.closed || (p.voted && !needsVote(p)));
+    cards.filter(p=>p.closed || (p.voted && !needsVote(p) && !needsFollowup(p)));
   function card(topic,title,detail,open) {
     const current = topic===state.talk?.topicId;
     const el = button(main,title,open,'card'+(current?' current':''));
     add(el,'small',(current?'当前帖子 · ':'') + detail);
   }
   if (items.length) {
-    add(main,'h2',(state.filter==='todo'?'待表决':'本周项目')+' · '+items.length);
-    for (const p of items) card(p.topic_id,p.title,
-      [PanelHost.scenes[p.execution?.scene] || labels[p.bucket], '第 '+p.number+' 轮', p.closed?'已发布':p.warning||(
-       p.voted?'已表决':p.floor?'申请人 #'+p.floor:'')].filter(Boolean).join(' · '),()=>openProject(p));
+    const heading = state.filter!=='todo' ? '本周项目' : liaison() ? '申请人跟进' : '待表决';
+    add(main,'h2',heading+' · '+items.length);
+    for (const p of items) {
+      const parts=[PanelHost.scenes[p.execution?.scene] || labels[p.bucket], '第 '+p.number+' 轮'];
+      if (needsFollowup(p)) {
+        const current=p.topic_id===state.talk?.topicId;
+        const box=add(main,'div','','card followup'+(current?' current':''));
+        const open=button(box,'',()=>openProject(p));
+        add(open,'span',p.title).title=p.title;
+        add(open,'small',[current?'当前帖子':'',parts[0],followupLabel(p),p.warning].filter(Boolean).join(' · '));
+        // A separate link keeps opening the forum distinct from opening the editor.
+        const floor=TalkBrief.number(p.followup_floor || p.floor);
+        if (floor) floorLink(box,p.topic_id,floor,'#'+floor+(floor==='1'?' 主帖':' 申请人'));
+      } else {
+        parts.push(p.closed?'已发布':p.warning||(p.voted?'已表决':p.floor?'申请人 #'+p.floor:''));
+        card(p.topic_id,p.title,parts.filter(Boolean).join(' · '),()=>openProject(p));
+      }
+    }
   }
   if (state.filter==='todo' && state.drafts.length) {
     add(main,'h2','待审稿 · '+state.drafts.length);
@@ -394,7 +418,8 @@ async function openProject(p,meeting=null) {
   if (state.editor) await PanelVoice.detach();
   state.editor=null;
   page('project',topic,topic);
-  title(p,labels[p.bucket]+' · 第 '+data.number+' 轮');
+  const followup=!meeting && !data.closed && !data.archived && needsFollowup(p);
+  title(p,labels[p.bucket]+' · 第 '+data.number+' 轮'+(followup?' · '+followupLabel(p):''));
   if (data.warning||data.change) linkedText(add(main,'p','','warn'),topic,data.warning||data.change);
   if (context) executionSummary(context,meeting,topic);
   applicantBrief(main,p,p.summary);
@@ -433,8 +458,7 @@ async function openProject(p,meeting=null) {
   if (data.can_vote) {
     add(main,'h2','我的表态');
     budget=ballotControls(main,{...controls,choice,amount:own?.budget||'',onVote:value=>{choice=value;update();}});
-  } else if (primary.length && data.can_vote===false && state.user.can_vote===false &&
-             data.username==='xingtianchunyan') {
+  } else if (primary.length && data.can_vote===false && liaison()) {
     const box=add(main,'section','','box practice');
     box.setAttribute('aria-label','委员评审预览');
     add(box,'h2','委员评审 · 仅预览，不计票');
