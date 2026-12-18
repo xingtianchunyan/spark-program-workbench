@@ -233,6 +233,143 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertEqual(p.evaluate("writes[0].topic_id"),"101")
         self.assertEqual(p.evaluate("writes[0].budget"),"40%")
 
+    def draft_tabs(self):
+        self.page.evaluate("""async () => {
+          const first={topic_id:'101',title:'Draft one',id:9,reply_number:1,reply_week:fixture.profile.week};
+          window.pendingDrafts=[first,{...first,title:'Draft two',id:10,reply_number:2}];
+          await asLiaison();
+          window.tabs=new Map();
+          window.moves=[];window.focused=[];window.checked=[];
+          window.put=(id,path='/',fields={})=>tabs.set(id,{id,windowId:7,url:BASE+path,...fields});
+          chrome.windows={getCurrent:async()=>({id:7}),update:async(id,info)=>focused.push([id,info.focused])};
+          Object.assign(chrome.tabs,{
+            query:async q=>q.active?[]:[...tabs.values()].filter(t=>!q.windowType || q.windowType===(t.type||'normal')),
+            get:async id=>{if(!tabs.has(id)) throw Error('closed'); return {...tabs.get(id)}},
+            sendMessage:async(id,msg,frame)=>{
+              checked.push([id,msg.type,frame.frameId]);
+              if(window.beforeReply) beforeReply(id);
+              if(!tabs.has(id)||tabs.get(id).legacy)throw Error('no receiver');
+              return {blocked:!!tabs.get(id).blocked};
+            },
+            update:async(id,info)=>{
+              if(tabs.get(id).dragging) throw Error('dragging');
+              moves.push([id,info.active,info.url]);
+              const t=tabs.get(id);
+              // The workbench consumes the fragment only on document startup.
+              if(info.url) t.url=info.url.split('#')[0];
+              t.active=info.active;return t;
+            },
+            create:async info=>{
+              opened.push(info.url);
+              put(81,'',{url:'',pendingUrl:info.url,active:true});
+              return tabs.get(81);
+            }
+          });
+        }""")
+
+    def test_pending_cards_and_project_buttons_reuse_the_workbench(self):
+        p=self.page
+        self.draft_tabs()
+        p.evaluate("""() => {
+          put(1,'/',{windowId:8,active:true});
+          put(2,'/',{legacy:true});
+          put(3,'/api/workbench',{active:true});
+          put(4,'/',{url:'http://localhost:8765/'});
+          put(5,'/',{url:BASE+'.invalid/'});
+          put(6,'/',{pendingUrl:'https://example.org/'});
+          put(7,'/',{active:true,incognito:true});
+          put(8,'/',{active:true,type:'popup'});
+        }""")
+        p.locator('.card').filter(has_text="Draft two").click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("opened"),[])
+        self.assertEqual(p.evaluate("checked"),[[2,"check-draft-navigation",0]])
+        self.assertEqual(p.evaluate("moves"),[[2,True,p.evaluate("BASE+'/?panel=review#review-draft-10'")]])
+        p.get_by_text("全部项目",exact=True).click()
+        p.locator('.card').filter(has_text="Alpha").click()
+        p.get_by_role("button",name="审阅 2026-12-16 · 回复 #1 →").click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("moves.at(-1)"),[2,True,p.evaluate("BASE+'/#review-draft-9'")])
+        self.assertEqual(p.evaluate("[opened,focused,writes]"),[[],[],[]])
+
+    def test_draft_other_window_and_busy_or_disappearing_tabs(self):
+        p=self.page
+        self.draft_tabs()
+        card=p.locator(".card").filter(has_text="Draft one")
+        p.evaluate("() => {put(1,'/',{windowId:8,blocked:true})}")
+        card.click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("[moves,focused,opened]"),[[[1,True,None]],[[8,True]],[]])
+        self.assertIn("工作台",p.locator("#notice").inner_text())
+        p.evaluate("() => {tabs.get(1).blocked=false; tabs.get(1).dragging=true}")
+        card.click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("opened"),[])
+        p.evaluate("""() => {
+          tabs.get(1).dragging=false;
+          put(2);put(3);
+          window.beforeReply=id=>{if(id===2) tabs.delete(id);if(id===3) tabs.get(id).url='https://example.org/'};
+        }""")
+        card.click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("moves.at(-1)"),[1,True,p.evaluate("BASE+'/?panel=review#review-draft-9'")])
+        self.assertEqual(p.evaluate("focused.at(-1)"),[8,True])
+        self.assertEqual(p.evaluate("[opened,writes]"),[[],[]])
+
+    def test_draft_skips_workbenches_with_edits_and_pending_authorization(self):
+        p=self.page
+        self.draft_tabs()
+        p.evaluate("""() => {
+          put(1,'/',{active:true,blocked:true});
+          put(2,'/',{pendingUrl:BASE+'/#ai_authorize=demo'});
+          put(3,'/#access_code=demo');
+          put(4,'/static/index.html',{windowId:8});
+        }""")
+        p.locator(".card").filter(has_text="Draft one").click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("moves"),[[4,True,p.evaluate("BASE+'/#review-draft-9'")]])
+        self.assertEqual(p.evaluate("[focused,opened,writes]"),[[[8,True]],[],[]])
+
+    def test_draft_guard_is_private_to_the_panel_and_only_returns_a_flag(self):
+        work=self.browser.new_page(offline=True)
+        self.addCleanup(work.close)
+        work.route("**/*",lambda route:route.fulfill(content_type="text/html",body="""
+          <meta name="spark-workbench" content="talk-follow-v1">
+          <button id="reviewSave" disabled></button><dialog>private comment</dialog>
+          <section class="live-strip" hidden></section>
+        """))
+        work.goto(self.page.evaluate("BASE")+"/")
+        work.evaluate("""() => {
+          window.chrome=window.chrome||{};
+          chrome.runtime={id:'ext',getManifest:()=>({version:'test'}),getURL:path=>'chrome-extension://ext/'+path,
+            onMessage:{addListener:fn=>window.receive=fn}};
+          window.check=(path='panel.html')=>{
+            let result=null;
+            receive({type:'check-draft-navigation'},{id:'ext',url:chrome.runtime.getURL(path)},r=>result=r);
+            return result;
+          };
+        }""")
+        work.add_script_tag(path=PANEL/"bridge.js")
+        self.assertIsNone(work.evaluate("check('talk.js')"))
+        self.assertEqual(work.evaluate("check()"),{"blocked":False})
+        for selector,field in (("#reviewSave","disabled"),("dialog","open"),(".live-strip","hidden")):
+            control=work.locator(selector)
+            control.evaluate("(el,key)=>el[key]=!el[key]",field)
+            self.assertEqual(work.evaluate("check()"),{"blocked":True})
+            control.evaluate("(el,key)=>el[key]=!el[key]",field)
+            self.assertEqual(work.evaluate("check()"),{"blocked":False})
+
+    def test_first_draft_opens_once_then_reuses_the_loading_tab(self):
+        p=self.page
+        self.draft_tabs()
+        for title in ("Draft one","Draft one","Draft two"):
+            p.locator(".card").filter(has_text=title).click()
+            p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("opened"),[p.evaluate("BASE+'/#review-draft-9'")])
+        self.assertEqual(p.evaluate("moves.at(-1)[0]"),81)
+        self.assertTrue(p.evaluate("moves.at(-1)[2].endsWith('#review-draft-10')"))
+        self.assertEqual(p.evaluate("writes"),[])
+
     def test_liaison_todo_counts_followups_and_draft_ids_without_votes(self):
         p=self.page
         p.evaluate("""async()=>{

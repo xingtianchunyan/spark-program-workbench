@@ -87,8 +87,8 @@
       tabId=(await chrome.tabs.create({url,active:true})).id;
     } catch { status('原帖未能自动打开，请点击「定位原帖」。',true); }
   }
-  async function review(fragment='meeting-review') {
-    await chrome.tabs.create({url:BASE+'/#'+fragment,active:true});
+  async function review() {
+    await chrome.tabs.create({url:BASE+'/#meeting-review',active:true});
     if (!state.user.build_version) status('旧版工作台请手动进入「审阅队列」。');
   }
   function preserve(topic,title,number,text) {
@@ -365,6 +365,6 @@
     });
     document.addEventListener('visibilitychange',()=>{if (!document.hidden) schedule(0);});
   }
-  window.PanelMeeting={setup,joined,current:()=>joined()?room:null,switchScene,switching:()=>transition,reset,discover,refresh:sync,opinions:renderOpinions,review,preserve,
+  window.PanelMeeting={setup,joined,current:()=>joined()?room:null,switchScene,switching:()=>transition,reset,discover,refresh:sync,opinions:renderOpinions,preserve,
     beforeVote,busyChanged,afterVote:()=>schedule(0)};
 })();

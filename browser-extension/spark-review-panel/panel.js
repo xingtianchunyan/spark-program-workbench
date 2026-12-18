@@ -578,9 +578,70 @@ async function openProject(p,meeting=null) {
   update();
 }
 
+function workbenchTab(tab,owner) {
+  if (!Number.isInteger(tab?.id) || !!tab.incognito!==!!owner.incognito) return null;
+  try {
+    const pending=tab.pendingUrl ? new URL(tab.pendingUrl) : null;
+    // Chrome may not have committed the first navigation after tabs.create.
+    const page=tab.url && tab.url!=='about:blank' ? new URL(tab.url) : pending;
+    if (!page) return null;
+    for (const url of [page,pending]) {
+      if (url && (url.origin!==BASE || url.username || url.password ||
+          !['/','/static/index.html'].includes(url.pathname))) return null;
+    }
+    const authorizing=[page,pending].some(url=>url && /(?:^#|&)(?:access_code|ai_authorize)=/.test(url.hash));
+    return {page,pending,authorizing};
+  } catch { return null; }
+}
+
 async function openDraft(id) {
-  if(!Number.isSafeInteger(id)||id<=0)throw Error('草稿编号无效');
-  return PanelMeeting.review('review-draft-'+id);
+  if (!Number.isSafeInteger(id) || !/^[1-9]\d{0,14}$/.test(id)) throw Error('草稿编号无效');
+  const opened=await focusDraftTab('#review-draft-'+id);
+  if (!opened) status('请先完成工作台中的操作或保存修改，再点击待审稿。',true);
+  else if (!state.user.build_version) status('旧版工作台请手动进入「审阅队列」。');
+}
+
+async function focusDraftTab(fragment) {
+  const owner=await chrome.windows.getCurrent();
+  // Exclude wallet popups. Query by window type so uncommitted URLs are included.
+  const tabs=(await chrome.tabs.query({windowType:'normal'})).filter(tab=>workbenchTab(tab,owner));
+  const rank=tab=>2*Number(tab.windowId===owner.id)+Number(!!tab.active);
+  tabs.sort((a,b)=>rank(b)-rank(a) || (b.lastAccessed||0)-(a.lastAccessed||0));
+  let held;
+  for (const tab of tabs) {
+    const check=await chrome.tabs.sendMessage(tab.id,{type:'check-draft-navigation'},{frameId:0})
+      .catch(()=>null); // Tabs opened before installing the extension have no bridge.
+    const current=await chrome.tabs.get(tab.id).catch(()=>null);
+    const target=workbenchTab(current,owner);
+    if (!target) continue;
+    const {page,pending,authorizing}=target;
+    if (check?.blocked || authorizing) {
+      held ??= current;
+      continue;
+    }
+    const update={active:true};
+    if (pending?.hash!==fragment) {
+      // The workbench reads and clears the fragment at startup only. Vary the
+      // query so Chrome loads the document even on consecutive draft clicks.
+      update.url=BASE+(page.search || page.pathname!=='/' ? '/' : '/?panel=review')+fragment;
+    }
+    try {
+      await chrome.tabs.update(tab.id,update);
+    } catch (error) {
+      if (workbenchTab(await chrome.tabs.get(tab.id).catch(()=>null),owner)) throw error;
+      continue;
+    }
+    if (current.windowId!==owner.id) await chrome.windows.update(current.windowId,{focused:true});
+    return true;
+  }
+  // If every workbench is busy, bring the first one forward without reloading it.
+  if (held && workbenchTab(await chrome.tabs.get(held.id).catch(()=>null),owner)) {
+    await chrome.tabs.update(held.id,{active:true});
+    if (held.windowId!==owner.id) await chrome.windows.update(held.windowId,{focused:true});
+    return false;
+  }
+  await chrome.tabs.create({windowId:owner.id,url:BASE+'/'+fragment,active:true});
+  return true;
 }
 
 async function refresh(resume=true) {
