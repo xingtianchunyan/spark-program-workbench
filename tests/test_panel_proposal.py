@@ -51,7 +51,7 @@ class ProposalPanelTest(unittest.TestCase):
           let active='101', tabEvent;
           window.chrome=window.chrome || {};
           window.opened=[];window.writes=[];window.reads=[];window.requests=[];
-          window.fixture={alpha,beta,profile};
+          window.fixture={alpha,beta,profile,room};
           window.setProposal=fields=>Object.assign(alpha,fields);
           window.asLiaison=async(closed=false)=>{
             alpha.closed=closed;
@@ -307,6 +307,101 @@ class ProposalPanelTest(unittest.TestCase):
         p.get_by_text("待办 0",exact=True).wait_for()
         self.assertFalse(p.locator("main .followup").count())
         self.assertFalse(p.evaluate("writes"))
+
+    def test_optional_projects_visible_without_creating_required_ballots(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          const {alpha,beta,profile}=fixture;
+          Object.assign(alpha,{review_optional:true,agenda_label:'立项跟进',agenda_hint:'核对首款与更新时间',
+            execution:{scene:'progress',quiet:true,choices:['肯定与鼓励','暂无沟通']}});
+          Object.assign(beta,{review_optional:true,agenda_label:'本周无更新'});
+          profile.projects.push({...alpha});
+          await refresh(false);
+        }""")
+        p.get_by_text("待办 0",exact=True).wait_for()
+        self.assertIn("含 2 项可选评审",p.locator('main').inner_text())
+        p.get_by_text("全部项目",exact=True).click()
+        cards=p.locator("main .card")
+        self.assertEqual(cards.count(),2)
+        self.assertIn("In-Progress · 立项跟进",cards.first.inner_text())
+        self.assertIn("Pending · 本周无更新",cards.last.inner_text())
+        cards.first.click()
+        p.get_by_text("核对首款与更新时间",exact=True).wait_for()
+        p.get_by_role("button",name="暂无沟通",exact=True).click()
+        self.assertTrue(p.locator("footer button").is_enabled())
+        p.locator("#proposalTab").click()
+        p.locator("#proposalBody .agenda-note").filter(has_text="立项跟进").wait_for()
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_skip_requires_host_and_server_support_and_guards_revision(self):
+        p=self.page
+        p.evaluate("Object.assign(fixture.room,{can_skip:true,token:'first'})")
+        p.locator("#meet").click()
+        p.get_by_role("button",name="退出跟随").wait_for()
+        self.assertTrue(p.locator("#skip").is_hidden())
+        p.evaluate("""async()=>{
+          const {room}=fixture;
+          room.host=room.member;
+          delete room.can_skip;
+          await PanelMeeting.refresh();
+        }""")
+        self.assertTrue(p.locator("#skip").is_hidden())
+        p.evaluate("""async()=>{
+          fixture.room.can_skip=true;
+          await PanelMeeting.refresh();
+        }""")
+        p.locator("#skip").wait_for()
+        p.evaluate("""()=>{
+          const {room,beta}=fixture;
+          Object.assign(room,{current:beta,index:1,revision:2,token:'next'});
+        }""")
+        p.locator("#skip").click()
+        p.locator("main h1").filter(has_text="Beta").wait_for()
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_unsynced_project_not_published_or_editable(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          Object.assign(fixture.beta,{number:0,closed:true,review_optional:true,
+            agenda_label:'待同步',agenda_hint:'刷新上会项目后可评审。'});
+          await refresh(false);
+        }""")
+        p.get_by_text("已处理",exact=True).click()
+        self.assertFalse(p.locator('main .card').count())
+        p.get_by_text("全部项目",exact=True).click()
+        row=p.locator("main .card").filter(has_text="Beta")
+        self.assertIn("待同步",row.inner_text())
+        self.assertNotIn("已发布",row.inner_text())
+        p.evaluate("requests.length=0")
+        row.click()
+        p.get_by_text("刷新上会项目",exact=True).wait_for()
+        self.assertFalse(p.locator("main textarea").count())
+        self.assertFalse(p.evaluate("requests"))
+
+    def test_skip_warns_on_active_input_and_never_sends_a_ballot(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          const {room,alpha}=fixture;
+          Object.assign(room,{host:room.member,can_skip:true,token:'quiet-card',missing:['hanssen'],
+            busy:['zz_tovarishch']});
+          Object.assign(alpha,{agenda_label:'立项跟进',review_optional:true});
+          await refresh(false);
+        }""")
+        p.locator("#meet").click()
+        p.locator("main .agenda-note").filter(has_text="立项跟进").wait_for()
+        p.locator("main>textarea").fill("尚未核对地址")
+        p.locator("#skip").click()
+        p.locator("#confirm").wait_for()
+        self.assertIn("zz",p.locator("#info").inner_text())
+        self.assertIn("#101",p.locator("#info").inner_text())
+        p.locator("#confirm button[value=cancel]").click()
+        self.assertFalse(p.evaluate("writes"))
+        self.assertEqual(p.locator("main>textarea").input_value(),"尚未核对地址")
+        p.locator("#skip").click()
+        p.locator("#confirm button[value=yes]").click()
+        p.wait_for_function("writes.length===1")
+        self.assertEqual(p.evaluate("writes"),[dict(action="skip",session_id="session",
+            revision=1,token="quiet-card",force=True)])
 
     def test_liaison_preview_is_local_and_separate_from_real_comment(self):
         p=self.page

@@ -1,5 +1,5 @@
 /* global $, state, main, api, add, fold, labels, opinions, executionSummary, login, floorLink, briefRows, applicantBrief, linkedText, TalkBrief,
-   PanelMeeting, PanelVoice */
+   PanelMeeting, PanelVoice, agendaNote, project */
 // A separate read-only view. Changing what is displayed must never retarget an editor.
 (() => {
   'use strict';
@@ -46,6 +46,9 @@
     const info=[labels[p.bucket] || p.bucket, p.author && '@'+p.author,
       p.number && '第 '+p.number+' 轮',p.archived?'归档记录':p.closed?'本轮已发布':''];
     add(body,'p',info.filter(Boolean).join(' · '),'meta');
+    const card=project(topic);
+    if (!p.archived && !p.closed && card && card.bucket===p.bucket && card.number===p.number)
+      agendaNote(body,card);
     if (String(p.floor)!=='1') floorLink(body,topic,1,'#1 主帖');
     if (p.warning) linkedText(add(body,'p','','warn'),topic,p.warning);
     const pre=p.pre_review;

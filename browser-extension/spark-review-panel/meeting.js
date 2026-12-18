@@ -8,7 +8,10 @@
   const client='side-'+crypto.randomUUID();
   const joined=()=>Boolean(session);
   const host=()=>joined() && room?.host===room?.member;
-  const busy=()=>!!(state.dirty || PanelVoice.busy());
+  const canSkip=()=>host() && room.phase==='discussion' && room.can_skip===true &&
+    !room.stale && room.current && room.token && displayed===cursor(room);
+  const manualSkips=r=>(r.completed||[]).filter(card=>card.skipped===true).length;
+  const busy=()=>!!(state.dirty || PanelVoice.busy() || PanelVoice.listening());
   const userName=n=>({zz_tovarishch:'zz',hanssen:'Hanssen','yixiu.ckbfans.bit':'一休',
     xingtianchunyan:'xingtian'})[n] || n;
   const names=arr=>(arr||[]).map(userName).join('、');
@@ -46,11 +49,13 @@
       const missing=room.missing||[];
       $('tally').textContent=['已表决 '+(3-missing.length)+'/3',missing.length?'待 '+names(missing):'',
         room.majority?'多数'+room.majority:'',room.busy?.length?names(room.busy)+' 录入中':'',
-        room.skipped?.length?'跳过 '+room.skipped.length+' 项':''].filter(Boolean).join(' · ');
+        room.skipped?.length?'开会前已略过 '+room.skipped.length+' 项':'',
+        manualSkips(room)?'手动跳过 '+manualSkips(room)+' 项':''].filter(Boolean).join(' · ');
     }
     $('chairActions').hidden=!active || (!host()&&!room.can_takeover);
     $('advance').hidden=!host()||!talk;
     $('advance').disabled=transition || !displayed;
+    $('skip').hidden=transition || !canSkip();
     $('takeover').hidden=!active || host() || !room.can_takeover;
     $('end').hidden=!host();
     $('end').textContent=talk?'提前结束':'结束会议';
@@ -106,6 +111,7 @@
     page('meeting');
     if(r.phase==='review') {
       add(main,'h1','决议阶段已完成');
+      if (manualSkips(r)) add(main,'p','主持人手动跳过 '+manualSkips(r)+' 项，保留原有意见，未写入新决议。','meta');
       add(main,'p','已整理 '+r.review_topics.length+' 个项目。请在工作台展开草稿、查看依据和添加批注。');
       if (r.member==='xingtianchunyan') add(main,'p','如需生成草稿，请在工作台核对周纪要后批量起草。','meta');
       button(main,'到工作台审阅草稿 ↗',()=>review(),'primary');
@@ -295,6 +301,22 @@
     try { await accept(await api('live-meeting',body)); }
     finally { schedule(0); }
   }
+  async function skipCurrent() {
+    if (!canSkip()) return;
+    // Sync before moving. A second host tab may have advanced in the meantime.
+    // Never apply this click to the next card, even if it is also optional.
+    const target=room;
+    await sync();
+    if (!canSkip() || cursor(room)!==cursor(target) || room.revision!==target.revision) {
+      return status('会议进度已变化，请核对当前项目后再操作。',true);
+    }
+    const current=room;
+    const editing=new Set(current.busy||[]);
+    if (busy()) editing.add(current.member);
+    if (editing.size && !await ask('仍有人录入，跳过本项？',
+      names([...editing])+' 正在录入或有未提交内容。跳过 #'+current.current.topic_id+' 不会提交意见或写入决议。')) return;
+    await change({...guard(current),action:'skip',token:current.token,force:editing.size>0});
+  }
   async function switchScene(snapshot, scene) {
     if (!host() || !Object.hasOwn(PanelHost.scenes, scene)) return;
     const current = assertIdentity(await api('live-meeting'));
@@ -326,6 +348,7 @@
       const request=await PanelHost.confirm(room);
       if(request)await change(request);
     });
+    $('skip').onclick=()=>task(skipCurrent);
     $('takeover').onclick=()=>task(async()=>{
       if(room.can_takeover && await ask('接替主持？','你将接替已离线的主持人。'))
         await change({...guard(),action:'takeover'});
