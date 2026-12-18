@@ -1,12 +1,16 @@
 """Run the team workbench behind Railway's HTTPS edge and a local proxy."""
 
+from contextlib import closing
+import json
 import os
 import pwd
 import re
 import secrets
 import signal
+import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from threading import Event
 
@@ -48,11 +52,40 @@ def prepare_state(state: Path, user) -> None:
         raise SystemExit("The persistent session secret is missing.")
 
 
+def preserve_tasks(state: Path) -> None:
+    """Take a private, write-once task snapshot before either process migrates SQLite."""
+    database = state / "spark_workbench.db"
+    target = state.parent / "pre-2.34.0-tasks.json"
+    if not database.is_file() or target.exists():
+        return
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=30)) as conn:
+        conn.row_factory = sqlite3.Row
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone():
+            return
+        rows = [dict(row) for row in conn.execute("SELECT * FROM tasks ORDER BY id")]
+    if not rows:
+        return
+    # The snapshot is outside the exported data directory, without users or sessions.
+    with tempfile.NamedTemporaryFile(dir=target.parent, mode="w+", encoding="utf-8") as tmp:
+        json.dump(rows, tmp, ensure_ascii=False)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        tmp.seek(0)
+        if json.load(tmp) != rows:
+            raise RuntimeError("Task backup verification failed")
+        try:
+            os.link(tmp.name, target)
+        except FileExistsError:
+            return
+    print(f"Verified pre-2.34.0 task snapshot ({len(rows)} rows)", flush=True)
+
+
 def main() -> int:
     os.umask(0o077)
     state, domain = deployment_settings()
     user = pwd.getpwnam("www-data") if os.geteuid() == 0 else None
     prepare_state(state, user)
+    preserve_tasks(state)
     environment = {**os.environ, "SPARK_DATA_DIR": str(state),
                    "SPARK_TEAM_MODE": "1", "SPARK_TEAM_HTTPS_ORIGIN": f"https://{domain}",
                    "SPARK_WALLET_ONLY_LOGIN": "1", "SPARK_MCP_ENABLED": os.getenv("SPARK_MCP_ENABLED", "1"),
