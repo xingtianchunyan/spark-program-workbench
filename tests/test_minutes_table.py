@@ -33,6 +33,7 @@ class MinutesTableTests(unittest.TestCase):
         p.set_content('<meta charset="UTF-8"><div class="panel"><div id="weeklyTable"></div></div>')
         for name in ("style.css", "minutes_table.css"):
             p.add_style_tag(path=STATIC / name)
+        p.add_script_tag(path=STATIC / "talk_brief.js")
         p.add_script_tag(path=STATIC / "minutes_table.js")
         rows = [
             dict(key="ok", project="Corven", topic_id="10", source="async", status="可起草",

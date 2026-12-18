@@ -389,7 +389,7 @@
     if(!progress&&!majority)fields.decision.value='defer';
     if(choices.length&&majority)offerSummary(box,s,form);
     const submit=form.querySelector('button[type=submit]'), err=form.querySelector('[role=alert]');
-    const readReview=review&&window.MinutesTable.executionFields({row:{execution:review},
+    const readReview=review&&window.MinutesTable.executionFields({row:{execution:review,topic_id:s.current.topic_id},
       decision:fields.decision,budget:fields.budget,note:fields.note,choices,initial:'',confirming:true,live:true});
     function update(){
       const value=fields.decision.value, defer=value==='defer', interim=value==='待定论';
