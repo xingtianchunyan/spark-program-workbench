@@ -1,8 +1,9 @@
 # Spark Committee · 浏览器扩展
 
-本分支维护评审侧栏，当前源码版本为 **v2.4.2**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
+本分支维护评审侧栏，当前源码版本为 **v2.5.0**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
 
 - [评审侧栏源码](spark-review-panel/) · [使用说明](spark-review-panel/README.md) · [隐私说明](spark-review-panel/PRIVACY.md)
+- [v2.5.0 开发包](spark-review-panel-v2.5.0.zip) 配合工作台 v2.35.0。「全部项目」包含所有进行中和 Pending 项目。会议保留无需回复的项目，主持人可手动跳过。侧栏区分立项跟进、可选评审和待表决。
 - [v2.4.2 开发包](spark-review-panel-v2.4.2.zip) 配合工作台 v2.34.0，显示工作台标记的申请人跟进和对应楼层。已暂缓但仍有回复需求的项目保留在联络员待办中。联络员模拟表决不计票。
 - [v2.4.1 开发包](spark-review-panel-v2.4.1.zip) 配合工作台 v2.33.1，评审侧栏、提案详情和浮窗显示简短摘要与合并后的楼层依据。点击楼层优先在同一窗口的原提案页定位。
 - [v2.4.0 开发包](spark-review-panel-v2.4.0.zip) 配合工作台 v2.33.0，联络员可试选与委员相同的评审选项和拨款金额。模拟选择只在本页显示，不保存、不计票。留言和会议主持仍然生效。
@@ -14,6 +15,7 @@
 
 | 文件 | SHA-256 |
 | --- | --- |
+| spark-review-panel-v2.5.0.zip | `e5ea988f7e321f0de8dc8fd44fe60aac6fcdda8234076db6836fba8bd97f6f32` |
 | spark-review-panel-v2.4.2.zip | `63a98cb17d8933444415015a88db668849d8209ae50bbe49343f9bff3314dcb8` |
 | spark-review-panel-v2.4.1.zip | `e93531b90794e0824e016060369494d8fda2d9dd508d82619c75cbb2d2c4f656` |
 | spark-review-panel-v2.4.0.zip | `5f8a1674a48b420d9b542a84e7ecd63365075f427b81d39214c3a25b487af10c` |
@@ -50,7 +52,7 @@ python -m unittest discover -s tests -p 'test_talk_*.py'
 python tools/package_review_panel.py
 ```
 
-与 v2.31.0 主站联测时，将主站源码目录设为 `WORKBENCH`，使用 Python 3.11 以上运行以下命令。脚本启动临时 SQLite 和本地 HTTP 服务，浏览器请求由 Playwright 拦截。演示联测使用本机端口 18765，运行前请先退出独立演示服务。测试覆盖提案详情、主持人切换、修改拨款比例、两票确认和正式纪要保存。
+与 v2.35.0 主站联测时，将主站源码目录设为 `WORKBENCH`，使用 Python 3.11 以上运行以下命令。脚本启动临时 SQLite 和本地 HTTP 服务，浏览器请求由 Playwright 拦截。演示联测使用本机端口 18765，运行前请先退出独立演示服务。测试覆盖提案详情、主持人切换、修改拨款比例、两票确认、正式纪要保存及对本周无需回复的项目手动跳过。
 
 ```sh
 SPARK_MEETING_DEMO="$WORKBENCH/tools/meeting_demo.py" python -m unittest discover -s tests -p test_panel_local_demo.py
