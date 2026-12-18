@@ -38,6 +38,7 @@
   const isHost=()=>joinedHere()&&room.host===room.member;
   const reviewing=()=>joinedHere()&&room.phase==='review';
   const locked=()=>discussing()&&!switching;
+  const canSkip=()=>isHost()&&discussing()&&room.can_skip===true;
   const includesDraft=d=>!scope||!reviewing()||reviewWeek!==room.week||room.review_topics.includes(String(d.topic_id));
   const post=data=>api(endpoint,{method:'POST',body:JSON.stringify(data)});
   const guard=(action,s=room)=>({action,session_id:s.session_id,revision:s.revision});
@@ -85,10 +86,13 @@
     text(miDetailDetached.querySelector('p'),talk?'浮窗正跟随会议项目。':'详情已在浮窗中。点击其他项目可切换浮窗内容。');
     if(!active)return;
     const current=room.current, waiting=room.missing||[], pending=room.busy||[];
+    const agendaInfo=talk?agendaNotice(miDetailsByTopic.get(String(current.topic_id))?.item,
+      recordFor(current.topic_id,room.week)):null;
     const step=talk?(room.index+1)+' / '+room.queue.length+' · '+(MEETING_BUCKET_LABELS[current.bucket]||'项目'):'草稿审阅';
     const role=host?'主持中':'跟随 '+memberName(room.host);
     const controls=[
       talk&&host&&current.bucket==='in_progress'&&current.execution?button('scene','切换评审事项'):'',
+      canSkip()?button('skip','跳过','live-skip'):'',
       talk&&host?button('next','确认评审完毕','primary'):'',
       talk&&blocked?button('talk','打开并联动原帖','live-retry'):'',
       talk&&!miDetailWindow?button('float','项目浮窗'):'',
@@ -98,9 +102,10 @@
       !talk?button('minutes','周纪要'):''
     ].join('');
     const status=talk?[
+      agendaInfo.label,
       window.MinutesTable.sceneNames[current.execution?.scene],
       '已表决 '+(3-waiting.length)+'/3',
-      waiting.length?'待 '+names(waiting):'',
+      agendaInfo.optional?'可按需表决':waiting.length?'待 '+names(waiting):'',
       room.majority?'多数'+room.majority:'',
       room.budget_conflict?'拨款建议有分歧':'',
       pending.length?names(pending)+' 正在输入':''
@@ -111,12 +116,16 @@
     const meta='<span class="live-status" role="status">'+esc(status)+'</span>';
     const notice=warning?'<div class="live-warning" role="alert">'+esc(warning)+'</div>':'';
     const end=host?button('end',talk?'提前结束':'结束会议','live-end'):button('leave','退出跟随');
-    const skipped=button('queue',room.skipped?.length?'议程 · 已跳过 '+room.skipped.length+' 项':'查看议程');
+    const skippedCount=(room.skipped?.length||0)+room.completed.filter(item=>item.skipped).length;
+    const skipped=button('queue',skippedCount?'议程 · 已跳过 '+skippedCount+' 项':'查看议程');
     const title=talk?'<span class="live-topic">#'+esc(current.topic_id)+' '+esc(current.title)+'</span>':'';
     setHTML(content,'<div class="live-line">'+lead+title+'<div class="live-buttons">'+controls+skipped+end+'</div></div>'+meta+notice);
     setHTML(mini,lead+meta+'<div class="live-buttons">'+controls+(talk?'':end)+'</div>'+notice);
 
-    for(const b of [...content.querySelectorAll('button'),...mini.querySelectorAll('button')])b.disabled=navigating;
+    for(const b of [...content.querySelectorAll('button'),...mini.querySelectorAll('button')]){
+      b.disabled=navigating;
+      if(b.dataset.liveAction==='skip')b.title='仅跳过当前项目，不改动意见、决议或纪要';
+    }
   }
   function displayCard(s,open=true){
     const card=s.current,id=String(card.topic_id),detail=miDetailsByTopic.get(id);
@@ -525,6 +534,13 @@
       if(lastBusy)post({...guard('heartbeat'),client_id:pageClientId,busy:false}).catch(()=>{});
       detach();schedule(0);return;
     }
+    if(action==='skip'&&canSkip()){
+      if(busy()){warned='请先提交本人意见，或等待语音转写完成。';draw();return}
+      const before=room, force=!!before.busy?.length;
+      if(force&&!doc.defaultView.confirm(names(before.busy)+' 仍在输入或等待转写。确定跳过 #'+
+        before.current.topic_id+' 吗？此次跳过不会写入决议或纪要。'))return;
+      return change('skip',{token:before.token,force},before);
+    }
     if(action==='next'&&isHost()&&discussing()){
       if(busy()){warned='请先提交本人意见，或等待语音转写完成。';draw();return}
       const before=room;
@@ -547,14 +563,14 @@
       const list=doc.createElement('ol');list.className='live-schedule';
       for(const [i,item] of room.queue.entries()){
         const p=doc.createElement('li'),done=room.completed[i];
-        const status=done?(done.defer?'已暂缓':done.decision):i===room.index?'讨论中':'待讨论';
+        const status=done?(done.skipped?'已跳过':done.defer?'已暂缓':done.decision):i===room.index?'讨论中':'待讨论';
         if(i===room.index)p.setAttribute('aria-current','step');
         p.textContent=status+' · '+MEETING_BUCKET_LABELS[item.bucket]+' · #'+item.topic_id+' '+item.title;
         list.append(p);
       }
       d.append(list);
       if(room.skipped.length){
-        const label=doc.createElement('h4');label.textContent='已跳过';d.append(label);
+        const label=doc.createElement('h4');label.textContent='开会前已跳过';d.append(label);
         for(const item of room.skipped){
           const p=doc.createElement('p');p.textContent='#'+item.topic_id+' '+item.title+' · '+item.reason;d.append(p);
         }

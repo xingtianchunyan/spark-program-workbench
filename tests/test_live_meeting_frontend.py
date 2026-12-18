@@ -143,6 +143,10 @@ class MeetingUI(unittest.TestCase):
                 self.calls.append(obj)
                 if obj["action"] == "start":
                     self.start()
+                if obj["action"] == "skip":
+                    self.room["completed"].append(dict(self.room["current"], skipped=True, defer=False, decision=""))
+                    self.advance()
+                    self.room["review_topics"] = []
                 if obj["action"] == "next":
                     self.advance()
                 if obj["action"] == "end":
@@ -676,6 +680,99 @@ class MeetingUI(unittest.TestCase):
         self.assertTrue(self.page.locator(".mi-preview-submit").is_hidden())
         self.assertTrue(self.page.locator(".mi-own-opinion").is_disabled())
         self.assertEqual(writes, [])
+
+    def test_complete_agenda_lists_and_visits_optional_projects_in_order(self):
+        self.room.update(can_skip=True, busy=[], majority="", missing=["hanssen", "zz_tovarishch", "yixiu.ckbfans.bit"])
+        self.show()
+        p = self.page
+        p.evaluate("""() => {
+          const item=state.agenda.items.in_progress[0];
+          Object.assign(item,{agenda_label:'立项跟进',review_optional:true,
+            agenda_hint:'核对资助条件、收款钱包、约定更新时间和首款发放记录。'});
+          state.records=[{topic_id:'32',week:state.agenda.week,phase:'in_progress',execution:{quiet:true},
+            alerts:[],publications:[],drafts:[],history:[],formal:[],new_floors:[7,8],votes:{}}];
+          Object.assign(state.agenda.items.pending[0],{agenda_label:'本周无更新',review_optional:true});
+          renderMeetingItems();
+        }""")
+        stats = p.locator("#recordProgress")
+        for label in ("全部项目 3", "立项跟进 1", "无需回复 1", "本周无更新 1", "待评审 1"):
+            self.assertIn(label, stats.inner_text())
+        self.assertNotIn("待评审", p.locator("#mi-pending").inner_text())
+        self.assertIn("立项跟进", p.locator("#mi-in_progress").inner_text())
+        stats.get_by_text("本周无更新 1", exact=True).click()
+        self.assertEqual(p.locator(".mi-item").count(), 1)
+        p.locator("#liveAuto").check()
+        p.locator("#liveEnter").click()
+        p.locator(".live-main .live-skip").wait_for()
+        self.assertEqual(self.calls[0], dict(action="start", topics=["32", "11", "90"]))
+        self.assertEqual(p.evaluate("fixture.session.current.topic_id"), "32")
+        self.assertIn("可按需表决", p.locator(".live-main").inner_text())
+        self.assertIn("收款钱包", p.locator("#miDetail .mi-agenda-hint").inner_text())
+        self.step("skip")
+        p.wait_for_function("fixture.session.current?.topic_id==='11'")
+        self.assertIn("本周无更新", p.locator(".live-main").inner_text())
+        self.assertEqual([c for c in self.calls if c["action"] != "heartbeat"][1:],
+                         [dict(action="skip", session_id="session-123", revision=1, token="t1", force=False)])
+        self.assertEqual(p.evaluate("fixture.called"), [["prepare", ""]])
+        self.step("queue")
+        self.assertIn("已跳过 · In-Progress · #32", p.locator(".live-schedule").inner_text())
+        self.assertIn("讨论中 · Pending · #11", p.locator(".live-schedule").inner_text())
+        p.locator(".live-dialog button").click()
+        self.step("skip")
+        p.wait_for_function("fixture.session.phase==='review'")
+        self.assertEqual(p.locator(".live-main .live-skip").count(), 0)
+        self.assertIn("已跳过 2 项", p.locator(".live-main").inner_text())
+        self.assertEqual(p.evaluate("fixture.called"), [["prepare", ""]])
+
+    def test_popup_skip_requires_explicit_confirmation_if_member_is_typing(self):
+        self.room.update(can_skip=True)
+        self.show(popup=True)
+        with self.page.context.expect_page(timeout=5000) as detached:
+            self.page.locator("#liveEnter").click()
+        popup = detached.value
+        self.addCleanup(popup.close)
+        popup.set_default_timeout(3800)
+        popup.set_viewport_size(dict(width=340, height=610))
+        button = popup.locator(".live-mini .live-skip")
+        button.wait_for()
+        self.assertTrue(button.evaluate("e=>e.getBoundingClientRect().right<=innerWidth"))
+        popup.once("dialog", lambda dialog: dialog.dismiss())
+        button.click()
+        self.assertFalse(any(c["action"] == "skip" for c in self.calls))
+        popup.once("dialog", lambda dialog: dialog.accept())
+        button.click()
+        self.page.wait_for_function("fixture.session.current?.topic_id==='11'")
+        self.assertEqual([c for c in self.calls if c["action"] == "skip"],
+                         [dict(action="skip", session_id="session-123", revision=1, token="t1", force=True)])
+
+    def test_follower_does_not_see_skip_even_on_an_optional_item(self):
+        self.start()
+        self.room.update(member="hanssen", can_skip=False)
+        self.show()
+        self.page.evaluate("""() => {
+          Object.assign(state.agenda.items.in_progress[0], {agenda_label:'无需回复', review_optional:true});
+          renderMeetingItems();
+        }""")
+        self.page.locator("#liveEnter").click()
+        self.page.locator(".live-main [data-live-action=leave]").wait_for()
+        self.assertIn("无需回复", self.page.locator(".live-main").inner_text())
+        self.assertEqual(self.page.locator("[data-live-action=skip]").count(), 0)
+
+    def test_voting_host_can_skip_but_must_finish_their_own_input_first(self):
+        self.start()
+        self.room.update(member="hanssen", host="hanssen", can_skip=True, busy=[])
+        self.show()
+        p = self.page
+        p.locator("#liveEnter").click()
+        p.locator(".mi-own-opinion:enabled").wait_for()
+        p.evaluate("fixture.speech=true")
+        self.step("skip")
+        self.assertFalse(any(c["action"] == "skip" for c in self.calls))
+        self.assertIn("转写", p.locator(".live-main").inner_text())
+        p.evaluate("fixture.speech=false")
+        self.step("skip")
+        p.wait_for_function("fixture.session.current?.topic_id==='11'")
+        self.assertEqual(sum(c["action"] == "skip" for c in self.calls), 1)
 
     def test_host_approval_requires_fresh_confirmation_and_named_exceptions(self):
         self.show()

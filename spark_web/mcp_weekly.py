@@ -114,6 +114,8 @@ def _item(week, row, record, *, full=False):
     template = meeting_drafts._template_choice(row)[1] if row["selectable"] else ""
     result = mcp_tools.pick(row, "topic_id phase source status selectable confirmable past_round needs_reply majority")
     result.update(mcp_tools.pick(row, "terminal_stage followup_floor followup_reason followup_deferred published_floors"))
+    if active and week == mcp_tools.current():
+        result.update(mcp_tools.pick(record, "review_optional agenda_label agenda_hint"))
     result.update(week=week, row_id=checksum(row["key"]), version=row["revision"],
                   project=_public(title, 300), round=_public(row["round"], 60),
                   decision=_public(row["decision"], 80), decision_label=_public(minutes_brief.decision_label(row), 80),
@@ -221,6 +223,7 @@ def check(conn, week="", offset=0):
             "row_id version topic_id project phase round status source decision decision_label budget "
             "reason selectable confirmable suggested_template requires_grant_confirmation "
             "review_scene execution funding_action payout_ckb needs_reply followup_floor "
+            "review_optional agenda_label agenda_hint "
             "followup_deferred followup_reason published_floors")
         item.update(flags=flags, warnings=[_public(w, 300) for w in warnings[:5]], followups=followups[:8],
                     stale_draft_count=len(stale), stale_drafts=[
