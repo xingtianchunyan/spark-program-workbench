@@ -1,4 +1,4 @@
-"""Execute the unpacked panel against the v2.31 server with local SQLite and mocked Chrome."""
+"""Execute the unpacked panel against the paired server with local SQLite and mocked Chrome."""
 import os
 from pathlib import Path
 import unittest
@@ -15,6 +15,14 @@ BASE = "https://spark-workbench-pilot-production.up.railway.app"
 @unittest.skipUnless(hasattr(server, "panel_details"), "Use the v2.31 workbench checkout on PYTHONPATH")
 class ExecutionPanelTest(unittest.TestCase):
     def test_host_switch_then_two_matching_votes_and_final_approval(self):
+        self.run_panel()
+
+    @unittest.skipUnless(hasattr(server.live_meeting, "queued_topics") and
+                         hasattr(server.weekly_minutes, "preserve_skipped_ballot"), "Requires v2.35 workbench")
+    def test_manual_skip_without_votes_or_resolution(self):
+        self.run_panel(skip=True)
+
+    def run_panel(self, skip=False):
         from playwright.sync_api import sync_playwright
         app = fixture.MeetingDraftApiTests()
         app.setUp()
@@ -25,14 +33,22 @@ class ExecutionPanelTest(unittest.TestCase):
             db.execute("UPDATE users SET forum_username='hanssen' WHERE username='operator'")
             db.execute("UPDATE sessions SET token_hash=? WHERE username='operator'",
                        (server._team_token_hash(token),))
-            server.agenda_rounds.sync(db, week, {"590": dict(title="Atlas", bucket="in_progress")}, [], server.utcnow())
+            cards = {"590": dict(title="Atlas", bucket="in_progress")}
+            if skip:
+                cards["591"] = dict(title="Pending quiet", bucket="pending")
+            server.agenda_rounds.sync(db, week, cards, [], server.utcnow())
         cached = {"updated_at": server.utcnow(), "items": {"in_progress": [
             dict(post_id=590, title="Atlas", latest_op_content="Update")]}}
         self.enterContext(patch.object(server, "WALLET_BINDINGS", {"fixture": "hanssen"}))
         self.enterContext(patch.object(server.legacy, "meeting_items_get", return_value=cached))
-        self.enterContext(patch.object(server.legacy, "load_cache", return_value={}))
+        # Model a pre-upgrade cache where neither quiet project was shown.
+        if skip:
+            cached["items"] = {}
+        board = {"classified": {card["bucket"]: [dict(id=topic, title=card["title"])]
+                                for topic, card in cards.items()}} if skip else {}
+        self.enterContext(patch.object(server.legacy, "load_cache", return_value=board))
         self.enterContext(patch.object(server.execution_signals, "describe", return_value=dict(
-            scene="progress", request_floor="15", request_summary="Delivery",
+            scene="progress", request_floor="15", request_summary="Delivery", quiet=skip,
             evidence="Demo & <em>expected</em>")))
         calls, errors = [], []
         pw = self.enterContext(sync_playwright())
@@ -80,9 +96,30 @@ class ExecutionPanelTest(unittest.TestCase):
             p.get_by_role("button", name=label, exact=True).click()
         try:
             p.goto("https://panel.invalid/panel.html")
+            if skip:
+                p.get_by_text("待办 0",exact=True).wait_for()
+                click("全部项目")
+                self.assertEqual(p.locator("main .card").count(),2)
             click("举手主持")
             click("确认")
             p.locator("main h1").filter(has_text="Atlas").wait_for()
+            if skip:
+                self.assertEqual(next(b["topics"] for b in calls if b.get("action")=="start"),["590","591"])
+                click("跳过")
+                p.locator("main h1").filter(has_text="Pending quiet").wait_for()
+                self.assertIn("手动跳过 1 项",p.locator("#tally").inner_text())
+                click("跳过")
+                p.get_by_text("决议阶段已完成",exact=True).wait_for()
+                self.assertIn("手动跳过 2 项",p.locator("main").inner_text())
+                skips = [b for b in calls if b.get("action")=="skip"]
+                self.assertEqual([b["revision"] for b in skips],[1,2])
+                self.assertTrue(all(b["token"] and not b["force"] for b in skips))
+                self.assertFalse(any(b.get("decision") or b.get("defer") for b in calls))
+                self.assertFalse(app.store.query("SELECT * FROM meeting_opinions"))
+                with app.store.read_snapshot() as conn:
+                    self.assertFalse(server.weekly_minutes.resolutions(conn, week))
+                self.assertFalse(errors)
+                return
             p.locator("#proposalTab").click()
             p.locator("#proposalBody h1").filter(has_text="Atlas").wait_for()
             p.locator("#reviewTab").click()
