@@ -130,19 +130,51 @@ def preserve_tracking(state: Path) -> None:
               file=sys.stderr, flush=True)
 
 
+def history_backup(state: Path, version: str) -> bytes:
+    """Keep a write-once private copy outside the exported directory."""
+    if not re.fullmatch("[0-9a-f]{64}", version):
+        raise ValueError("Invalid snapshot version")
+    target = state.parent / f"pre-2.37.2-{version}-project_tracking.json"
+    raw = _tracking_bytes(state / "project_tracking.json")
+    with tempfile.NamedTemporaryFile(dir=state.parent) as tmp:
+        tmp.write(raw)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        try:
+            os.link(tmp.name, target)
+        except FileExistsError:
+            pass
+    saved = _tracking_bytes(target, private=True)
+    if saved != raw:
+        raise ValueError("Timeline backup mismatch")
+    directory = os.open(state.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return saved
+
+
 def run_timeline_job(state: Path, environment: dict, permissions: dict) -> None:
     """An operator must explicitly select an audited snapshot. Never expose the flag to the app."""
     version = environment.pop("SPARK_TIMELINE_FIX_2371", "")
+    history = environment.pop("SPARK_TIMELINE_FIX_2372", "")
+    if history and version:
+        print("Skipped conflicting timeline jobs", flush=True)
+        return
+    flag = "SPARK_TIMELINE_FIX_2372" if history else "SPARK_TIMELINE_FIX_2371"
+    version = history or version
     if not version:
         return
     if not re.fullmatch("[0-9a-f]{64}", version):
-        print("Skipped timeline correction v2.37.1 (invalid version)", flush=True)
+        print("Skipped timeline correction (invalid version)", flush=True)
         return
     try:
-        saved = _tracking_bytes(state.parent / "pre-2.37.0-project_tracking.json", private=True)
+        saved = (history_backup(state, version) if history else
+                 _tracking_bytes(state.parent / "pre-2.37.0-project_tracking.json", private=True))
         subprocess.run([sys.executable, "-m", "spark_web.timeline_maintenance"],
                        input=saved, check=True, timeout=60, **permissions,
-                       env=dict(environment, SPARK_TIMELINE_FIX_2371=version))
+                       env={**environment, flag: version})
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Timeline correction not verified ({type(error).__name__})", file=sys.stderr, flush=True)
 
