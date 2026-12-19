@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import hashlib
 import json
 import re
 import threading
@@ -13,7 +14,9 @@ from typing import Any, Callable
 
 from .config import PROJECT_TRACKING_PATH
 from .forum import clean_html, fetch_topic
+from .lifecycle import completion_disputed, event_status as _event_status
 from .notion import property_value
+from .tracking_dates import apply_forum_dates, date_string as _date, import_dates, report_dates
 
 
 LEGACY_DATABASE_IDS = (
@@ -36,15 +39,24 @@ def _serial(fn):
     return wrapped
 
 
-def load() -> dict:
+def load(*, for_update: bool = False) -> dict:
+    empty = {"updated_at": None, "projects": [], "import_errors": []}
     try:
         value = json.loads(PROJECT_TRACKING_PATH.read_text(encoding="utf-8"))
-        if isinstance(value, dict):
-            value.setdefault("projects", [])
-            return value
-    except (OSError, ValueError):
-        pass
-    return {"updated_at": None, "projects": [], "import_errors": []}
+        rows = value.get("projects") if isinstance(value, dict) else None
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("无效的项目列表")
+        if for_update:
+            ids = {str(row["topic_id"]) for row in rows if row.get("topic_id")}
+            if len(ids) != len(rows):
+                raise ValueError("项目编号缺失或重复")
+        return value
+    except FileNotFoundError:
+        return empty
+    except (OSError, ValueError) as exc:
+        if for_update:
+            raise ValueError("项目跟踪缓存无法安全读取，已停止写入，请先核对原文件") from exc
+        return {**empty, "import_errors": [{"error": "项目跟踪缓存读取失败"}]}
 
 
 def stage_history(topic_id: str) -> list[dict]:
@@ -99,36 +111,13 @@ def _board_posts(board: dict) -> tuple[dict[str, dict], dict[str, str]]:
     return posts, status
 
 
-def _date(value: Any) -> str:
-    return str(value or "")[:10]
-
-
-def _duration_days(text: str) -> int | None:
-    patterns = ((r"(?:duration|timeline|period)\s*[:：-]?\s*(\d+)\s*weeks?", 7),
-                (r"(?:duration|timeline|period)\s*[:：-]?\s*(\d+)\s*months?", 30),
-                (r"(?:周期|工期|时长)\s*[:：-]?\s*(\d+)\s*周", 7),
-                (r"(?:周期|工期|时长)\s*[:：-]?\s*(\d+)\s*个?月", 30))
-    for pattern, multiplier in patterns:
-        match = re.search(pattern, text or "", re.I)
-        if match:
-            return int(match.group(1)) * multiplier
-    return None
-
-
-def _event_status(text: str) -> str | None:
-    rules = (
-        ("Closure", r"\b(?:closed?|closure|terminated?)\b|关停|终止"),
-        ("Completion", r"\b(?:completion|completed|final acceptance)\b|结项|完成验收"),
-        ("Rejection", r"\b(?:rejected?|rejection|declined?)\b|拒绝|不予通过"),
-        ("In-Progress", r"\b(?:approved?|accepted?)\b|批准|通过立项|正式立项"),
-        ("Pending", r"\bpending\b|待定"),
-    )
-    for status, pattern in rules:
-        if re.search(pattern, text or "", re.I | re.S):
-            if status == "Rejection" and re.search(r"\b(?:not|no)\s+(?:a\s+)?(?:rejection|rejected)\b|并非拒绝|不是拒绝", text, re.I):
-                continue
-            return status
-    return None
+def _post_text(post: dict) -> str:
+    # A pasted decision or quoted template is not the author's own decision.
+    cooked = re.sub(r"<(aside|blockquote|pre)\b[^>]*>.*?</\1>", "\n",
+                    post.get("cooked") or "", flags=re.I | re.S)
+    # Avoid joining two fragments around an inline negation into a decision.
+    cooked = re.sub(r"<code\b[^>]*>.*?</code>", " […] ", cooked, flags=re.I | re.S)
+    return re.sub(r"^[ \t]*>.*$", "", clean_html(cooked), flags=re.M).strip()
 
 
 def _topic_events(topic: dict) -> list[dict]:
@@ -141,22 +130,28 @@ def _topic_events(topic: dict) -> list[dict]:
                        "url": topic.get("url", ""), "summary": "提案发布"})
     for post in sorted(posts, key=lambda item: int(item.get("post_number") or 0)):
         number = int(post.get("post_number") or 0)
-        if number <= 1:
+        if number <= 1 or post.get("deleted_at") or post.get("hidden"):
             continue
         if str(post.get("username") or "").lower() not in COMMITTEE_USERS:
             continue
-        text = clean_html(post.get("cooked", ""))
+        text = _post_text(post)
+        # A retrospective report can repeat several earlier decisions.
+        # Store its explicit dates as evidence, never timestamp a new event.
+        if report_dates(text, _date(post.get("created_at")), _date((first or {}).get("created_at"))):
+            continue
+        if completion_disputed(text):
+            for event in events:
+                if event["status"] == "Completion":
+                    event["disputed"] = True
         status = _event_status(text)
-        pending = bool(re.search(r"\bpending\b|待定", text, re.I))
-        if not status and not pending:
+        if not status:
             continue
         event = {"date": _date(post.get("created_at")), "post_number": number,
-                 "url": f"{topic.get('url', '')}/{number}",
+                 "url": f"{topic.get('url', '')}/{number}", "status": status,
                  "summary": re.sub(r"\s+", " ", text).strip()[:240]}
-        if pending:
-            events.append({**event, "status": "Pending"})
-        if status and status != "Pending":
-            events.append({**event, "status": status})
+        if status == "In-Progress" and re.search(r"\bcondition(?:al(?:ly)?|s)?\b|有条件|附条件", text, re.I):
+            event["conditional"] = True
+        events.append(event)
     return events
 
 
@@ -203,6 +198,9 @@ def _update_schedule(value: Any, *date_values: Any) -> list[dict]:
 
 def _schedule_for_row(row: dict) -> list[dict]:
     schedule = _update_schedule(row.get("update_channels"))
+    confirmed = row.get("update_schedule") or []
+    if any(isinstance(item, dict) and item.get("confirmed") is True for item in confirmed):
+        schedule = [dict(item) for item in confirmed if isinstance(item, dict)]
     if not schedule and row.get("manual_update_weekdays"):
         schedule = [{"text": "每周更新", "weekday": ""}]
     for index, item in enumerate(schedule):
@@ -214,10 +212,12 @@ def _schedule_for_row(row: dict) -> list[dict]:
 
 @_serial
 def set_update_weekday(topic_id: str, index: int, weekday: str) -> dict:
-    current = load()
+    current = load(for_update=True)
     row = next((item for item in current["projects"] if str(item.get("topic_id")) == str(topic_id)), None)
     if row is None:
         raise ValueError("未找到该项目")
+    if row.get("agreement_state"):
+        raise ValueError("已有结构化更新约定，请在约定核对中修改")
     if weekday not in (*WEEKDAYS, ""):
         raise ValueError("请选择周一至周日")
     if not row.get("update_channels") and index == 0:
@@ -250,7 +250,9 @@ def _proposal_budget(cooked: str) -> str:
 
 
 def _review_status(current: str) -> str:
-    if current in {"In-Progress", "Completion", "Closure"}:
+    if current == "Closure":
+        return "待核对"
+    if current in {"In-Progress", "Completion"}:
         return "通过"
     if current == "Rejection":
         return "拒绝"
@@ -286,11 +288,12 @@ def _import_current(review: Any, execution: Any) -> str:
 def refresh_from_forum(board: dict, fetcher: Callable[[str], dict] = fetch_topic,
                        scope: str = "active", topic_ids: set[str] | None = None) -> dict:
     from .legacy import load_data
+    from .tracking_evidence import extract
     whitelist = board.get("board_whitelist")
     if whitelist is None:
         whitelist = load_data().get("board_whitelist", {})
-    existing = {str(row.get("topic_id")): row for row in load().get("projects", [])
-                if row.get("topic_id")}
+    previous = load(for_update=True)
+    existing = {str(row["topic_id"]): row for row in previous["projects"]}
     posts, statuses = _board_posts(board)
     active = {"Pre-review", "Submitted", "Pending", "In-Progress"}
     ids = [topic_id for topic_id in posts if
@@ -305,10 +308,14 @@ def refresh_from_forum(board: dict, fetcher: Callable[[str], dict] = fetch_topic
         row = dict(existing.get(topic_id) or {})
         try:
             topic = fetcher(topic_id)
+            if topic.get("id") is not None and str(topic["id"]) != topic_id:
+                raise ValueError("抓取到的主题编号不符，已保留原记录")
             topic["url"] = post.get("url") or f"https://talk.nervos.org/t/{topic_id}"
             topic_posts = topic.get("post_stream", {}).get("posts", [])
             first_post = next((item for item in topic_posts if int(item.get("post_number") or 0) == 1), {})
-            first_text = clean_html(first_post.get("cooked", ""))
+            if not first_post:
+                raise ValueError("抓取内容缺少主帖，已保留原记录")
+            first_text = _post_text(first_post)
             related = current == RELATED_STATUS
             events = _topic_events(topic)
             if related:
@@ -325,16 +332,9 @@ def refresh_from_forum(board: dict, fetcher: Callable[[str], dict] = fetch_topic
             repository, demo = _links_in_topic(topic, completed=current == "Completion")
             proposal_budget = _proposal_budget(first_post.get("cooked", ""))
             if current != "Unknown" and not related and not any(event["status"] == current for event in events):
-                events.append({"date": _date(post.get("last_posted_at") or post.get("created_at")),
+                events.append({"date": "",
                                "status": current, "post_number": None, "url": post.get("url", ""),
                                "summary": "当前 Talk 分类标签"})
-            approved = next((event for event in events if event["status"] == "In-Progress"), None)
-            finished = next((event for event in events if event["status"] in {"Completion", "Closure"}), None)
-            start = row.get("start_date") or (approved or {}).get("date") or ""
-            planned = row.get("planned_completion") or ""
-            duration = _duration_days(first_text)
-            if start and duration and not planned:
-                planned = (dt.date.fromisoformat(start) + dt.timedelta(days=duration)).isoformat()
             row.update({"topic_id": topic_id, "name": post.get("title") or topic.get("title", ""),
                         "proposal_url": post.get("url", ""),
                         "applicant": row.get("applicant") or first_post.get("username") or "",
@@ -343,22 +343,38 @@ def refresh_from_forum(board: dict, fetcher: Callable[[str], dict] = fetch_topic
                         "related_status": BUCKET_STATUS.get(str((whitelist or {}).get(topic_id)), "") if related else "",
                         "tags": post.get("tags") or [], "proposal_date": _date(first_post.get("created_at") or post.get("created_at")),
                         "proposal_created_at": first_post.get("created_at") or post.get("created_at") or "",
-                        "start_date": start, "planned_completion": planned,
                         "repository_url": row.get("repository_url") or repository,
                         "demo_url": row.get("demo_url") or demo,
                         "proposal_budget": proposal_budget or row.get("proposal_budget", ""),
-                        "actual_completion": row.get("actual_completion") or (finished or {}).get("date") or "",
                         "last_activity": _date((topic_posts[-1] if topic_posts else {}).get("created_at")),
-                        "pending_rounds": [event for event in events if event["status"] == "Pending"],
+                        "pending_rounds": [event for event in events if event["status"] == "Pending" and event.get("post_number")],
                         "stages": events})
+            if current == "Closure" and any(e.get("post_number") and e["status"] == "In-Progress" for e in events):
+                row["review_status"] = "通过"
+            complete = not related and not topic.get("_fetch_incomplete")
+            row["evidence_complete"] = complete
+            if complete:
+                # Detect edits and retractions even if a short excerpt or
+                # the extracted date itself is unchanged. Do not store posts.
+                revision = [[p.get(k) for k in ("post_number", "username", "created_at", "updated_at",
+                                                  "hidden", "deleted_at", "cooked")]
+                            for p in sorted(topic_posts, key=lambda p: int(p.get("post_number") or 0))]
+                row["evidence_revision"] = hashlib.sha256(json.dumps(revision).encode()).hexdigest()
+                row["date_evidence"] = extract(topic, events, current)
+            apply_forum_dates(row, first_text, complete=complete)
             row["update_schedule"] = _schedule_for_row(row)
             existing[topic_id] = row
         except Exception as exc:
             errors.append({"topic_id": topic_id, "error": str(exc)})
+    for error in errors:
+        if error["topic_id"] in existing:
+            existing[error["topic_id"]]["evidence_complete"] = False
     projects = sorted(existing.values(), key=lambda row: (row.get("proposal_created_at") or row.get("proposal_date") or "", row.get("topic_id") or ""), reverse=True)
-    result = {"updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-              "projects": projects, "refresh_errors": errors,
-              "import_errors": load().get("import_errors", [])}
+    result = {**previous, "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+              "projects": projects, "refresh_errors": errors}
+    if ids and not errors:
+        result["forum_refreshed_at"] = result["updated_at"]
+        result["forum_refresh_scope"] = "one" if topic_ids else scope
     save(result)
     return result
 
@@ -387,16 +403,21 @@ def _first(values: dict, *names: str) -> Any:
 
 
 def _match_post(name: str, url: str, board: dict) -> dict | None:
-    from .legacy import _all_cached_posts, _project_match_score, topic_id_from_url
-    if url:
+    from .forum import _simplify_project_name
+    from .legacy import _all_cached_posts, topic_id_from_url
+    numbered = re.search(r"(?:^|\s)#(\d{3,})\b", name)
+    if url or numbered:
         try:
-            wanted = topic_id_from_url(url)
+            wanted = topic_id_from_url(url) if url else numbered[1]
+            if numbered and numbered[1] != wanted:
+                return None
             return next((post for post in _all_cached_posts(board) if str(post.get("id")) == wanted), None)
         except ValueError:
-            pass
-    scored = sorted(((_project_match_score(name, post), post) for post in _all_cached_posts(board)),
-                    key=lambda item: item[0], reverse=True)
-    return scored[0][1] if scored and scored[0][0] > 0 else None
+            return None
+    title = _simplify_project_name(name).casefold()
+    matches = [post for post in _all_cached_posts(board)
+               if title and _simplify_project_name(post.get("title")).casefold() == title]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _tracking_match(page: dict, source_key: str, props: dict, projects: dict[str, dict]) -> str | None:
@@ -422,7 +443,7 @@ def _tracking_match(page: dict, source_key: str, props: dict, projects: dict[str
 @_serial
 def sync_funding(notion: Any, config: dict, board: dict | None = None) -> dict:
     """Read only the three configured Notion tables; never run reconciliation."""
-    current = load()
+    current = load(for_update=True)
     projects = {str(row.get("topic_id")): row for row in current.get("projects", []) if row.get("topic_id")}
     board_statuses = _board_posts(board)[1] if board is not None else {}
     errors: list[dict] = []
@@ -471,6 +492,8 @@ def sync_funding(notion: Any, config: dict, board: dict | None = None) -> dict:
             conflicts.append({"topic_id": topic_id, "source": "fund_allocations", "error": "拟资助金额冲突，保留原值"})
         elif not proposed and len({str(amount) for amount in fallback}) > 1:
             conflicts.append({"topic_id": topic_id, "source": "ongoing_projects", "error": "拟资助金额冲突，保留原值"})
+        elif "fund_allocations" in failed_sources or (not proposed and "ongoing_projects" in failed_sources):
+            pass  # A partial read cannot disprove a previously verified allocation.
         elif proposed or fallback:
             wanted = proposed[0] if proposed else fallback[0]
             provenance = "fund_allocations.amount" if proposed else "ongoing_projects.total_funding"
@@ -488,15 +511,31 @@ def sync_funding(notion: Any, config: dict, board: dict | None = None) -> dict:
         if changes:
             row.update(changes)
             updated += 1
-    current.update({"projects": list(projects.values()), "funding_synced_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    if not errors:
+        current["funding_synced_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    current.update({"projects": list(projects.values()),
                     "funding_errors": errors, "funding_conflicts": conflicts, "funding_unmatched": unmatched})
     save(current)
     return {**current, "funding_updated": updated}
 
 
+def _import_timing(row: dict, values: dict, *, new: bool) -> None:
+    import_dates(row, {
+        "start_date": _first(values, "开始日期", "Start Date"),
+        "planned_completion": _first(values, "计划结项日期", "预计完成日期", "Planned Completion"),
+        "actual_completion": _first(values, "实际结项日期", "完成日期", "Actual Completion"),
+    }, new=new)
+    # Weekday edits refer to channel indexes. Reordering the imported channels
+    # can silently move an existing agreement to a different reporting stream.
+    if not row.get("manual_update_weekdays"):
+        row["update_channels"] = _first(values, "约定更新", "更新渠道", "Update Channel") or row.get("update_channels", [])
+        row["update_date"] = row.get("update_date") or _first(values, "约定更新日期", "更新日期", "Update Date")
+    row["update_schedule"] = _schedule_for_row(row)
+
+
 @_serial
 def import_notion_once(notion: Any, board: dict) -> dict:
-    current = load()
+    current = load(for_update=True)
     projects = {str(row.get("topic_id")): row for row in current.get("projects", []) if row.get("topic_id")}
     board_statuses = _board_posts(board)[1]
     errors, imported = [], 0
@@ -526,14 +565,9 @@ def import_notion_once(notion: Any, board: dict) -> dict:
                             "applicant": _first(values, "申请人信息", "申请人", "团队", "Applicant") or row.get("applicant", ""),
                             "review_status": review, "execution_status": execution,
                             "current_status": board_status or _import_current(review, execution),
-                            "start_date": _first(values, "开始日期", "Start Date") or row.get("start_date", ""),
-                            "planned_completion": _first(values, "计划结项日期", "预计完成日期", "Planned Completion") or row.get("planned_completion", ""),
-                            "actual_completion": _first(values, "实际结项日期", "完成日期", "Actual Completion") or row.get("actual_completion", ""),
-                            "update_channels": _first(values, "约定更新", "更新渠道", "Update Channel") or row.get("update_channels", []),
-                            "update_date": _first(values, "约定更新日期", "更新日期", "Update Date") or row.get("update_date", ""),
                             "repository_url": _first(values, "仓库链接", "代码仓库", "Repository URL") or row.get("repository_url", ""),
                             "demo_url": _first(values, "Demo链接", "演示链接", "Demo URL") or row.get("demo_url", "")})
-                row["update_schedule"] = _schedule_for_row(row)
+                _import_timing(row, values, new=topic_id not in projects)
                 projects[topic_id] = row
                 imported += 1
         except Exception as exc:
@@ -562,7 +596,7 @@ def import_text(text: str, board: dict) -> dict:
 def _import_rows(rows: list[list[str]], board: dict, *, persist: bool = True,
                  current: dict | None = None) -> dict:
     headers = [header.lstrip("\ufeff").strip() for header in rows[0]]
-    current = current if current is not None else load()
+    current = current if current is not None else load(for_update=True)
     projects = {str(row.get("topic_id")): row for row in current.get("projects", []) if row.get("topic_id")}
     board_statuses = _board_posts(board)[1]
     imported = 0
@@ -585,14 +619,9 @@ def _import_rows(rows: list[list[str]], board: dict, *, persist: bool = True,
                     "applicant": _first(values, "申请人信息", "申请人", "团队", "Applicant") or row.get("applicant", ""),
                     "review_status": review, "execution_status": execution,
                     "current_status": board_status or _import_current(review, execution),
-                    "start_date": _first(values, "开始日期", "Start Date") or row.get("start_date", ""),
-                    "planned_completion": _first(values, "计划结项日期", "预计完成日期", "Planned Completion") or row.get("planned_completion", ""),
-                    "actual_completion": _first(values, "实际结项日期", "完成日期", "Actual Completion") or row.get("actual_completion", ""),
-                    "update_channels": _first(values, "约定更新", "更新渠道", "Update Channel") or row.get("update_channels", []),
-                    "update_date": _first(values, "约定更新日期", "更新日期", "Update Date") or row.get("update_date", ""),
                     "repository_url": _first(values, "仓库链接", "代码仓库", "Repository URL") or row.get("repository_url", ""),
                     "demo_url": _first(values, "Demo链接", "演示链接", "Demo URL") or row.get("demo_url", "")})
-        row["update_schedule"] = _schedule_for_row(row)
+        _import_timing(row, values, new=topic_id not in projects)
         projects[topic_id] = row
         imported += 1
     current.update({"projects": list(projects.values()), "updated_at": dt.datetime.now(dt.timezone.utc).isoformat()})
@@ -610,7 +639,7 @@ def import_notion_zip(raw: bytes, board: dict) -> dict:
         archive = zipfile.ZipFile(io.BytesIO(raw))
     except (TypeError, zipfile.BadZipFile) as exc:
         raise ValueError("请选择有效的 Notion ZIP 导出文件") from exc
-    current = load()
+    current = load(for_update=True)
     imported = 0
     scanned = 0
     skipped = []

@@ -26,8 +26,8 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
                     fetch_topic, normalized_posts)
 from . import legacy, meeting_agenda, meeting_drafts, committee_agenda, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
-from . import notion_preview, business_records, panel_details, agenda_status
-from . import execution_context, execution_signals, execution_funds
+from . import notion_preview, business_records, panel_details, agenda_status, tracking_review
+from . import execution_context, execution_signals, execution_funds, update_agreements
 from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
 from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
@@ -563,6 +563,40 @@ def _can_confirm_week(session):
         not TEAM_MODE or _committee_talk_name(session.get("forum_username")) == "xingtianchunyan")
 
 
+def _tracking_view(snapshot, session, board=None):
+    with STORE.read_snapshot() as conn:
+        return tracking_review.preview(snapshot, legacy.load_cache() if board is None else board,
+                                       can_review=session["role"] in {"operator", "administrator"},
+                                       conn=conn, week=_meeting_week(None))
+
+
+def _display_agreements(conn, cards, week, *, board=None, snapshot=None):
+    # Decorate only outgoing current cards, never the saved meeting, ballot
+    # checksum, historical minutes, AI context or legacy execution cache.
+    targets = [c for c in cards if c and c.get("bucket") == "in_progress" and not c.get("archived")]
+    if not targets:
+        return
+    if snapshot is None:
+        snapshot = project_tracking.load()
+    rows = {str(r.get("topic_id")): r for r in snapshot.get("projects") or []}
+    statuses = project_tracking._board_posts(legacy.load_cache() if board is None else board)[1]
+    for card in targets:
+        topic = str(card.get("topic_id") or "")
+        stage = statuses.get(topic, "")
+        row = rows.get(topic) or {"topic_id": topic, "current_status": "In-Progress"}
+        if row.get("current_status") != "In-Progress" or stage not in ("", "In-Progress"):
+            continue
+        view = update_agreements.presentation(row, stage, conn=conn, week=week)
+        card["execution"] = {**(card.get("execution") or {}), **view}
+
+
+def _live_view(value):
+    if value.get("current") and not value.get("stale"):
+        with STORE.read_snapshot() as conn:
+            _display_agreements(conn, [value["current"]], value["week"])
+    return value
+
+
 def _include_weeks(value, session):
     with STORE.read_snapshot() as conn:
         value["weeks"] = minutes_view.build(value["meetings"], value["records"], memos=minutes_edit.memos(conn))
@@ -816,6 +850,10 @@ def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
     if info.get("bucket") == "in_progress":
         with STORE.read_snapshot() as conn:
             extra["execution"] = execution_context.describe(conn, topic_id, week)
+            if week == _meeting_week(None):
+                card = dict(topic_id=topic_id, bucket="in_progress", **extra)
+                _display_agreements(conn, [card], week)
+                extra["execution"] = card["execution"]
     return {**extra, "items": items, "number": info.get("number", 1),
             "ballot_rules": meeting_agenda.ballot_rules(), **meeting_agenda.ballot_summary(items),
             "floor":info.get("floor"),"change":info.get("change",""),"bucket":info.get("bucket"),
@@ -871,6 +909,7 @@ def _review_panel(session):
                 cards[-1].update(business_records.liaison_followup(record, closed=cards[-1]["closed"]))
             if info["bucket"] == "in_progress":
                 cards[-1]["execution"] = record.get("execution") or card.get("execution") or {}
+        _display_agreements(conn, cards, week)
     # Include the full agenda in the detail directory, without reviving archived candidates.
     directory = [row for row in panel_details.choices(topics, rounds, agenda, weekly)
                  if row["topic_id"] in visible or
@@ -891,11 +930,14 @@ def _proposal_detail(session, topic):
     pre = _pre_review_decisions(topic)
     meetings = [dict(m) for m in legacy.load_data().get("meetings", []) if isinstance(m, dict)]
     with STORE.read_snapshot() as conn:
-        records = business_records.project(STORE, list(meetings), pre, project_tracking.load(),
+        snapshot = project_tracking.load()
+        records = business_records.project(STORE, list(meetings), pre, snapshot,
                                            connection=conn, board=board, current_week=week)
-        return panel_details.detail(conn, topic=topic, member=_meeting_opinion_identity(session),
-                                    week=week, cached=cached, board=board, weekly=weekly, pre_reviews=pre,
-                                    records=records, meetings=meetings)
+        detail = panel_details.detail(conn, topic=topic, member=_meeting_opinion_identity(session),
+                                      week=week, cached=cached, board=board, weekly=weekly, pre_reviews=pre,
+                                      records=records, meetings=meetings)
+        _display_agreements(conn, [detail], week, board=board, snapshot=snapshot)
+        return detail
 
 
 LAST_REFRESH_AT: float | None = None
@@ -1827,6 +1869,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._serve_proposal_detail(session)
             self.json(200, _review_panel(session))
             return
+        if path == "/api/project-tracking/preview":
+            session = self._session()
+            if not session or self._guest_session():
+                self.json(401, {"error": "请先登录工作台"})
+                return
+            self.json(200, _tracking_view(project_tracking.load(), session))
+            return
         if path == "/api/workbench":
             guest = self._guest_session()
             if guest:
@@ -1848,6 +1897,7 @@ class Handler(BaseHTTPRequestHandler):
             value["records"] = business_records.project(STORE, value.setdefault("meetings", []),
                                                        _pre_review_decisions(), value["project_tracking"],
                                                        board=value.get("board"), current_week=_meeting_week(None))
+            value["project_tracking"] = _tracking_view(value["project_tracking"], session, value.get("board"))
             _include_weeks(value, session)
             value["draft_situation_options"] = {
                 "matters": {key: label for key, label in draft_situations.MATTERS.items()
@@ -2059,7 +2109,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 member = _live_member(session, speech=path != "/api/live-meeting")
                 if path == "/api/live-meeting":
-                    result = live_meeting.state(STORE, member, _meeting_week(None))
+                    result = _live_view(live_meeting.state(STORE, member, _meeting_week(None)))
                 elif path == "/api/voice":
                     result = voice_provider.status()
                 else:
@@ -2297,7 +2347,7 @@ class Handler(BaseHTTPRequestHandler):
                     agenda = _sync_agenda(legacy.meeting_items_get(refresh_if_empty=False))
                     # A stale or filtered browser must not omit this week's candidates.
                     data["topics"] = committee_agenda.topics(agenda)
-                self.json(200, live_meeting.action(STORE, member, _meeting_week(None), data))
+                self.json(200, _live_view(live_meeting.action(STORE, member, _meeting_week(None), data)))
                 return
             if path in {"/api/voice", "/api/voice/vocabulary", "/api/voice/polish"}:
                 member = _live_member(session, speech=True)
@@ -2482,6 +2532,25 @@ class Handler(BaseHTTPRequestHandler):
                             {"original": str(data.get("original") or "")})
                 self.json(200, result)
                 return
+            if path in {"/api/project-tracking/review", "/api/project-tracking/agreement"}:
+                if session["role"] not in {"operator", "administrator"}:
+                    raise PermissionError("请由操作员或管理员核对项目记录")
+                data = self.body_json(max_bytes=8192)
+                agreement = path.endswith("/agreement")
+                try:
+                    if agreement:
+                        value = update_agreements.decide(data, session["username"], legacy.load_cache)
+                    else:
+                        value = tracking_review.decide(data, session["username"], legacy.load_cache,
+                                                       project_result=False)
+                except tracking_review.Conflict as exc:
+                    self.json(409, {"error": str(exc)})
+                    return
+                STORE.audit(session["username"], "project_tracking_agreement" if agreement else "project_tracking_review",
+                            str(data["topic_id"]), {"field": "agreement" if agreement else data["field"],
+                                                   "action": data["action"]})
+                self.json(200, _tracking_view(value, session))
+                return
             if path == "/api/project-tracking/refresh":
                 if session["role"] == "viewer":
                     raise PermissionError("只读用户不能重建项目跟踪数据")
@@ -2491,7 +2560,7 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "project_tracking_refreshed", "",
                             {"projects": len(value.get("projects") or []),
                              "errors": len(value.get("refresh_errors") or [])})
-                self.json(200, value)
+                self.json(200, _tracking_view(value, session))
                 return
             if path == "/api/project-tracking/refresh-one":
                 if session["role"] == "viewer":
@@ -2503,7 +2572,7 @@ class Handler(BaseHTTPRequestHandler):
                     legacy.load_cache() or {}, topic_ids={topic_id})
                 STORE.audit(session["username"], "project_tracking_topic_refreshed", topic_id,
                             {"errors": len(value.get("refresh_errors") or [])})
-                self.json(200, value)
+                self.json(200, _tracking_view(value, session))
                 return
             if path == "/api/project-tracking/sync-funding":
                 if session["role"] == "viewer":
@@ -2514,7 +2583,7 @@ class Handler(BaseHTTPRequestHandler):
                                                       WORKSPACE, legacy.load_cache() or {})
                 STORE.audit(session["username"], "project_tracking_funding_read", "notion",
                             {"updated": value.get("funding_updated", 0), "errors": len(value.get("funding_errors") or [])})
-                self.json(200, value)
+                self.json(200, _tracking_view(value, session))
                 return
             if path == "/api/project-tracking/update-weekday":
                 if session["role"] == "viewer":
@@ -2524,7 +2593,7 @@ class Handler(BaseHTTPRequestHandler):
                     str(data.get("topic_id") or ""), int(data.get("index", -1)), str(data.get("weekday") or ""))
                 STORE.audit(session["username"], "project_tracking_weekday_updated", str(data.get("topic_id") or ""),
                             {"index": data.get("index"), "weekday": data.get("weekday")})
-                self.json(200, value)
+                self.json(200, _tracking_view(value, session))
                 return
             if path == "/api/project-tracking/import-notion":
                 if session["role"] == "viewer":
@@ -2533,7 +2602,7 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "project_tracking_imported", "notion",
                             {"imported": value.get("imported", 0),
                              "errors": value.get("import_errors") or []})
-                self.json(200, value)
+                self.json(200, _tracking_view(value, session))
                 return
             if path == "/api/project-tracking/import-text":
                 if session["role"] == "viewer":
@@ -2542,7 +2611,7 @@ class Handler(BaseHTTPRequestHandler):
                                                      legacy.load_cache() or {})
                 STORE.audit(session["username"], "project_tracking_imported", "text",
                             {"imported": value.get("imported", 0)})
-                self.json(200, value)
+                self.json(200, _tracking_view(value, session))
                 return
             if path == "/api/project-tracking/import-zip":
                 if session["role"] == "viewer":
@@ -2553,7 +2622,7 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "project_tracking_imported", "zip",
                             {"imported": value.get("imported", 0),
                              "csv_scanned": value.get("csv_scanned", 0)})
-                self.json(200, value)
+                self.json(200, _tracking_view(value, session))
                 return
             if path == "/api/tone":
                 if session["role"] == "viewer":

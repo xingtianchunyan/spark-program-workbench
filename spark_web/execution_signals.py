@@ -6,7 +6,7 @@ import json
 import hashlib
 import re
 
-from . import first_payment, funding_notices, project_tracking
+from . import first_payment, funding_notices, lifecycle, project_tracking, report_periods
 from .forum import clean_html
 from .meeting_agenda import BEIJING
 
@@ -82,11 +82,9 @@ _FINAL = re.compile(r"结项|尾款|最终验收|最终评审|剩余(?:全部)?(
                     r"project (?:completion|closure|closeout)|(?:remaining|outstanding) (?:grant|funds?|funding|balance|payment)|request(?:ing)? (?:the )?balance)\b", re.I)
 _REVIEW = re.compile(r"评审|审查|验收|审核|复核|\breview\b|\bacceptance\b|\bapproval\b", re.I)
 _PAY = re.compile(r"拨款|拨付|发放|放款|打款|资金|付款|支付|款项|尾款|\b(?:payment|payout|funds?|funding|"
-                  r"disburs(?:e|ement)|installment|tranche|(?:remaining|outstanding) (?:grant|balance)|release.{0,18}%)\b", re.I)
+                  r"disburs(?:e|ement)|installment|tranche|(?:remaining|outstanding) (?:grant|balance))\b|"
+                  r"\brelease\s+(?:(?:the|next|remaining|final|another)\s+){0,2}\d+(?:\.\d+)?\s*[%％]", re.I)
 _QUESTION = re.compile(r"能否|如何|请问|是否可以|[?？]|\b(?:could you|can the committee|please (?:confirm|advise))\b", re.I)
-_PROGRESS = re.compile(r"周报|进度|进展|更新了|完成了?|实现了?|修复|上线|部署|集成|已提交|发布了|测试结果|"
-                       r"\b(?:week\s*#?\d+|weekly update|progress|shipped|implemented|released|deployed|"
-                       r"integrated|completed|finished|fixed|built|merged|added|test results?|changelog)\b", re.I)
 _EVIDENCE = re.compile(r"交付|阶段目标|验收|里程碑|补充|演示|测试|报告|录屏|仓库|提交记录|"
                        r"\b(?:M\d+|milestones?|deliverables?|scope|checklist|demo|tests?|video|evidence|documentation|"
                        r"repository|report|recording|walkthrough|release notes|proof|logs?|clarification|results?)\b", re.I)
@@ -95,16 +93,13 @@ _RECEIPT = re.compile(r"收款地址|钱包地址|已收(?:款|到)|确认收到
 _COURTESY = re.compile(r"(?:thanks?|thank you|great|got it|noted|ok(?:ay)?|谢谢|感谢|好的|收到|明白|了解)"
                        r"(?: (?:so much|very much|again|all|everyone|team|for (?:the |your )?(?:update|reply|feedback|support))|"
                        r"(?:大家|各位|委员会)?(?:支持|回复|了|明白了|知道了)?)?", re.I)
-_APPROVED = re.compile(r"立项通过|通过立项|同意立项|批准立项|同意资助|"
-                       r"\bapproved (?:your |the |this )?(?:[^.\n]{0,80}proposal|project|grant)\b|"
-                       r"\b(?:proposal|project) (?:has been |is )(?:conditionally )?approved", re.I)
 _ASK_INFO = re.compile(r"补充(?:说明|材料|证据)|请.{0,16}(?:澄清|提供|说明)|"
                        r"\b(?:please|could you|need you to).{0,32}(?:clarify|provide|share|explain|submit)\b", re.I)
 _REMIND = re.compile(r"提醒.{0,20}更新|催更|请.{0,18}(?:更新|汇报进度)|"
                      r"\b(?:(?:update|progress report) reminder|(?:reminder|overdue|please|could you).{0,50}(?:update|progress report))\b", re.I)
 _ENCOURAGE = re.compile(r"感谢.{0,20}(?:持续|稳定|定期)更新|继续加油|"
                         r"\b(?:keep up the good work|great progress|thanks? for (?:the |your )?(?:regular|consistent) updates)\b", re.I)
-_TRANSFER_DATE = re.compile(r"(?:on|于|日期[：:]?)\s*(20\d\d-\d\d-\d\d)(?!\d)", re.I)
+_TRANSFER_DATE = re.compile(rf"(?:{first_payment._PAID.pattern})\s*(?:on|于|日期[：:]?)\s*(20\d\d-\d\d-\d\d)(?!\d)", re.I)
 _PAID_ON = re.compile(r"已于\s*(20\d\d-\d\d-\d\d)\s*(?:发放|支付|转账|拨付|打款)")
 _SCOPE = re.compile(r"同意.{0,12}(?:调整|变更|缩减|新增)|确认.{0,10}交付范围|"
                     r"(?:approv(?:e|ed)|agreed?).{0,24}(?:adjustment|change|revised scope|reduction)", re.I)
@@ -150,6 +145,20 @@ def request_digest(text):
     return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
 
 
+def _first_transfer_date(text, posted):
+    """A payment notice alone is not a dated start for follow-up."""
+    dates = set()
+    for clause in re.split(r"[。！!；;\n]|(?<=[.?？])\s+", text):
+        if not (first_payment._FIRST.search(clause) or "首款" in clause):
+            continue
+        if first_payment._NUMBERED.search(clause) or first_payment._NOT_PAID.search(clause):
+            continue
+        transfer = _PAID_ON.search(clause) or _TRANSFER_DATE.search(clause)
+        if transfer and posted and (paid := _day(transfer[1])) and paid <= posted:
+            dates.add(transfer[1])
+    return dates.pop() if len(dates) == 1 else ""
+
+
 def observe(posts, author, project, *, incomplete=False):
     """Keep compact facts from *all* floors so replies beyond the last five survive."""
     events = []
@@ -165,31 +174,31 @@ def observe(posts, author, project, *, incomplete=False):
             event["digest"] = request_digest(text)
         if floor != 1 and user == author:
             flags, excerpt = _intent(text)
-            progress = bool(_PROGRESS.search(text))
-            if _RECEIPT.search(text) and not re.search(r"周报|进展|week(?:ly)?\s+(?:update|\d+)|implemented|shipped", text, re.I):
-                progress = False
+            event.update(report_periods.report_evidence(text, flags))
+            progress = event["progress"]
+            if progress:
+                event["posted_at"] = str(post.get("created_at") or "")
             plain = " ".join(re.sub(r"@[.\w-]+|[\W_]+", " ", text).split())
+            supplement = (event["report_kind"] not in ("reference", "receipt", "promise") and
+                          bool(progress or _EVIDENCE.search(text) or ("https://" in text and not _RECEIPT.search(text))))
             event.update(flags=flags, updated=post.get("updated_at") or post.get("created_at") or "",
                          courtesy=bool(not flags and not progress and _COURTESY.fullmatch(plain)),
-                         summary=excerpt or " ".join(text.split())[:230],
-                         progress=progress, supplement=bool(progress or _EVIDENCE.search(text) or
-                                                          ("https://" in text and not _RECEIPT.search(text))))
+                         summary=excerpt or " ".join(text.split())[:230], supplement=supplement)
         elif user != author:
             # Retain compact, topic-scoped committee evidence for notices which
             # predate draft tracking. Never scan an applicant's confirmation.
             if floor > 1 and (notice := funding_notices.extract(text)):
                 event["funding_notice"] = notice
-            transfer = _PAID_ON.search(text)
             first = bool((first_payment._FIRST.search(text) or "首款" in text) and
-                         (transfer or first_payment._PAID.search(text)) and not first_payment._UNCONFIRMED.search(text))
+                         (_PAID_ON.search(text) or first_payment._PAID.search(text))
+                         and not first_payment._UNCONFIRMED.search(text))
             if first:
-                if not transfer:
-                    transfer = next((m for clause in re.split(r"[。！!；;\n]|(?<=\.)\s+", text)
-                                     if first_payment._PAID.search(clause) and (m := _TRANSFER_DATE.search(clause))), None)
-                event["first_payment"] = transfer[1] if transfer else ""
+                event["first_payment"] = _first_transfer_date(text, day)
+                if event["first_payment"]:
+                    event["explicit_transfer_date"] = True
             if _SCOPE.search(text):
                 event["scope"] = True
-            if _APPROVED.search(text):
+            if lifecycle.event_status(text) == "In-Progress":
                 event["approval"] = True
             elif not first:
                 if _REMIND.search(text):
@@ -207,25 +216,34 @@ def observe(posts, author, project, *, incomplete=False):
             links = re.findall(r'https?://[^\s"<>]{1,240}', text)
             event["materials"] = list(dict.fromkeys(lines[:4] + links[:3]))
         events.append(event)
-    fields = ("agreed_start", "start_date", "first_payment_date", "update_date", "update_schedule",
+    fields = ("agreed_start", "first_payment_date", "update_date", "update_schedule", "manual_update_weekdays",
               "repository_url", "demo_url", "acceptance_criteria")
     tracking = {key: project[key] for key in fields if project.get(key)}
-    # project_tracking historically synthesized start_date from approval even
-    # when the applicant never agreed to begin on that date.
-    if any(e.get("status") == "In-Progress" and e.get("date") == tracking.get("start_date")
-           for e in project.get("stages") or []):
-        tracking.pop("start_date", None)
-    return dict(events=events, tracking=tracking, incomplete=incomplete,
-                observed=datetime.now(BEIJING).date().isoformat())
+    now = datetime.now(BEIJING)
+    source = dict(events=events, tracking=tracking, incomplete=incomplete, observed=now.date().isoformat())
+    if any(isinstance(s, dict) and s.get("confirmed") is True and s.get("time")
+           for s in tracking.get("update_schedule", [])):
+        source["observed_at"] = now.isoformat(timespec="seconds")
+    return source
 
 
-def _timing(events, tracking, policy, now, result):
-    start = _day(policy.get("agreed_start") or tracking.get("agreed_start") or tracking.get("start_date"))
+def _timing(events, tracking, policy, now, result, observed_at=None):
+    # Old execution_history may contain a synthetic start_date. Correcting a
+    # stage can make the dates differ, but cannot turn it into an agreement.
+    start = _day(policy.get("agreed_start") or tracking.get("agreed_start"))
     basis = "约定开始日期"
+    approved = max((e["floor"] for e in events if e.get("approval")), default=1)
     if not start:
-        start = _day(policy.get("first_payment_date") or tracking.get("first_payment_date") or
-                     next((e["first_payment"] for e in events if e.get("first_payment")), ""))
+        start = _day(policy.get("first_payment_date") or tracking.get("first_payment_date"))
         basis = "首款实际发放日期"
+    if not start:
+        # A legacy observation contains only the extracted date, not enough
+        # text to distinguish a first transfer from a later payment or a plan.
+        anchor = next((e.get("date") for e in events if e["floor"] == approved), "")
+        transfers = {e["first_payment"] for e in events if e.get("explicit_transfer_date")
+                     and e.get("first_payment") and e["floor"] >= approved}
+        if len(transfers) == 1 and anchor and min(transfers) >= anchor:
+            start = _day(transfers.pop())
     if not start:
         result["warning"] = "缺少约定开始日和实际首款日期，暂不推断逾期"
         return
@@ -234,25 +252,37 @@ def _timing(events, tracking, policy, now, result):
     if policy.get("first_due_date") and due and due < start:
         result.update(warning="首次应更新日早于开始日，请核对", quiet=False, recommendation="")
         return
-    if not due or due < start:
-        days = {x.get("weekday") for x in tracking.get("update_schedule", []) if isinstance(x, dict)}
-        weekdays = [n for n, name in enumerate(project_tracking.WEEKDAYS) if name in days]
-        if len(weekdays) > 1:
-            result["warning"] = "有多个约定更新日，请核对首次应更新日期"
-            return
-        offset = (weekdays[0] - start.weekday()) % 7 if weekdays else 7
-        due = start + timedelta(days=offset or 7)
-    approved = max((e["floor"] for e in events if e.get("approval")), default=1)
     valid = [e for e in events if e["floor"] > approved and e.get("date") and str(start) <= e["date"] <= str(now)]
-    updates = [e for e in valid if e.get("progress")]
-    last = updates[-1] if updates else {}
-    result["last_update"] = last.get("date", "")
-    # Map each report to its deadline. Multiple posts in one cycle count once.
-    cycles = {max(0, ((_day(e["date"]) - due).days + 6) // 7) for e in updates}
+    if any((e.get("applicant") or e.get("progress")) and not e.get("report_kind") for e in valid):
+        result.update(warning="旧记录缺少周报归属依据，请刷新后核对", recommendation="")
+        return
+    cycles = {}
+    try:
+        schedule = report_periods.weekly_schedule(tracking, start, due if due and due >= start else None)
+        for event in valid:
+            if event.get("progress") and event.get("report_kind") == "report":
+                cycles.setdefault(schedule.cycle(event), event)
+    except ValueError as exc:
+        result.update(warning=str(exc), recommendation="")
+        return
     current = max(cycles, default=-1)
-    next_due = due + timedelta(weeks=current + 1)
+    last = cycles.get(current, {})
+    result["last_update"] = last.get("date", "")
+    deadline = schedule.deadline(current + 1)
+    next_due = deadline.date()
+    if schedule.clock:
+        result["due_at"] = deadline.isoformat(timespec="minutes")
     result["due_date"] = str(next_due)
     gap = (now - next_due).days
+    if schedule.clock:
+        # Do not start the next full day of grace at Beijing midnight when
+        # the agreement specifies a later hour. Never read the live clock.
+        instant = datetime.combine(now, datetime.min.time(), BEIJING)
+        if _day(observed_at) == now:
+            observed = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+            if observed.tzinfo:
+                instant = observed
+        gap = (instant - deadline).days
     reminders = [e for e in valid if e.get("decision") == "提醒更新"
                  and e["floor"] > last.get("floor", 1)]
     if gap >= policy["late_days" if last else "first_days"]:
@@ -274,7 +304,8 @@ def _timing(events, tracking, policy, now, result):
         result["reason"] = "等待首次更新"
         return
     previous = next((e for e in reversed(valid) if e.get("decision") == "肯定与鼓励"), None)
-    if (gap < 0 and all(current - i in cycles for i in range(policy["encourage_cycles"])) and
+    if (gap < 0 and all(i in cycles and schedule.on_time(cycles[i], i)
+                        for i in range(current, current - policy["encourage_cycles"], -1)) and
             (not previous or (previous["floor"] < last["floor"] and
                               (now - _day(previous["date"])).days >= 7 * policy["encourage_cooldown"]))):
         result.update(quiet=False, needs_reply=True, recommendation="肯定与鼓励", reason="已连续按期更新",
@@ -381,10 +412,10 @@ def evaluate(source, policy, *, now, publications=()):
     if source.get("incomplete") or any(not e.get("date") for e in events if e.get("progress")):
         result.update(warning="论坛记录不完整，请核对更新和申请", quiet=False, recommendation="")
     else:
-        _timing(events, tracking, policy, now, result)
+        _timing(events, tracking, policy, now, result, source.get("observed_at"))
     if result["quiet"] and result["reason"] == "本周无需主动回复":
         week = now - timedelta(days=(now.weekday() - 2) % 7)
-        ordinary = next((e for e in reversed(events) if e.get("progress")
+        ordinary = next((e for e in reversed(events) if e.get("report_kind") == "report"
                          and str(week) <= e["date"] <= str(now)), None)
         if ordinary:
             result.update(reason="普通进展，未申请评审或拨款", request_floor=str(ordinary["floor"]),
