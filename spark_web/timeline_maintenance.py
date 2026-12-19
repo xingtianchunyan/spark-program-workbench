@@ -1,4 +1,4 @@
-"""Offline correction for the eight verified false completions from v2.36.0.
+"""Bounded offline repairs for two independently audited timeline snapshots.
 
 Only the Railway startup job runs this, before the web and MCP processes.
 The read-only projection uses eligibility(); it cannot invoke the job.
@@ -115,6 +115,62 @@ def _prepare(state, statuses):
     return result
 
 
+def prepare_history(state, statuses):
+    """Audit all selected fields and rehearse undo before a single atomic replace."""
+    from . import legacy, timeline_history as history
+
+    actor = "system:timeline-2372"
+    board = legacy.load_cache()
+    _require(statuses == tracking._board_posts(board)[1])
+    result = deepcopy(state)
+    rows = result["projects"]
+    index = {str(r["topic_id"]): r for r in rows if r.get("topic_id")}
+    _require(len(rows) == len(index) == 141 and len(history.TARGETS) == 81)
+    changes = []
+    for topic in history.TARGETS:
+        row = index[topic]
+        stage = statuses.get(topic, "")
+        _require(history.check(row, stage) == "eligible")
+        for field, value, reason in history.plan(topic):
+            before = row[field]
+            _require(before and before != value)
+            review.apply_decision(result, dict(topic_id=topic, field=field, value=value, action="manual",
+                                  version=review._key([row, stage]), reason=reason), actor, board)
+            event = row["date_review_log"][-1]
+            _require(event["user"] == actor and event["action"] == "manual" and event["field"] == field
+                     and event["before"] == before and event["after"] == row[field] == value
+                     and event["reason"] == reason and review._can_undo(row, event, stage))
+            changes.append((topic, field, event["id"]))
+    _require(len(changes) == len(set((t, f) for t, f, _ in changes)) == 86)
+    _require(not any(r.get(FIELD) and (r.get("current_status") != "Completion" or
+                     (r.get("start_date") or "") > r[FIELD]) for r in rows))
+    # Exercise the real optimistic locks in reverse order, including for a
+    # second field on the same record. Restore audit-only keys for comparison.
+    restored = deepcopy(result)
+    by_id = {str(r["topic_id"]): r for r in restored["projects"]}
+    for topic, field, event_id in reversed(changes):
+        row = by_id[topic]
+        review.apply_decision(restored, dict(topic_id=topic, field=field, action="undo",
+                              history_id=event_id, version=review._key([row, statuses.get(topic, "")])),
+                              actor, board)
+    for key in ("updated_at", "last_reviewed_at"):
+        restored.pop(key)
+        if key in state:
+            restored[key] = state[key]
+    for before, row in zip(state["projects"], restored["projects"], strict=True):
+        if str(before["topic_id"]) not in history.TARGETS:
+            continue
+        _require(len(row.pop("date_review_log")) == 2 * len(list(history.plan(str(before["topic_id"])))))
+        if "date_review_log" in before:
+            row["date_review_log"] = []
+        for key in ("date_sources", "date_reviews"):
+            _require(row[key] == {})
+            if key not in before:
+                row.pop(key)
+    _require(review._key(restored) == review._key(state))
+    return result
+
+
 def _read(path):
     with open(path, "rb", opener=lambda name, flags: os.open(
             name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
@@ -122,7 +178,7 @@ def _read(path):
         return stream.read()
 
 
-def _replace_checked(path, backup: bytes, version: str):
+def _replace_checked(path, backup: bytes, version: str, *, history=False):
     from .mcp_timeline import board_statuses, snapshot_version
 
     original = _read(path)
@@ -130,7 +186,7 @@ def _replace_checked(path, backup: bytes, version: str):
     _require(review._key(state) == review._key(json.loads(backup, object_pairs_hook=_unique)))
     statuses = board_statuses()
     _require(snapshot_version(state, statuses) == version)
-    updated = _prepare(state, statuses)
+    updated = prepare_history(state, statuses) if history else _prepare(state, statuses)
     raw = json.dumps(updated, indent=2, ensure_ascii=False, allow_nan=False).encode()
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         pending = os.path.join(tmp, "timeline.json")
@@ -143,7 +199,7 @@ def _replace_checked(path, backup: bytes, version: str):
     _require(_read(path) == raw)
 
 
-def correct(backup: bytes, version: str):
+def correct(backup: bytes, version: str, *, history=False):
     # Linux deployment only. Lock the directory, which survives replacement
     # of the file. The regular writer is not started until this job exits.
     import fcntl
@@ -153,7 +209,7 @@ def correct(backup: bytes, version: str):
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _replace_checked(path, backup, version)
+        _replace_checked(path, backup, version, history=history)
         os.fsync(directory)
     finally:
         os.close(directory)
@@ -161,15 +217,19 @@ def correct(backup: bytes, version: str):
 
 def main():
     version = os.environ.get("SPARK_TIMELINE_FIX_2371")
-    if not version:
+    selected = os.environ.get("SPARK_TIMELINE_FIX_2372")
+    if selected and version:
+        return 1
+    if not version and not selected:
         return 0
+    label = "v2.37.2" if selected else "v2.37.1"
     try:
-        correct(sys.stdin.buffer.read(), version)
+        correct(sys.stdin.buffer.read(), selected or version, history=bool(selected))
     except Exception:
         # Never include private snapshot bytes, file paths or row details in logs.
-        print("Skipped timeline correction v2.37.1", flush=True)
+        print(f"Skipped timeline correction {label}", flush=True)
         return 1
-    print("Verified timeline correction v2.37.1 (8 fields)", flush=True)
+    print(f"Verified timeline correction {label} ({86 if selected else 8} fields)", flush=True)
     return 0
 
 
