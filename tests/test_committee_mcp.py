@@ -223,6 +223,18 @@ class CommitteeTest(unittest.TestCase):
                     self.assertFalse(t["annotations"]["openWorldHint"])
                 r = await rpc("tools/call", name="my_profile", arguments={})
                 self.assertIn("hanssen", r.text)
+                from spark_web import project_tracking
+                with tempfile.TemporaryDirectory() as root, patch.object(
+                        project_tracking, "PROJECT_TRACKING_PATH", Path(root)/"test.json"):
+                    project_tracking.save({"projects":[dict(topic_id=101, actual_completion="2026-12-17")]})
+                    original = headers["Authorization"]
+                    denied = await rpc("tools/call", name="list_timeline", arguments={})
+                    self.assertNotIn("actual_completion", denied.text)
+                    headers["Authorization"] = "Bearer "+self.web("create", wallet="wallet2", prepare=False)["token"]
+                    for name, args in (("list_timeline", {"topic_id":"101"}), ("list_projects", {"bucket":"timeline"})):
+                        response = await rpc("tools/call", name=name, arguments=args)
+                        self.assertIn("2026-12-17", response.text)
+                    headers["Authorization"] = original
                 project = await rpc("tools/call", name="get_project", arguments={"topic_id":"101"})
                 self.assertIn("version", project.text)
                 # Exercise the real Streamable HTTP tool schema, not only the Python helpers.

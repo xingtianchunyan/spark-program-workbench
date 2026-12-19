@@ -1,4 +1,4 @@
-"""Project date review. Projection is pure. Only decide() commits a field."""
+"""Project date review. Projection is pure. decide() persists a decision. apply_decision() only edits its input."""
 from __future__ import annotations
 
 import datetime as dt
@@ -254,6 +254,16 @@ def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=Non
 
 @tracking._serial
 def decide(data: dict, actor: str, board=None, *, project_result=True):
+    state = tracking.load(for_update=True)
+    if callable(board):
+        board = board()
+    apply_decision(state, data, actor, board)
+    tracking.save(state)
+    return preview(state, board, can_review=True) if project_result else state
+
+
+def apply_decision(state, data: dict, actor: str, board=None) -> None:
+    """Validate and audit one field on an isolated snapshot. No persistence."""
     if not isinstance(data, dict):
         raise ValueError("请提交单个字段")
     field, action = data.get("field"), data.get("action")
@@ -264,12 +274,9 @@ def decide(data: dict, actor: str, board=None, *, project_result=True):
     if not isinstance(reason, str) or len(reason) > 500:
         raise ValueError("核对依据限 500 字")
     reason = reason.strip()
-    state = tracking.load(for_update=True)
     row = next((r for r in state["projects"] if str(r["topic_id"]) == topic), None)
     if not row or row.get("current_status") == tracking.RELATED_STATUS:
         raise ValueError("未找到可复核的独立提案")
-    if callable(board):
-        board = board()
     stage = tracking._board_posts(board)[1].get(topic, "") if board else ""
     review = _review(row, stage, True)
     if data.get("version") != review["version"]:
@@ -319,5 +326,3 @@ def decide(data: dict, actor: str, board=None, *, project_result=True):
     event.update(after=row.get(field) or "", after_key=_key(_previous(row, field)))
     row.setdefault("date_review_log", []).append(event)
     state.update(updated_at=now, last_reviewed_at=now)
-    tracking.save(state)
-    return preview(state, board, can_review=True) if project_result else state
