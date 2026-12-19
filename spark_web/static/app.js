@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.35.1";
+const CLIENT_BUILD="2.36.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -15,7 +15,29 @@ function clientSignal(action){return fetch(`/api/client/${action}`,{method:'POST
 window.addEventListener('pageshow',()=>clientSignal('open'));
 window.addEventListener('pagehide',()=>{const body=new Blob([JSON.stringify({client_id:pageClientId})],{type:'application/json'});if(!navigator.sendBeacon('/api/client/close',body))clientSignal('close')});
 setInterval(()=>clientSignal('heartbeat'),15000);
-async function api(path,options={},csrfRetry=true){const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;const r=await fetch(path,request);let v;try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}if(!r.ok&&r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){const freshResponse=await fetch('/api/workbench',{cache:'no-store'});if(freshResponse.ok){const fresh=await freshResponse.json();csrf=fresh.session?.csrf_token||'';state=fresh;return api(path,options,false)}}if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,approvalConfirmation:v.approval_confirmation,firstPaymentConfirmation:v.first_payment_confirmation,usd_change:v.usd_change,status:r.status});return v}
+async function api(path,options={},csrfRetry=true){
+  const signer=state?.session?.draft_identity?.account;
+  const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};
+  if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;
+  const r=await fetch(path,request);
+  let v;
+  try{v=await r.json()}catch{v={error:`HTTP ${r.status}`}}
+  if(r.status===403&&csrfRetry&&/CSRF/i.test(v.error||'')){
+    const freshResponse=await fetch('/api/workbench',{cache:'no-store'});
+    if(freshResponse.ok){
+      const fresh=await freshResponse.json();
+      // A retry must not sign a confirmed draft under another tab's new session.
+      if((path==='/api/ai/draft'||path==='/api/ai/drafts/choices')&&signer!==fresh.session?.draft_identity?.account){
+        throw new Error('登录身份已变化，已停止起草。请刷新页面并核对署名。');
+      }
+      csrf=fresh.session?.csrf_token||'';
+      state=fresh;
+      return api(path,options,false)
+    }
+  }
+  if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,approvalConfirmation:v.approval_confirmation,firstPaymentConfirmation:v.first_payment_confirmation,usd_change:v.usd_change,status:r.status});
+  return v
+}
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
 function tag(s){return `<span class="tag ${esc(s)}">${esc(s||"unknown")}</span>`}
 function empty(text){return `<div class="empty">${esc(text)}</div>`}
@@ -916,6 +938,16 @@ function meetingDraftPayload(row,options=draftGenerationOptions(),plan=meetingDr
   return {...common,...evidence,meeting_id:plan.meeting_id,resolution_index:row.resolution_index,
     resolution_fingerprint:row.resolution_fingerprint,match_reason:row.match_reason};
 }
+function rewriteConfirmation(number,original,character,fallback=''){
+  const signer=state.session?.draft_identity;
+  const name=signer?.name||'本地模板（未绑定登录身份）';
+  const signature=original?.account&&original.account!==signer?.account
+    ?'署名将从 '+(original.name||original.account)+' 改为 '+name
+    :'本次署名为 '+name;
+  const voice=fallback?'原口吻 '+fallback+' 已停用或不可用，将使用默认口吻':'本次口吻为 '+(character||'默认口吻');
+  return '重新生成回复 #'+number+' 将替换当前正文，归档本轮批注和审阅记录，开始新一轮审阅。\n'+
+    signature+'。'+voice+'。继续吗？';
+}
 async function chooseDraftGeneration(payload, title=''){
   const result=await api('/api/ai/drafts/choices',{method:'POST',body:JSON.stringify(payload)});
   if(!result.drafts.length)return {};
@@ -933,7 +965,8 @@ async function chooseDraftGeneration(payload, title=''){
     for(const draft of result.drafts){
       const label=draft.status==='reviewed'?'已审阅':'待审阅';
       const kind=labels[draft.notice_format]||'回复';
-      const option=new Option(`${kind} #${draft.reply_number} · ${label} · ${fmtDate(draft.created_at)}`,String(draft.id));
+      const signed=draft.signer?' · 署名 '+(draft.signer.name||draft.signer.account):'';
+      const option=new Option(`${kind} #${draft.reply_number}${signed} · ${label} · ${fmtDate(draft.created_at)}`,String(draft.id));
       option.disabled=!canReplace(draft);
       select.add(option);
     }
@@ -949,7 +982,10 @@ async function chooseDraftGeneration(payload, title=''){
     box.querySelector('form').onsubmit=event=>{
       event.preventDefault();
       const draft=result.drafts.find(row=>String(row.id)===select.value);
-      if(draft&&canReplace(draft))finish({target_id:draft.id,target_revision:draft.revision});
+      if(!draft||!canReplace(draft))return;
+      if(draft.signer?.account&&draft.signer.account!==state.session?.draft_identity?.account&&
+          !confirm(rewriteConfirmation(draft.reply_number,draft.signer,payload.character)))return;
+      finish({target_id:draft.id,target_revision:draft.revision});
     };
     box.querySelector('[data-new]').onclick=()=>finish({});
     box.querySelector('[data-cancel]').onclick=()=>finish(null);
@@ -1336,7 +1372,10 @@ async function generateDraft(){
     original.hidden=!result.topic_id;
     if(result.topic_id)original.href='https://talk.nervos.org/t/'+result.topic_id;
     showDraftContext(result.draft_context);
-    $('#draftStatus').textContent='生成完成，已进入待审队列';
+    const notices=['生成完成，已进入待审队列'];
+    if(result.draft_context?.supplement_redacted)notices.push('已排除内部补充');
+    if(result.draft_context?.writing?.warnings?.length)notices.push('请核对起草依据中的提示');
+    $('#draftStatus').textContent=notices.join('。');
     if(result.draft_id)await loadReviewBadge();
   }catch(e){toast(e.message,true);$('#draftStatus').textContent=e.message}
   finally{delete button.dataset.running;button.disabled=meetingDraftBusy;updateDraftAction()}
@@ -1555,20 +1594,32 @@ function renderResolutionRows(m){const rows=(m.resolutions||[]);$("#resolutionRo
     row.append(edit);
     function updateOptions(){
       const r=readResolution(row);
-      edit.hidden=!r.review_scene&&!['通过评审','未通过评审','通过评审 + 同意拨款','同意拨款','提醒更新','完成','关闭'].includes(r.decision);
+      edit.hidden=!r.review_scene&&!['拒绝','通过评审','未通过评审','通过评审 + 同意拨款','同意拨款','提醒更新','完成','关闭'].includes(r.decision);
       edit.textContent=['编辑回复选项',MinutesTable.decisionLabel(r),MinutesTable.replyLabel(r)].filter(Boolean).join(' · ');
     }
     updateOptions();
+    function resetInvitation(){
+      row.resetInvitation=true;
+      updateOptions();
+    }
     row.querySelector('.res-decision').onchange=()=>{
       row.querySelector('.res-budget').value='';
-      updateOptions();
+      resetInvitation();
     };
-    row.querySelector('.res-main').onchange=updateOptions;
+    row.querySelector('.res-main').onchange=resetInvitation;
+    row.querySelector('.res-round').onchange=resetInvitation;
     edit.onclick=()=>MinutesTable.editResolution(readResolution(row),{
       title:'编辑原始决议',saveText:'暂存修改',
       onSave:async changes=>{
         const original=readResolution(row);
         if(changes.main_post_url!==original.main_post_url)delete original.weekly_phase;
+        if(changes.decision!=='拒绝'){
+          delete original.resubmission;
+          delete changes.resubmission;
+        }else if(changes.main_post_url!==original.main_post_url||changes.round!==original.round){
+          if(changes.resubmission==='allow')throw Error('请先保存主帖和轮次变更，再确认是否邀请重提');
+          changes.resubmission='unspecified';
+        }
         if(changes.talk_url!==original.talk_url)delete original.talk_file;
         const resolutions=$$('#resolutionRows .res-row').map(item=>item===row?{...original,...changes}:readResolution(item));
         renderResolutionRows({...m,resolutions});
@@ -1589,6 +1640,10 @@ function readResolution(row){
     }
   }
   if(original?.talk_file&&r.talk_url===original.talk_url)r.talk_file=original.talk_file;
+  if(r.decision==='拒绝'&&(row.resetInvitation||original?.decision!=='拒绝'||
+      r.main_post_url!==(original?.main_post_url||'')||r.round!==(original?.round||''))){
+    r.resubmission='unspecified';
+  }
   return r;
 }
 function collectResolutions(){
@@ -3605,7 +3660,10 @@ function writingDetails(value,context){
     const votes=Object.entries(w.votes).map(([name,n])=>name+' '+n).join('，');
     line('口吻 '+w.role+' · 署名 '+(context.signer?.name||'本地模板')+' · '+w.outcome+
          (votes?'（会前表态 '+votes+'）':'')+' · '+(w.position==='first'?'先表态':'先讲理由'));
-    if(w.outcome==='拒绝')line((w.invitation?'允许邀请重提':'不邀请重提')+'，可保留有依据的建设性建议');
+    if(w.outcome==='拒绝'){
+      line((w.invitation?'允许邀请重提':'不邀请重提')+'，可保留有依据的建设性建议');
+      if(w.invitation_source&&!w.warnings.includes(w.invitation_source))line('重提依据 · '+w.invitation_source);
+    }
     const other=w.candidates.filter(id=>id!==w.base);
     if(other.length)line('参考意见 '+other.join('、'));
     if(w.reference.length)line('仅供核对 '+w.reference.join('、'));
@@ -3637,10 +3695,14 @@ async function regenerateReviewDraft(value,run,mode,base){
   const d=reviewDocument;
   if(reviewBusy||!d||d.id!==value.id||d.published_post_id||d.viewer_status==='published'||reviewQueueMode==='published')return;
   if(reviewDirty())return toast('请先保存正在编辑的正文',true);
-  if(!confirm('重新生成回复 #'+d.reply_number+' 将替换当前正文，归档本轮批注和审阅记录，开始新一轮审阅。继续吗？'))return;
   const b=d.basis,c=b.draft_context;
+  // Older snapshots stored the effective voice without the manual selection flag.
+  const manual=c.style_manual??(c.style_character!==c.signer?.character_id);
+  const previous=manual?c.style_character:'';
+  const character=previous&&state.characters?.some(p=>p.enabled&&p.id===previous)?previous:'';
+  if(!confirm(rewriteConfirmation(d.reply_number,c.signer,character,character?'':previous)))return;
   const payload={topic_id:d.topic_id,template:d.template,opinion_week:d.reply_week,
-    opinion_fingerprint:b.committee_opinions?.fingerprint||'',target_id:d.id,target_revision:d.revision,
+    character,opinion_fingerprint:b.committee_opinions?.fingerprint||'',target_id:d.id,target_revision:d.revision,
     supplement:c.materials?.supplement||'',knowledge_mode:c.knowledge_mode,use_weekly_report:!!c.materials?.forum_weekly};
   if(!c.approval)Object.assign(payload,{writing_mode:mode.value,writing_base:mode.value==='edit'?base.value:''});
   else if(!b.meeting_id&&!b.committee_opinions&&c.draft_situation){
