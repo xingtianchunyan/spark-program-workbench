@@ -275,6 +275,8 @@ def _render_draft(plan):
                 controlled = plan["draft_context"].get("proposal_outcome")
                 prompt = review_basis.annotate_prompt(prompt, {k: v for k, v in sources.items()
                                                                if not (controlled and k == "D")})
+        if plan.get("check_supplement"):
+            plan["check_supplement"](prompt)
         content, error = _call_ai("reply_draft", provider, api_key, prompt, plan["model"], timeout=timeout)
         if error:
             raise RuntimeError(error)
@@ -403,6 +405,22 @@ def _find_meeting(meeting_id):
 
 def _weekly_source(meeting):
     return bool(meeting and (meeting.get("automatic") or meeting.get("supplement_week")))
+
+
+def _check_legacy_invitation(plan, week):
+    """A votes-only draft may not use two historical ballots over recorded minutes."""
+    writing = plan.get("writing") or {}
+    if not writing.get("invitation") or writing.get("recorded"):
+        return
+    weekly = _weekly_meeting("async-" + week)
+    meetings = legacy.load_data().get("meetings", [])
+    for meeting in [*meetings, weekly]:
+        if not meeting or business_records.date_week(meeting.get("date")) != week:
+            continue
+        if any(business_records.meeting_topic(row) == plan["topic_id"]
+               and row.get("decision") not in ("", None, "反馈", "预审")
+               for row in meeting.get("resolutions") or []):
+            raise ValueError("本周已有该项目的决议，请从周纪要起草并核对重提许可")
 
 
 def _draft_opinions(payload: dict) -> tuple[dict | None, str, dict | None]:
@@ -2692,7 +2710,9 @@ class Handler(BaseHTTPRequestHandler):
                                 "model": plan["model"], "meeting_id": str(data.get("meeting_id") or ""),
                                 "resolution_index": plan.get("resolution_index"), **extra}
 
+                    _check_legacy_invitation(plan, week)
                     prompt, content = _render_draft(plan)
+                    _check_legacy_invitation(plan, week)
                     source = plan.get("draft_basis") or {}
                     if (not data.get("minutes_batch") and source.get("meeting_id")
                             and (plan["draft_context"].get("approval") or source["meeting_id"].startswith("async-")

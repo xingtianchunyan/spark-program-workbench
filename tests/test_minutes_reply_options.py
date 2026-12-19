@@ -10,6 +10,21 @@ EDIT = "/api/weekly-minutes/edit"
 
 
 class ReplyOptions(unittest.TestCase):
+    def test_resubmission_requires_rejection_and_preserves_legacy_absence(self):
+        old = dict(decision="拒绝", note="欢迎重提", weekly_phase="pending")
+        self.assertEqual(decisions.recorded_options(old), {})
+        self.assertEqual(decisions.recorded_options(dict(old, resubmission=" ")), {"resubmission": "unspecified"})
+        keys = {business_records.decision_fields(old)}
+        for value in ("allow", "deny", "unspecified"):
+            row = dict(old, resubmission=value)
+            self.assertEqual(decisions.recorded_options(row), {"resubmission": value})
+            keys.add(business_records.decision_fields(row))
+        self.assertEqual(len(keys), 4)
+        for changes in (dict(decision="待定"), dict(decision="通过"), dict(weekly_phase="in_progress"),
+                        dict(resubmission=True), dict(resubmission="yes"), dict(closure_scope="project")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                decisions.recorded_options({**old, "resubmission": "allow", **changes})
+
     def test_defaults_do_not_modify_legacy_decisions(self):
         for decision, options in [
             ("通过评审", dict(reply_matter="milestone")),
@@ -73,6 +88,46 @@ class ReplyOptionsApi(unittest.TestCase):
 
     def row(self):
         return self.f.rows()["601"]
+
+    def test_rejection_permission_round_trip_and_revocation(self):
+        f = self.f
+        f.vote("303", "拒绝", "欢迎重提。")
+        def submit(path, expected=200, **changes):
+            payload = dict(f.ref(f.rows()["303"]), week=api.WEEK, **changes)
+            code, result = f.call(path, payload)
+            self.assertEqual(code, expected, result)
+            return f.rows()["303"]
+
+        self.assertEqual(f.rows()["303"]["resubmission"], "unspecified")
+        submit(api.CONFIRM, 400, decision="拒绝", resubmission="true")
+        allowed = submit(api.CONFIRM, decision="拒绝", note="需要验证需求", resubmission="allow")
+        self.assertEqual((allowed["resubmission"], allowed["source"]), ("allow", "host"))
+        retained = submit(EDIT, note="需要更多需求证据")
+        self.assertEqual((retained["resubmission"], retained["source"]), ("allow", "manual"))
+        denied = submit(EDIT, resubmission="deny")
+        self.assertEqual(denied["resubmission"], "deny")
+        self.assertNotEqual(denied["resolution_fingerprint"], retained["resolution_fingerprint"])
+        self.assertEqual(f.call(api.PLAN, f.selection(retained))[0], 409)
+        self.assertEqual(submit(EDIT, resubmission="")["resubmission"], "unspecified")
+        submit(EDIT, decision="待定", resubmission="allow", expected=400)
+        self.assertNotIn("resubmission", submit(EDIT, decision="待定"))
+        self.assertEqual(submit(EDIT, decision="拒绝")["resubmission"], "unspecified")
+
+    def test_weekly_batch_uses_saved_permission_not_draft_client_input(self):
+        f = self.f
+        body = "Demand remains unproven.\n[[basis:N1]]\n\nYou may resubmit your proposal."
+        with patch.object(f.app.tracker, "call_ai_api", return_value=(body, None)):
+            for topic, policy in (("101", "allow"), ("303", "deny"), ("404", "unspecified")):
+                if topic != "101":
+                    f.vote(topic, "拒绝", "缺少真实用户。")
+                edit = dict(f.ref(f.rows()[topic]), week=api.WEEK, decision="拒绝", note="缺少真实用户。",
+                            resubmission=policy)
+                self.assertEqual(f.call(EDIT, edit)[0], 200)
+                payload = dict(f.plan(f.rows()[topic]), resubmission="deny" if policy == "allow" else "allow")
+                code, draft = f.call(api.DRAFT, payload)
+                self.assertEqual(code, 200, draft)
+                self.assertIn("Demand remains unproven", draft["content"])
+                self.assertEqual("may resubmit" in draft["content"], policy == "allow")
 
     def submit(self, path, expected=200, **changes):
         code, body = self.f.call(path, dict(self.f.ref(self.row()), week=api.WEEK, **changes))

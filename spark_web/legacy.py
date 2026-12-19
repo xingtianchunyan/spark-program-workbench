@@ -14,7 +14,7 @@ from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
 from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
-from . import execution_replies, template_catalog, settlement, reply_brief, clarification
+from . import execution_replies, template_catalog, settlement, reply_brief, clarification, resubmission
 from .execution_decisions import FUNDING, INTERIM, check_execution, valid_funding
 
 
@@ -730,7 +730,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         if any(key in payload for key in ("resolution_index", "resolution_fingerprint")):
             raise ValueError("单项决议参数必须关联有效会议")
         resolution_info, meeting_date = "", ""
-    supplement_content = str(payload.get("supplement") or "").strip()
+    # Filter before classification, payment parsing, retrieval and prompt construction.
+    supplement = str(payload.get("supplement") or "").strip()
+    supplement_content = committee_writing.public_text(supplement)
+    supplement_redacted = supplement != supplement_content
+    public_opinions = committee_writing.public_opinions(committee_opinions)
     history = draft_templates.reply_history(topic_full, COMMITTEE_MEMBERS)
     # Keep the complete vote snapshot in draft_basis for review and stale-data
     # checks. Only a confirmed weekly resolution may supply applicant-facing terms.
@@ -749,7 +753,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     interim = (resolution or {}).get("decision") == INTERIM
     resolution_only = bool(resolution and (draft_situations.structured(resolution) or resolution.get("weekly_phase")
                                            or payload.get("minutes_batch")))
-    opinion_material = None if resolution_only else committee_opinions
+    opinion_material = None if resolution_only else public_opinions
     manual_payment = None
     if (template_name in (first_payment.GENERAL_NAME, first_payment.NAME) and not meeting_id
             and not payload.get("minutes_batch") and not payload.get("opinion_batch")):
@@ -759,7 +763,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         raise ValueError("首次打款核对仅适用于单帖的实际拨款通知。")
     choice = meeting_drafts.resolve_draft_inputs(
         templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
-        resolution=resolution, opinions=committee_opinions, supplement=supplement_content,
+        resolution=resolution, opinions=public_opinions, supplement=supplement_content,
         minutes_batch=payload.get("minutes_batch", False), minutes_phase=payload.get("minutes_phase", ""),
         matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
         initial_review=initial, manual_payment=manual_payment,
@@ -834,22 +838,26 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     writing = None
     if formal and kind == "reply" and not payment and not interim:
         opinion_material, writing = committee_writing.prepare(
-            opinion_material or {"items": [], "votes": {}}, formal, payload, signer, profile,
+            (committee_opinions if not resolution_only else None) or {"items": [], "votes": {}},
+            formal, payload, signer, profile,
             choice.get("formal_wording", ""), recorded=bool(resolution))
         if resolution:
             writing["resolution_fingerprint"] = meeting_drafts.resolution_fingerprint(
                 meeting_id, resolution_index, draft_basis["resolution"])
-            writing["invitation"] = bool(re.search(
-                r"(?:欢迎|允许|邀请|鼓励|建议|可以|可)(?:申请人)?(?:修改后)?(?:重提|再次申请|重新提交)|"
-                r"(?:welcome|invite|encourage|may) (?:you to )?(?:resubmit|reapply)",
-                committee_writing.public_text(str(resolution.get("note") or "")), re.I))
+            writing["invitation"], writing["invitation_source"] = resubmission.authorization(resolution)
+            if writing["invitation_source"] == resubmission.CONFLICT_WARNING:
+                writing["warnings"].append(writing["invitation_source"])
+        elif formal == "拒绝":
+            writing["invitation_source"] = ("旧版初审有至少两票明确允许重提" if writing["invitation"]
+                                            else "缺少至少两票明确允许重提的旧版初审意见")
+        if supplement_redacted:
+            writing["warnings"].append("人工补充中标为内部的内容已排除")
         if writing["mode"] == "edit" and mode == "auto":
             mode = "off"
     elif not interim and (payload.get("writing_mode") or payload.get("writing_base")):
         raise ValueError("当前议项已变化，请重新核对起草方式")
     if approval:
         writing["warnings"].extend(approval["warnings"])
-    reasons_only = bool(writing and formal == "拒绝" and not writing["invitation"])
     opinion_notes = "\n".join(item["note"] for item in (opinion_material or {}).get("items", []))
     public_note = committee_writing.public_text(str((resolution or {}).get("note") or ""))
     notes = f"{opinion_notes}\n{public_note}\n{supplement_content}"
@@ -884,6 +892,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                 pending = draft_templates.PROPOSAL_PENDING_FIRST
             else:
                 pending = draft_templates.PROPOSAL_PENDING_UNCERTAIN
+    # A manually selected rejection template cannot grant permission on its own.
+    reasons_only = bool((rejection or formal == "拒绝") and not (writing or {}).get("invitation"))
     first_rejection = bool(rejection and first_public_reply and not history["tracking_check"]["unconfirmed"])
     if first_rejection:
         history["opening_key"] = "first"
@@ -951,6 +961,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                "language": "en" if payment else structure["opening"],
                "sources": sources, "materials": materials, "ending": ending, "ending_key": ending_key,
                "signer": signer, "style_character": character["id"] if character and not payment else "",
+               "style_manual": bool(requested and requested.get("enabled") and not payment),
                "draft_situation": basis, "selected_template": template_name,
                "template_automatic": automatic}
     if core_key:
@@ -1088,6 +1099,10 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         "resolution_index": resolution_index, "draft_basis": draft_basis,
         "draft_context": context, "opinion_guidance": opinion_guidance,
     }
+    if supplement_redacted:
+        # Request-local only. The private text must never become part of draft_basis.
+        plan["check_supplement"] = committee_writing.supplement_guard(supplement)
+        context["supplement_redacted"] = True
     if stages and (pending or rejection):
         from . import applicant_update
         context["proposal_outcome"] = "待定" if pending else "拒绝"
@@ -1106,8 +1121,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             defaults = draft_templates.defaults(template_name, builtin=True)["sections"]
             custom = {k: sections[k] for k in ("format", "reasons", "next_steps")
                       if sections.get(k) and sections[k] != defaults.get(k) and sections[k] != shared.get(k)}
-            guide = "\n".join(filter(None, (template_catalog.writing_guide(core_key, shared),
-                                              draft_templates.section_outline(custom))))
+            local_guide = draft_templates.reason_guidance(draft_templates.section_outline(custom))
+            guide = "\n".join(filter(None, (template_catalog.writing_guide(core_key, shared), local_guide)))
             stages[0]["prompt"] = clarification.prepare(plan, brief, generation_sources(plan), guide)
     if stages and (pending or rejection):
         # Last instruction, after editable templates and historical material.
@@ -1202,13 +1217,10 @@ def _standard_prompt(template_name: str, template_text: str,
         instructions.extend(structure["sections"][key] for key in ("reasons", "next_steps") if structure["sections"].get(key))
         reference, structured_body = "\n\n".join(dict.fromkeys(instructions)), True
     else:
-        sections.append("先说清本轮事项，按模板组织已经确认的事实和待办。需要说明理由时最多三条；"
-                        "理由或下一步没有记录时直接省略。")
-    if writing:
-        if proposal_rejection or proposal_pending:
-            reference, structured_body = "工作台插入决定，不复述。保留原稿中特定的感谢与建议。", True
-        else:
-            sections = [part.replace("需要说明理由时最多三条；", "") for part in sections]
+        sections.append("先说清本轮事项，按模板组织已经确认的事实和待办。"
+                        "保留已确认的独立理由，合并重复项。理由或下一步没有记录时直接省略。")
+    if writing and (proposal_rejection or proposal_pending):
+        reference, structured_body = "工作台插入决定，不复述。保留原稿中特定的感谢与建议。", True
     if structured_body and structure["opening"] in ("en", "zh"):
         sections.append("正文使用英文。" if structure["opening"] == "en" else "正文使用中文。")
     if opening and not proposal_pending:
@@ -1228,6 +1240,8 @@ def _standard_prompt(template_name: str, template_text: str,
     if situation:
         sections.append(draft_situations.prompt_context(situation))
     if reference:
+        if structure["kind"] == "reply":
+            reference = draft_templates.reason_guidance(reference)
         sections.append(f"## {'模板段落' if structured_body else '格式参考'} · {template_name}\n{reference}")
     facts = [f"项目：{draft_templates.reply_display_title(post.get('title') or '')}", f"申请人：{post.get('author', '')}",
              f"主帖：{post.get('full_url', '')}"]
@@ -1387,6 +1401,10 @@ def _validate_execution_rows(rows, *, options_only=False):
 
 
 def new_meeting(payload: dict) -> dict:
+    if isinstance(payload.get("resolutions"), list):
+        for row in payload["resolutions"]:
+            if isinstance(row, dict) and row.get("decision") == "拒绝":
+                row.setdefault("resubmission", "unspecified")
     _validate_execution_rows(payload.get("resolutions"))
     with _LOCK:
         data = load_data()
@@ -1406,17 +1424,42 @@ def new_meeting(payload: dict) -> dict:
 
 
 def update_meeting(meeting_id: str, payload: dict) -> dict:
-    _validate_execution_rows(payload.get("resolutions"))
     with _LOCK:
         data = load_data()
         for meeting in data.get("meetings", []):
             if str(meeting.get("id")) == str(meeting_id):
+                rows = payload.get("resolutions")
+                if isinstance(rows, list):
+                    _preserve_resubmission(rows, meeting.get("resolutions") or [])
+                _validate_execution_rows(rows)
                 for key in ("date", "title", "resolutions", *_HISTORICAL_MEETING_FIELDS):
                     if key in payload:
                         meeting[key] = payload[key]
                 save_data(data)
                 return meeting
         raise KeyError("会议不存在")
+
+
+def _preserve_resubmission(rows, previous):
+    """An older editor can omit the new field, but must not turn a denial into permission."""
+    def key(row):
+        link = str(row.get("main_post_url") or "")
+        return (meeting_drafts._topic_id(link) or link or str(row.get("project") or ""), str(row.get("round") or ""))
+
+    prior = {}
+    for old in previous:
+        if isinstance(old, dict) and old.get("decision") == "拒绝":
+            prior.setdefault(key(old), []).append(old)
+    for row in rows:
+        if not isinstance(row, dict) or row.get("decision") != "拒绝" or "resubmission" in row:
+            continue
+        matches = prior.get(key(row), [])
+        if len(matches) != 1:
+            row["resubmission"] = "unspecified"
+        elif "resubmission" in matches[0]:
+            row["resubmission"] = matches[0]["resubmission"]
+        elif row.get("note") != matches[0].get("note"):
+            row["resubmission"] = "unspecified"
 
 
 def delete_meeting(meeting_id: str) -> dict:

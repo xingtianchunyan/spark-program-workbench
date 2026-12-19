@@ -87,7 +87,7 @@ PROPOSAL_PENDING_RULE = (
 )
 PROPOSAL_PENDING_BODY = (
     "只写决定句之后的正文。可用一句话点出值得肯定、已经核实的具体进展。"
-    "把重复或重叠的委员意见合成一份编号清单，优先列影响资助决定的两三项。"
+    "把重复或重叠的委员意见合成一份编号清单，逐项保留影响资助决定的独立问题。"
     "每项把实际问题、要补的材料或验证方式写在一起。已有共识的具体范围优先于委员扩展问题。"
     "其余问题只有影响本轮判断才保留。下一步只有确有独立要求才单列，避免重复清单。"
     "通常控制在 150 个英文词左右。省略章节标题、二次致谢、决定复述、落款和未确认的复审承诺。"
@@ -161,7 +161,7 @@ BUILTIN_REPLIES = {
         "首段列出批准的 USD 金额、起草时 USD/CKB 单价及 CKB 总额。如仅调整金额，省去范围段，只请申请人确认调整后的金额。接着依次写资金与钱包、每周文字更新和提案锁定（Proposal Content Lock）。更新只在本帖以文字进行，已确认时间则不再询问。对额外安排，省略未约定整项。"),
     "Rejection (拒绝通知)": (
         "写明拒绝的具体申请或本轮事项；只有确有决定时才说维持旧结论。",
-        "说明已确认且有区分度的理由，最多三条；仅认可对方实际做过的工作。",
+        "逐项说明已确认的独立理由，合并重复内容；仅认可对方实际做过的工作。",
         "重提、转向及后续联系只在本轮明确支持时写；否则在理由后结束。"),
     "打款通知": (
         "仅确认已执行的付款，写清当期、实际金额及币种；比例须有本次付款记录。",
@@ -229,7 +229,7 @@ BUILTIN_REPLIES = {
         "只有已确定时才写期限与未达标后果；省略示例中的技术方案及关停承诺。"),
     "简洁决议通知": (
         "一句话写清本轮决定及其对象；会前快速表态用拟议措辞。",
-        "最多三项已确认的理由；没有理由就省去。",
+        "简述每项已确认的独立理由；没有理由就省去。",
         "只保留明确要求的下一步；没有安排就结束正文。"),
 }
 
@@ -299,6 +299,21 @@ def validate_structure(value: dict) -> dict:
 
 def section_outline(sections: dict) -> str:
     return "\n\n".join(f"【{label}】\n{sections[key]}" for key, label in SECTIONS.items() if sections.get(key))
+
+
+_THREE = r"(?:最多|至多|不超过)[ \t]*[三3][ \t]*[条项个点]"
+_REASON_LIMIT = re.compile(rf"(理由|原因)[，,:： \t]*{_THREE}(?=[。；;，,\n]|$)")
+_REASON_SECTION_LIMIT = re.compile(rf"(【{SECTIONS['reasons']}】\n){_THREE}(?=[。；;，,\n]|$)")
+_LIMITED_REASONS = re.compile(rf"{_THREE}(?=(?:已确认的?)?(?:独立|实质|主要)?(?:理由|原因))")
+
+
+def reason_guidance(text: str) -> str:
+    """Relax legacy caps in reply instructions only, never in saved text or decision material."""
+    text = text.replace("需要说明理由时最多三条", "逐项说明已确认的独立理由")
+    text = text.replace("优先列影响资助决定的两三项", "逐项保留影响资助决定的独立问题")
+    text = _LIMITED_REASONS.sub("全部", text)
+    text = _REASON_LIMIT.sub(r"\1逐项保留", text)
+    return _REASON_SECTION_LIMIT.sub(r"\1保留全部独立理由", text)
 
 
 def body_reference(structure: dict, original: str) -> tuple[str, bool]:

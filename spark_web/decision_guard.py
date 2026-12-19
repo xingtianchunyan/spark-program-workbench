@@ -4,7 +4,7 @@ import unicodedata
 from decimal import Decimal
 from collections import Counter
 
-from . import applicant_update, execution_echo, proposal_prose, reply_quality
+from . import applicant_update, execution_echo, proposal_prose, reply_quality, resubmission
 
 from .execution_decisions import COMBINED, FUNDING, allowed, reply_options, valid_funding
 from .execution_replies import CLOSURES, COMPLETIONS
@@ -300,16 +300,24 @@ def validate_edit(document, after, *, human_edit=False) -> str | None:
             resolution = {"decision": (context.get("writing") or {}).get("outcome")}
     # Leave unchanged system-rendered grant schedules and earlier manual edits alone.
     unchanged = Counter(_PARAGRAPHS.split(before))
+    guard_invitation = False
     if outcome and not human_edit:
         # Reuse only the archived committee material. A forum quote, a
         # knowledge hit or the text of a proposed rewrite is not authority.
         from .committee_writing import public_text
         from .meeting_agenda import OPINION_GROUP
+        if outcome == "拒绝":
+            # Old generated flags may have misread a negative note. Recheck the
+            # archived resolution for comment replacements, without changing it.
+            if basis.get("resolution"):
+                guard_invitation = not resubmission.authorization(resolution)[0]
+            else:
+                guard_invitation = not (context.get("writing") or {}).get("invitation")
         authority = {"N1": {"text": public_text(str(resolution.get("note") or ""))}}
         for index, row in enumerate((basis.get("committee_opinions") or {}).get("items", [])):
             if (OPINION_GROUP.get(row.get("decision")) == outcome
                     and row.get("username") in (context.get("writing") or {}).get("candidates", [])):
-                authority[f"C{index}"] = {"text": row.get("note") or ""}
+                authority[f"C{index}"] = {"text": public_text(row.get("note") or "")}
     for paragraph in _PARAGRAPHS.split(after):
         if unchanged[paragraph]:
             unchanged[paragraph] -= 1
@@ -320,6 +328,8 @@ def validate_edit(document, after, *, human_edit=False) -> str | None:
                     _reject("请只保留一处正式决定，并与其他文字分段")
                 validate_prose(paragraph, context, resolution)
                 if outcome and not human_edit:
+                    if guard_invitation and resubmission.check_sentences(paragraph, None) != paragraph.strip():
+                        _reject("批注改写不能新增未经授权的重提邀请")
                     proposal_prose.check_referral(paragraph, authority)
             if can_rephrase:
                 normalized = unicodedata.normalize("NFKC", paragraph).lower().translate(_MARKUP)

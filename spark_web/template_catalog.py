@@ -282,5 +282,8 @@ def writing_guide(key, changes):
     parts = {k: v for k, v in changes.items() if k in ("format", "reasons", "next_steps") and v}
     if not parts:
         return ""
+    guide = draft_templates.section_outline(parts)
+    if key != REPORT:
+        guide = draft_templates.reason_guidance(guide)
     return ("以下共用要求仅调整措辞和段落格式。具体场景、结论、金额、付款状态和署名均以系统规则为准。\n"
-            + draft_templates.section_outline(parts))
+            + guide)

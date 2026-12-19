@@ -394,6 +394,15 @@
       (danger?'<label class="live-opt"><input type="checkbox" class="check" name="force" required>已核对未完成项，仍要继续</label>':'')+
       '<p role="alert"></p><div class="actions"><button type="button" class="live-cancel">返回讨论</button><button class="primary" type="submit">写入纪要并继续</button></div></form>');
     const form=box.querySelector('form'), fields=form.elements;
+    if(choices.includes('拒绝')){
+      const label=doc.createElement('label'), option=doc.createElement('select');
+      option.name='resubmission';
+      for(const [value,caption] of Object.entries(window.MinutesTable.resubmissionLabels)){
+        option.add(new Option(caption,value));
+      }
+      label.append('重提许可',option);
+      fields.decision.parentElement.after(label);
+    }
     fields.note.value=s.current.suggested_note||'';
     if(!progress&&!majority)fields.decision.value='defer';
     if(choices.length&&majority)offerSummary(box,s,form);
@@ -402,6 +411,10 @@
       decision:fields.decision,budget:fields.budget,note:fields.note,choices,initial:'',confirming:true,live:true});
     function update(){
       const value=fields.decision.value, defer=value==='defer', interim=value==='待定论';
+      if(fields.resubmission){
+        fields.resubmission.parentElement.hidden=value!=='拒绝';
+        if(value!=='拒绝')fields.resubmission.value='unspecified';
+      }
       if(readReview){
         fields.payout.parentElement.hidden=true;
         form.querySelector('.live-summary').hidden=fields.note.parentElement.hidden||value==='暂无沟通';
@@ -435,6 +448,7 @@
       const decision=fields.payout.checked?'通过评审 + 同意拨款':fields.decision.value,defer=decision==='defer';
       const details=readReview&&!defer?readReview(err):{};
       if(!details)return;
+      if(decision==='拒绝'&&fields.resubmission)details.resubmission=fields.resubmission.value;
       const budget=fields.budget.required?fields.budget.value.trim():'';
       if(fields.budget.required&&!(progress?window.MinutesTable.validFunding(budget):
           /^\d{1,9}(?:\.\d{1,2})?$/.test(budget)&&Number(budget)>0)){
