@@ -25,7 +25,7 @@ LEGACY_FIELDS = ("reply_matter", "funding_action", "milestone_id", "reminder_lev
                 "notice_format", "closure_scope")
 GRANT_FIELDS = ("grant_usd", "grant_ckb", "paid_ckb", "reserved_ckb", "grant_source", "payout_ckb")
 DETAIL_FIELDS = ("review_scene", "request_floor", "request_hash", "request_summary", "checklist", "follow_up", "internal_note")
-REPLY_FIELDS = LEGACY_FIELDS + GRANT_FIELDS + DETAIL_FIELDS + settlement.FIELDS
+REPLY_FIELDS = LEGACY_FIELDS + GRANT_FIELDS + DETAIL_FIELDS + settlement.FIELDS + ("resubmission",)
 _MATTERS = {
     "通过评审": ("milestone",), COMBINED: ("milestone",),
     "未通过评审": ("milestone", "funding", "completion"),
@@ -46,7 +46,13 @@ def reply_options(row):
             raise ValueError("请核对回复选项的格式")
         if value.strip():
             chosen[key] = value.strip()
-    if chosen and (row.get("weekly_phase") or row.get("phase")) not in (None, "", "in_progress"):
+    phase = row.get("weekly_phase") or row.get("phase")
+    if "resubmission" in chosen:
+        if (row.get("decision") != "拒绝" or phase not in (None, "", "pre_review", "submitted", "pending")
+                or len(chosen) != 1 or chosen["resubmission"] not in ("allow", "deny", "unspecified")):
+            raise ValueError("请仅在立项拒绝时选择有效的重提许可")
+        return chosen
+    if chosen and phase not in (None, "", "in_progress"):
         raise ValueError("仅进行中项目可以指定执行回复选项")
 
     decision = row.get("decision")
@@ -97,6 +103,9 @@ def recorded_options(row):
     """Do not backfill default keys into historical snapshots or legacy imports."""
     if row.get("review_scene"):
         return reply_options(row)
+    # Clearing a newly recorded choice must not reactivate the older note parser.
+    if row.get("decision") == "拒绝" and isinstance(row.get("resubmission"), str) and not row["resubmission"].strip():
+        row = dict(row, resubmission="unspecified")
     return {k: v for k, v in reply_options(row).items() if row.get(k, "").strip()}
 
 

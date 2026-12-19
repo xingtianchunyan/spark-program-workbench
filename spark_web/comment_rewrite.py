@@ -44,8 +44,8 @@ def _private_start(text):
     # Match each line separately so a long stretch of blank lines is scanned just once.
     start = 0
     for line in text.splitlines(keepends=True):
-        if committee_writing.PRIVATE.match(line):
-            return start
+        if match := committee_writing.PRIVATE.search(line):
+            return start + match.start()
         start += len(line)
     return len(text)
 

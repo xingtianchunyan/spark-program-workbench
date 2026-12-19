@@ -4,7 +4,7 @@ import datetime as dt
 import re
 from collections import Counter
 
-from . import applicant_update, clarification, execution_echo, proposal_prose, decision_guard, execution_replies, reply_quality, settlement
+from . import applicant_update, clarification, edit_fidelity, execution_echo, proposal_prose, decision_guard, execution_replies, reply_quality, settlement
 from .committee_writing import public_text
 from .execution_decisions import FUNDING
 from .draft_templates import (
@@ -12,6 +12,7 @@ from .draft_templates import (
     PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply, reply_display_title, reply_project_name,
 )
 from .meeting_agenda import OPINION_GROUP
+from .resubmission import check_sentences as _check_sentences
 
 
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
@@ -39,16 +40,6 @@ _REJECTION_REASON_LEAD = re.compile(
     r"(?:the )?(?:main |key )?reasons (?:are as follows|are)|for the following reasons)"
     r"\s*[:.]\s*(?:\*\*)?\s*", re.I,
 )
-_REOPEN = re.compile(
-    r"\b(?:resubmit\w*|reapply\w*|re-apply|re-submit\w*|resubmission|reapplication)\b|"
-    r"\b(?:updated|revised|next|new) (?:version of (?:your |the )?)?(?:proposal|application)\b|"
-    r"\b(?:review (?:it|this|your proposal) again|reopen (?:this|the) application)\b|"
-    r"重提|重新(?:申请|提交|评审)|再次(?:提交|申请|审核)|下一版提案", re.I)
-_INVITE = re.compile(r"please|we (?:would |will )?(?:invite|welcome|encourage|look forward|review)|"
-                     r"you (?:may|can|could|wish|want|are welcome)|should you|"
-                     r"(?:suggest|recommend|invite|encourage)s?|欢迎|请|可以|期待|鼓励|建议", re.I)
-_UNCLEAR = re.compile(r"if you (?:wish|want)|should you wish|please (?:provide|revise|submit)|"
-                      r"reconsider|revisit|复审|补件|继续推进", re.I)
 
 
 def clean_basis_markers(text: str, *, removed=None) -> str:
@@ -126,27 +117,6 @@ def _postfix_paired_sources(content):
     return "\n\n".join(blocks)
 
 
-def _check_sentences(block, writing):
-    parts = []
-    for sentence in re.split(r"(?<=[.!?])(?=\s)|(?<=[。！？])|\n(?=\[\[basis:)", block):
-        reopen = _REOPEN.search(sentence)
-        if reopen and proposal_prose.external_submission(
-                proposal_prose.SECTION.sub("", clean_basis_markers(sentence).strip())):
-            # Keep it for the same committee source check as all other advice.
-            parts.append(sentence)
-            continue
-        if reopen and _INVITE.search(sentence) and not re.search(
-                r"\b(?:not|cannot|never|no)\b|不(?:再|会|建议|邀请)", sentence, re.I):
-            if not re.search(r"contribut|upstream|贡献", sentence, re.I):
-                continue
-        if (reopen or _UNCLEAR.search(sentence)) and writing is not None:
-            warning = "请核对后续建议是否暗示重开本案"
-            if warning not in writing["warnings"]:
-                writing["warnings"].append(warning)
-        parts.append(sentence)
-    return "".join(parts).strip()
-
-
 def generation_sources(plan, analysis=""):
     """Expose only the inputs used for this draft, in citable units."""
     basis = plan.get("draft_basis") or {}
@@ -169,9 +139,14 @@ def generation_sources(plan, analysis=""):
             add(f"{prefix}{number}", label, part)
 
     opinion_material = plan.get("opinion_material", basis.get("committee_opinions")) or {}
+    writing = plan.get("writing") or {}
     for number, opinion in enumerate(opinion_material.get("items", []), 1):
+        note = public_text(opinion["note"])
         add(f"C{number}", f"会前意见 · {opinion['username']}",
-            "\n".join(part for part in (opinion["decision"], opinion["note"]) if part))
+            "\n".join(part for part in (opinion["decision"], note) if part))
+        if writing.get("mode") == "edit" and opinion["username"] == writing.get("base") and not context.get("approval"):
+            for index, part in enumerate(edit_fidelity.segments(note), 1):
+                add(f"C{number}P{index}", f"底稿第 {index} 段 · {opinion['username']}", part)
 
     if plan["is_pre_review"]:
         add_parts("A", "预审分析", analysis)
@@ -226,7 +201,7 @@ def generation_sources(plan, analysis=""):
         for number, item in enumerate(context.get("sources") or [], 1):
             add(f"K{number}", "技术参考 · " + (item.get("heading") or "知识库"),
                 item.get("content"))
-        add_parts("S", "起草人补充", materials.get("supplement"))
+        add_parts("S", "起草人补充", public_text(materials.get("supplement") or ""))
         weekly = materials.get("forum_weekly") or {}
         for number, item in enumerate(weekly.get("entries") or [], 1):
             add(f"W{number}", f"巡查周报 · {item['title']}", item["summary"], item["links"][0]["url"])
@@ -239,8 +214,14 @@ def annotate_prompt(prompt, sources):
     # The reviewer needs the amounts and transaction, the model only needs
     # citation IDs for facts that the workbench inserts after generation.
     fixed = {"D", "G"} if sources.get("G", {}).get("label") == _SETTLEMENT_FUNDS else set()
+    if any(edit_fidelity.SEGMENT.fullmatch(key) for key in sources):
+        prompt += ("\n\n## 原稿润色的逐段核对\n"
+                   "保留底稿各段的独立判断、例子、数字、技术标识、否定和限定词。"
+                   "按下列底稿段号引用实际对应的内容，不用整份委员意见编号代替段号。"
+                   "可调整顺序、拆分或合并重复内容。合并时列出所有相关段号，拆分时可重复引用同一段号。"
+                   "工作台已提供正式决定时不复述决定，不公开内部内容。")
     index = "\n".join(
-        f"- {key} {item['label']}" if key.startswith("C") or key in fixed
+        f"- {key} {item['label']}" if re.fullmatch(r"C\d+", key) or key in fixed
         else f"- {key} {item['label']} · {' '.join(item['text'].split())[:100]}"
         for key, item in sources.items())
     return (
@@ -328,6 +309,10 @@ def verify_assembled(formatted, context, resolution, project=""):
 
 def finish_draft(plan, content, sources):
     """Strip internal markings and attach only exact, unambiguous paragraph matches."""
+    if public_text(content) != content.strip():
+        raise ValueError("草稿待核对，正文包含内部备注标记，请检查公开范围")
+    if plan.get("check_supplement"):
+        plan["check_supplement"](content)
     if (plan.get("draft_context") or {}).get("approval"):
         from .approval_notice import render
         context = plan["draft_context"]
@@ -485,7 +470,8 @@ def finish_draft(plan, content, sources):
     clean_body = "\n\n".join(kept)
     if outcome:
         if structured and has_basis and not any(
-                re.fullmatch(r"[NC]\d+", key) for _, keys, role in collected if not role for key in keys):
+                re.fullmatch(r"[NC]\d+", key) or edit_fidelity.SEGMENT.fullmatch(key)
+                for _, keys, role in collected if not role for key in keys):
             raise ValueError("草稿待核对，评审正文未引用本轮决议备注或委员意见。")
         if not clean_body.strip() and (any(re.fullmatch(r"N\d+", k) for k in sources)
                                       or (writing or {}).get("candidates")):
@@ -546,6 +532,7 @@ def finish_draft(plan, content, sources):
         for text, ids in body_parts
         if ids and counts[text.strip()] == 1 and input_counts[text.strip()] == 1
     ]
+    edit_fidelity.inspect(writing, sources, paragraphs)
     thanks = (context.get("applicant_revision") or {}).get("thanks")
     if thanks and "F" in sources and counts[thanks] == 1 and not input_counts[thanks]:
         paragraphs.insert(0, {"text": thanks, "source_ids": ["F"]})
@@ -555,7 +542,7 @@ def finish_draft(plan, content, sources):
         vote = "待定" if pending else "拒绝"
         decision_sources = ["D"] if "D" in sources else [
             key for key, source in sources.items()
-            if key.startswith("C") and OPINION_GROUP.get(source["text"].splitlines()[0]) == vote
+            if re.fullmatch(r"C\d+", key) and OPINION_GROUP.get(source["text"].splitlines()[0]) == vote
         ]
         if decision_sources:
             if "G" in sources:

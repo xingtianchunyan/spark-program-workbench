@@ -1,5 +1,6 @@
 """Plan public committee replies without a separate model classification call."""
 import re
+import unicodedata
 from .meeting_agenda import OPINION_GROUP, VOTING_MEMBERS
 
 MODES = {
@@ -8,7 +9,8 @@ MODES = {
     "brief": "简短起草。将已有判断写成简洁、礼貌的完整回复，无理由就不补理由。",
 }
 PRIVATE = re.compile(
-    r"(?im)(?:^[\t *#>【\[•●+\d.．、()（）-]*|[【\[]\s*|(?<=[。；;，,])\s*)"
+    r"(?im)(?:^[\t *#>【\[•●+\d.．、()（）-]*|[【\[]\s*|(?<=[。；;，,！？!?：:—|.])[\s*#>]*|"
+    r"(?<=\s)(?=内部备注|内部记录|内部意见|私人备注|仅供?内部|不对外公开|internal only\b|do not publish\b|private notes?\s*[:：]))"
     r"(?:内部备注|内部记录|内部意见|私人备注|仅供?内部|内部讨论|不对外公开|不公开[:：]|"
     r"internal only|do not publish|private notes?)|\[\[\s*/?\s*minutes\b")
 ADDRESS = re.compile(r"感谢你|贵方|你[们的]|我们|委员会认为|\b(?:we|your?|thank you|the committee)\b", re.I)
@@ -19,6 +21,33 @@ CONFLICT = re.compile(r"^(?:我(?:个人)?(?:倾向于?|建议|认为)?|建议|�
 def public_text(text):
     # A private heading protects the rest of the note, including following paragraphs.
     return PRIVATE.split(text, maxsplit=1)[0].strip()
+
+
+def public_opinions(snapshot):
+    """Keep the original vote snapshot intact for audit and stale-data checks."""
+    if not snapshot:
+        return snapshot
+    return {**snapshot, "items": [{**row, "note": public_text(row["note"])}
+                                  for row in snapshot["items"]]}
+
+
+def supplement_guard(text):
+    """Check verbatim echoes in this request only, without retaining notes in the saved draft."""
+    def normalized(value):
+        return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", value).casefold())
+
+    public, private = PRIVATE.split(text, maxsplit=1)
+    visible = normalized(public)
+    fragments = {normalized(part) for part in private.splitlines()}
+    # Extremely short words can also occur in ordinary prose or the instructions.
+    protected = {part for part in fragments if len(part) >= 4 and part not in visible}
+
+    def check(value):
+        candidate = normalized(value)
+        if any(fragment in candidate for fragment in protected):
+            raise ValueError("草稿待核对，内容与人工补充中的内部材料重合，请检查公开范围")
+
+    return check
 
 
 def quality(note):

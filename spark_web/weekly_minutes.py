@@ -110,10 +110,14 @@ def suggested_note(conn, topic, week):
 
 
 def _resolution(topic, info, decision, note, budget=""):
-    return dict(project=info.get("title") or "#" + topic, decision=decision,
-                round=str(info.get("number", 1)), budget=budget, note=committee_writing.public_text(note),
-                weekly_phase=info["bucket"],
-                main_post_url="https://talk.nervos.org/t/" + topic, talk_url="")
+    row = dict(project=info.get("title") or "#" + topic, decision=decision,
+               round=str(info.get("number", 1)), budget=budget, note=committee_writing.public_text(note),
+               weekly_phase=info["bucket"],
+               main_post_url="https://talk.nervos.org/t/" + topic, talk_url="")
+    if decision == "拒绝":
+        # A shared note or majority never grants permission to invite a new application.
+        row["resubmission"] = "unspecified"
+    return row
 
 
 def _milestone_pass(snapshot):
