@@ -8,6 +8,7 @@ import re
 import secrets
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -80,11 +81,61 @@ def preserve_tasks(state: Path) -> None:
     print(f"Verified pre-2.34.0 task snapshot ({len(rows)} rows)", flush=True)
 
 
+def _tracking_bytes(path: Path, *, private: bool = False) -> bytes:
+    # Do not follow a link supplied by the unprivileged workbench process.
+    with open(path, "rb", opener=lambda name, flags: os.open(
+            name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or (private and info.st_mode & 0o077):
+            raise ValueError("Unsafe snapshot file")
+        return stream.read()
+
+
+def preserve_tracking(state: Path) -> None:
+    """Save the original timeline once, outside the exported state directory."""
+    target = state.parent / "pre-2.37.0-project_tracking.json"
+    label = "pre-2.37.0 timeline snapshot"
+    try:
+        try:
+            raw = _tracking_bytes(target, private=True)
+            existing = True
+        except FileNotFoundError:
+            try:
+                raw = _tracking_bytes(state / "project_tracking.json")
+            except FileNotFoundError:
+                print(f"Skipped {label} (source missing)", flush=True)
+                return
+            existing = False
+        value = json.loads(raw.decode("utf-8"))
+        rows = value.get("projects") if isinstance(value, dict) else None
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid project list")
+        if existing:
+            print(f"Retained {label} ({len(rows)} rows)", flush=True)
+            return
+        with tempfile.NamedTemporaryFile(dir=target.parent) as tmp:
+            tmp.write(raw)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp.seek(0)
+            if tmp.read() != raw:
+                raise ValueError("Snapshot mismatch")
+            os.link(tmp.name, target)
+        if _tracking_bytes(target, private=True) != raw:
+            raise ValueError("Snapshot mismatch")
+        print(f"Verified {label} ({len(rows)} rows)", flush=True)
+    except (OSError, ValueError, RecursionError) as error:
+        # Do not print raw project data or prevent a read-only review of damaged data.
+        print(f"WARNING: Failed {label} ({type(error).__name__}). Pause timeline edits.",
+              file=sys.stderr, flush=True)
+
+
 def main() -> int:
     os.umask(0o077)
     state, domain = deployment_settings()
     user = pwd.getpwnam("www-data") if os.geteuid() == 0 else None
     prepare_state(state, user)
+    preserve_tracking(state)
     preserve_tasks(state)
     environment = {**os.environ, "SPARK_DATA_DIR": str(state),
                    "SPARK_TEAM_MODE": "1", "SPARK_TEAM_HTTPS_ORIGIN": f"https://{domain}",
