@@ -132,6 +132,7 @@
     const label=MEETING_BUCKET_LABELS[card.bucket];
     const weekly=currentAgendaWeek===s.week?detail?.weekly:null;
     const item={...detail?.item,post_id:id,detailWeek:s.week,archived:false,
+      execution:card.execution||detail?.item?.execution,
       title:detail?.item?.title||card.title||'Topic #'+id,url:topicURL(id)};
     miFollowTopic=null;
     switching=true;
@@ -199,6 +200,11 @@
           !busy()&&!miDetailBody.contains(miDetailBody.ownerDocument.activeElement)){
         const refresh=miDetailBody.querySelector('.mi-reload-opinions');
         if(refresh&&!refresh.disabled)refresh.click();
+      }
+      if(same&&JSON.stringify(previous.current.execution?.update_agreement)!==
+          JSON.stringify(room.current.execution?.update_agreement)){
+        globalThis.MinutesTable?.refreshAgreement?.(miDetailBody,room.current.execution?.update_agreement,
+          room.current.topic_id);
       }
     }else{
       // In review the selected draft owns the card, even if Talk is active

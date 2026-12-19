@@ -157,6 +157,8 @@ class Agenda:
                     continue
                 if signal:
                     card["execution"] = signal
+                    if signal.get("has_evidence"):
+                        card["overdue_7d"] = signal.get("recommendation") == "提醒更新"
             elif bucket == "pending":
                 # The independent MCP process has no in-memory forum cards.
                 # A weekly report must not override a later observed answer.

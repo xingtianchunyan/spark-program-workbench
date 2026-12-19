@@ -51,7 +51,7 @@ class FollowUp(unittest.TestCase):
         posts = [post(2, "Wallet address: ckb1abcdef", "2026-11-18"),
                  post(3, "Thanks, payment received!", "2026-11-22"),
                  post(4, "Thanks for the confirmation.", "2026-12-14", False)]
-        result = analyze(posts, project=dict(start_date="2026-11-16", update_schedule=[{"weekday": "周三"}]))
+        result = analyze(posts, project=dict(agreed_start="2026-11-16", update_schedule=[{"weekday": "周三"}]))
         self.assertEqual(result["reminder_level"], "first")
         self.assertEqual(result["due_date"], "2026-11-18")
         self.assertFalse(result["quiet"])
@@ -72,7 +72,7 @@ class FollowUp(unittest.TestCase):
     def test_seedsong_stability_counts_distinct_weeks_and_cooldown(self):
         weekly = [post(n, "Weekly update. Implemented new features.", day)
                   for n, day in enumerate(("2026-11-20", "2026-11-27", "2026-12-04", "2026-12-11"), 2)]
-        project = dict(start_date="2026-11-13")
+        project = dict(agreed_start="2026-11-13")
         self.assertEqual(analyze(weekly, project=project)["recommendation"], "肯定与鼓励")
         self.assertTrue(analyze(weekly[1:] + [post(6, "Week 4 update.", "2026-12-11")], project=project)["quiet"])
         weekly.append(post(6, "Thanks for the regular updates!", "2026-12-12", False))
