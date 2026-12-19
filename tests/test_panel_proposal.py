@@ -649,3 +649,106 @@ class ProposalPanelTest(unittest.TestCase):
         p.locator("#reviewTab").click()
         self.assertEqual(p.locator("main h1").inner_text(),"Beta")
         self.assertFalse(p.evaluate("writes"))
+
+    def test_update_agreement_shared_by_ballot_and_detail_never_posts(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          Object.assign(fixture.alpha.execution,{
+            reason:'', due_date:'legacy-due', last_update:'legacy-update',
+            update_agreement:{status:'confirmed', status_label:'已确认', original:'每周六 22:00 WAT 前',
+              timezone:'WAT (UTC+1)', beijing:'每周日 05:00 前', first_due:'12/19（当地）',
+              evidence:[{post_number:12,label:'申请人说明',summary:'<img src=x> #123',url:'https://example.invalid/'},
+                        {post_number:14,label:'首报日期',summary:'周六更新',selected:true},
+                        {post_number:1,topic_id:202,label:'其他帖'}, {post_number:'../evil',label:'无效'}],
+              simulation:{last_update:'2026-12-20',due:'2026-12-27 05:00',grace_days:7,
+                           remind_at:'2027-01-03 05:00',period:'2026-12-19',as_of:'2026-12-21'},
+              agreement_review:{version:'SECRET',history:['留在本地']}}});
+          await refresh();
+        }""")
+        p.locator("main>textarea").fill("留着讨论")
+        for parent in ("main","#proposalBody"):
+            if parent=="#proposalBody":
+                p.locator("#proposalTab").click()
+            card=p.locator(parent+" .update-agreement")
+            card.wait_for()
+            self.assertEqual(card.count(),1)
+            for phrase in ("已确认","每周六 22:00 WAT 前","每周日 05:00 前","WAT (UTC+1)","12/19（当地）"):
+                self.assertIn(phrase,card.inner_text())
+            self.assertFalse(card.locator("button,input,select,textarea,img").count())
+            card.locator("summary").click()
+            for phrase in ("只读模拟","不自动发送","2026-12-20","2026-12-27 05:00","7 天","2027-01-03 05:00",
+                           "2026-12-19","2026-12-21","<img src=x> #123","首报日期 · 已引用"):
+                self.assertIn(phrase,card.inner_text())
+            for phrase in ("legacy-due","legacy-update","其他帖","无效","SECRET","留在本地"):
+                self.assertNotIn(phrase,p.locator(parent+" .execution").text_content())
+            self.assertEqual(card.locator("a").evaluate_all("a=>a.map(v=>v.href)"),
+                             ["https://talk.nervos.org/t/101/12","https://talk.nervos.org/t/101/14"])
+            self.assertTrue(card.evaluate("e=>e.scrollWidth<=e.clientWidth"))
+        p.locator("#reviewTab").click()
+        self.assertEqual(p.locator("main>textarea").input_value(),"留着讨论")
+        self.assertFalse(p.evaluate("writes"))
+        self.assertFalse(p.evaluate("requests.some(v=>v.includes('project-tracking'))"))
+
+    def test_meeting_update_does_not_reset_ballot_or_lend_its_dates_to_another_topic(self):
+        p=self.page
+        p.evaluate("""()=>{
+          Object.assign(fixture.alpha.execution,{reason:'',update_agreement:{
+            status:'proposed',status_label:'申请人提议',original:'每周一',notice:'时区未注明',
+            simulation:{note:'起算条件待核',grace_days:null}}});
+        }""")
+        p.get_by_role("button",name="加入会议").click()
+        card=p.locator("main .update-agreement")
+        card.wait_for()
+        self.assertIn("申请人提议",card.inner_text())
+        self.assertIn("时区未注明",card.inner_text())
+        card.locator("summary").click()
+        self.assertIn("起算条件待核",card.inner_text())
+        self.assertNotIn("00:00",card.inner_text())
+        self.assertNotIn("0 天",card.inner_text())
+        p.get_by_role("button",name="通过评审",exact=True).click()
+        p.locator("main>textarea").fill("等待核对")
+        p.locator("#proposalTab").click()
+        body=p.locator("#proposalBody .update-agreement")
+        body.wait_for()
+        p.evaluate("""async()=>{
+          Object.assign(fixture.alpha.execution.update_agreement,{status:'conflict',status_label:'需复核',
+            notice:'日期冲突', simulation:{note:'暂停计算'}});
+          await PanelMeeting.refresh();
+        }""")
+        self.assertIn("日期冲突",body.inner_text())
+        p.locator("#reviewTab").click()
+        self.assertIn("暂停计算",card.inner_text())
+        self.assertTrue(card.locator("details").evaluate("e=>e.open"))
+        self.assertEqual(p.locator("main>textarea").input_value(),"等待核对")
+        self.assertEqual(p.get_by_role("button",name="通过评审",exact=True).get_attribute("aria-pressed"),"true")
+        p.locator("#proposalTab").click()
+        p.evaluate("next()")
+        p.get_by_text("Update Beta").wait_for()
+        self.assertFalse(p.locator(".update-agreement").count())
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_old_server_uses_original_dates_and_archives_do_not_inherit_agreements(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          Object.assign(fixture.alpha.execution,{reason:'',due_date:'2026-12-24',last_update:'2026-12-17'});
+          fixture.profile.detail_projects[2].execution={scene:'progress',
+            update_agreement:{status:'confirmed',status_label:'已确认',original:'不应借用'}};
+          await refresh();
+        }""")
+        self.assertFalse(p.locator(".update-agreement").count())
+        p.locator("main .execution summary").click()
+        self.assertIn("应更新 2026-12-24",p.locator("main").inner_text())
+        self.assertIn("上次更新 2026-12-17",p.locator("main").inner_text())
+        p.locator("#proposalTab").click()
+        p.select_option("#proposalPicker","303")
+        p.get_by_text("Update Archived").wait_for()
+        self.assertNotIn("不应借用",p.locator("#proposalBody").text_content())
+        p.locator("#reviewTab").click()
+        p.evaluate("""async()=>{
+          fixture.alpha.archived=true;
+          fixture.alpha.execution.update_agreement={status:'confirmed',original:'归档阶段不显示'};
+          await openProject(fixture.alpha);
+        }""")
+        self.assertIn("历史记录",p.locator("main").inner_text())
+        self.assertFalse(p.locator("main .update-agreement").count())
+        self.assertFalse(p.evaluate("writes"))

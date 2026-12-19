@@ -47,6 +47,13 @@ class ExecutionPanelTest(unittest.TestCase):
         board = {"classified": {card["bucket"]: [dict(id=topic, title=card["title"])]
                                 for topic, card in cards.items()}} if skip else {}
         self.enterContext(patch.object(server.legacy, "load_cache", return_value=board))
+        has_agreements = hasattr(server, "update_agreements")
+        if has_agreements:
+            signals = [dict(kind="schedule", weekday="周六", time="22:00", timezone="WAT",
+                            timing="by", post_number=12, summary="Saturdays by 22:00 WAT"),
+                       dict(kind="first_due", value="2026-12-19", post_number=14)]
+            row = dict(topic_id="590", current_status="In-Progress", date_evidence=dict(signals=signals))
+            self.enterContext(patch.object(server.project_tracking, "load", return_value=dict(projects=[row])))
         self.enterContext(patch.object(server.execution_signals, "describe", return_value=dict(
             scene="progress", request_floor="15", request_summary="Delivery", quiet=skip,
             evidence="Demo & <em>expected</em>")))
@@ -103,10 +110,13 @@ class ExecutionPanelTest(unittest.TestCase):
             click("举手主持")
             click("确认")
             p.locator("main h1").filter(has_text="Atlas").wait_for()
+            if has_agreements:
+                self.assertIn("每周日 05:00", p.locator("main .update-agreement").inner_text())
             if skip:
                 self.assertEqual(next(b["topics"] for b in calls if b.get("action")=="start"),["590","591"])
                 click("跳过")
                 p.locator("main h1").filter(has_text="Pending quiet").wait_for()
+                self.assertFalse(p.locator("main .update-agreement").count())
                 self.assertIn("手动跳过 1 项",p.locator("#tally").inner_text())
                 click("跳过")
                 p.get_by_text("决议阶段已完成",exact=True).wait_for()
@@ -122,8 +132,15 @@ class ExecutionPanelTest(unittest.TestCase):
                 return
             p.locator("#proposalTab").click()
             p.locator("#proposalBody h1").filter(has_text="Atlas").wait_for()
+            if has_agreements:
+                card = p.locator("#proposalBody .update-agreement")
+                self.assertIn("每周六 22:00 WAT", card.inner_text())
+                self.assertIn("2026-12-19", card.inner_text())
+                card.locator("summary").click()
+                self.assertIn("不自动发送", card.inner_text())
+                self.assertEqual(card.locator("a").first.get_attribute("href"), "https://talk.nervos.org/t/590/12")
             p.locator("#reviewTab").click()
-            p.locator(".execution summary").click()
+            p.locator("main .execution summary").filter(has_text="查看依据与资金").click()
             self.assertIn("Demo & <em>expected</em>", p.locator(".execution").inner_text())
             self.assertFalse(p.locator("em").count())
             p.get_by_label("调整评审事项").select_option("final")
