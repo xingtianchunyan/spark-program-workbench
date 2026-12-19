@@ -80,6 +80,20 @@ _REJECTION = _forms(
     rf"{_ZH_ACTOR}(?:决定)?(?:拒绝|否决|不予通过){_ZH_OFFER}",
     rf"{_ZH_OFFER}(?:已被拒绝|未获通过|不予通过)",
 )
+# Two indirect committee notices. Keep the exact objects and require a
+# standalone sentence: "approve the project milestone" is not a rejection.
+_DENIAL = _forms(
+    r"(?:regrettably, )?we won't be able to approve your application",
+    rf"(?:(?:after careful consideration, )?{_COMMITTEE} regrets to inform you that )?"
+    r"we were unable to approve the project",
+)
+# Qualifications and historical context can be on a separate line. These
+# exclusions apply only to indirect notices, not explicit decisions.
+_DENIAL_CONTEXT = re.compile(
+    r"\b(?:if|unless|until|pending|not|never|yet|approved|accepted|previous(?:ly)?|earlier|"
+    r"last (?:time|round)|historical|quote[ds]?|example|correction|withdrawn|retracted|"
+    r"milestones?|m\d+|phase|payments?|installments?|deliverables?|completion)\b"
+    r"|[“”\"‘]|(?:并非|不是)拒绝|此前|上次|里程碑|拨款")
 _APPROVAL = _forms(
     rf"(?:(?:we are pleased to inform you|i'm glad to share) that )?"
     rf"(?:{_ACTOR}(?:conditionally )?(?:approved|accepted) (?:{_OFFER}|{_NAMED})"
@@ -126,6 +140,7 @@ def event_status(text: str) -> str | None:
     found = set()
     previous = ""
     final_paid = False
+    denial = False
     for part in re.split(r"[。!;]+|\.(?=\s|$)|[\r\n]+", value):
         sentence = _GREETING.sub("", " ".join(part.split()))
         if not sentence:
@@ -133,6 +148,8 @@ def event_status(text: str) -> str | None:
         for status, forms in _DECISIONS.items():
             if forms.fullmatch(sentence):
                 found.add(status)
+        if _DENIAL.fullmatch(sentence):
+            denial = True
         if previous == _FINAL_REVIEW and (
             _PROJECT_CONGRATULATIONS.fullmatch(sentence)
             or (_NAMED_COMPLETION.fullmatch(sentence) and not _SUBTASK.search(sentence))
@@ -143,6 +160,8 @@ def event_status(text: str) -> str | None:
         if final_paid and _PROPOSAL_DONE.fullmatch(sentence) and not _SUBTASK.search(sentence):
             found.add("Completion")
         previous = sentence
+    if denial and not _DENIAL_CONTEXT.search(value):
+        found.add("Rejection")
     if "Completion" in found and completion_disputed(value):
         return None
     if "Closure" in found and _CLOSURE_DISPUTED.search(value):
