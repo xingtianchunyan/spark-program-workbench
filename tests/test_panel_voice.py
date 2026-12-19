@@ -308,3 +308,126 @@ class PanelVoiceTests(unittest.TestCase):
         p.locator(".pv-mic").click()
         self.assertTrue(p.evaluate("document.activeElement.id==='opinion'"))
         self.assertEqual(p.evaluate("[starts,tracks.length]"),[1,0])
+
+    def install_extension_api(self):
+        self.p.add_init_script("""
+          window.launched = [];
+          window.chrome = window.chrome || {};
+          window.perm = 'prompt';
+          window.chrome.runtime = {id:'testing',getURL:path=>'chrome-extension://testing/'+path,
+            onMessage:{addListener(fn){window.notifyPermission=fn}}};
+          window.chrome.tabs={create:async opts=>launched.push(opts.url)};
+          navigator.permissions.query=async()=>({state:perm});
+        """)
+        self.p.reload()
+
+    def test_prompt_opens_extension_page_then_requires_explicit_restart(self):
+        self.install_extension_api()
+        p = self.p
+        p.evaluate("show('101','','xingtianchunyan')")
+        p.locator(".pv-mic").click()
+        p.get_by_role("button",name="同意并开启").click()
+        p.wait_for_function("launched.length===1")
+        self.assertEqual(p.evaluate("launched"), ["chrome-extension://testing/microphone.html"])
+        self.assertEqual(p.evaluate("[starts,tracks.length,calls.length,PanelVoice.listening()]"),[0,0,0,False])
+        p.evaluate("""()=>{const msg={type:'spark-microphone-ready'};
+          notifyPermission(msg,{id:'wrong',url:launched[0]})}""")
+        self.assertNotIn("已获授权",p.locator(".pv-status").inner_text())
+        p.evaluate("""()=>{window.perm='granted';notifyPermission(
+          {type:'spark-microphone-ready'},{id:'testing',url:launched[0]})}""")
+        self.assertIn("已获授权",p.locator(".pv-status").inner_text())
+        self.assertEqual(p.evaluate("tracks.length"),0)
+        self.start()
+        self.assertEqual(p.evaluate("tracks.length"),1)
+        p.evaluate("PanelVoice.stop()")
+
+    def test_blocked_permission_never_records_or_follows(self):
+        self.install_extension_api()
+        p = self.p
+        p.evaluate("window.perm='denied';show('101')")
+        p.get_by_role('button',name='麦克风授权与检测').click()
+        p.wait_for_function("launched.length===1")
+        self.assertEqual(p.evaluate("[tracks.length,starts,calls.length]"), [0,0,0])
+        p.evaluate("window.perm='granted'")
+        self.start(follow=True)
+        p.evaluate("window.perm='denied';PanelVoice.detach({follow:true}).then(()=>show('202'))")
+        self.assertEqual(p.evaluate("[tracks.length,launched.length,PanelVoice.listening()]"),[1,1,False])
+
+    def test_early_device_errors_never_claim_a_last_utterance(self):
+        p = self.p
+        p.evaluate("show('101')")
+        for name, text in [('NotAllowedError','麦克风权限'), ('NotFoundError','未找到'),
+                           ('NotReadableError','占用'), ('SecurityError','策略')]:
+            p.evaluate("n=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('hidden',n)}}",name)
+            p.locator('.pv-mic').click()
+            p.get_by_role('button',name='同意并开启').click()
+            p.wait_for_function("!PanelVoice.listening()")
+            notice=p.locator('.pv-status').inner_text()
+            self.assertIn(text,notice)
+            self.assertNotIn('最后一句',notice)
+            self.assertNotIn('hidden',notice)
+        self.assertEqual(p.evaluate("[calls,inputs,starts]"),[[],[],0])
+
+    def test_authorization_and_service_configuration_separate_from_device_access(self):
+        p=self.p
+        p.evaluate("""window.api=async()=>{throw Object.assign(new Error(),{status:403,signedOut:true})};show('101')""")
+        self.assertIn('未授权此账号',p.locator('.pv-status').inner_text())
+        self.assertTrue(p.locator('.pv-mic').is_disabled())
+        p.evaluate("window.api=async()=>({live:false,reason:'未配置转写密钥'});show('202','','xingtianchunyan')")
+        self.assertIn('未配置转写密钥',p.locator('.pv-config').inner_text())
+        self.assertFalse(p.get_by_role('button',name='Gemini 试音').is_visible())
+        self.assertEqual(p.evaluate("[calls,tracks.length,starts]"),[[],0,0])
+
+    def test_liaison_test_is_opt_in_and_never_enters_opinions_or_archive(self):
+        p=self.p
+        p.evaluate("show('101')")
+        self.assertFalse(p.get_by_role('button',name='Gemini 试音').is_visible())
+        p.evaluate("show('101','meeting','xingtianchunyan')")
+        p.locator('#opinion').fill('已经填写的意见')
+        p.get_by_role('button',name='Gemini 试音').click()
+        self.assertEqual(p.evaluate("[calls.length,tracks.length]"),[0,0])
+        self.assertIn('可能计费',p.locator('.pv-stage').inner_text())
+        p.get_by_role('button',name='同意并试音').click()
+        p.wait_for_function("!!window.node")
+        p.evaluate('pcm()')
+        p.locator('.pv-preview').wait_for()
+        p.get_by_role('button',name='停止试音').click()
+        p.locator('.pv-sample').wait_for()
+        self.assertIn('101 项目',p.locator('.pv-sample').inner_text())
+        self.assertEqual(p.locator('#opinion').input_value(),'已经填写的意见')
+        self.assertEqual(p.evaluate('unwritten'),[])
+        self.assertEqual(p.locator('.pv-history').text_content(),'')
+        self.assertEqual(p.evaluate('calls.map(x=>x[1].action)'),['start','chunk','finish'])
+        self.assertTrue(p.evaluate("tracks.every(t=>t.closed)"))
+        p.evaluate("PanelVoice.detach({follow:true}).then(()=>show('202','meeting','xingtianchunyan'))")
+        self.assertEqual(p.evaluate("[PanelVoice.listening(),tracks.length]"),[False,1])
+        self.assertEqual(p.locator('.pv-sample').text_content(),'')
+
+    def test_trial_timeout_does_not_start_a_silent_session(self):
+        p=self.p
+        p.evaluate("""()=>{
+            window.scheduled=window.setTimeout;
+            window.setTimeout=(fn,delay,...args)=>delay===15000 ? (window.endTrial=fn,0) : scheduled(fn,delay,...args);
+            return show('101','','xingtianchunyan');
+        }""")
+        p.get_by_role('button',name='Gemini 试音').click()
+        p.get_by_role('button',name='同意并试音').click()
+        p.wait_for_function("!!window.endTrial")
+        p.evaluate("pcm(0);endTrial()")
+        p.wait_for_function("!PanelVoice.listening()&&!PanelVoice.busy()")
+        self.assertEqual(p.evaluate("[tracks[0].closed,calls,inputs]"),[True,[],[]])
+        self.assertNotIn('最后一句',p.locator('.pv-status').inner_text())
+
+    def test_failed_trial_never_copies_interim_text_into_archive(self):
+        p=self.p
+        p.evaluate("show('101','','xingtianchunyan')")
+        p.get_by_role('button',name='Gemini 试音').click()
+        p.get_by_role('button',name='同意并试音').click()
+        p.wait_for_function("!!window.node")
+        p.evaluate("pcm()")
+        p.locator(".pv-preview").wait_for()
+        p.evaluate("window.rejectChunk=true;pcm()")
+        p.wait_for_function("!PanelVoice.listening()&&!PanelVoice.busy()")
+        self.assertIn('额度不足',p.locator('.pv-status').inner_text())
+        self.assertEqual(p.evaluate("[inputs,unwritten]"),[[],[]])
+        self.assertEqual(p.locator('.pv-history').text_content(),'')

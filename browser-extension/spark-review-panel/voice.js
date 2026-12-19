@@ -6,6 +6,14 @@
 
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const voice = body => api('voice', body);
+  const permissionPage = () => window.chrome?.runtime?.getURL?.('microphone.html');
+  const micProblems = {
+    NotAllowedError:'扩展未获得麦克风权限。请先在独立页面授权。',
+    SecurityError:'Chrome 或系统策略限制了麦克风，请检查权限。',
+    NotFoundError:'未找到麦克风，请连接设备并检查默认输入。',
+    NotReadableError:'麦克风无法读取，请检查设备是否被占用。',
+    AbortError:'麦克风启动中断，请检查设备后重试。'
+  };
   let active, listening, resume, member, generation = 0, selected = '';
   const histories = new Map();  // Memory only. Never persist voice or opinions to chrome.storage.
 
@@ -110,7 +118,12 @@
       if (this.done) return;
       for (const item of result.finals || []) {
         if (item.id <= this.ack) continue;
-        deliver(this.card, item.text);
+        if (this.owner.test) {
+          if (active === this.card) {
+            this.card.sample.hidden = false;
+            this.card.sample.textContent += (this.card.sample.textContent ? '\n' : '') + item.text;
+          }
+        } else deliver(this.card, item.text);
         this.ack = item.id;
         this.tail = '';
       }
@@ -163,8 +176,9 @@
       if (this.stream && !this.ending) {
         voice({action:'finish',stream_id:this.stream,ack:this.ack}).catch(()=>{});
       }
+      const incomplete = Boolean(this.tail);
       this.release();
-      failMic(this.owner, reason);
+      failMic(this.owner, 'Gemini 转写失败 · ' + reason, incomplete);
     }
     release() {
       if (this.done) return;
@@ -173,18 +187,20 @@
       this.unlock();
       this.frames.length = 0;
       if (this.owner.part === this) this.owner.part = null;
-      if (this.tail) deliver(this.card,this.tail,false);
+      if (this.tail && !this.owner.test) deliver(this.card,this.tail,false);
       preview(this.card,'');
       pending(this.card,this,false);
     }
   }
 
   async function startGemini(owner) {
+    owner.step = 'audio';
     const ctx = owner.ctx = new AudioContext({sampleRate:16000});
     await ctx.resume();
     if (listening !== owner) return;
     await ctx.audioWorklet.addModule('voice-worklet.js');
     if (listening !== owner) return;
+    owner.step = 'microphone';
     const stream = await navigator.mediaDevices.getUserMedia({audio:{
       channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:true
     }});
@@ -193,6 +209,7 @@
       return;
     }
     owner.stream = stream;
+    owner.step = 'audio';
     const node = owner.node = new AudioWorkletNode(ctx,'spark-meeting-microphone');
     ctx.createMediaStreamSource(stream).connect(node);
     node.connect(ctx.destination);
@@ -212,6 +229,9 @@
       }
     };
     owner.ready = true;
+    if (owner.test) owner.timer = setTimeout(() => {
+      if (listening === owner) stop();
+    }, 15000);
     owner.card.draw();
   }
 
@@ -241,9 +261,9 @@
     };
     rec.onerror = event => {
       if (event.error === 'no-speech' || event.error === 'aborted') return;
-      const reason = {'not-allowed':'请允许麦克风权限。','audio-capture':'无法使用麦克风。',
+      const reason = {'not-allowed':micProblems.NotAllowedError,'audio-capture':'无法使用麦克风。',
         network:'浏览器听写网络异常。','service-not-allowed':'当前浏览器不支持此听写服务。'};
-      failMic(owner, reason[event.error] || '浏览器听写中断。');
+      failMic(owner, reason[event.error] || '浏览器听写中断。', Boolean(interim));
     };
     owner.finishBrowser = rec.onend = () => {
       if (owner.recognizer !== rec) return;
@@ -261,15 +281,18 @@
     rec.start();
   }
 
-  function failMic(owner, reason) {
+  function failMic(owner, reason, incomplete=false) {
     if (owner.card.generation !== generation) return;
+    owner.failed = true;
+    const check = !owner.test && (incomplete || owner.part?.tail || owner.card.pending.size);
     if (owner === listening) stop();
     else if (active !== owner.card || listening) return;
     resume = null;
-    owner.card.message(reason+' 请核对最后一句，或使用 Win + H。', true);
+    owner.card.message(reason + (check ? ' 请核对最后一句。' : ''), true);
   }
 
   function disconnect(owner) {
+    clearTimeout(owner.timer);
     owner.node?.disconnect();
     owner.stream?.getTracks().forEach(track => track.stop());
     owner.ctx?.close().catch(()=>{});
@@ -309,6 +332,10 @@
     }
     card.stopping = null;
     if (active === card) {
+      if (owner.test && !owner.failed && !card.pending.size) {
+        card.message(card.sample.textContent ? '试音完成，结果仅在下方显示。' :
+          '试音没有收到文字，请检查麦克风输入后重试。', !card.sample.textContent);
+      }
       card.draw();
       card.onBusy?.();
     }
@@ -341,25 +368,65 @@
   }
 
   const inflight = new Set();
-  async function begin(card, follow) {
+  async function openPermission(card) {
+    if (!eligible(card) || listening || busy() || card.opening) return;
+    resume = null;
+    card.stage.hidden = true;
+    card.waitingPermission = card.opening = true;
+    card.message('请在新标签页允许扩展使用麦克风，完成后回到侧栏重新开启。');
+    try {
+      await chrome.tabs.create({url:permissionPage()});
+    } catch {
+      card.waitingPermission = false;
+      card.message('未能打开授权页，请重新加载评审侧栏后重试。', true);
+    } finally {
+      card.opening = false;
+    }
+  }
+
+  // Chrome may be unable to display a permission prompt inside a side panel.
+  // A returned grant is only informational. Listening needs fresh user consent.
+  window.chrome?.runtime?.onMessage?.addListener((msg,sender) => {
+    if (msg?.type !== 'spark-microphone-ready' || sender.id !== chrome.runtime.id ||
+        sender.url !== permissionPage() || !active?.waitingPermission || listening) return;
+    active.waitingPermission = false;
+    active.message('麦克风已获授权。请重新开启听写。');
+  });
+
+  async function begin(card, follow, test=false) {
     if (!eligible(card) || listening || busy() || card.stopping) return;
-    const engine = card.engine.value;
+    const engine = test ? 'gemini' : card.engine.value;
     if (engine === 'keyboard') {
       card.editor.focus();
       return card.message('已聚焦意见框。按 Win + H 开始系统听写。');
     }
-    const owner = listening = {card, engine, follow, lead:[]};
+    card.waitingPermission = false;
+    if (permissionPage() && navigator.permissions?.query) {
+      let state;
+      try { state = (await navigator.permissions.query({name:'microphone'})).state; } catch {}
+      if (!eligible(card) || listening || busy() || (!test && engine !== card.engine.value)) return;
+      if (state === 'prompt' || state === 'denied') {
+        resume = null;
+        if (card.continuing) return card.message('麦克风权限已变化，请重新授权并开启。',true);
+        return openPermission(card);
+      }
+    }
+    card.sample.textContent = '';
+    card.sample.hidden = true;
+    const owner = listening = {card, engine, follow, test, lead:[]};
     card.message('');
     card.draw();
     card.onBusy?.();
-    api('voice/vocabulary?topic_id='+encodeURIComponent(card.topic))
+    if (!test) api('voice/vocabulary?topic_id='+encodeURIComponent(card.topic))
       .then(data => { card.corrections = data.corrections; })
       .catch(error => { if (error.signedOut) failMic(owner,'登录已过期。'); });
     try {
       if (engine === 'gemini') await startGemini(owner);
       else startBrowser(owner);
     } catch (error) {
-      failMic(owner,error.name === 'NotAllowedError' ? '请允许麦克风权限。' : '无法开启麦克风。');
+      if (listening !== owner) return;
+      failMic(owner,owner.step === 'audio' ? '音频处理模块启动失败，请重新加载扩展。' :
+        micProblems[error.name] || '无法开启麦克风，请检查设备后重试。');
     }
   }
 
@@ -402,8 +469,17 @@
         this.draw();
       };
       this.polish = button(row,'整理意见',()=>this.askPolish(),'pv-polish');
+      const tools = element(this.box,'div','','row pv-tools');
+      this.permission = button(tools,'麦克风授权与检测',()=>openPermission(this),'flat');
+      this.permission.hidden = !permissionPage();
+      this.test = button(tools,'Gemini 试音',()=>this.tryVoice(),'flat');
+      this.test.hidden = true;
+      this.configNote = element(this.box,'p','','pv-config');
+      this.configNote.hidden = true;
       this.status = element(this.box,'p','','pv-status');
       this.status.setAttribute('role','status');
+      this.sample = element(this.box,'div','','pv-sample');
+      this.sample.hidden = true;
       this.cancelFollow = button(this.box,'下项自动继续听写 · 点击取消',()=>{
         resume = null;
         this.draw();
@@ -420,16 +496,23 @@
     }
 
     async setup() {
-      const config = await api('voice').catch(error=>({signedOut:error.signedOut}));
+      const config = await api('voice').catch(error=>({signedOut:error.signedOut, code:error.status,
+        reason:'无法获取转写配置，请检查工作台连接。'}));
       if (active !== this) return;
-      if (config.signedOut) {
+      if (config.signedOut || config.code === 403 || config.code === 401) {
         resume = null;
-        this.message('登录已过期，请刷新侧栏后重新连接。',true);
+        this.message(config.code === 403 ? '工作台未授权此账号使用语音，请核对委员会账号绑定。' :
+          '登录已过期，请刷新侧栏后重新连接。',true);
         return;
       }
       const available = [];
       if (config.live && window.AudioContext && window.AudioWorkletNode &&
           navigator.mediaDevices?.getUserMedia) available.push(['gemini','Gemini 实时']);
+      if (!available.length) {
+        this.configNote.hidden = false;
+        this.configNote.textContent = 'Gemini 不可用 · ' + (config.live ?
+          '浏览器缺少麦克风或音频处理能力。' : config.reason || '请核对工作台转写配置。');
+      } else if (this.member === 'xingtianchunyan') this.test.hidden = false;
       if (Recognition) available.push(['browser','浏览器听写']);
       available.push(['keyboard','Win + H']);
       for (const [value,label] of available) this.engine.add(new Option(label,value));
@@ -441,23 +524,29 @@
       else if (available.some(([v])=>v===selected)) this.engine.value = selected;
       this.ready = true;
       this.draw();
-      if (continuing) await begin(this,true);
+      if (continuing) {
+        this.continuing = true;
+        try { await begin(this,true); } finally { this.continuing = false; }
+      }
       if (this.history.unwritten) this.message('有语音未写入意见，请展开原话核对。',true);
     }
 
     draw() {
       const owner = listening?.card === this ? listening : null;
       const waiting = this.stopping || this.pending.size;
-      this.mic.textContent = owner ? '停止听写' : this.engine.value === 'keyboard' ? '系统听写' : '语音输入';
+      this.mic.textContent = owner ? (owner.test ? '停止试音' : '停止听写') :
+        this.engine.value === 'keyboard' ? '系统听写' : '语音输入';
       this.mic.setAttribute('aria-pressed',String(!!owner));
       this.mic.disabled = !this.ready || !owner && Boolean(waiting || this.polishing);
       this.engine.disabled = !this.ready || Boolean(owner || waiting || this.polishing);
       this.cancelFollow.hidden = !resume || resume.account !== this.account || !!owner;
       this.polish.disabled = !this.ready || Boolean(owner || waiting || this.polishing);
+      this.test.disabled = this.polish.disabled;
+      this.permission.disabled = Boolean(owner || waiting || this.polishing);
       this.status.classList.toggle('warn',!!this.warn);
       this.status.textContent = this.notice || (this.polishing ? '正在整理…' :
         owner ? (owner.ready ? '正在聆听' : '正在连接麦克风…') +
-          (owner.follow ? ' · 跟随本次会议' : ' · 仅本项目') :
+          (owner.test ? ' · 试音最多 15 秒，不写入留言' : owner.follow ? ' · 跟随本次会议' : ' · 仅本项目') :
         waiting ? '正在等待最后一句，请稍候。' : '');
       this.status.hidden = !this.status.textContent;
     }
@@ -482,6 +571,12 @@
         if (eligible(this)) action();
       },'primary');
       button(row,'取消',()=>{ this.stage.hidden = true; });
+    }
+    tryVoice() {
+      if (this.test.hidden || this.test.disabled) return;
+      resume = null;
+      this.prepare('试音最多 15 秒。讲话后，语音和项目术语将通过工作台发送给 Google Gemini，可能计费。请只说测试短句，不含个人或保密内容。结果不会写入留言或提交。');
+      this.confirm('同意并试音',()=>begin(this,false,true));
     }
     toggleMic() {
       if (listening) return stop();
