@@ -248,7 +248,74 @@
     return amount > 0 && (!['%', '％'].includes(match[3]) || amount <= 100);
   }
 
-  function reviewCard(info, topic, onSettings) {
+  // Shared public projection. The service interprets clocks, partial dates and week boundaries.
+  function agreementCard(agreement, topic) {
+    if (!agreement) return null;
+    const box=el('div','update-agreement'), heading=el('div','agreement-heading');
+    const tone=agreement.status==='confirmed'?'verified':agreement.status==='conflict'?'conflict':'pending';
+    heading.append(el('strong','','更新约定'),el('span','tag '+tone,agreement.status_label||'待核对'));
+    box.append(heading);
+    const facts=el('div','agreement-facts');
+    function fact(label,value,highlight=false) {
+      if (!value) return;
+      const line=el('div');
+      line.append(el('span','',label),el(highlight?'strong':'span','',value));
+      facts.append(line);
+    }
+    fact('原约定',agreement.original);
+    fact('原时区',agreement.timezone);
+    fact('北京时间',agreement.beijing,true);
+    fact('首次更新',agreement.first_due);
+    if (facts.childElementCount) box.append(facts);
+    if (agreement.notice) box.append(el('div','agreement-notice',agreement.notice));
+    const sim=agreement.simulation||{}, simulation=el('div','agreement-simulation');
+    simulation.append(el('strong','','只读模拟 · 北京时间 · 不自动发送'));
+    const dates=el('div','agreement-dates');
+    for (const [label,value] of [['应更新',sim.due],['模拟提醒',sim.remind_at]]) {
+      const item=el('span','',label+' ');
+      item.append(el('b','',value||'待核对'));
+      dates.append(item);
+    }
+    simulation.append(dates);
+    const context=[sim.last_update&&'上次更新 '+sim.last_update,sim.period&&'报告期末 '+sim.period,
+      Number.isInteger(sim.grace_days)&&'宽限 '+sim.grace_days+' 天',sim.as_of&&'模拟截至 '+sim.as_of]
+      .filter(Boolean).join(' · ');
+    if (context) simulation.append(el('div','muted',context));
+    if (sim.note) simulation.append(el('div','agreement-notice',sim.note));
+    simulation.append(el('div','muted','仅供核对，不改变已有执行跟进设置。'));
+    box.append(simulation);
+    const sources=el('div','agreement-evidence');
+    const valid=n=>['number','string'].includes(typeof n)&&/^[1-9]\d*$/.test(String(n))&&Number.isSafeInteger(Number(n));
+    for (const item of agreement.evidence||[]) {
+      const line=el('div');
+      if (valid(topic)&&valid(item.post_number)) {
+        const link=el('a','','#'+item.post_number);
+        link.href='https://talk.nervos.org/t/'+topic+'/'+item.post_number;
+        link.target='_blank';
+        link.rel='noreferrer noopener';
+        line.append(link,' ');
+      }
+      line.append([item.selected&&'已选依据',item.label,item.summary!==item.label&&item.summary].filter(Boolean).join(' · '));
+      if (line.textContent) sources.append(line);
+    }
+    if (sources.childElementCount) box.append(sources);
+    return box;
+  }
+
+  function refreshAgreement(pane, agreement, topic) {
+    const slot=pane.querySelector('.mi-agreement-slot');
+    if (!slot||pane.dataset.topic!==String(topic)) return;
+    const card=agreementCard(agreement,topic);
+    slot.dataset.revision=String(Number(slot.dataset.revision||0)+1);
+    slot.replaceChildren();
+    slot.hidden=!card;
+    if (card) {
+      slot.append(card);
+      pane.querySelector('.execution-legacy-dates')?.remove();
+    }
+  }
+
+  function reviewCard(info, topic, onSettings, agreementSlot) {
     const panel = el('div','execution-card');
     const line = el('div', 'wm-line');
     line.append(el('strong', '', sceneNames[info.scene] || '执行中项目'),
@@ -259,11 +326,14 @@
     sourceLines(panel,topic,[{floor:info.request_floor,text:info.request_summary}],true);
     if (info.recommendation) panel.append(withReferences('建议 · ' + info.recommendation,topic,'wm-ready'));
     if (info.warning) panel.append(withReferences(info.warning,topic,'wm-hint'));
+    const agreement=agreementSlot?agreementSlot.firstElementChild:agreementCard(info.update_agreement,topic);
+    if (agreement&&!agreementSlot) panel.append(agreement);
     const more = el('details');
     more.append(el('summary','','查看依据与资金'));
-    const dates=[info.start_date && (info.start_basis || '开始') + ' ' + info.start_date,
-      info.last_update && '上次更新 ' + info.last_update, info.due_date && '应更新 ' + info.due_date].filter(Boolean).join(' · ');
-    if (dates) more.append(withReferences(dates,topic,'wm-text'));
+    if (info.start_date) more.append(withReferences((info.start_basis||'开始')+' '+info.start_date,topic,'wm-text'));
+    const dates=[info.last_update && '上次更新 ' + info.last_update,
+      info.due_date && '应更新 ' + info.due_date].filter(Boolean).join(' · ');
+    if (!agreement&&dates) more.append(withReferences(dates,topic,'wm-text execution-legacy-dates'));
     sourceLines(more,topic,[
       ...(info.requests || []).filter(r=>r.summary && r.summary!==info.request_summary)
         .map(r=>({floor:r.floor,text:r.summary})),
@@ -1146,6 +1216,6 @@
   }
 
   window.MinutesTable = {render, editResolution, isPrior, groups, decisionOptions, confirmOptions, validFunding,
-    decisionLabel, replyLabel, recordedReply, replyKeys, resubmissionLabels, sceneNames, reviewCard, executionFields,
-    isFinalCompletion, completionLabels};
+    decisionLabel, replyLabel, recordedReply, replyKeys, resubmissionLabels, sceneNames, reviewCard, agreementCard, executionFields,
+    refreshAgreement, isFinalCompletion, completionLabels};
 })();
