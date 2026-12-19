@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>麦克风权限 · Spark 委员会评审侧栏</title>
+  <link rel="stylesheet" href="microphone.css">
+  <script defer src="microphone.js"></script>
+</head>
+<body>
+  <main hidden>
+    <p class="brand">Spark Program　/　评审侧栏</p>
+    <h1>让侧栏使用麦克风</h1>
+    <p>点击下方按钮后，如果 Chrome 询问，请选择「允许」。扩展和工作台网页需要分别授权。</p>
+    <p>本页只测试能否打开麦克风，随即释放设备。无需说话，不录音、不上传，也不连接 Gemini。</p>
+    <div role="status" id="status">等待你开始测试</div>
+    <div class="actions">
+      <button type="button" id="test">允许并测试麦克风</button>
+      <button type="button" id="close">关闭本页</button>
+    </div>
+    <p>返回评审侧栏，选择输入方式，再点「语音输入」和「同意并开启」才会开始听写。</p>
+    <details>
+      <summary>检查 Chrome 和 Windows 的麦克风设置</summary>
+      <p><strong>Chrome</strong>　打开「设置 → 隐私和安全 → 网站设置 → 麦克风」，确认输入设备正确、允许请求权限。如果拦截列表中有评审侧栏，请重置该项后重试。</p>
+      <p><strong>Windows 11</strong>　打开「设置 → 隐私和安全性 → 麦克风」，检查麦克风访问权限及桌面应用访问权限。再到「系统 → 声音 → 输入」确认设备可用。</p>
+    </details>
+  </main>
+</body>
+</html>

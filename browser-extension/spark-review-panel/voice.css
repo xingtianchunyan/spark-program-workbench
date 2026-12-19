@@ -15,3 +15,10 @@
 .panel-voice .pv-history,.panel-voice .pv-preview{max-height:7em;overflow:auto;white-space:pre-wrap;user-select:text}
 .panel-voice .pv-preview{border-left:2px solid var(--blue);padding:4px 8px;margin-top:7px;color:var(--blue)}
 .panel-voice details{padding-bottom:2px;border:none}
+.panel-voice .pv-tools{margin-top:5px;flex-wrap:wrap}
+.panel-voice .pv-tools button{color:#bfd7fa;text-decoration:underline;text-underline-offset:3px;padding:2px 5px}
+.panel-voice .pv-tools button:disabled{color:var(--sub);text-decoration:none}
+.panel-voice .pv-sample{max-height:8em;overflow:auto;white-space:pre-wrap;user-select:text;background:#14271e;color:#e6f9d5;border-left:3px solid var(--lime);margin:6px 0;padding:6px 9px}
+.panel-voice .pv-sample::before{content:"试音结果 · 仅预览";display:block;font-size:12px;color:var(--lime)}
+.panel-voice [hidden]{display:none!important}
+.panel-voice .pv-config{font-size:12px;color:var(--warn);margin:6px 0}
