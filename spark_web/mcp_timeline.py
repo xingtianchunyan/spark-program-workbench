@@ -1,7 +1,7 @@
 """Read-only, dated fields only. Never send free text, identities or internal notes."""
 import re
 
-from . import legacy, project_tracking as tracking, tracking_review as review
+from . import legacy, project_tracking as tracking, timeline_history, tracking_review as review
 from .tracking_dates import FIELDS, date_string
 
 STATES = {*tracking.BUCKET_STATUS.values(), tracking.RELATED_STATUS, "Unknown"}
@@ -58,6 +58,10 @@ def _project(row, board):
                             if isinstance(v, dict) and v.get("weekday") in tracking.WEEKDAYS][:7],
                   manual_weekdays=bool(row.get("manual_update_weekdays")),
                   correction_check=eligibility(row, board))
+    result["history_check"] = timeline_history.check(row, board)
+    if (not board or board == status) and (facts := timeline_history.facts(result["topic_id"], status)):
+        # Use only fixed public references, never descriptions or links from disk.
+        result["historical"] = {k: v for k, v in facts.items() if k != "note"}
     return result
 
 
@@ -79,9 +83,13 @@ def query(conn, grant, topic_id="", offset=0, version=""):
     key = snapshot_version(state, statuses)
     if version and version != key:
         raise ValueError("时间线或看板已变化，请从第一页重新核对")
+    completed = [str(r["topic_id"]) for r in rows if r.get("current_status") == "Completion"
+                 and statuses.get(str(r["topic_id"]), "Completion") == "Completion"]
+    groups = {timeline_history.COMPLETED_BY_TOPIC.get(t, t) for t in completed}
     if topic_id:
         rows = [r for r in rows if str(r["topic_id"]) == topic_id]
     stop = offset + PAGE
     return dict(version=key, total=len(rows), next_offset=stop if stop < len(rows) else None,
+                snapshot_counts=dict(completed_topics=len(completed), completed_projects=len(groups)),
                 board_available=bool(statuses), items=[
                     _project(r, statuses.get(str(r["topic_id"]), "")) for r in rows[offset:stop]])

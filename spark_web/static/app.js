@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.37.1";
+const CLIENT_BUILD="2.37.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -727,19 +727,52 @@ function trackingRowsFiltered(){
   ).sort((a,b)=>trackingProposalStamp(b).localeCompare(trackingProposalStamp(a))||
     String(b.topic_id||'').localeCompare(String(a.topic_id||'')));
 }
+function trackingSummary(rows,total){
+  const completed=rows.filter(row=>trackingCategory(row)==='Completion');
+  const groups=new Set(completed.map(row=>{
+    const id=row.historical?.group_id;
+    return typeof id==='string'&&id.trim()?'group:'+id.trim():'topic:'+row.topic_id;
+  }));
+  const summary=[`${rows.length} / ${total} 个主题`];
+  if(completed.length)summary.push(`已结项 ${completed.length} 个主题，去重后 ${groups.size} 个项目`);
+  summary.push(`${rows.filter(r=>trackingDifferences(r).issues).length} 条有差异`);
+  return summary.join(' · ');
+}
+function historicalEvent(history){
+  if(!history?.event_label)return '';
+  return [history.event_label,trackingValidDate(history.event_date)&&history.event_date].filter(Boolean).join(' · ');
+}
+function trackingHistorical(row){
+  const h=row.historical;
+  if(!h)return '';
+  const facts=[h.kind,historicalEvent(h)].filter(Boolean).map(esc);
+  if(typeof h.evidence_url==='string'&&/^https:\/\/talk\.nervos\.org\/t\/(?:[a-z0-9_-]+\/)?[1-9]\d{0,17}(?:\/[1-9]\d{0,8})?\/?$/i.test(h.evidence_url))
+    facts.push(trackingLink(h.evidence_url,'查看原帖依据 ↗'));
+  const ids=new Set((Array.isArray(h.related_ids)?h.related_ids:[]).filter(id=>
+    typeof id==='string'&&/^[1-9]\d{0,17}$/.test(id)&&id!==String(row.topic_id)));
+  const related=[...ids].map(id=>trackingLink('https://talk.nervos.org/t/'+id,'#'+id));
+  if(!facts.length&&!related.length&&!h.note)return '';
+  return `<div class="tracking-evidence tracking-historical">
+    <b>历史核对</b> ${facts.join(' · ')}
+    ${h.note?`<small>${esc(h.note)}</small>`:''}
+    ${related.length?`<small>同一项目的其他主题 · ${related.join(' · ')}</small>`:''}
+  </div>`;
+}
 function trackingRow(row){
   const status=trackingCategory(row), decision=trackingOutcome(row.topic_id)?.label;
+  const event=historicalEvent(row.historical);
   const {pending,deferred,issues,history}=trackingDifferences(row);
   const label=pending?`待核对 ${pending}`:deferred?`暂缓 ${deferred}`:issues?'查看差异':history?'已复核':'查看详情';
   const dates=['start_date','planned_completion','actual_completion'].map(field=>
     `<td data-field="${field}">${trackingDateCell(row,field,status)}</td>`).join('');
   return `<tr data-topic="${esc(row.topic_id)}">
-    <td>${trackingProposalLink(row)}<small>${esc(row.applicant||'—')}</small></td>
+    <td>${trackingProposalLink(row)}<small>${esc([row.historical?.kind,row.applicant||'—'].filter(Boolean).join(' · '))}</small></td>
     <td><button class="tracking-open${issues?' flagged':''}" aria-haspopup="dialog"
       aria-label="${esc(label)} · #${esc(row.topic_id)}" title="展开核对依据、阶段与复核记录">${esc(label)} ›</button></td>
     ${dates}
     <td class="tracking-schedule">${status==='In-Progress'?trackingUpdates(row):''}</td>
-    <td>${tag(status)}<small>${decision?'上会 · '+esc(decision):status==='申请人有话说'?'关联 '+esc(relatedPostTarget(row.topic_id)||row.related_status||'未指定状态'):''}</small></td>
+    <td>${tag(status)}<small>${decision?'上会 · '+esc(decision):status==='申请人有话说'?'关联 '+esc(relatedPostTarget(row.topic_id)||row.related_status||'未指定状态'):''}</small>
+      ${event?`<small>${esc(event)}</small>`:''}</td>
     <td>${esc(row.last_activity||'—')}<small>${esc(trackingProposalDate(row)||'—')}</small></td>
     <td class="tracking-money">${trackingAmounts(row,status)}</td>
     <td>${trackingLink(row.repository_url,'仓库 ↗')}<small>${trackingLink(row.demo_url,'Demo ↗')}</small></td>
@@ -753,8 +786,7 @@ function renderProjectTracking(){
   table.classList.toggle('hide-schedule',!!status&&status!=='In-Progress');
   table.classList.toggle('hide-money',['申请人有话说','Rejection'].includes(status));
   const errors=data.refresh_errors?.length||0;
-  const differences=rows.filter(r=>trackingDifferences(r).issues).length;
-  $('#trackingStatusText').textContent=`${rows.length} / ${all.length} 个项目 · ${differences} 项有差异`;
+  $('#trackingStatusText').textContent=trackingSummary(rows,all.length);
   $('#trackingMode').textContent=canReviewTracking()?'预览不改数据，复核需逐项确认':'日期只读 · 可查看来源和差异';
   const scope={all:'全部项目',active:'在跑项目',one:'单帖'}[data.forum_refresh_scope];
   $('#trackingSync').innerHTML=`<span>论坛最近成功更新${scope?'（'+esc(scope)+'）':''} ${trackingWhen(data.forum_refreshed_at)}</span>
@@ -869,7 +901,9 @@ function trackingReviewHistory(review){
     return `<li>${esc(label)} · ${esc(trackingActions[h.action]||h.action)} · ${esc(h.before||'空白')} → ${esc(h.after||'空白')} ${undo}
       <small>第 ${esc(h.round)} 轮 · ${esc(h.user)} · ${trackingWhen(h.at)} ${esc(h.reason)}</small></li>`;
   }).join('');
-  return entries?`<h3>复核记录</h3><ol>${entries}</ol>`:'';
+  const order=(review.history||[]).filter(h=>h.user==='system:timeline-2372'&&h.action==='manual').length>1?
+    '<p class="muted">本次历史修正涉及两列。如需恢复原值，请先撤销开工日，再撤销实际结项日。后续编辑或证据变化会锁定旧记录。</p>':'';
+  return entries?`<h3>复核记录</h3>${order}<ol>${entries}</ol>`:'';
 }
 function openTrackingDetail(row,notice='',focusAgreement=false){
   const review=row.review||{}, issues=review.issues||[];
@@ -887,8 +921,9 @@ function openTrackingDetail(row,notice='',focusAgreement=false){
       <div>Talk 标签<strong>${esc(tags)}</strong></div>
       <div>看板分类<strong>${esc(review.board_status||'无记录')}</strong></div>
       <div>跟踪阶段<strong>${esc(row.current_status||'无记录')}</strong></div>
-      <div>历史阶段（最新）<strong>${esc(stages.at(-1)?.status||'无楼层依据')}</strong></div>
+      <div>历史识别（仅供参考）<strong>${esc(stages.at(-1)?.status||'无楼层依据')}</strong></div>
     </div>
+    ${trackingHistorical(row)}
     ${issues.length?`<ul class="tracking-alert">${issues.map(issue=>`<li>${esc(issue)}</li>`).join('')}</ul>`:''}
     <div id="trackingAgreement"></div>
     ${(review.fields||[]).map(f=>trackingField(row,f)).join('')}
@@ -898,7 +933,7 @@ function openTrackingDetail(row,notice='',focusAgreement=false){
       · 拟资助 ${esc(row.proposed_amount??"—")} ${esc(row.proposed_amount_source||"")}
       · 资金表记录 ${esc(row.actual_amount??"—")} ${esc(row.actual_amount_source||"")}</p>
     <p class="muted">结项表的资助金额不代表到账凭证。百分比按来源保留。</p>
-    <h3>帖子阶段历史</h3>${trackingHistory(row)}
+    <h3>帖子阶段历史 · 仅供参考</h3>${trackingHistory(row)}
     ${trackingReviewHistory(review)}`;
   $('#trackingDetailBody').onclick=event=>{
     const button=event.target.closest('button[data-action]');

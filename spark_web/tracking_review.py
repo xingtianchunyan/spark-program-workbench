@@ -83,10 +83,10 @@ def _context(row, board, events, cycle):
         if not all(dates) or dates != sorted(dates):
             issues.append("阶段日期缺失或先后矛盾")
         if events[-1].get("status") != current:
-            issues.append("最近委员会决定与跟踪阶段不一致")
+            issues.append("历史阶段识别结果与跟踪阶段不一致")
         if any(e.get("disputed") for e in events) or any(
                 e.get("status") in {"Completion", "Closure", "Rejection"} for e in events[:-1]):
-            issues.append("终止或结项决定有冲突，需核对后续回帖")
+            issues.append("历史阶段可能存在误判，需核对后续回帖")
     return issues
 
 
@@ -228,16 +228,20 @@ def _review(row, board, can_review):
 
 
 def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=None):
-    from . import update_agreements
+    from . import timeline_history, update_agreements
     statuses = tracking._board_posts(board)[1] if board else {}
     projects = []
     for row in snapshot.get("projects") or []:
         view = {k: v for k, v in row.items() if k not in
                 {"date_review_log", "date_reviews", "date_evidence", "evidence_revision", "import_candidates",
-                 *update_agreements.PRIVATE}}
+                 "historical", *update_agreements.PRIVATE}}
         if row.get("evidence_complete") is False:
             view.pop("planned_estimate", None)
         stage = statuses.get(str(row.get("topic_id")), "")
+        if not stage or stage == row.get("current_status"):
+            facts = timeline_history.facts(str(row.get("topic_id")), row.get("current_status"))
+            if facts:
+                view["historical"] = facts
         view["review"] = _review(row, stage, can_review)
         if row.get("current_status") == "In-Progress" and row.get("topic_id"):
             view.update(update_agreements.presentation(row, stage, conn=conn, week=week,
