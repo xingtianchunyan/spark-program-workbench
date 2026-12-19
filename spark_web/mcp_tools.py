@@ -398,7 +398,7 @@ def knowledge(query, precedents):
 
 
 def register_tools(register):
-    from . import mcp_weekly
+    from . import mcp_weekly, mcp_timeline
 
     @register
     def my_profile(conn, grant):
@@ -411,8 +411,18 @@ def register_tools(register):
                     counted_as=agenda.BALLOTS)
 
     @register
+    def list_timeline(conn, grant, topic_id: str = "", offset: int = 0, version: str = ""):
+        """联络员只读查询时间线原值、历史阶段和最近五次日期核对。翻页传回 version。旧阶段可能误判，勿据此推断结项。"""
+        return mcp_timeline.query(conn, grant, topic_id, offset, version)
+
+    @register
     def list_projects(conn, grant, agenda_only: bool = False, bucket: str = "", offset: int = 0):
-        """列出项目。agenda_only 返回本周完整议程，含无需回复的进行中和无更新的 Pending。review_optional 表示可主动讨论，不计入待表决。"""
+        """列出项目。联络员可用 bucket=timeline 只读核对日期，翻页须比对 version。agenda_only 返回本周完整议程，含无需回复的进行中和无更新的 Pending。review_optional 表示可主动讨论，不计入待表决。"""
+        # Keep cached MCP clients usable until they refresh their tools/list.
+        if bucket == "timeline":
+            if agenda_only:
+                raise ValueError("时间线查询不能同时筛选本周议程")
+            return mcp_timeline.query(conn, grant, offset=offset)
         return projects(conn, grant, agenda_only, False, bucket, offset)
 
     @register
