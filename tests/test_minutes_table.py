@@ -75,6 +75,30 @@ class MinutesTableTests(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
+    def test_rejection_permission_defaults_in_confirmation_and_resets_on_change(self):
+        p = self.page
+        p.evaluate("Object.assign(week.rows[1], {majority:'拒绝', note:'欢迎重提'});render()")
+        p.locator(".wm-confirm").click()
+        choice = p.locator(".wm-resubmission")
+        self.assertEqual(choice.input_value(), "unspecified")
+        choice.select_option("deny")
+        p.locator(".wm-save").click()
+        p.locator(".wm-dialog").wait_for(state="detached")
+        self.assertEqual(p.evaluate("calls[1][2].resubmission"), "deny")
+        p.evaluate("""Object.assign(week.rows[1], {source:'manual', meeting_id:'m', decision:'拒绝',
+                     resubmission:'allow', confirmable:false}); render()""")
+        row = p.locator('.wm-row[data-key="check"]')
+        self.assertIn("允许邀请重提", row.inner_text())
+        row.locator(".wm-edit").click()
+        self.assertEqual(choice.input_value(), "allow")
+        p.locator(".wm-decision").select_option("待定")
+        self.assertTrue(choice.is_hidden())
+        p.locator(".wm-decision").select_option("拒绝")
+        self.assertEqual(choice.input_value(), "unspecified")
+        p.locator(".wm-save").click()
+        p.locator(".wm-dialog").wait_for(state="detached")
+        self.assertEqual(p.evaluate("calls.at(-2)[2].resubmission"), "unspecified")
+
     def test_selection_manual_and_read_only(self):
         p = self.page
         self.assertEqual(p.locator(".wm-select:enabled").count(), 1)
