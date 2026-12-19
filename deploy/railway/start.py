@@ -130,6 +130,23 @@ def preserve_tracking(state: Path) -> None:
               file=sys.stderr, flush=True)
 
 
+def run_timeline_job(state: Path, environment: dict, permissions: dict) -> None:
+    """An operator must explicitly select an audited snapshot. Never expose the flag to the app."""
+    version = environment.pop("SPARK_TIMELINE_FIX_2371", "")
+    if not version:
+        return
+    if not re.fullmatch("[0-9a-f]{64}", version):
+        print("Skipped timeline correction v2.37.1 (invalid version)", flush=True)
+        return
+    try:
+        saved = _tracking_bytes(state.parent / "pre-2.37.0-project_tracking.json", private=True)
+        subprocess.run([sys.executable, "-m", "spark_web.timeline_maintenance"],
+                       input=saved, check=True, timeout=60, **permissions,
+                       env=dict(environment, SPARK_TIMELINE_FIX_2371=version))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Timeline correction not verified ({type(error).__name__})", file=sys.stderr, flush=True)
+
+
 def main() -> int:
     os.umask(0o077)
     state, domain = deployment_settings()
@@ -142,6 +159,7 @@ def main() -> int:
                    "SPARK_WALLET_ONLY_LOGIN": "1", "SPARK_MCP_ENABLED": os.getenv("SPARK_MCP_ENABLED", "1"),
                    "SPARK_NOTION_AUTO_EXECUTE": "0", "RAILWAY_PUBLIC_DOMAIN": domain}
     permissions = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
+    run_timeline_job(state, environment, permissions)
     stopped = Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stopped.set())
