@@ -40,7 +40,8 @@ REQUIRED_COMPLETION = ("topic_id", "project_name", "team", "start_date", "comple
                        "funding_amount", "wallet", "total_funding", "expected_completion", "status")
 REVIEW_PANEL_FILES = ("manifest.json", "icon32.png", "icon48.png", "icon128.png",
                       "talk.js", "talk_brief.js", "panel.html", "proposal.js", "panel.js", "panel.css", "host.js", "host.css",
-                      "voice.js", "voice.css", "voice-worklet.js", "background.js", "bridge.js", "meeting.js")
+                      "voice.js", "voice.css", "voice-worklet.js", "microphone.html", "microphone.js",
+                      "microphone.css", "background.js", "bridge.js", "meeting.js")
 
 
 def _call_ai(operation: str, *args, **kwargs):
