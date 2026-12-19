@@ -58,7 +58,7 @@
       if (pre.reason) add(body,'p',pre.reason);
       if (pre.analysis) add(fold(body,'查看完整预审依据'),'p',pre.analysis);
     }
-    if (p.execution) executionSummary(p.execution,null,topic,body);
+    if (p.execution) executionSummary(p.execution,null,topic,body,p.bucket==='in_progress' && !p.archived);
     const weeklySummary=(p.weekly?.entries || []).map(entry=>entry.summary).filter(Boolean).join('\n');
     if (!p.execution && p.overdue_7d) add(body,'p','委员会回复超过 7 天，尚未收到发帖人回应。','meta');
     applicantBrief(body,p,p.summary!==weeklySummary?p.summary:'');

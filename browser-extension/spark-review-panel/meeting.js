@@ -1,5 +1,5 @@
 /* global PanelHost, PanelVoice, $, state, api, ask, header, add, main, task,
-   page, project, openProject, refresh, status, login, opinions, button, BASE, parseTalkLocation */
+   page, project, openProject, refresh, status, login, opinions, button, BASE, parseTalkLocation, syncAgreement */
 // The sidebar talks to the workbench with the user's session, never through a live web tab.
 (() => {
   'use strict';
@@ -177,7 +177,10 @@
     warning();
     PanelHost.sync(joined()?room:null);
     if (!joined() || displayed===cursor(r)) {
-      if (joined()) renderOpinions(r);
+      if (joined()) {
+        renderOpinions(r);
+        syncAgreement(r.current);
+      }
       draw();
       return;
     }

@@ -143,3 +143,15 @@ textarea::placeholder,input::placeholder{color:#a4b5c8}
 .fund-row span:last-child{text-align:right}
 .execution details[open] summary{margin-bottom:6px}
 .execution details .brief-list{margin-top:5px}
+.update-agreement {
+  background:#141b25;border:1px solid var(--line);border-radius:8px;padding:9px 10px;
+  font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums;overflow-wrap:anywhere
+}
+.schedule-head {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-bottom:5px}
+.schedule-head span {font-size:12px}
+.schedule-row {display:grid;grid-template-columns:4em minmax(0,1fr);align-items:baseline;gap:7px;margin-top:3px}
+.schedule-beijing {font-weight:600;color:#c5ddff}
+.update-agreement p {margin-top:5px}
+.update-agreement summary {line-height:1.7}
+.schedule-evidence {padding-top:6px;margin-top:7px;border-top:1px solid var(--line)}
+.schedule-evidence .meta {margin-inline-start:6px}

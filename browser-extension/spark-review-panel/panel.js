@@ -303,7 +303,57 @@ function markDirty(value=true) {
   header();
   PanelMeeting.busyChanged();
 }
-function executionSummary(ex, meeting, topic, parent=main) {
+// The server owns local-calendar conversion and reminder simulation. Do not
+// turn loosely worded deadlines into Date objects in the browser's time zone.
+function agreementCard(slot, topic, agreement) {
+  const text = value => typeof value==='string' ? value.trim() : '';
+  const {status, status_label, original, timezone, beijing, first_due, notice, evidence, simulation} = agreement;
+  const heading=add(slot,'div','','schedule-head');
+  add(heading,'strong','更新约定');
+  const tone=status==='confirmed'?'accent':['conflict','proposed','legacy'].includes(status)?'warn':'meta';
+  add(heading,'span',text(status_label)||'待核对',tone);
+  function row(where,label,value,cls=''){
+    const line=add(where,'div','','schedule-row');
+    add(line,'span',label,'meta');
+    add(line,'span',text(value)||'未确定',cls);
+  }
+  row(slot,'原约定',text(original)||'尚未记录');
+  if (text(timezone) && !text(original).includes(text(timezone))) row(slot,'原时区',timezone);
+  row(slot,'北京时间',beijing,'schedule-beijing');
+  row(slot,'首次更新',first_due);
+  if (text(notice)) add(slot,'p',text(notice),status==='conflict'?'warn':'meta');
+  const sim=simulation || {};
+  const details=fold(slot,'查看依据与提醒模拟');
+  add(details,'p','只读模拟 · 北京时间 · 不自动发送','meta');
+  row(details,'上次更新',sim.last_update);
+  if (text(sim.period)) row(details,'报告期末',sim.period);
+  row(details,'应更新',sim.due);
+  const grace=sim.grace_days;
+  row(details,'宽限期',Number.isSafeInteger(grace) && grace>0 ? grace+' 天':'');
+  row(details,'模拟提醒',sim.remind_at);
+  if (text(sim.as_of)) row(details,'模拟截至',sim.as_of);
+  if (text(sim.note)) add(details,'p',text(sim.note),'meta');
+  for (const item of Array.isArray(evidence)?evidence:[]) {
+    const n=item?.post_number;
+    if (item?.topic_id!=null && String(item.topic_id)!==String(topic)) continue;
+    if (!['number','string'].includes(typeof n) || !TalkBrief.number(n)) continue;
+    const source=add(details,'div','','schedule-evidence');
+    floorLink(source,topic,n);
+    add(source,'span',(text(item.label)||'来源')+(item.selected===true?' · 已引用':''),'meta');
+    if (text(item.summary)) add(source,'p',text(item.summary));
+  }
+}
+
+// A changed agreement must not reopen a ballot or replace a live note.
+const agreementViews = new WeakMap();
+function syncAgreement(current) {
+  if (current?.bucket!=='in_progress' || !current.execution) return;
+  for (const box of document.querySelectorAll('.execution')) {
+    const view=agreementViews.get(box);
+    if (view && view.topic===String(current.topic_id)) view.render(current.execution.update_agreement);
+  }
+}
+function executionSummary(ex, meeting, topic, parent=main, showAgreement=true) {
   const box=add(parent,'section','','box execution');
   add(box,'strong',ex.legacy ? '本轮沿用旧版表决' : PanelHost.scenes[ex.scene] || '请核对评审事项','accent');
   if (ex.legacy) add(box,'p','主持人可切换到新评审事项。切换后需重新表决。','meta');
@@ -331,8 +381,8 @@ function executionSummary(ex, meeting, topic, parent=main) {
     ['已付',ex.paid_ckb && ex.paid_ckb+' CKB'],
     ['已批未付',ex.reserved_ckb && ex.reserved_ckb+' CKB']
   ].filter(([,a,b])=>a||b);
-  const dates=[ex.start_date && '起始 '+ex.start_date,ex.start_basis,
-    ex.last_update && '上次更新 '+ex.last_update, ex.due_date && '应更新 '+ex.due_date].filter(Boolean);
+  const dates=[ex.start_date && '起始 '+ex.start_date,ex.start_basis].filter(Boolean);
+  const legacyDates=[ex.last_update && '上次更新 '+ex.last_update,ex.due_date && '应更新 '+ex.due_date].filter(Boolean);
   const facts=[
     {label:'立项通知',text:ex.grant_source},
     {label:'核验要求',text:ex.checklist,keep:true},
@@ -344,8 +394,10 @@ function executionSummary(ex, meeting, topic, parent=main) {
       facts.push({label:'申请',floor:item.floor,text:item.summary});
   }
   const rows=TalkBrief.groups(facts,topic);
-  if (rows.length || dates.length || amounts.length) {
-    const detail=fold(box,'查看依据与资金');
+  let detail;
+  const hasFacts=rows.length || dates.length || amounts.length;
+  if (hasFacts || legacyDates.length) {
+    detail=fold(box,'查看依据与资金');
     for (const [label,...values] of amounts) {
       const row=add(detail,'div','','fund-row');
       add(row,'span',label,'meta');
@@ -354,6 +406,32 @@ function executionSummary(ex, meeting, topic, parent=main) {
     if (dates.length) linkedText(add(detail,'p','','meta'),topic,dates.join(' · '));
     briefRows(detail,topic,rows);
   }
+  function appendLegacyDates() {
+    if (!legacyDates.length) return;
+    linkedText(add(detail,'p','','meta legacy-timing'),topic,legacyDates.join(' · '));
+  }
+  if (showAgreement) {
+    let previous='';
+    function render(value) {
+      const visible=!!value && typeof value==='object' && !Array.isArray(value) && !!value.status;
+      const key=visible?JSON.stringify(value):'absent';
+      if (previous===key) return;
+      previous=key;
+      const old=box.querySelector('.update-agreement');
+      const expanded=old?.querySelector('details')?.open;
+      old?.remove();
+      detail?.querySelector('.legacy-timing')?.remove();
+      if (detail) detail.hidden=visible && !hasFacts;
+      if (visible) {
+        const slot=add(box,'section','','update-agreement');
+        if (detail) detail.before(slot);
+        agreementCard(slot,topic,value);
+        if (expanded) slot.querySelector('details').open=true;
+      } else appendLegacyDates();
+    }
+    agreementViews.set(box,{topic:String(topic),render});
+    render(ex.update_agreement);
+  } else appendLegacyDates();
 }
 // The preview and the real form use identical server choices. Without a
 // voter callback, all state stays in this element and never enters the editor.
@@ -462,7 +540,7 @@ async function openProject(p,meeting=null) {
   title(p,labels[p.bucket]+' · 第 '+data.number+' 轮'+(followup?' · '+followupLabel(p):''));
   if (!data.closed && !data.archived) agendaNote(main,p);
   if (data.warning||data.change) linkedText(add(main,'p','','warn'),topic,data.warning||data.change);
-  if (context) executionSummary(context,meeting,topic);
+  if (context) executionSummary(context,meeting,topic,main,!p.archived && !data.archived);
   applicantBrief(main,p,p.summary);
   const drafts=meeting ? [] : state.drafts.filter(d=>String(d.topic_id)===topic);
   for (const draft of drafts) button(main,'审阅 '+draft.reply_week+' · '+reply(draft)+' →',async()=>{
