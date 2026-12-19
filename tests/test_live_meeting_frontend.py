@@ -97,6 +97,33 @@ class MeetingUI(unittest.TestCase):
         self.assertEqual(set(request.value.post_data_json), {"title", "date", "resolutions"})
         self.assertNotIn("talk_file", request.value.post_data_json["resolutions"][0])
 
+    def test_original_editor_preserves_old_rejections_without_copying_invitation_to_new_round(self):
+        p = self.page
+        p.evaluate("""() => {
+          state = {session:{role:'operator'}, meetings:[]};
+          $('#view-overview').classList.remove('active');
+          $('#view-meetings').classList.add('active');
+          renderResolutionRows({resolutions:[
+            {project:'Old', decision:'拒绝', note:'欢迎重提', round:'1'},
+            {project:'New', decision:'拒绝', resubmission:'allow', round:'1'}
+          ]});
+        }""")
+        self.assertNotIn("resubmission", p.evaluate("collectResolutions()[0]"))
+        self.assertEqual(p.evaluate("collectResolutions()[1].resubmission"), "allow")
+        p.locator(".res-row .res-round").last.fill("2")
+        p.locator(".res-row .res-round").last.blur()
+        self.assertEqual(p.evaluate("collectResolutions()[1].resubmission"), "unspecified")
+        p.locator(".res-row .res-options").last.click()
+        p.locator(".wm-resubmission").select_option("deny")
+        p.locator(".wm-save").click()
+        p.locator(".wm-dialog").wait_for(state="detached")
+        self.assertEqual(p.evaluate("collectResolutions()[1].resubmission"), "deny")
+        self.assertNotIn("resubmission", p.evaluate("collectResolutions()[0]"))
+        p.locator(".res-row .res-decision").last.select_option("待定")
+        self.assertNotIn("resubmission", p.evaluate("collectResolutions()[1]"))
+        p.locator(".res-row .res-decision").last.select_option("拒绝")
+        self.assertEqual(p.evaluate("collectResolutions()[1].resubmission"), "unspecified")
+
     def test_review_matches_draft_basis_then_topic_and_week_and_keeps_old_transcripts(self):
         p = self.page
         p.evaluate("""week=>{
@@ -921,6 +948,27 @@ class MeetingUI(unittest.TestCase):
         first = next(o for o in self.calls if o["action"] == "next")
         self.assertEqual((first["decision"], first["budget"], first["note"], first["force"]),
                          ("待定论", "", "", True))
+
+    def test_rejection_invitation_requires_host_selection(self):
+        self.room.update(majority="拒绝", busy=[], missing=[])
+        self.queue.pop(0)
+        self.show()
+        p = self.page
+        p.locator("#liveEnter").click()
+        self.step("next")
+        box = p.locator(".live-dialog")
+        invitation = box.locator("[name=resubmission]")
+        self.assertEqual(invitation.input_value(), "unspecified")
+        invitation.select_option("allow")
+        box.locator("[name=decision]").select_option("defer")
+        self.assertTrue(invitation.is_hidden())
+        box.locator("[name=decision]").select_option("拒绝")
+        self.assertEqual(invitation.input_value(), "unspecified")
+        invitation.select_option("deny")
+        box.locator("button[type=submit]").click()
+        p.wait_for_function("fixture.session.phase==='review'")
+        result, = [c for c in self.calls if c["action"] == "next"]
+        self.assertEqual((result["decision"], result["resubmission"]), ("拒绝", "deny"))
 
     def test_no_communication_records_minutes_without_triggering_automatic_drafting(self):
         self.room.update(majority="待定", busy=[], missing=[])

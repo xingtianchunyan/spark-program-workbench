@@ -582,6 +582,10 @@ class Store:
                 value = self._review_document(conn, row["id"], actor)
                 choice = {key: value[key] for key in ("id", "reply_number", "created_at", "revision", "status")}
                 basis = value.get("basis") or {}
+                context = basis.get("draft_context") or {}
+                signer = context.get("signer") or {}
+                if context.get("kind") != "report" and signer.get("account"):
+                    choice["signer"] = {field: signer.get(field) for field in ("account", "name")}
                 if basis.get("notice_format") in ("short", "report") and settlement.applicable(basis.get("resolution")):
                     choice["notice_format"] = basis["notice_format"]
                 choices.append(choice)

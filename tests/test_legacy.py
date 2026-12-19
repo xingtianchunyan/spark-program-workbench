@@ -229,7 +229,8 @@ class MeetingResolutionPromptTests(unittest.TestCase):
                 "Approved (通过通知)", "template",
                 {"title": "Alpha", "author": "alice"}, resolution_info="决议: 通过")
         self.assertIn("只能忠实压缩、整理和格式化已有委员会意见", prompt)
-        self.assertIn("最多三条", prompt)
+        self.assertNotIn("最多三条", prompt)
+        self.assertIn("理由或下一步没有记录时直接省略", prompt)
         self.assertNotIn("针对帖子内容，补充具体的评审意见或反馈", prompt)
 
 if __name__ == "__main__":

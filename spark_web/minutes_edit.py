@@ -39,6 +39,12 @@ def _fields(row, payload):
         for key in ("reply_matter", "review_scene"))
     previous = row if same else {}
     options = {k: payload.get(k, previous.get(k, "")) for k in execution_decisions.REPLY_FIELDS}
+    # Never transfer an invitation across topics or rounds.
+    if decision == "拒绝" and (business_records.meeting_topic(values) != row["topic_id"]
+                             or business_records.round_number(values["round"]) != row["round"]):
+        if payload.get("resubmission") == "allow":
+            raise ValueError("请先保存主帖和轮次变更，再确认是否邀请重提")
+        options["resubmission"] = "unspecified"
     if options.get("review_scene") and decision:
         from . import execution_context
 

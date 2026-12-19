@@ -15,7 +15,8 @@
   const settlementKeys = ['settlement_status','settlement_ckb','settlement_tx'];
   const caseKeys = ['request_floor','request_summary','checklist','follow_up','internal_note'];
   const replyKeys = ['reply_matter','funding_action','milestone_id','reminder_level','notice_format','closure_scope',
-    'review_scene',...caseKeys,...grantKeys,...settlementKeys,'payout_ckb'];
+    'review_scene',...caseKeys,...grantKeys,...settlementKeys,'payout_ckb','resubmission'];
+  const resubmissionLabels = {unspecified:'未说明，不邀请', allow:'允许邀请重提', deny:'明确不邀请重提'};
   const fundingLabels = {defer:'暂缓拨款', decline:'本期不予拨款'};
   const reminderLabels = {gentle:'普通提醒', strong:'加强提醒', final:'最终通知'};
   const noticeLabels = {short:'简短通知', report:'公开报告'};
@@ -39,6 +40,9 @@
       row.status === '本周无更新' ? '—' : row.majority ? '多数' + row.majority : '未决');
   }
   function replyLabel(row, draftFormat='short') {
+    if ((row.decision || row.outcome) === '拒绝') {
+      return resubmissionLabels[row.resubmission] || '重提许可未单列，请核对原说明';
+    }
     if (row.review_scene) {
       const complete = isFinalCompletion(row);
       const receipt = paymentReceipt(row);
@@ -643,6 +647,7 @@
       options.append(wrap);
       return control;
     }
+    const resubmission = field('重提许可', 'resubmission', resubmissionLabels);
     const matter = field('回复事项', 'reply_matter', {});
     const milestone = field('里程碑期次（可选）', 'milestone_id');
     milestone.placeholder = '例如 M2';
@@ -656,6 +661,7 @@
     extra.append(alsoPay, '同时同意拨款');
     options.append(extra);
     function reset(source) {
+      resubmission.value = source.resubmission || 'unspecified';
       alsoPay.checked = source.decision === combined;
       const matters = decision.value === '未通过评审' ?
         {milestone:'里程碑评审', funding:'仅处理拨款申请', completion:'结项待补材料'} :
@@ -690,6 +696,10 @@
       const passed = decision.value === '通过评审', failed = decision.value === '未通过评审';
       const prompting = decision.value === '提醒更新', closing = decision.value === '关闭';
       const tips = [];
+      resubmission.parentElement.hidden = decision.value !== '拒绝';
+      if (!resubmission.parentElement.hidden && initial === '拒绝' && !row.resubmission) {
+        tips.push('原记录未单列重提许可，请核对原说明。保存后以本次选择为准。');
+      }
       if (!decision.value || !execution.includes(decision.value)) {
         if (choices.includes('未通过评审')) tips.push('仅处理拨款暂缓、不批准或结项补材料，可选「未通过评审」。');
         if (choices.includes('提醒更新')) tips.push('回应日常进展可选「提醒更新」。');
@@ -754,7 +764,7 @@
       if (note.required && !fields.note) return fail(note, note.placeholder + '。');
       // Only submit visible options. Explicit blanks reset previously saved choices.
       for (const key of replyKeys) if (saved[key]) fields[key] = '';
-      for (const control of [matter, milestone, funding, reminder, scope, format]) {
+      for (const control of [resubmission, matter, milestone, funding, reminder, scope, format]) {
         if (control.parentElement.hidden || !control.value.trim()) continue;
         fields[control.name] = control.value.trim();
       }
@@ -1136,6 +1146,6 @@
   }
 
   window.MinutesTable = {render, editResolution, isPrior, groups, decisionOptions, confirmOptions, validFunding,
-    decisionLabel, replyLabel, recordedReply, replyKeys, sceneNames, reviewCard, executionFields,
+    decisionLabel, replyLabel, recordedReply, replyKeys, resubmissionLabels, sceneNames, reviewCard, executionFields,
     isFinalCompletion, completionLabels};
 })();
