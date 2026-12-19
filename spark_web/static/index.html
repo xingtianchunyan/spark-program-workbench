@@ -30,7 +30,39 @@
   <button id="boardPreReviewOpen" type="button" hidden>查看上会项目</button>
   <span id="boardPreReviewStatus" class="muted" role="status"></span>
 </div><div id="boardGrid" class="cards"></div></section>
-<section class="view" id="view-timeline"><div class="subtabs" data-committee-only><button class="active" data-timeline-tab="posts">帖子时间线</button><button data-timeline-tab="tracking">项目跟踪</button></div><div id="timelinePostsPane"><div class="toolbar timeline-toolbar"><input id="timelineSearch" placeholder="搜索项目或标签"><select id="timelineLimit"><option>50</option><option>100</option><option>200</option></select><button id="toggleRejectedTimeline">展开被拒绝帖子</button><button id="refreshTimelinePosts" data-committee-only class="primary">刷新帖子时间线</button><span id="timelineFoldStatus" class="muted"></span></div><section class="panel table-wrap"><table><thead><tr><th>首次发帖</th><th>项目</th><th>作者</th><th>标签</th><th>回复</th></tr></thead><tbody id="timelineRows"></tbody></table></section></div><div id="timelineTrackingPane" hidden><div class="toolbar tracking-actions"><button id="importTrackingText" commandfor="importTrackingDialog" command="show-modal">粘贴表格导入</button><button id="importTrackingZip">拖入 Notion ZIP 导出</button><input id="trackingZipFile" type="file" accept=".zip,application/zip" hidden><button id="refreshTracking" class="primary">刷新在跑项目</button><button id="rebuildTrackingAll">重建全部历史</button><button id="syncTrackingFunding">同步资金表（只读）</button></div><div class="toolbar tracking-filters"><input id="trackingSearch" placeholder="搜索项目、申请人或 Topic ID"><select id="trackingStatus"><option value="In-Progress" selected>In-Progress</option><option value="">全部状态</option><option>Pending</option><option>Submitted</option><option>Pre-review</option><option>Completion</option><option>Closure</option><option>申请人有话说</option><option>Rejection</option></select><label class="inline-check" title="横向滚动表格时固定首列，便于确认当前行对应哪个提案"><input id="trackingFreezeCol" class="check" type="checkbox" checked> 冻结首列</label><span id="trackingStatusText" class="muted"></span></div><section class="panel table-wrap tracking-wrap"><table class="tracking-table" title="实际资助：进行中取已发放；已完成或关停取资助金额"><thead><tr><th>项目 / 提案</th><th>申请人</th><th>分类</th><th>最初发帖日期</th><th>拟资助金额</th><th title="进行中取已发放；已完成或关停取资助金额">实际资助金额</th><th>开始</th><th>计划结项</th><th>实际结项</th><th>约定更新</th><th>仓库链接</th><th>Demo 链接</th><th>阶段历史 / Pending</th><th>最近动态</th></tr></thead><tbody id="trackingRows"></tbody></table></section></div></section>
+<section class="view" id="view-timeline"><div class="subtabs" data-committee-only><button class="active" data-timeline-tab="posts">帖子时间线</button><button data-timeline-tab="tracking">项目跟踪</button></div><div id="timelinePostsPane"><div class="toolbar timeline-toolbar"><input id="timelineSearch" placeholder="搜索项目或标签"><select id="timelineLimit"><option>50</option><option>100</option><option>200</option></select><button id="toggleRejectedTimeline">展开被拒绝帖子</button><button id="refreshTimelinePosts" data-committee-only class="primary">刷新帖子时间线</button><span id="timelineFoldStatus" class="muted"></span></div><section class="panel table-wrap"><table><thead><tr><th>首次发帖</th><th>项目</th><th>作者</th><th>标签</th><th>回复</th></tr></thead><tbody id="timelineRows"></tbody></table></section></div>
+<div id="timelineTrackingPane" hidden>
+  <div class="toolbar tracking-actions">
+    <button id="previewTracking" class="primary">全量核对（只读）</button>
+    <button id="exportTracking">导出预览 JSON</button>
+    <span class="muted" id="trackingMode">仅读取已保存的数据</span>
+    <button id="openTrackingTools" commandfor="trackingTools" command="show-modal">刷新与导入</button>
+  </div>
+  <div class="toolbar tracking-filters">
+    <input type="search" id="trackingSearch" aria-label="搜索项目、申请人或 Topic ID" placeholder="搜索项目、申请人或 Topic ID">
+    <select id="trackingStatus" aria-label="项目分类"><option value="In-Progress" selected>In-Progress</option><option value="">全部状态</option><option>Pending</option><option>Submitted</option><option>Pre-review</option><option>Completion</option><option>Closure</option><option>申请人有话说</option><option>Rejection</option></select>
+    <select id="trackingDifference" aria-label="核对筛选">
+      <option value="">全部记录</option><option value="issues">有差异</option>
+      <option value="pending">待核对</option><option value="deferred">已暂缓</option>
+      <option value="history">有复核记录</option>
+      <option value="agreement">更新约定待核对</option>
+      <option value="agreementConflict">更新约定有冲突</option>
+    </select>
+    <label class="inline-check" title="横向滚动表格时固定首列"><input id="trackingFreezeCol" class="check" type="checkbox" checked> 冻结首列</label>
+    <span id="trackingStatusText" class="muted" role="status"></span>
+  </div>
+  <div class="tracking-sync muted" id="trackingSync"></div>
+  <section class="panel table-wrap tracking-wrap">
+    <table class="tracking-table">
+      <thead><tr>
+        <th>项目 / 申请人</th><th>日期核对</th><th>开工</th><th>计划结项</th><th>实际结项</th>
+        <th class="tracking-schedule">更新约定 · 北京时间</th><th>项目分类</th><th>最近动态 / 发帖</th>
+        <th class="tracking-money" title="批准额看立项决议，已发放看进行中项目表。分配及结项表另标来源">已批准 / 已发放</th><th>链接</th>
+      </tr></thead>
+      <tbody id="trackingRows"></tbody>
+    </table>
+  </section>
+</div></section>
 <section class="view" id="view-templates">
   <div class="panel-head template-list-header">
     <div class="template-list-tabs" role="group" aria-label="模板分类">
@@ -477,6 +509,88 @@
       <button type="button" id="confirmImportMeeting" class="primary" disabled>确认导入</button>
     </div>
   </fieldset>
+</dialog>
+<dialog id="trackingTools" aria-labelledby="trackingToolsTitle">
+  <form method="dialog">
+    <div class="panel-head"><h2 id="trackingToolsTitle">刷新与导入</h2><button>关闭</button></div>
+    <p>以下操作会更新项目跟踪记录。查看现有差异请使用“全量核对”。</p>
+    <div class="toolbar tracking-actions">
+      <button type="button" id="refreshTracking">刷新在跑项目</button>
+      <button type="button" id="rebuildTrackingAll">重建全部历史</button>
+      <button type="button" id="syncTrackingFunding">同步资金表</button>
+    </div>
+    <p class="muted">资金表仅读取 Notion，结果写入工作台。导入前请核对来源和项目编号。</p>
+    <div class="toolbar tracking-actions">
+      <button type="button" id="importTrackingText" commandfor="importTrackingDialog" command="show-modal">粘贴表格导入</button>
+      <button type="button" id="importTrackingZip">导入 Notion ZIP</button>
+      <input id="trackingZipFile" type="file" accept=".zip,application/zip" hidden>
+      <span class="muted">或将 ZIP 拖入此窗口</span>
+    </div>
+  </form>
+</dialog>
+<dialog id="trackingDetail" aria-labelledby="trackingDetailName">
+  <div class="panel-head">
+    <h2 id="trackingDetailName"></h2>
+    <button commandfor="trackingDetail" command="close" autofocus>关闭</button>
+  </div>
+  <div id="trackingDetailBody"></div>
+</dialog>
+<template id="agreementEditor">
+  <form class="agreement-editor">
+    <h3>按原时区核对</h3>
+    <p class="muted">每周更新日和首次更新日期至少填一项。时刻或时区未说明时留空。</p>
+    <div class="agreement-inputs">
+      <label>每周更新日<select name="weekday">
+        <option value="">未约定</option><option>周一</option><option>周二</option><option>周三</option>
+        <option>周四</option><option>周五</option><option>周六</option><option>周日</option>
+      </select></label>
+      <label>首次更新日期<input name="first_due" type="date"></label>
+      <label>时间要求<select name="timing">
+        <option value="day">仅日期或星期</option><option value="at">约定时刻</option>
+        <option value="by">截至</option><option value="around">大约 · 非硬截止</option>
+      </select></label>
+      <label>当地时刻<input name="time" type="time" step="60"></label>
+      <label>原时区<input name="timezone" autocomplete="off" list="agreementZones" placeholder="未说明" maxlength="80"></label>
+      <datalist id="agreementZones">
+        <option value="北京时间"><option value="Asia/Shanghai"><option value="UTC"><option value="UTC+8">
+        <option value="WAT"><option value="Africa/Lagos"><option value="America/New_York">
+      </datalist>
+    </div>
+    <fieldset class="agreement-floors"><legend>依据楼层 · 可多选</legend></fieldset>
+    <p class="muted">未选楼层时请在下一步写明人工核对依据。保存会更新工作台和扩展展示。</p>
+    <div class="actions">
+      <button type="submit" class="primary">核对并确认</button>
+      <button type="button" class="agreement-defer">暂缓核对</button>
+    </div>
+  </form>
+</template>
+<dialog id="agreementConfirm" aria-labelledby="agreementTitle">
+  <form id="agreementForm">
+    <h2 id="agreementTitle"></h2>
+    <div id="agreementSummary"></div>
+    <label>核对依据<span id="agreementReasonHint"></span>
+      <textarea id="agreementReason" rows="3" maxlength="500"></textarea>
+    </label>
+    <p id="agreementError" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="agreementCancel" commandfor="agreementConfirm" command="close" autofocus>返回</button>
+      <button id="agreementSave" type="submit" class="primary">确认保存</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="trackingConfirm" aria-labelledby="trackingConfirmTitle">
+  <form id="trackingConfirmForm">
+    <h2 id="trackingConfirmTitle"></h2>
+    <div id="trackingConfirmSummary"></div>
+    <label id="trackingManualWrap">手动日期<input id="trackingManualDate" type="date"></label>
+    <label id="trackingClearWrap" class="inline-check"><input id="trackingClearDate" type="checkbox" class="check"> 清空现有日期</label>
+    <label>依据或备注<span id="trackingReasonHint"></span><textarea id="trackingReason" rows="3" maxlength="500"></textarea></label>
+    <p id="trackingConfirmError" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="trackingCancel" commandfor="trackingConfirm" command="close" autofocus>取消</button>
+      <button id="trackingSubmit" type="submit" class="primary">确认保存</button>
+    </div>
+  </form>
 </dialog>
 <dialog id="importTrackingDialog"><form method="dialog"><h2>导入旧项目表</h2><p class="muted">支持制表符表格、CSV 或 Markdown 表格。可用表头：名称、提案链接、申请人信息、开始日期、计划结项日期、实际结项日期、约定更新、约定更新日期、仓库链接、Demo链接。</p><label>粘贴包含表头的数据<textarea id="importTrackingRaw" class="medium mono"></textarea></label><div class="actions"><button value="cancel">取消</button><button type="button" id="confirmImportTracking" class="primary">解析并导入</button></div></form></dialog>
 <dialog id="reviewCommentDialog" class="comment-dialog" aria-labelledby="reviewCommentTitle">

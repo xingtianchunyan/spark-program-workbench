@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.36.0";
+const CLIENT_BUILD="2.37.0";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -196,7 +196,20 @@ function render(){
   $('#userBadge').textContent=guest?'访客':`${session.username} · ${session.role}`;
   $('#connection').textContent=guest?'只读访问':state.config.notion_configured?(state.config.auto_notion?'Notion 自动执行':'Notion 手动模式'):'Notion 待配置';
   renderOverview();renderBoardTabs();renderBoard();renderTimeline();
-  if(guest){switchTimelineTab('posts');return}
+  if(guest){
+    for(const modal of $$('#trackingDetail, #trackingConfirm, #agreementConfirm, #trackingTools, #importTrackingDialog'))modal.close();
+    $('#agreementForm').reset();
+    $('#agreementSummary').replaceChildren();
+    $('#trackingRows').replaceChildren();
+    $('#trackingDetailBody').replaceChildren();
+    $('#trackingDetailBody').onclick=null;
+    $('#trackingDetailName').textContent='';
+    $('#trackingConfirmForm').reset();
+    $('#trackingConfirmSummary').replaceChildren();
+    $('#importTrackingRaw').value='';
+    switchTimelineTab('posts');
+    return;
+  }
   renderTasks();renderProjectTracking();renderTemplates();renderDraftOptions();renderLinks();renderKnowledge();renderMeetings();renderNotion();renderSettings();
 }
 $('#logout').onclick=async()=>{
@@ -379,8 +392,76 @@ async function addWhitelist(){const target=$("#wlTarget").value;if(!target||wlSe
 
 let timelineRejectionsCollapsed=true;
 function renderTimeline(){const q=$("#timelineSearch").value.toLowerCase(),limit=Number($("#timelineLimit").value||50),rejectedIds=new Set((boardClassified().rejection||[]).map(p=>String(p.id)));const matched=(state.timeline||[]).filter(p=>!q||[p.title,p.author,(p.tags||[]).join(' ')].join(' ').toLowerCase().includes(q)),rejected=matched.filter(p=>rejectedIds.has(String(p.id))),rows=(timelineRejectionsCollapsed?matched.filter(p=>!rejectedIds.has(String(p.id))):matched).slice(0,limit);$("#toggleRejectedTimeline").textContent=timelineRejectionsCollapsed?`展开被拒绝帖子 (${rejected.length})`:'折叠被拒绝帖子';$("#timelineFoldStatus").textContent=timelineRejectionsCollapsed&&rejected.length?`已隐藏 ${rejected.length} 条 Rejection 记录`:'';$("#timelineRows").innerHTML=rows.map(p=>`<tr class="timeline-track-row" data-topic="${esc(String(p.id))}"><td>${esc((p.created_at||'').slice(0,10))}</td><td>${isGuest()?guestTopicLink(p):`<button class="jump-tracking timeline-track-title" data-topic="${esc(String(p.id))}" title="查看项目跟踪">${esc(p.title)}</button> <a href="${esc(p.url)}" target="_blank" rel="noreferrer" title="打开原帖" aria-label="打开原帖">↗</a>`}</td><td>${esc(p.author)}</td><td>${(p.tags||[]).map(tag).join(' ')}</td><td>${p.posts_count||0}</td></tr>`).join('')||`<tr><td colspan="5">${empty(timelineRejectionsCollapsed&&rejected.length?'其余记录为空；被拒绝帖子已折叠':'暂无数据')}</td></tr>`}
-function switchTimelineTab(name,refreshFunding=true){if(isGuest()&&name!=='posts')return;$$('[data-timeline-tab]').forEach(x=>x.classList.toggle('active',x.dataset.timelineTab===name));$("#timelinePostsPane").hidden=name!=='posts';$("#timelineTrackingPane").hidden=name!=='tracking';if(name==='tracking'){renderProjectTracking();if(refreshFunding)syncTrackingFunding(true)}}
-function trackingHistory(row){const stages=row.stages||[],pending=row.pending_rounds||[];if(!stages.length)return '<span class="muted">尚未抓取帖子阶段</span>';return `<details class="tracking-history"><summary>${stages.length} 个阶段 · Pending ${pending.length} 次</summary>${stages.map(e=>`<div><span>${esc(e.date||'—')}</span> ${tag(e.status)} ${e.url?`<a href="${esc(e.url)}" target="_blank" rel="noreferrer">#${esc(e.post_number||'tag')}</a>`:''}<small>${esc(e.summary||'')}</small></div>`).join('')}</details>`}
+function switchTimelineTab(name){
+  if(isGuest()&&name!=='posts')return;
+  for(const tab of $$('[data-timeline-tab]'))tab.classList.toggle('active',tab.dataset.timelineTab===name);
+  $('#timelinePostsPane').hidden=name!=='posts';
+  $('#timelineTrackingPane').hidden=name!=='tracking';
+  if(name==='tracking')renderProjectTracking();
+}
+function trackingHistory(row){
+  const stages=row.stages||[];
+  if(!stages.length)return '<span class="muted">尚未抓取帖子阶段</span>';
+  const hasPost=e=>Number.isSafeInteger(e.post_number)&&e.post_number>0;
+  const pending=stages.filter(e=>hasPost(e)&&e.status==='Pending').length;
+  const entries=stages.map(e=>{
+    if(!hasPost(e))return `<div><span class="muted">仅标签</span> ${tag(e.status)}</div>`;
+    const floor='#'+e.post_number;
+    const link=/^https?:\/\//i.test(e.url||'')?trackingLink(e.url,floor):`<span>${floor}</span>`;
+    const note=e.disputed?'后续有更正，待核对':e.conditional?'有条件通过':'';
+    return `<div><span>${esc(e.date||'—')}</span> ${tag(e.status)} ${link}<small>${note?note+' · ':''}${esc(e.summary||'')}</small></div>`;
+  }).join('');
+  return `<details class="tracking-history"><summary>${stages.length} 个阶段 · Pending ${pending} 次</summary>${entries}</details>`;
+}
+function trackingValidDate(value){
+  return typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&
+    Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
+}
+function trackingDateCell(row,field,category=trackingCategory(row)){
+  const value=row[field], source=row.date_sources?.[field];
+  const matchesReply=(status,date,number)=>{
+    const replies=(row.stages||[]).filter(e=>Number.isSafeInteger(e.post_number)&&e.post_number>1);
+    const last=replies.at(-1);
+    return last&&!last.conditional&&!last.disputed&&last.status===status&&last.date===date&&last.post_number===number;
+  };
+  const beforeProposal=date=>trackingValidDate(row.proposal_date)&&date<row.proposal_date;
+  const beforeStart=date=>trackingValidDate(row.start_date)&&date<row.start_date;
+  const marked=(date,label,title,warning=false)=>
+    `<span title="${esc(title)}">${esc(date)}<br><small class="${warning?'tag pending':'muted'}">${esc(label)}</small></span>`;
+  const fieldReview=row.review?.fields?.find(f=>f.field===field&&f.current===(value||''));
+  if(fieldReview&&['pending','deferred','accepted','kept','manual'].includes(fieldReview.status)){
+    const warning=['pending','deferred'].includes(fieldReview.status);
+    return marked(value||'—',trackingLabels[fieldReview.status],fieldReview.reason||'查看复核详情',warning);
+  }
+  if(!value){
+    const estimate=row.planned_estimate;
+    if(field!=='planned_completion'||category!=='In-Progress'||!estimate)return '—';
+    const {anchor,duration,post_number:number,value:date}=estimate;
+    if(!trackingValidDate(anchor)||!trackingValidDate(date)||date<=anchor||!duration||
+       beforeProposal(anchor)||beforeStart(date)||
+       !matchesReply('In-Progress',anchor,number))return '—';
+    return marked(date,'估算',`按第 ${number} 楼批准日起算，${anchor} + ${duration}，仅供参考`);
+  }
+  const actual=field==='actual_completion';
+  const imported=source?.kind==='import'&&source.value===value;
+  const committee=actual&&source?.kind==='committee'&&source.value===value&&
+    matchesReply('Completion',value,source.post_number);
+  const reasons=[];
+  if(!trackingValidDate(value))reasons.push('日期格式无效');
+  else if(beforeProposal(value))reasons.push('日期早于提案发帖日');
+  else if(field!=='start_date'&&beforeStart(value))
+    reasons.push(actual?'实际结项日早于开始日':'计划结项日早于开始日');
+  else if(field==='start_date'&&[row.planned_completion,row.actual_completion].some(d=>trackingValidDate(d)&&d<value))
+    reasons.push('开始日晚于计划或实际结项日');
+  if(actual&&category!=='Completion')
+    reasons.push(category==='In-Progress'?'项目仍在进行中':category==='Closure'?'关停不代表结项':'当前阶段未结项');
+  const human=['manual','reviewed'].includes(source?.kind)&&source.value===value;
+  if(!human&&!imported&&!committee)reasons.push(source?'来源与日期或回帖不符':'缺少日期来源');
+  if(reasons.length)return marked(value,'待核对',reasons.join('，'),true);
+  if(human)return marked(value,'人工复核',trackingWhen(source.at));
+  if(imported)return marked(value,'导入值','来自表格导入，未经人工确认');
+  return marked(value,`委员会 #${source.post_number}`,`委员会第 ${source.post_number} 楼结项回帖`);
+}
 function relatedPostTarget(id){const target=whitelistMap()[String(id)];if(!['pre_review','submitted','pending','in_progress','rejection','completion','closure'].includes(target))return '';const c=boardClassified(),post=(state.timeline||[]).find(p=>String(p.id)===String(id))||Object.values(c).flatMap(x=>Array.isArray(x)?x:[]).find(p=>String(p.id)===String(id));if(!post)return '';const author=String(post.original_poster_username||post.username||post.author||'').toLowerCase().trim();if(!author||['xingtianchunyan','zz_tovarishch','yixiu.ckbfans.bit','hanssen'].includes(author))return '';const tags=(post.tags||[]).map(t=>String(t).toLowerCase().replaceAll('_','-'));if(tags.some(t=>['pre-review','submitted','pending','in-progress','rejection','completion','closure'].includes(t)))return '';return ({pre_review:'Pre-review',submitted:'Submitted',pending:'Pending',in_progress:'In-Progress',rejection:'Rejection',completion:'Completion',closure:'Closure'})[target]}
 // Use only confirmed outcomes. Forum labels and external tracker rows are never rewritten.
 let outcomeWeeks, trackedOutcomes = new Map();
@@ -394,7 +475,7 @@ function trackingOutcome(id){
         if(!r.review_scene||r.past_round||!['host','manual'].includes(r.source)||
            r.status==='待核对'||trackedOutcomes.has(topic))continue;
         const status=['通过并结项','部分通过并结项'].includes(r.decision)?'Completion':
-          r.decision.startsWith('关停')?'Closure':'';
+          r.decision?.startsWith('关停')?'Closure':'';
         trackedOutcomes.set(topic,{status, label:r.decision});
       }
     }
@@ -429,22 +510,539 @@ function trackingShortTitle(raw){
   return value.length>32?value.slice(0,31)+'…':value||'未命名项目';
 }
 function trackingProposalLink(row){const url=row.proposal_url||'',full=`#${row.topic_id||'—'} ${row.name||'未命名'}`,short=`#${row.topic_id||'—'} ${trackingShortTitle(row.name)}`;return /^https?:\/\//i.test(url)?`<a class="tracking-proposal" href="${esc(url)}" title="${esc(full)}" aria-label="${esc(full)}" target="_blank" rel="noreferrer">${esc(short)}</a>`:`<span class="tracking-proposal" title="${esc(full)}">${esc(short)}</span>`}
-function trackingActualAmount(row){const category=trackingCategory(row),source=category==='In-Progress'?'ongoing_projects.distributed':(['Completion','Closure'].includes(category)?'completed_projects.funding_amount':'');return source&&row.actual_amount_source===source?(row.actual_amount||'—'):'—'}
-function trackingVisible(row,column,value){const status=trackingCategory(row),early=['Pre-review','Submitted','Pending'].includes(status);if(status==='申请人有话说'&&['proposed','actual','start','planned','completion','updates'].includes(column))return '';if(status==='Completion'&&column==='updates')return '';if(status==='Rejection'&&['proposed','actual','start','planned','updates'].includes(column))return '';if(early&&['actual','start','planned','updates'].includes(column))return '';if(status==='Closure'&&['proposed','planned','updates'].includes(column))return '';return value}
-function trackingUpdates(row){const schedule=row.update_schedule?.length?row.update_schedule:[{text:row.update_channels||'',weekday:''}];return schedule.map((item,index)=>{const weekday=item.weekday||'';return `<div>${esc(item.text||'未约定更新方式')} <select class="tracking-weekday" data-topic="${esc(row.topic_id)}" data-index="${index}" aria-label="约定更新星期" ${state.session?.role==='viewer'?'disabled':''}><option value="" ${weekday?'':'selected'}>未约定星期</option>${['周一','周二','周三','周四','周五','周六','周日'].map(day=>`<option ${weekday===day?'selected':''}>${day}</option>`).join('')}</select></div>`}).join('')}
-async function editTrackingWeekday(select){try{state.project_tracking=await api('/api/project-tracking/update-weekday',{method:'POST',body:JSON.stringify({topic_id:select.dataset.topic,index:Number(select.dataset.index),weekday:select.value})});renderProjectTracking();toast('约定更新星期已保存')}catch(e){toast(e.message,true);renderProjectTracking()}}
+function trackingApproved(row){
+  const amounts=new Set();
+  for(const group of state.weeks||[])for(const r of group.rows||[]){
+    if(String(r.topic_id)!==String(row.topic_id)||r.past_round||!['host','manual'].includes(r.source)||
+       !['通过','有条件通过'].includes(r.decision)||r.status==='待核对'||r.phase==='in_progress')continue;
+    if(row.review?.round>1&&String(r.round)!==String(row.review.round))continue;
+    if(r.budget)amounts.add(String(r.budget).trim());
+  }
+  return amounts.size===1?[...amounts][0]:amounts.size?'金额待核':'';
+}
+function trackingAmounts(row,status){
+  if(['Rejection','申请人有话说'].includes(status))return '';
+  if(['Pre-review','Submitted','Pending'].includes(status))return '申请 '+esc(row.proposal_budget||'—');
+  const approved=trackingApproved(row);
+  const allocated=['fund_allocations.amount','ongoing_projects.total_funding'].includes(row.proposed_amount_source);
+  const budget=approved?'批准 '+esc(approved):allocated?'拟资助 '+esc(row.proposed_amount??'—'):'批准 —';
+  const paid=status==='In-Progress'&&row.actual_amount_source==='ongoing_projects.distributed';
+  const settled=['Completion','Closure'].includes(status)&&row.actual_amount_source==='completed_projects.funding_amount';
+  const amount=paid||settled?row.actual_amount:'';
+  return budget+'<small>'+(settled?'结项表 ':'已发放 ')+esc(amount===''||amount==null?'—':amount)+'</small>';
+}
+function agreementExport(agreement){
+  if(!agreement)return undefined;
+  const {status,status_label,original,timezone,beijing,first_due,notice}=agreement;
+  const {last_update,due,grace_days,remind_at,note,as_of,period}=agreement.simulation||{};
+  const evidence=(agreement.evidence||[]).map(({post_number,label,summary,selected})=>({post_number,label,summary,selected}));
+  return {status,status_label,original,timezone,beijing,first_due,notice,evidence,
+    simulation:{last_update,due,grace_days,remind_at,note,as_of,period}};
+}
+const agreementActions={confirm:'确认约定',defer:'暂缓核对',undo:'撤销核对'};
+function renderTrackingAgreement(row,expanded){
+  const agreement=row.update_agreement, review=row.agreement_review;
+  const details=document.createElement('details'), summary=document.createElement('summary');
+  summary.textContent=['更新约定',agreement.status_label,agreement.beijing||agreement.original||agreement.first_due]
+    .filter(Boolean).join(' · ');
+  details.append(summary);
+  details.open=expanded;
+  $('#trackingAgreement').append(details);
+  const card=globalThis.MinutesTable?.agreementCard(agreement,row.topic_id);
+  if(card)details.append(card);
+  if(!canReviewTracking(row)||!review?.version)return;
+  const form=$('#agreementEditor').content.firstElementChild.cloneNode(true);
+  const values=review.values||{}, inputs=form.elements;
+  if(trackingValidDate(row.proposal_date))inputs.first_due.min=row.proposal_date;
+  inputs.first_due.max='2100-12-31';
+  for(const name of ['weekday','first_due','timing','time','timezone']){
+    if(values[name])inputs[name].value=values[name];
+  }
+  function updateClock(){
+    inputs.time.disabled=inputs.timing.value==='day';
+    inputs.time.required=!inputs.time.disabled;
+    if(inputs.time.disabled)inputs.time.value='';
+  }
+  inputs.timing.onchange=updateClock;
+  updateClock();
+  const floors=form.querySelector('.agreement-floors');
+  const numbers=new Set((agreement.evidence||[]).map(item=>item.post_number)
+    .filter(n=>/^[1-9]\d*$/.test(String(n))&&Number.isSafeInteger(Number(n))).map(Number));
+  for(const number of numbers){
+    const label=document.createElement('label'), check=document.createElement('input');
+    label.className='inline-check';
+    check.type='checkbox';check.name='post_numbers';check.className='check';
+    check.value=String(number);
+    check.checked=(values.post_numbers||[]).includes(number);
+    label.append(check,'#'+number);
+    floors.append(label);
+  }
+  floors.hidden=!numbers.size;
+  function checkDates(){
+    inputs.weekday.setCustomValidity(!inputs.weekday.value&&!inputs.first_due.value?'请选择每周更新日或填写首次更新日期':'');
+  }
+  inputs.weekday.onchange=inputs.first_due.oninput=checkDates;
+  checkDates();
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const data=new FormData(form);
+    confirmAgreement(row,'confirm',{
+      weekday:data.get('weekday'),first_due:data.get('first_due'),timezone:data.get('timezone').trim(),
+      timing:data.get('timing'),time:data.get('time')||'',post_numbers:data.getAll('post_numbers').map(Number)
+    });
+  };
+  form.querySelector('.agreement-defer').onclick=()=>confirmAgreement(row,'defer');
+  details.append(form);
+  if(!review.history?.length)return;
+  const history=document.createElement('details'), title=document.createElement('summary');
+  title.textContent=`约定核对记录 · ${review.history.length} 次`;
+  history.append(title);
+  const list=document.createElement('ol');
+  for(const entry of review.history){
+    const li=document.createElement('li'), caption=document.createElement('small');
+    li.textContent=`${agreementActions[entry.action]||'复核'} · ${entry.before||'未约定'} → ${entry.after||'未约定'} `;
+    if(entry.can_undo){
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent='撤销';
+      button.onclick=()=>confirmAgreement(row,'undo',null,entry);
+      li.append(button);
+    }
+    caption.textContent=[entry.user,trackingWhen(entry.at),entry.reason].filter(Boolean).join(' · ');
+    li.append(caption);
+    list.append(li);
+  }
+  history.append(list);
+  details.append(history);
+}
+function agreementSummary(values){
+  const timing={day:'',by:'截至',at:'约定时刻',around:'大约'}[values.timing];
+  return [values.weekday&&'每'+values.weekday,values.first_due&&'首报 '+values.first_due,
+    values.time&&timing+' '+values.time,values.timezone||'时区未注明',
+    values.post_numbers.length?values.post_numbers.map(n=>'#'+n).join('、'):'人工填写'].filter(Boolean).join(' · ');
+}
+function confirmAgreement(row,action,values,entry){
+  if(!canReviewTracking(row)||trackingBusy)return;
+  const dialog=$('#agreementConfirm'), form=$('#agreementForm'), reason=$('#agreementReason');
+  const error=$('#agreementError'), save=$('#agreementSave'), cancel=$('#agreementCancel');
+  form.reset();
+  error.textContent='';
+  save.disabled=cancel.disabled=false;
+  reason.required=action!=='undo';
+  $('#agreementReasonHint').textContent=reason.required?'（必填）':'（选填）';
+  $('#agreementTitle').textContent=agreementActions[action];
+  const outcome=action==='confirm'?agreementSummary(values):
+    entry?`撤销 ${entry.user} 的核对，恢复为 ${entry.before||'未约定'}`:'暂缓这条约定，留待后续核对。';
+  const current=row.update_agreement;
+  $('#agreementSummary').textContent=`#${row.topic_id} ${row.name||'未命名项目'}\n当前 · ${current.original||current.status_label||'未约定'}\n本次 · ${outcome}\n仅保存约定核对结果，不修改执行跟进设置或发送提醒。`;
+  save.textContent=action==='confirm'?'确认保存':action==='undo'?'确认撤销':'确认暂缓';
+  dialog.oncancel=e=>{if(trackingBusy)e.preventDefault()};
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(trackingBusy||save.disabled||!canReviewTracking(row))return;
+    if(reason.required&&!reason.value.trim()){error.textContent='请填写核对依据';return}
+    const payload={topic_id:String(row.topic_id),version:row.agreement_review.version,action,reason:reason.value.trim()};
+    if(values)payload.values=values;
+    if(entry)payload.history_id=entry.id;
+    trackingLock(true);
+    save.disabled=cancel.disabled=true;
+    error.textContent='';
+    try{
+      const data=await api('/api/project-tracking/agreement',{method:'POST',body:JSON.stringify(payload)},false);
+      if(isGuest())return;
+      state.project_tracking=data;
+      dialog.close();
+      renderProjectTracking();
+      const fresh=data.projects.find(item=>String(item.topic_id)===payload.topic_id);
+      if(fresh){
+        openTrackingDetail(fresh,`${agreementActions[action]} · 已保存`,true);
+        if(miDetailBody.dataset.quick==='true'){
+          globalThis.MinutesTable?.refreshAgreement?.(miDetailBody,fresh.update_agreement,payload.topic_id);
+        }
+      }else $('#trackingDetail').close();
+    }catch(errorResponse){
+      const stale=[403,409].includes(errorResponse.status);
+      error.textContent=errorResponse.message+(stale?' 请关闭窗口，重新载入最新项目再核对。':'');
+      save.disabled=stale;
+    }finally{
+      cancel.disabled=false;
+      trackingLock(false);
+    }
+  };
+  dialog.onclose=()=>{
+    if(dialog.open)return;
+    form.reset();
+    form.onsubmit=null;
+    $('#agreementSummary').textContent='';
+  };
+  dialog.showModal();
+}
+function trackingUpdates(row){
+  const a=row.update_agreement, review=row.agreement_review;
+  const locked=review?.locked??(review?.history?.length>0&&review.history[0].action!=='undo');
+  const summary=a?`<button class="agreement-open${a.status==='conflict'?' flagged':''}" aria-haspopup="dialog" title="展开更新约定、原帖与提醒模拟">
+      <span>${esc(a.beijing||a.original||a.first_due||'查看更新约定')} ›</span>
+      <small>${esc(a.status_label||'待核对')}${!a.beijing&&a.original?' · 原约定':''}</small>
+    </button>`:'';
+  if(a&&(locked||!review||!canReviewTracking(row)||!row.update_schedule?.length))return summary;
+  const schedule=row.update_schedule?.length?row.update_schedule:[{text:row.update_channels||'',weekday:''}];
+  const days=['周一','周二','周三','周四','周五','周六','周日'];
+  return summary+schedule.map((item,index)=>`<div class="legacy-weekday" title="旧表星期按北京时间记录，不能替代更新约定核对">${esc(item.text||'旧表')} · 北京
+    <select class="tracking-weekday" data-topic="${esc(row.topic_id)}" data-index="${index}" aria-label="旧表约定更新星期（北京时间）"
+      ${canEditTracking()?'':'disabled'}>
+      <option value="" ${item.weekday?'':'selected'}>未约定星期</option>
+      ${days.map(day=>`<option ${item.weekday===day?'selected':''}>${day}</option>`).join('')}
+    </select></div>`).join('');
+}
 function trackingProposalStamp(row){return row.proposal_created_at||(state.timeline||[]).find(post=>String(post.id)===String(row.topic_id))?.created_at||row.proposal_date||''}
 function trackingProposalDate(row){return row.proposal_date||(state.timeline||[]).find(post=>String(post.id)===String(row.topic_id))?.created_at?.slice(0,10)||''}
-function renderProjectTracking(){const q=($("#trackingSearch")?.value||'').toLowerCase(),exactId=/^#(\d+)$/.exec(q)?.[1],status=$("#trackingStatus")?.value||'',all=state.project_tracking?.projects||[],rows=all.filter(r=>(!status||trackingCategory(r)===status)&&(!q||(exactId?String(r.topic_id)===exactId:[r.name,r.applicant,r.topic_id,(r.tags||[]).join(' ')].join(' ').toLowerCase().includes(q)))).sort((a,b)=>trackingProposalStamp(b).localeCompare(trackingProposalStamp(a))||String(b.topic_id||'').localeCompare(String(a.topic_id||'')));const table=$("#timelineTrackingPane .tracking-table");table.classList.toggle('tracking-all-statuses',!status);table.classList.toggle('tracking-rejection',status==='Rejection');table.classList.toggle('tracking-early',['Pre-review','Submitted','Pending'].includes(status));table.classList.toggle('tracking-closure',status==='Closure');table.classList.toggle('tracking-completion',status==='Completion');table.classList.toggle('tracking-related',status==='申请人有话说');if($("#trackingStatusText"))$("#trackingStatusText").textContent=`${rows.length}/${all.length} 个项目${state.project_tracking?.updated_at?` · 帖子 ${fmtDate(state.project_tracking.updated_at)}`:''}${state.project_tracking?.funding_synced_at?` · 资金 ${fmtDate(state.project_tracking.funding_synced_at)}`:''}`;if($("#trackingRows"))$("#trackingRows").innerHTML=rows.map(r=>`<tr data-topic="${esc(r.topic_id)}"><td>${trackingProposalLink(r)}${trackingOutcome(r.topic_id)?.status?'<small>'+esc(trackingOutcome(r.topic_id).label)+'</small>':''}</td><td>${esc(r.applicant||'—')}</td><td>${tag(trackingCategory(r))}${trackingCategory(r)==='申请人有话说'?`<small>关联 ${esc(relatedPostTarget(r.topic_id)||r.related_status||'未指定状态')}</small>`:''}</td><td>${esc(trackingProposalDate(r)||'—')}</td><td>${trackingVisible(r,'proposed',esc(['Pre-review','Submitted','Pending'].includes(trackingCategory(r))?(r.proposal_budget||'—'):(r.proposed_amount||'—')))}</td><td>${trackingVisible(r,'actual',esc(trackingActualAmount(r)))}</td><td>${trackingVisible(r,'start',esc(r.start_date||'—'))}</td><td>${trackingVisible(r,'planned',esc(r.planned_completion||'—'))}</td><td>${trackingVisible(r,'completion',esc(r.actual_completion||'—'))}</td><td>${trackingVisible(r,'updates',trackingUpdates(r))}</td><td>${trackingLink(r.repository_url,'仓库 ↗')}</td><td>${trackingLink(r.demo_url,'Demo ↗')}</td><td>${trackingHistory(r)}</td><td>${esc(r.last_activity||'—')}</td></tr>`).join('')||`<tr><td colspan="${status?13:14}">${empty('此分类暂无项目；请先刷新在跑项目')}</td></tr>`}
-let fundingLastAttempt=0,fundingBusy=false,trackingRefreshing=false;
-function trackingStatusForTopic(id){const key=String(id),c=boardClassified();if(relatedPostTarget(key)||(state.project_tracking?.projects||[]).some(r=>String(r.topic_id)===key&&r.current_status==='申请人有话说'))return '申请人有话说';const outcome=trackingOutcome(id);if(outcome?.status)return outcome.status;for(const [bucket,status] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection']])if((c[bucket]||[]).some(p=>String(p.id)===key))return status;if((c.spark_program?.pre_review||[]).some(p=>String(p.id)===key))return 'Pre-review';const post=(state.timeline||[]).find(p=>String(p.id)===key);const tags=(post?.tags||[]).map(x=>String(x).toLowerCase());for(const [needle,status] of [['in-progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection'],['pre-review','Pre-review']])if(tags.includes(needle))return status;return ''}
-async function jumpToTracking(id){if(!/^\d+$/.test(String(id||'')))return toast('缺少帖子 Topic ID，无法定位项目',true);const status=trackingStatusForTopic(id);$("#trackingStatus").value=status;$("#trackingSearch").value=`#${id}`;switchView('timeline');switchTimelineTab('tracking',false);try{if(!(state.project_tracking?.projects||[]).some(r=>String(r.topic_id)===String(id))){if(state.session?.role==='viewer')return toast('项目尚未收录，请管理员刷新项目跟踪',true);state.project_tracking=await api('/api/project-tracking/refresh-one',{method:'POST',body:JSON.stringify({topic_id:String(id)})});renderProjectTracking()}const row=[...$$("#trackingRows tr[data-topic]")].find(x=>x.dataset.topic===String(id));if(!row){$("#trackingStatus").value='';renderProjectTracking()}const target=[...$$("#trackingRows tr[data-topic]")].find(x=>x.dataset.topic===String(id));if(target)target.scrollIntoView({behavior:'smooth',block:'center'});else toast('该帖子尚未进入项目跟踪，请刷新帖子时间线后重试',true);syncTrackingFunding(true)}catch(e){toast(`定位项目失败：${e.message}`,true)}}
-setInterval(()=>{if(state&&$("#view-timeline").classList.contains('active')&&!$("#timelineTrackingPane").hidden)syncTrackingFunding(true)},300000);
-async function syncTrackingFunding(quiet=false){if(!state?.config?.notion_configured||!(state.project_tracking?.projects||[]).length){if(!quiet)toast(!state?.config?.notion_configured?'请先配置 Notion Token':'请先刷新在跑项目',true);return}if(state?.session?.role==='viewer'||fundingBusy||trackingRefreshing)return;if(quiet&&Date.now()-fundingLastAttempt<300000)return;fundingLastAttempt=Date.now();fundingBusy=true;const b=$("#syncTrackingFunding");try{b.disabled=true;b.textContent='正在读取资金表…';const v=await api('/api/project-tracking/sync-funding',{method:'POST',body:'{}'});state.project_tracking=v;renderProjectTracking();const errors=v.funding_errors||[],conflicts=v.funding_conflicts||[],unmatched=Object.values(v.funding_unmatched||{}).reduce((a,b)=>a+b,0);if(!quiet||errors.length||conflicts.length)toast(`资金表只读同步：更新 ${v.funding_updated||0} 个项目${errors.length?`\n${errors.length} 张表读取失败，原有金额已保留`:''}${conflicts.length?`\n${conflicts.length} 个金额冲突，原有值已保留`:''}${unmatched?`\n${unmatched} 行金额未能安全匹配到跟踪项目`:''}`,!!(errors.length||conflicts.length))}catch(e){if(!quiet)toast(e.message,true);else $("#trackingStatusText").textContent=`资金表读取失败：${e.message}`}finally{fundingBusy=false;b.disabled=false;b.textContent='同步资金表（只读）'}}
-async function refreshProjectTracking(scope='active'){const b=scope==='all'?$("#rebuildTrackingAll"):$("#refreshTracking");try{trackingRefreshing=true;b.disabled=true;b.textContent=scope==='all'?'正在抓取全部帖子…':'正在抓取在跑项目…';$("#trackingStatusText").textContent='逐帖读取阶段变化，可能需要几分钟';state.project_tracking=await api('/api/project-tracking/refresh',{method:'POST',body:JSON.stringify({scope})});renderProjectTracking();const errors=state.project_tracking.refresh_errors||[];toast(`项目跟踪已更新：${(state.project_tracking.projects||[]).length} 个项目${errors.length?`\n${errors.length} 个帖子读取失败，可稍后重试`:''}`,errors.length>0)}catch(e){toast(e.message,true)}finally{trackingRefreshing=false;b.disabled=false;b.textContent=scope==='all'?'重建全部历史':'刷新在跑项目';syncTrackingFunding(true)}}
-async function confirmImportTracking(){const text=$("#importTrackingRaw").value.trim();if(!text)return toast('请先粘贴表格内容',true);try{const v=await api('/api/project-tracking/import-text',{method:'POST',body:JSON.stringify({text})});state.project_tracking=v;$("#importTrackingDialog").close();$("#importTrackingRaw").value='';renderProjectTracking();toast(`已导入并匹配 ${v.imported||0} 行`);syncTrackingFunding(true)}catch(e){toast(e.message,true)}}
+const trackingActions={accept:'接受建议',keep:'保留原值',defer:'暂缓',manual:'手动填写',undo:'撤销'};
+const trackingLabels={pending:'待核对',deferred:'已暂缓',accepted:'已接受',kept:'已保留',manual:'人工填写',verified:'已核实',unknown:'依据不足'};
+const trackingTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+function trackingWhen(value){
+  return value&&Number.isFinite(Date.parse(value))?trackingTime.format(new Date(value)):'暂无记录';
+}
+function canEditTracking(){
+  return ['operator','approver','administrator'].includes(state.session?.role);
+}
+function canReviewTracking(row){
+  return canEditTracking()&&state.project_tracking?.can_review===true&&row?.current_status!=='申请人有话说';
+}
+function trackingDifferences(row){
+  const review=row.review, fields=review?.fields||[];
+  const pending=fields.filter(f=>f.status==='pending').length;
+  const deferred=fields.filter(f=>f.status==='deferred').length;
+  const agreement=row.update_agreement?.status;
+  return {pending,deferred,issues:review?.issues?.length||pending||deferred||agreement==='conflict',
+    history:review?.history?.length||row.agreement_review?.history?.length,
+    agreement:agreement&&agreement!=='confirmed',agreementConflict:agreement==='conflict'};
+}
+function trackingRowsFiltered(){
+  const q=$('#trackingSearch').value.trim().toLowerCase(), exact=/^#(\d+)$/.exec(q)?.[1];
+  const status=$('#trackingStatus').value, filter=$('#trackingDifference').value;
+  return (state.project_tracking?.projects||[]).filter(row=>
+    (!status||trackingCategory(row)===status)&&
+    (!filter||trackingDifferences(row)[filter])&&
+    (!q||(exact?String(row.topic_id)===exact:[row.name,row.applicant,row.topic_id,...(row.tags||[])].join(' ').toLowerCase().includes(q)))
+  ).sort((a,b)=>trackingProposalStamp(b).localeCompare(trackingProposalStamp(a))||
+    String(b.topic_id||'').localeCompare(String(a.topic_id||'')));
+}
+function trackingRow(row){
+  const status=trackingCategory(row), decision=trackingOutcome(row.topic_id)?.label;
+  const {pending,deferred,issues,history}=trackingDifferences(row);
+  const label=pending?`待核对 ${pending}`:deferred?`暂缓 ${deferred}`:issues?'查看差异':history?'已复核':'查看详情';
+  const dates=['start_date','planned_completion','actual_completion'].map(field=>
+    `<td data-field="${field}">${trackingDateCell(row,field,status)}</td>`).join('');
+  return `<tr data-topic="${esc(row.topic_id)}">
+    <td>${trackingProposalLink(row)}<small>${esc(row.applicant||'—')}</small></td>
+    <td><button class="tracking-open${issues?' flagged':''}" aria-haspopup="dialog"
+      aria-label="${esc(label)} · #${esc(row.topic_id)}" title="展开核对依据、阶段与复核记录">${esc(label)} ›</button></td>
+    ${dates}
+    <td class="tracking-schedule">${status==='In-Progress'?trackingUpdates(row):''}</td>
+    <td>${tag(status)}<small>${decision?'上会 · '+esc(decision):status==='申请人有话说'?'关联 '+esc(relatedPostTarget(row.topic_id)||row.related_status||'未指定状态'):''}</small></td>
+    <td>${esc(row.last_activity||'—')}<small>${esc(trackingProposalDate(row)||'—')}</small></td>
+    <td class="tracking-money">${trackingAmounts(row,status)}</td>
+    <td>${trackingLink(row.repository_url,'仓库 ↗')}<small>${trackingLink(row.demo_url,'Demo ↗')}</small></td>
+  </tr>`;
+}
+let trackingBusy=false;
+function renderProjectTracking(){
+  const data=state.project_tracking||{}, all=data.projects||[], rows=trackingRowsFiltered();
+  const status=$('#trackingStatus').value;
+  const table=$('#timelineTrackingPane .tracking-table');
+  table.classList.toggle('hide-schedule',!!status&&status!=='In-Progress');
+  table.classList.toggle('hide-money',['申请人有话说','Rejection'].includes(status));
+  const errors=data.refresh_errors?.length||0;
+  const differences=rows.filter(r=>trackingDifferences(r).issues).length;
+  $('#trackingStatusText').textContent=`${rows.length} / ${all.length} 个项目 · ${differences} 项有差异`;
+  $('#trackingMode').textContent=canReviewTracking()?'预览不改数据，复核需逐项确认':'日期只读 · 可查看来源和差异';
+  const scope={all:'全部项目',active:'在跑项目',one:'单帖'}[data.forum_refresh_scope];
+  $('#trackingSync').innerHTML=`<span>论坛最近成功更新${scope?'（'+esc(scope)+'）':''} ${trackingWhen(data.forum_refreshed_at)}</span>
+    <span>资金同步 ${trackingWhen(data.funding_synced_at)}</span>
+    <span>人工复核 ${trackingWhen(data.last_reviewed_at)}</span><span>北京时间</span>
+    ${errors?`<span class="tracking-alert">上次刷新有 ${errors} 个帖子读取失败</span>`:''}`;
+  const exact=/^#(\d+)$/.exec($('#trackingSearch').value.trim())?.[1];
+  const missing=exact&&!all.some(row=>String(row.topic_id)===exact);
+  const add=missing&&canEditTracking()?`<button id="trackingAddTopic" data-topic="${exact}">抓取并收录 #${exact}</button>`:'';
+  $('#trackingRows').innerHTML=rows.map(trackingRow).join('')||`<tr><td colspan="10">
+    ${empty(missing?'该帖子尚未收录':'未找到项目，请调整筛选条件')}${add}</td></tr>`;
+  $('#openTrackingTools').hidden=!canEditTracking();
+  trackingLock(trackingBusy);
+}
+function trackingLock(busy){
+  trackingBusy=busy;
+  $('#exportTracking').disabled=busy||!$('#trackingRows tr[data-topic]');
+  $$('#trackingTools button[type=button],#openTrackingTools,#previewTracking,#trackingAddTopic,#confirmImportTracking,.tracking-open,.agreement-open')
+    .forEach(button=>button.disabled=busy);
+  $$('.tracking-weekday').forEach(select=>select.disabled=busy||!canEditTracking());
+}
+async function trackingRequest(path,options,success){
+  if(trackingBusy||isGuest())return;
+  trackingLock(true);
+  try{
+    const data=await api('/api/project-tracking/'+path,options,false);
+    if(isGuest())return;
+    state.project_tracking=data;
+    success(data);
+    renderProjectTracking();
+  }catch(e){
+    renderProjectTracking();
+    toast(e.message,true);
+  }finally{trackingLock(false)}
+}
+function previewTracking(){
+  $('#trackingStatusText').textContent='正在读取全部项目…';
+  return trackingRequest('preview',{},()=>{
+    for(const id of ['trackingStatus','trackingSearch','trackingDifference'])$('#'+id).value='';
+    toast('已载入全部项目，可筛选差异。没有修改项目记录。');
+  });
+}
+function trackingTalkTags(row){
+  const post=(state.timeline||[]).find(p=>String(p.id)===String(row.topic_id));
+  return post?.tags||row.tags||[];
+}
+function exportTracking(){
+  if(isGuest())return;
+  const projects=trackingRowsFiltered();
+  if(!projects.length)return;
+  const {forum_refreshed_at,funding_synced_at,last_reviewed_at}=state.project_tracking;
+  const report={exported_at:new Date().toISOString(),forum_refreshed_at,funding_synced_at,last_reviewed_at,
+    classification:$('#trackingStatus').value,difference:$('#trackingDifference').value,
+    projects:projects.map(row=>{
+      // The preview describes differences only. Omit private review notes and revision tokens.
+      const {issues,fields,signals,board_status,last_reviewed_at}=row.review||{};
+      const dates=fields?.map(field=>({...field,evidence:field.evidence?.map(item=>
+        ['manual','reviewed'].includes(item.kind)?{kind:item.kind,label:item.label,value:item.value}:item)}));
+      return {topic_id:row.topic_id,name:row.name,proposal_url:row.proposal_url,category:trackingCategory(row),
+        meeting_decision:trackingOutcome(row.topic_id)?.label,talk_tags:trackingTalkTags(row),
+        current_status:row.current_status,update_agreement:agreementExport(row.update_agreement),
+        review:{issues,fields:dates,signals,board_status,last_reviewed_at}};
+    })};
+  const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'});
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);
+  link.download='spark-tracking-preview-'+projects.length+'.json';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+}
+function trackingEvidence(items){
+  return (items||[]).map(e=>{
+    const number=Number(e.post_number);
+    const floor=Number.isSafeInteger(number)&&number>0?'#'+number:'';
+    const link=/^https?:\/\//i.test(e.url||'')?trackingLink(e.url,floor||'原帖 ↗'):esc(floor);
+    const notes=[e.conflict&&'有冲突',e.conditional&&'提议或附条件',e.partial&&'日期不完整'];
+    const timing=['schedule','first_due','one_off'].includes(e.kind)?
+      [e.weekday,e.time,e.timezone||'时区未注明'].filter(x=>x&&!String(e.value).includes(x)).join(' '):'';
+    const warning=notes.filter(Boolean).join(' · ');
+    return `<div class="tracking-evidence">${link} ${esc(e.label||e.kind)} <b>${esc(e.value)}</b> ${esc(timing)}
+      ${warning?`<span class="tracking-alert">${warning}</span>`:''}
+      ${e.summary&&e.summary!==e.value?`<small>${esc(e.summary)}</small>`:''}</div>`;
+  }).join('');
+}
+function trackingCanEnterDate(row,field){
+  return field!=='actual_completion'||(row.current_status==='Completion'&&
+    (!row.review.board_status||row.review.board_status==='Completion'));
+}
+function trackingField(row,f){
+  const key=f.field, offered=f.candidate!=null;
+  const allowDate=trackingCanEnterDate(row,key);
+  const actions=[offered&&'accept','keep','defer',(allowDate||f.current)&&'manual'].filter(Boolean);
+  const buttons=canReviewTracking(row)?actions.map(action=>
+    `<button type="button" data-action="${action}" data-field="${esc(key)}">${action==='manual'&&!allowDate?'手动清空':trackingActions[action]}</button>`).join(''):'';
+  return `<article class="tracking-field" data-field="${esc(key)}">
+    <div class="tracking-field-head">
+      <h3>${esc(f.label)}</h3><small class="tag ${f.status==='pending'?'pending':''}">${esc(trackingLabels[f.status]||'未核对')}</small>
+      <span>当前 <b>${esc(f.current||'空白')}</b></span>
+      <span>建议 <b>${esc(offered?f.candidate||'清空':'暂无')}</b></span>
+    </div>
+    <p>${esc(f.reason)}</p>
+    ${trackingEvidence(f.evidence)}
+    ${f.impact?`<p class="muted">影响 · ${esc(f.impact)}</p>`:''}
+    ${buttons?`<div class="tracking-buttons">${buttons}</div>`:''}
+  </article>`;
+}
+function trackingReviewHistory(review){
+  const entries=(review.history||[]).map(h=>{
+    const label=review.fields.find(f=>f.field===h.field)?.label||h.field;
+    const undo=canReviewTracking()&&h.can_undo?`<button data-action="undo" data-field="${esc(h.field)}"
+      data-history="${esc(h.id)}">撤销</button>`:'';
+    return `<li>${esc(label)} · ${esc(trackingActions[h.action]||h.action)} · ${esc(h.before||'空白')} → ${esc(h.after||'空白')} ${undo}
+      <small>第 ${esc(h.round)} 轮 · ${esc(h.user)} · ${trackingWhen(h.at)} ${esc(h.reason)}</small></li>`;
+  }).join('');
+  return entries?`<h3>复核记录</h3><ol>${entries}</ol>`:'';
+}
+function openTrackingDetail(row,notice='',focusAgreement=false){
+  const review=row.review||{}, issues=review.issues||[];
+  const tags=trackingTalkTags(row).join(' · ')||'无记录';
+  const stages=(row.stages||[]).filter(e=>e.post_number);
+  const name=`#${row.topic_id} ${row.name||'未命名项目'}`;
+  const dialog=$('#trackingDetail');
+  $('#trackingDetailName').textContent=name;
+  $('#trackingDetailBody').innerHTML=`
+    ${notice?`<p class="tracking-success" role="status">${esc(notice)}</p>`:''}
+    <p class="muted">${trackingLink(row.proposal_url,'查看提案 ↗')} · ${esc(row.applicant||'申请人不详')} ·
+      ${canReviewTracking(row)?'逐项复核':'只读'} · 第 ${esc(review.round||1)} 轮 · 人工复核 ${trackingWhen(review.last_reviewed_at)}（北京）</p>
+    <div class="tracking-sources">
+      <div>上会内部决议<strong>${esc(trackingOutcome(row.topic_id)?.label||'无确认记录')}</strong></div>
+      <div>Talk 标签<strong>${esc(tags)}</strong></div>
+      <div>看板分类<strong>${esc(review.board_status||'无记录')}</strong></div>
+      <div>跟踪阶段<strong>${esc(row.current_status||'无记录')}</strong></div>
+      <div>历史阶段（最新）<strong>${esc(stages.at(-1)?.status||'无楼层依据')}</strong></div>
+    </div>
+    ${issues.length?`<ul class="tracking-alert">${issues.map(issue=>`<li>${esc(issue)}</li>`).join('')}</ul>`:''}
+    <div id="trackingAgreement"></div>
+    ${(review.fields||[]).map(f=>trackingField(row,f)).join('')}
+    ${review.signals?.length?`<h3>其他字段对照 · 只读</h3>${trackingEvidence(review.signals)}`:''}
+    <h3>资金来源对照</h3>
+    <p>主帖申请 ${esc(row.proposal_budget||"—")} · 立项决议 ${esc(trackingApproved(row)||"—")}
+      · 拟资助 ${esc(row.proposed_amount??"—")} ${esc(row.proposed_amount_source||"")}
+      · 资金表记录 ${esc(row.actual_amount??"—")} ${esc(row.actual_amount_source||"")}</p>
+    <p class="muted">结项表的资助金额不代表到账凭证。百分比按来源保留。</p>
+    <h3>帖子阶段历史</h3>${trackingHistory(row)}
+    ${trackingReviewHistory(review)}`;
+  $('#trackingDetailBody').onclick=event=>{
+    const button=event.target.closest('button[data-action]');
+    if(button&&canReviewTracking(row))confirmTrackingAction(row,button.dataset);
+  };
+  if(row.update_agreement)renderTrackingAgreement(row,focusAgreement);
+  if(!dialog.open)dialog.showModal();
+  dialog.scrollTop=0;
+  if(focusAgreement&&!notice){
+    $('#trackingAgreement summary')?.focus({preventScroll:true});
+    dialog.scrollTop=$('#trackingAgreement').offsetTop-dialog.querySelector('.panel-head').offsetHeight-10;
+  }
+}
+function confirmTrackingAction(row,{field,action,history}){
+  const review=row.review, f=review.fields.find(item=>item.field===field);
+  const h=(review.history||[]).find(item=>String(item.id)===history&&item.field===field&&item.can_undo);
+  if(!f||!canReviewTracking(row)||!Object.hasOwn(trackingActions,action)||
+    (action==='accept'&&f.candidate==null)||(action==='undo'&&!h))return;
+  const dialog=$('#trackingConfirm'), form=$('#trackingConfirmForm'), manual=action==='manual';
+  const date=$('#trackingManualDate'), clear=$('#trackingClearDate'), reason=$('#trackingReason');
+  const next=action==='undo'?h.before:action==='accept'?f.candidate:f.current;
+  const button=$('#trackingSubmit'), cancel=$('#trackingCancel'), error=$('#trackingConfirmError');
+  form.reset();
+  error.textContent='';
+  button.disabled=cancel.disabled=false;
+  const allowDate=trackingCanEnterDate(row,field);
+  const label=manual&&!allowDate?'手动清空':trackingActions[action];
+  button.textContent='确认'+label;
+  $('#trackingConfirmTitle').textContent=`${label} · ${f.label}`;
+  $('#trackingManualWrap').hidden=!manual||!allowDate;
+  $('#trackingClearWrap').hidden=!manual||!f.current;
+  clear.required=manual&&!allowDate;
+  date.max=field==='planned_completion'?'':new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
+  date.value=manual&&trackingValidDate(f.current)?f.current:'';
+  function summary(){
+    date.disabled=!manual||!allowDate||clear.checked;
+    date.required=!date.disabled;
+    reason.required=manual||Boolean(f.current&&!next);
+    $('#trackingReasonHint').textContent=reason.required?'（必填）':'（选填）';
+    const value=manual?(clear.checked||!allowDate?'清空':date.value||'待填写'):next||'空白';
+    $('#trackingConfirmSummary').innerHTML=`<p>#${esc(row.topic_id)} ${esc(row.name)}</p>
+      <p>${esc(f.label)}　${esc(f.current||'空白')} → <strong>${esc(value)}</strong></p>
+      ${h?`<p>撤销 ${esc(h.user)} 的“${esc(trackingActions[h.action])}”记录</p>`:''}
+      <p class="muted">仅保存这一个字段的复核结果，并记录操作人、时间与依据。${esc(f.impact)}</p>`;
+  }
+  summary();
+  clear.onchange=date.oninput=summary;
+  dialog.oncancel=e=>{if(trackingBusy)e.preventDefault()};
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(trackingBusy||!canReviewTracking(row))return;
+    if(reason.required&&!reason.value.trim()){error.textContent='请填写依据';return}
+    const payload={topic_id:String(row.topic_id),field,version:review.version,action,reason:reason.value.trim()};
+    if(manual)payload.value=clear.checked?'':date.value;
+    if(h)payload.history_id=h.id;
+    trackingLock(true);
+    button.disabled=cancel.disabled=true;
+    error.textContent='';
+    try{
+      // A changed login or an older version must never replay a confirmed decision.
+      const data=await api('/api/project-tracking/review',{method:'POST',body:JSON.stringify(payload)},false);
+      if(isGuest())return;
+      state.project_tracking=data;
+      dialog.close();
+      renderProjectTracking();
+      const fresh=data.projects.find(r=>String(r.topic_id)===String(row.topic_id));
+      if(fresh)openTrackingDetail(fresh,`${f.label} · ${trackingActions[action]} 已保存`);
+      else $('#trackingDetail').close();
+    }catch(e){
+      const stale=[403,409].includes(e.status);
+      error.textContent=e.message+(stale?' 请关闭窗口并重新加载页面，核对最新版本后再操作。':'');
+      button.disabled=stale;
+    }finally{
+      trackingLock(false);
+      cancel.disabled=false;
+    }
+  };
+  dialog.showModal();
+}
+function editTrackingWeekday(select){
+  if(!canEditTracking())return;
+  const body=JSON.stringify({topic_id:select.dataset.topic,index:Number(select.dataset.index),weekday:select.value});
+  return trackingRequest('update-weekday',{method:'POST',body},()=>toast('约定更新星期已保存'));
+}
+function jumpToTracking(id){
+  if(!/^\d+$/.test(String(id||'')))return toast('缺少帖子 Topic ID，无法定位项目',true);
+  if(isGuest()||!switchView('timeline'))return;
+  const row=(state.project_tracking?.projects||[]).find(r=>String(r.topic_id)===String(id));
+  $('#trackingStatus').value=row?trackingCategory(row):'';
+  $('#trackingSearch').value=`#${id}`;
+  $('#trackingDifference').value='';
+  switchTimelineTab('tracking');
+  $('#trackingRows tr[data-topic]')?.scrollIntoView({behavior:'smooth',block:'center'});
+}
+function refreshTrackingTopic(topic_id){
+  if(!canEditTracking()||!confirm(`抓取 #${topic_id} 的论坛内容并更新项目跟踪记录？`))return;
+  return trackingRequest('refresh-one',{method:'POST',body:JSON.stringify({topic_id})},data=>
+    toast(data.refresh_errors?.length?'帖子读取失败，请检查论坛连接':'单帖更新完成',!!data.refresh_errors?.length));
+}
+function syncTrackingFunding(){
+  if(!canEditTracking())return;
+  if(!state.config?.notion_configured)return toast('请先配置 Notion Token',true);
+  if(!state.project_tracking?.projects?.length)return toast('请先刷新在跑项目',true);
+  if(!confirm('读取 Notion 资金表并更新工作台中的资助金额？'))return;
+  $('#trackingStatusText').textContent='正在读取资金表…';
+  return trackingRequest('sync-funding',{method:'POST',body:'{}'},data=>{
+    const errors=data.funding_errors||[], conflicts=data.funding_conflicts||[];
+    const unmatched=Object.values(data.funding_unmatched||{}).reduce((a,b)=>a+b,0);
+    toast(`资金同步更新 ${data.funding_updated||0} 个项目`+
+      (errors.length?`\n${errors.length} 张表读取失败，原有金额已保留`:'')+
+      (conflicts.length?`\n${conflicts.length} 个金额冲突，原有值已保留`:'')+
+      (unmatched?`\n${unmatched} 行金额未能安全匹配到跟踪项目`:''),!!(errors.length||conflicts.length));
+  });
+}
+function refreshProjectTracking(scope='active'){
+  if(!canEditTracking()||!confirm(scope==='all'?'重新抓取全部帖子并重建项目跟踪历史？':'重新抓取在跑项目并更新工作台记录？'))return;
+  $('#trackingStatusText').textContent='逐帖读取阶段变化，可能需要几分钟';
+  return trackingRequest('refresh',{method:'POST',body:JSON.stringify({scope})},data=>{
+    const count=data.refresh_errors?.length||0;
+    toast(`项目跟踪已更新 ${data.projects?.length||0} 个项目`+(count?`\n${count} 个帖子读取失败，可稍后重试`:''),!!count);
+  });
+}
+function confirmImportTracking(){
+  const text=$('#importTrackingRaw').value.trim();
+  if(!text)return toast('请先粘贴表格内容',true);
+  if(!canEditTracking()||!confirm('确认导入表格并更新工作台记录？'))return;
+  $('#importTrackingDialog').close();
+  return trackingRequest('import-text',{method:'POST',body:JSON.stringify({text})},data=>{
+    $('#importTrackingRaw').value='';
+    toast(`已导入并匹配 ${data.imported||0} 行`);
+  });
+}
+function importTrackingZip(file){
+  if(!file||!canEditTracking())return;
+  $('#trackingZipFile').value='';
+  $('#trackingTools').close();
+  if(!/\.zip$/i.test(file.name)||file.size>50_000_000)return toast('请选择不超过 50 MB 的 Notion ZIP 导出文件',true);
+  if(!confirm(`确认导入 ${file.name} 并更新工作台记录？`))return;
+  return trackingRequest('import-zip',{method:'POST',body:file,headers:{'Content-Type':'application/zip'}},data=>
+    toast(`已从 ZIP 导入并匹配 ${data.imported||0} 行，扫描 ${data.csv_scanned||0} 个 CSV`+
+      (data.skipped?.length?`\n${data.skipped.length} 个 CSV 解析失败`:''),!!data.skipped?.length));
+}
 async function refreshTimelinePosts(){const b=$("#refreshTimelinePosts");try{if(state.config?.version!==CLIENT_BUILD)throw new Error(`页面文件为 ${CLIENT_BUILD}，当前服务为 ${state.config?.version||'未知版本'}。请关闭旧工作台页面和进程，再运行新版 Launch-Web.vbs，使用它新打开的网址。`);b.disabled=true;b.textContent='正在抓取论坛…';const v=await api('/api/timeline/refresh',{method:'POST',body:'{}'});state.board=v.board;state.timeline=v.timeline;renderTimeline();renderBoardStats();renderBoardTabs();renderBoard();renderOverview();renderDraftOptions();toast(`帖子时间线已刷新：${v.timeline.length} 条${v.errors?.length?`\n抓取异常 ${v.errors.length} 条，请检查论坛连接`:''}`,!!v.errors?.length)}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='刷新帖子时间线'}}
-async function importTrackingZip(file){if(!file)return;if(!/\.zip$/i.test(file.name)||file.size>50_000_000){toast('请选择不超过 50 MB 的 Notion ZIP 导出文件',true);return}const b=$("#importTrackingZip");try{b.disabled=true;b.textContent='正在导入 ZIP…';const v=await api('/api/project-tracking/import-zip',{method:'POST',body:file,headers:{'Content-Type':'application/zip'}});state.project_tracking=v;renderProjectTracking();toast(`已从 ZIP 导入并匹配 ${v.imported||0} 行；扫描 ${v.csv_scanned||0} 个 CSV${v.skipped?.length?`\n${v.skipped.length} 个 CSV 解析失败`:''}`,!!v.skipped?.length);syncTrackingFunding(true)}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='拖入 Notion ZIP 导出';$("#trackingZipFile").value=''}}
+
 
 /* ============================== 回复模板 ============================== */
 async function loadLiaisonCorpus(sync=false){
@@ -2381,6 +2979,7 @@ async function openExecutionSettings(doc,topic,refresh){
 
 function renderMeetingOpinions(pane,topicId,week){
   let key;
+  const agreementSlot=pane.querySelector('.mi-agreement-slot');
   const section=document.createElement('section');
   section.className='mi-opinions';
   section.innerHTML='<div class="panel-head"><h3>委员会会前意见</h3><button type="button" class="mi-reload-opinions">刷新意见</button></div>'+
@@ -2416,8 +3015,9 @@ function renderMeetingOpinions(pane,topicId,week){
     if(busy||!loaded||!confirm('开始新的项目评审？本轮意见将归档，不再参与决议计算。已生成的回复草稿保留。'))return;
     busy=true;controls();
     try{
+      const revision=agreementSlot?.dataset.revision;
       const result=await api('/api/meeting-items/restart',{method:'POST',body:JSON.stringify({topic_id:topicId,week,token:context.token})});
-      meetingOpinionEdits.delete(key);show(result);status.textContent='已开启新一轮';
+      meetingOpinionEdits.delete(key);show(result,revision);status.textContent='已开启新一轮';
       await refreshRecords('meeting-items');
       const active=miDetailsByTopic.get(topicId);
       if(active&&section.isConnected)showMiDetail(active.item,active.label,active.weekly);
@@ -2510,7 +3110,14 @@ function renderMeetingOpinions(pane,topicId,week){
     }
     section.append(history);
   }
-  const show=value=>{
+  const show=(value,agreementRevision)=>{
+    // A slow opinion response cannot replace a newer live card or another project's agreement.
+    if(agreementSlot&&pane.contains(agreementSlot)&&agreementRevision===agreementSlot.dataset.revision){
+      const agreement=value.execution?.update_agreement;
+      if(agreement||value.bucket!=='in_progress'){
+        globalThis.MinutesTable?.refreshAgreement?.(pane,value.bucket==='in_progress'?agreement:null,topicId);
+      }
+    }
     key=JSON.stringify([value.username,week,topicId,value.number]);
     const quick=['pending','in_progress'].includes(value.bucket);
     section.querySelector('h3').textContent=quick?'委员会快速评审':'委员会会前意见';
@@ -2530,7 +3137,7 @@ function renderMeetingOpinions(pane,topicId,week){
     if(value.bucket==='in_progress'&&info&&globalThis.MinutesTable?.reviewCard){
       const settings=(state?.can_confirm_week??state?.session?.role==='operator')?
         ()=>openExecutionSettings(section.ownerDocument,topicId,loadOpinions):null;
-      const card=MinutesTable.reviewCard(info,topicId,settings);
+      const card=MinutesTable.reviewCard(info,topicId,settings,agreementSlot);
       if(reviewingSources)card.querySelector('details').open=true;
       section.prepend(card);
     }
@@ -2573,10 +3180,11 @@ function renderMeetingOpinions(pane,topicId,week){
   async function loadOpinions(){
     busy=true;status.textContent='读取中…';controls();
     try{
+      const revision=agreementSlot?.dataset.revision;
       const query=new URLSearchParams({topic_id:topicId,week});
       const value=await api('/api/meeting-items/opinions?'+query);
       if(context.number&&context.number!==value.number)await refreshRecords('meeting-items');
-      show(value);
+      show(value,revision);
       loaded=true;status.textContent=meetingOpinionEdits.has(key)?'尚未提交':'';
     }catch(error){loaded=false;status.textContent=error.message}
     finally{busy=false;controls()}
@@ -2589,13 +3197,14 @@ function renderMeetingOpinions(pane,topicId,week){
     if(extra.budget&&!MinutesTable.validFunding(extra.budget)){status.textContent='建议拨款请填写立项总额的百分比或美元金额';amount.focus();return}
     busy=true;status.textContent='保存中…';controls();
     try{
+      const revision=agreementSlot?.dataset.revision;
       const value=await api('/api/meeting-items/opinions',{method:'POST',body:JSON.stringify({
         topic_id:topicId,week,decision,note,number:context.number,...extra,
         ...globalThis.SparkMeeting?.opinionGuard?.(topicId,week,context.number,context.items.find(i=>i.username===context.username))
       })});
       meetingOpinionEdits.delete(key);
       globalThis.SparkMeeting?.busyChanged();
-      show(value);status.textContent='已提交';refreshRecords('meeting-items');
+      show(value,revision);status.textContent='已提交';refreshRecords('meeting-items');
     }catch(error){status.textContent=error.message}
     finally{busy=false;controls()}
   }
@@ -2643,6 +3252,11 @@ function showMiDetail(item,label,weekly){
     const node=document.createElement(tag);node.textContent=text;pane.append(node);return node;
   };
   line('p',['分类：'+label,item.author?'作者：'+item.author:''].filter(Boolean).join(' · ')).className='muted';
+  const agreementSlot=document.createElement('div');
+  agreementSlot.className='mi-agreement-slot';
+  agreementSlot.hidden=true;
+  pane.append(agreementSlot);
+  globalThis.MinutesTable?.refreshAgreement?.(pane,item.execution?.update_agreement,topicId);
   if(!item.archived&&!item.fromReview){
     const notice=agendaNotice(item,recordFor(topicId,miDetailWeek(item)));
     if(notice.label||notice.hint)
@@ -2788,7 +3402,42 @@ $("#taskSearch").oninput=renderTasks;$("#taskFilter").onchange=renderTasks;$("#a
 $("#selectAllTasks").onchange=e=>{const rows=$$("#taskRows .row-check");rows.forEach(x=>{x.checked=e.target.checked;if(e.target.checked)selectedTasks.add(Number(x.dataset.id));else selectedTasks.delete(Number(x.dataset.id))});updateTaskSelectionUI()};
 $("#batchComplete").onclick=()=>batchTasks('complete');$("#batchDelete").onclick=()=>batchTasks('delete');$("#exportTasksMd").onclick=exportTasksMd;
 $("#timelineSearch").oninput=renderTimeline;$("#timelineLimit").onchange=renderTimeline;$("#toggleRejectedTimeline").onclick=()=>{timelineRejectionsCollapsed=!timelineRejectionsCollapsed;renderTimeline()};$("#refreshTimelinePosts").onclick=refreshTimelinePosts;
-$$('[data-timeline-tab]').forEach(x=>x.onclick=()=>switchTimelineTab(x.dataset.timelineTab));$("#trackingSearch").oninput=renderProjectTracking;$("#trackingStatus").onchange=renderProjectTracking;const trackingFreeze=$("#trackingFreezeCol");const applyTrackingFreeze=()=>{const on=trackingFreeze.checked;$("#timelineTrackingPane").querySelector(".tracking-wrap")?.classList.toggle("tracking-freeze",on);try{localStorage.setItem("trackingFreezeCol",on?"1":"0")}catch(e){}};try{const savedFreeze=localStorage.getItem("trackingFreezeCol");if(savedFreeze!==null)trackingFreeze.checked=savedFreeze==="1"}catch(e){}trackingFreeze.onchange=applyTrackingFreeze;applyTrackingFreeze();$("#refreshTracking").onclick=()=>refreshProjectTracking('active');$("#rebuildTrackingAll").onclick=()=>refreshProjectTracking('all');$("#syncTrackingFunding").onclick=()=>syncTrackingFunding(false);/* importTrackingText 通过 commandfor/command="show-modal" 声明式打开对话框 */$("#confirmImportTracking").onclick=confirmImportTracking;$("#importTrackingZip").onclick=()=>$("#trackingZipFile").click();$("#trackingZipFile").onchange=e=>importTrackingZip(e.target.files[0]);const trackingPane=$("#timelineTrackingPane");trackingPane.ondragover=e=>{if([...e.dataTransfer.items].some(item=>item.kind==='file')){e.preventDefault();e.dataTransfer.dropEffect='copy'}};trackingPane.ondrop=e=>{e.preventDefault();importTrackingZip(e.dataTransfer.files[0])};
+$$('[data-timeline-tab]').forEach(x=>x.onclick=()=>switchTimelineTab(x.dataset.timelineTab));
+$('#trackingSearch').oninput=renderProjectTracking;
+$('#trackingStatus').onchange=$('#trackingDifference').onchange=renderProjectTracking;
+const trackingFreeze=$('#trackingFreezeCol');
+function applyTrackingFreeze(){
+  const on=trackingFreeze.checked;
+  $('#timelineTrackingPane .tracking-wrap').classList.toggle('tracking-freeze',on);
+  try{localStorage.setItem('trackingFreezeCol',on?'1':'0')}catch{}
+}
+try{
+  const saved=localStorage.getItem('trackingFreezeCol');
+  if(saved!==null)trackingFreeze.checked=saved==='1';
+}catch{}
+trackingFreeze.onchange=applyTrackingFreeze;
+applyTrackingFreeze();
+$('#trackingRows').onclick=e=>{
+  const button=e.target.closest('.tracking-open,.agreement-open');
+  if(e.target.id==='trackingAddTopic')return refreshTrackingTopic(e.target.dataset.topic);
+  if(!button||isGuest())return;
+  const id=button.closest('tr').dataset.topic;
+  const row=state.project_tracking.projects.find(r=>String(r.topic_id)===id);
+  if(row)openTrackingDetail(row,'',button.classList.contains('agreement-open'));
+};
+$('#previewTracking').onclick=previewTracking;
+$('#exportTracking').onclick=exportTracking;
+$('#refreshTracking').onclick=()=>{$('#trackingTools').close();refreshProjectTracking('active')};
+$('#rebuildTrackingAll').onclick=()=>{$('#trackingTools').close();refreshProjectTracking('all')};
+$('#syncTrackingFunding').onclick=()=>{$('#trackingTools').close();syncTrackingFunding()};
+$('#confirmImportTracking').onclick=confirmImportTracking;
+$('#importTrackingText').onclick=()=>$('#trackingTools').close();
+$('#importTrackingZip').onclick=()=>$('#trackingZipFile').click();
+$('#trackingTools').ondragover=e=>{
+  if([...e.dataTransfer.items].some(item=>item.kind==='file')){e.preventDefault();e.dataTransfer.dropEffect='copy'}
+};
+$('#trackingTools').ondrop=e=>{e.preventDefault();importTrackingZip(e.dataTransfer.files[0])};
+$('#trackingZipFile').onchange=e=>importTrackingZip(e.target.files[0]);
 $("#trackingRows").onchange=e=>{const select=e.target.closest('.tracking-weekday');if(select)editTrackingWeekday(select)};
 $("#timelineRows").onclick=e=>{const row=e.target.closest('.timeline-track-row');if(row&&!e.target.closest('a,button,input,select'))jumpToTracking(row.dataset.topic)};
 document.addEventListener('click',e=>{const button=e.target.closest('.jump-tracking');if(button)jumpToTracking(button.dataset.topic)});
