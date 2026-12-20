@@ -9,13 +9,15 @@ from . import first_payment, template_catalog
 _GREETING = re.compile(r"^hi (?:@[\w.-]+|\[@([\w.-]+)\]\(https://talk\.nervos\.org/u/\1\)) *, ")
 _SIGNATURE = re.compile(r" best, [\w.-]+(?: on behalf of the spark program committee)?$")
 _GROUPED = re.compile(r"\b[0-9]{1,3}(?:,[0-9]{3})+(?=(?:\.[0-9]+)? ckb\b)")
+_DECIMAL_CKB = re.compile(r"\b[0-9]+\.[0-9]{1,8}(?= ckb\b)")
 _RECEIPT = re.compile(" " + template_catalog._RECEIPT_REQUEST.pattern +
                       r"(?: (?:and )?we look forward to your first update\.)?$", re.I)
 
 
 def _plain(body):
     text = body.replace("\\\r\n", " ").replace("\\\n", " ").replace("’", "'").replace("`", "")
-    return _GROUPED.sub(lambda m: m[0].replace(",", ""), " ".join(text.lower().split()))
+    text = _GROUPED.sub(lambda m: m[0].replace(",", ""), " ".join(text.lower().split()))
+    return _DECIMAL_CKB.sub(lambda m: m[0].rstrip("0").rstrip("."), text)
 
 
 def _matches(payment, text):
@@ -90,9 +92,20 @@ def _classify(basis, body):
     return dict(posted, original_tx=tx.lower()) if posted else None
 
 
-def first_notice(basis, body) -> dict | None:
+def first_notice(basis, body, *, topic=None, floor=None) -> dict | None:
     """Return only the presentation fields, never a transaction or wallet."""
     payment = _classify(basis, body)
+    if payment and topic and floor:
+        from . import funding_evidence
+        try:
+            source = funding_evidence.collect(topic)
+            if source.indexed or "original_tx" in payment:
+                match = funding_evidence.corroborated(body, floor, source.verified)
+                if not match or match["part"] != "first":
+                    return dict(conflict=True)
+                return dict(amount=match["amount"], percent=payment["percent"], currency="CKB")
+        except (ValueError, ArithmeticError, AttributeError, TypeError, KeyError):
+            return dict(conflict=True)
     if payment and "original_tx" in payment:
         return dict(conflict=True)
     if payment:

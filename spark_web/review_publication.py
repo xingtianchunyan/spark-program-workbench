@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
+from . import payment_edits
 from .forum import TALK_ORIGIN, _request_json, clean_html
 from .meeting_agenda import week_start
 from .storage import ReviewConflict, _review_revision
@@ -35,7 +36,16 @@ def reply_coordinates(value):
 
 
 def _post_metadata(post, topic_id):
+    # Resolve evidence on the server, including a cooked link's actual target
+    # even when its visible label contains a different transaction hash.
+    text = post.get("raw")
+    if not text:
+        cooked = re.sub(r"(?is)<blockquote\b[^>]*>.*?</blockquote>", "", post.get("cooked") or "")
+        linked = re.sub(r"""(?is)<a\b[^>]*?\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>""",
+                        r"[\2](\1)", cooked)
+        text = clean_html(linked)
     return {"id": int(post["id"]), "post_number": int(post["post_number"]),
+            "_payment_fields": payment_edits.fields(text),
             "url": reply_url(topic_id, post["post_number"]), "created_at": post.get("created_at")}
 
 
@@ -128,5 +138,8 @@ def scan_publications(store, topic_loader, authors):
                     continue
                 except ReviewConflict:
                     pass
+            # Only ordinary public metadata belongs in the candidate snapshot.
+            for match in matches:
+                match.pop("_payment_fields", None)
             store.save_publication_candidates(draft["id"], revision, matches[:5])
     return stats
