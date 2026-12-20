@@ -1,4 +1,4 @@
-"""Read-only, dated fields only. Never send free text, identities or internal notes."""
+"""Read-only dated fields and normalized funding. Never send free text, identities or internal notes."""
 import re
 
 from . import legacy, project_tracking as tracking, timeline_history, tracking_review as review
@@ -88,8 +88,20 @@ def query(conn, grant, topic_id="", offset=0, version=""):
     groups = {timeline_history.COMPLETED_BY_TOPIC.get(t, t) for t in completed}
     if topic_id:
         rows = [r for r in rows if str(r["topic_id"]) == topic_id]
+    from . import tracking_funding
+    meetings = legacy.load_data().get("meetings", ())
     stop = offset + PAGE
+    items = []
+    for row in rows[offset:stop]:
+        status = statuses.get(str(row["topic_id"]), "")
+        item = _project(row, status)
+        view = tracking_funding.presentation(row, status, conn=conn, meetings=meetings)
+        if view:
+            item["funding"] = {field: {k: view[field][k] for k in
+                               ("value", "unit", "source", "manual", "conflict", "extra")}
+                               for field in tracking_funding.UNITS}
+            item["funding"]["verified_count"] = view["verified_count"]
+        items.append(item)
     return dict(version=key, total=len(rows), next_offset=stop if stop < len(rows) else None,
                 snapshot_counts=dict(completed_topics=len(completed), completed_projects=len(groups)),
-                board_available=bool(statuses), items=[
-                    _project(r, statuses.get(str(r["topic_id"]), "")) for r in rows[offset:stop]])
+                board_available=bool(statuses), items=items)

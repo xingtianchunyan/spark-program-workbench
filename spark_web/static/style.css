@@ -149,6 +149,33 @@ main:has(#view-timeline.active){max-width:none}
 #agreementConfirm .actions{justify-content:flex-end}
 .tracking-table.hide-schedule .tracking-schedule,.tracking-table.hide-money .tracking-money{display:none}
 .tracking-table td:nth-last-child(2){max-width:160px;overflow-wrap:anywhere}
+.tracking-table td.tracking-money:has(.funding-open){min-width:132px;max-width:190px}
+.funding-open{display:block;text-align:left;background:none;padding:2px 0;border:0;font-size:12px;line-height:1.45;overflow-wrap:anywhere;width:100%;white-space:normal}
+.funding-line,.funding-extra{display:block;font-variant-numeric:tabular-nums}
+.funding-extra{font-weight:500;color:#c8ddff}
+.funding-manual{font-size:11px;font-weight:500;color:var(--green)}
+.funding-action{color:var(--blue);font-size:11px}
+.funding-open:hover .funding-action,.funding-open:focus-visible .funding-action{text-decoration:underline}
+#trackingFunding{width:min(540px,calc(100vw - 28px));overflow-wrap:anywhere;max-height:90dvh}
+#trackingFunding h2{margin:0;font-size:17px}
+#trackingFunding .muted{font-size:13px;line-height:1.55}
+.funding-item{border-top:1px solid var(--line);padding:12px 0}
+.funding-item .muted{margin-top:4px}
+.funding-inputs{display:grid;grid-template-columns:minmax(0,1fr) 84px;gap:8px;margin-top:10px}
+.funding-inputs label{min-width:0;margin:0}
+.funding-inputs :is(input,select){min-width:0;font-size:14px;padding:8px}
+.funding-inputs :disabled{opacity:.55}
+.funding-reset{display:flex;align-items:center;margin:8px 0 0;color:var(--text)}
+.funding-reset input{width:auto;accent-color:var(--green)}
+.funding-receipts h3{font-size:15px;margin:8px 0 4px}
+.funding-receipts ul{list-style:none;margin:0;padding:0;font-variant-numeric:tabular-nums}
+.funding-receipts li{padding:9px 0;border-top:1px solid var(--line)}
+.funding-receipts strong{color:var(--amber);margin-right:5px}
+.funding-receipts [data-result="已核"]{color:var(--green)}
+.funding-receipts [data-result="金额不符"]{color:var(--red)}
+#fundingError{flex-basis:100%;margin:0;color:var(--red);font-size:13px}
+#fundingError:empty{display:none}
+#fundingForm .actions{position:sticky;bottom:-22px;padding:10px 0 16px;justify-content:flex-end;flex-wrap:wrap;background:var(--panel);border-top:1px solid var(--line)}
 .tracking-table td:last-child{white-space:nowrap}
 .tracking-table tr:hover td,.tracking-freeze .tracking-table tr:hover td:first-child{background:#20252f}
 .tracking-proposal{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}

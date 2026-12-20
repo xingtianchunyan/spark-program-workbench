@@ -354,6 +354,10 @@ def refresh_from_forum(board: dict, fetcher: Callable[[str], dict] = fetch_topic
             complete = not related and not topic.get("_fetch_incomplete")
             row["evidence_complete"] = complete
             if complete:
+                from . import tracking_funding
+                if current in tracking_funding.STATES:
+                    row["funding_notices"] = tracking_funding.capture(
+                        topic_posts, first_post.get("username") or "", topic_id, row.get("funding_notices"))
                 # Detect edits and retractions even if a short excerpt or
                 # the extracted date itself is unchanged. Do not store posts.
                 revision = [[p.get(k) for k in ("post_number", "username", "created_at", "updated_at",

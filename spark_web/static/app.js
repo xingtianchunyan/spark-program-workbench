@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.37.2";
+const CLIENT_BUILD="2.37.3";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -181,6 +181,7 @@ async function teamLogin({autoCode,walletNetworks=[],walletOnly=false}){
 }
 function render(){
   const guest=isGuest(),session=state.session;
+  if(fundingEditor&&(guest||session!==fundingEditor.session||csrf!==fundingEditor.csrf))closeFunding();
   document.body.classList.toggle('guest-access',guest);
   $$('.nav-item').forEach(item=>{item.hidden=guest&&!guestViews.has(item.dataset.view)});
   $$('[data-committee-only]').forEach(item=>{item.hidden=guest});
@@ -520,9 +521,217 @@ function trackingApproved(row){
   }
   return amounts.size===1?[...amounts][0]:amounts.size?'金额待核':'';
 }
+const fundingFields={
+  approved:{label:'批准',units:['USD','CKB']},
+  paid:{label:'已发放',units:['CKB','USD','%']}
+};
+function hasTrackingFunding(row,status=trackingCategory(row)){
+  return !!row.funding&&['In-Progress','Completion','Closure'].includes(status);
+}
+function canEditFunding(row){
+  return !isGuest()&&['operator','administrator'].includes(state.session?.role)&&canReviewTracking(row)
+    &&row.funding?.editable===true&&!!row.funding.version;
+}
+function fundingDisplay(row){
+  // A display-only projection. Never export edit tokens or use a fallback as a manual value.
+  const result={};
+  for(const key of Object.keys(fundingFields)){
+    const field=row.funding[key]||{};
+    let {display='',source='',extra='',manual=false,conflict=false}=field;
+    if(!display&&String(field.value??'')!=='')display=[field.value,field.unit].filter(v=>v!=null).join(' ').trim();
+    if(key==='approved'&&!display&&!conflict){
+      const decision=trackingApproved(row);
+      if(decision){
+        source='立项决议';
+        if(decision==='金额待核')conflict=true;
+        else display=decision;
+      }
+    }
+    result[key]={display,extra,source,manual,conflict};
+  }
+  if(['fund_allocations.amount','ongoing_projects.total_funding'].includes(row.proposed_amount_source))
+    result.proposed=String(row.proposed_amount??'');
+  if(row.actual_amount_source==='completed_projects.funding_amount')result.settled=String(row.actual_amount??'');
+  return result;
+}
+function fundingValue(key,item){
+  return `<span class="funding-line">${fundingFields[key].label} ${esc(item.display||'待核')}${
+    item.manual?' <span class="funding-manual">手填</span>':''}${
+    item.conflict&&item.display?' <span class="tracking-alert">待核</span>':''}</span>${
+    item.extra?`<span class="funding-extra">${esc(item.extra)}</span>`:''}`;
+}
+function fundingButton(row){
+  const {approved,paid,proposed,settled}=fundingDisplay(row);
+  return `<button type="button" class="funding-open" aria-haspopup="dialog">
+    ${fundingValue('approved',approved)}${!approved.display&&proposed?`<span class="funding-extra">拟资助 ${esc(proposed)}</span>`:''}
+    ${fundingValue('paid',paid)}${settled?`<span class="funding-extra">结项表 ${esc(settled)}</span>`:''}
+    <span class="funding-action">${canEditFunding(row)?'核对 / 编辑':'查看来源'} ›</span></button>`;
+}
+function fundingReceipts(row){
+  const receipts=row.funding.receipts;
+  if(!Array.isArray(receipts)||!receipts.length)return '';
+  return `<section class="funding-receipts" aria-label="逐笔核验">
+    <h3>逐笔核验</h3>
+    <ul>${receipts.map(({tx_hash:hash,status,display,floor,source})=>{
+      const valid=typeof hash==='string'&&/^0x[0-9a-f]{64}$/.test(hash);
+      const result=valid&&['已核','待核','未核验','金额不符'].includes(status)?status:'未核验';
+      const original=/^[1-9]\d*$/.test(row.topic_id)&&Number.isSafeInteger(floor)&&floor>0?
+        trackingLink(`https://talk.nervos.org/t/${row.topic_id}/${floor}`,`公告 · ${floor} 楼 ↗`):'';
+      const label=source||(result==='已核'?'链上核验':result==='金额不符'?'公告与链上对照':original?'公告记录':'交易记录');
+      const transaction=valid?
+        trackingLink('https://explorer.nervos.org/en/transaction/'+hash,`CKB 浏览器 · ${hash.slice(0,10)}…${hash.slice(-8)} ↗`):'无有效交易哈希';
+      return `<li>
+        <div><strong data-result="${result}">${result}</strong> ${esc(label)} · ${esc(display||'金额待核')}</div>
+        <div class="muted">${[original,transaction].filter(Boolean).join(' · ')}</div>
+      </li>`;
+    }).join('')}</ul>
+  </section>`;
+}
+let fundingEditor=null;
+function closeFunding(){
+  fundingEditor=null;
+  $('#trackingFunding').close();
+  $('#fundingBody').replaceChildren();
+  $('#fundingTitle').textContent=$('#fundingError').textContent='';
+  $('#fundingSave').hidden=true;
+  $('#fundingForm').onsubmit=$('#fundingForm').oninput=null;
+}
+function fundingScaled(value){
+  // Compare like units exactly, down to a shannon, without rounding via Number.
+  const [whole,decimal='']=value.split('.');
+  return BigInt(whole+decimal.padEnd(8,'0'));
+}
+function openFunding(row){
+  if(isGuest()||trackingBusy||fundingEditor||!hasTrackingFunding(row))return;
+  const dialog=$('#trackingFunding'),form=$('#fundingForm'),error=$('#fundingError');
+  const editable=canEditFunding(row), view=fundingDisplay(row), {version,notes=[],references=[]}=row.funding;
+  const editor=fundingEditor={session:state.session,csrf,dirty:false};
+  const inputs=[];
+  const links=references.filter(ref=>/^[1-9]\d*$/.test(row.topic_id)&&/^[1-9]\d*$/.test(ref.floor))
+    .map(ref=>trackingLink(`https://talk.nervos.org/t/${row.topic_id}/${ref.floor}`,`${ref.label} · ${ref.floor} 楼 ↗`));
+  $('#fundingTitle').textContent=`资金核对 · #${row.topic_id} ${trackingShortTitle(row.name)}`;
+  $('#fundingBody').innerHTML=`
+    <p class="muted">${editable?'只保存改动的项，手填后可恢复自动读取。此处只修改跟踪记录，不会发起付款。':'只读 · 可查看金额及来源。'}待核表示信息不足或有分歧，0 表示已记录为零。</p>
+    ${Object.entries(fundingFields).map(([key,{label,units}])=>`
+      <section class="funding-item">
+        <strong>${fundingValue(key,view[key])}</strong>
+        <div class="muted">来源 · ${esc(view[key].source||'暂无依据')}</div>
+        ${editable?`<div class="funding-inputs">
+          <label>${key==='approved'?'批准金额':'已发放金额或比例'}<input name="${key}" inputmode="decimal" placeholder="未核实可留空"></label>
+          <label>${label}单位<select name="${key}Unit">${units.map(u=>`<option>${u}</option>`).join('')}</select></label>
+        </div>${view[key].manual?`<label class="funding-reset"><input type="checkbox" name="${key}Reset">恢复自动读取「${label}」</label>`:''}`:''}
+      </section>`).join('')}
+    ${fundingReceipts(row)}
+    <p class="muted">Notion 金额仅供比对，不计入批准或已发放金额。</p>
+    ${view.proposed?`<p>Notion 拟资助 · ${esc(view.proposed)}</p>`:''}
+    ${view.settled?`<p>Notion 结项表 · ${esc(view.settled)}</p>`:''}
+    ${notes.map(note=>`<p class="muted">${esc(note)}</p>`).join('')}
+    ${links.length?`<p>${links.join(' · ')}</p>`:''}`;
+  $('#fundingSave').hidden=!editable;
+  $('#fundingSave').textContent='保存修改';
+  $('#fundingSave').disabled=true;
+  $('#fundingCancel').disabled=false;
+  $('#fundingCancel').textContent=editable?'取消':'关闭';
+  $('#fundingCancel').onclick=closeFunding;
+  dialog.oncancel=e=>{e.preventDefault();if(!trackingBusy)closeFunding()};
+  for(const [key,{label,units}] of Object.entries(fundingFields)){
+    if(!editable)break;
+    const field=row.funding[key]||{}, input=form.elements[key], select=form.elements[key+'Unit'];
+    const original=String(field.value??''), unit=units.includes(field.unit)?field.unit:units[0];
+    input.value=original;
+    if(original)input.placeholder='请输入数值';
+    select.value=unit;
+    inputs.push({key,label,units,input,select,original,unit,reset:form.elements[key+'Reset']});
+  }
+  function readChanges(){
+    const changes={},values={};
+    error.textContent='';
+    for(const {key,label,units,input,select,original,unit,reset} of inputs){
+      input.disabled=select.disabled=!!reset?.checked;
+      if(reset?.checked){changes[key]=null;continue}
+      const value=input.value.trim(), next=select.value;
+      if(value)values[key]={value,unit:next};
+      if(value===original&&(!value||next===unit))continue;
+      if(!value&&reset){
+        error.textContent=`要撤销「${label}」的手填金额，请勾选恢复自动读取。`;
+        return null;
+      }
+      const places=next==='CKB'?8:2,digits=next==='CKB'?21:9;
+      const [whole,fraction='']=value.split('.');
+      if(!units.includes(next)||!/^\d+(?:\.\d+)?$/.test(value)||whole.length>digits||fraction.length>places||
+         (next==='%'&&Number(value)>100)){
+        error.textContent=`${label}请填写非负数，最多 ${places} 位小数。${next==='%'?'百分比不能大于 100%。':`整数部分最多 ${digits} 位。`}`;
+        return null;
+      }
+      changes[key]=values[key];
+    }
+    const {approved,paid}=values;
+    if(approved&&paid&&approved.unit===paid.unit&&fundingScaled(paid.value)>fundingScaled(approved.value)){
+      error.textContent='单位相同时，已发放金额不能超过批准金额。';
+      return null;
+    }
+    return changes;
+  }
+  let stale=false;
+  function currentSession(){
+    if(editor!==fundingEditor)return false;
+    if(!isGuest()&&state.session===editor.session&&csrf===editor.csrf)return true;
+    closeFunding();
+    return false;
+  }
+  form.oninput=()=>{
+    if(stale||trackingBusy)return;
+    const changes=readChanges();
+    editor.dirty=!changes||Object.keys(changes).length>0;
+    $('#fundingSave').disabled=!changes||!editor.dirty;
+  };
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(!editable||trackingBusy||stale||!dialog.open||!currentSession())return;
+    const current=state.project_tracking?.projects?.find(r=>r.topic_id===row.topic_id);
+    if(!current||!hasTrackingFunding(current)||!canEditFunding(current)||current.funding.version!==version){
+      closeFunding();
+      toast('身份、权限或金额已变化，请刷新后重新核对。',true);
+      return;
+    }
+    const changes=readChanges();
+    if(!changes||!Object.keys(changes).length)return;
+    trackingLock(true);
+    $('#fundingSave').textContent='正在保存…';
+    for(const control of form.elements)control.disabled=true;
+    try{
+      const data=await api('/api/project-tracking/funding',{method:'POST',
+        body:JSON.stringify({topic_id:row.topic_id,version,changes})},false);
+      if(!currentSession())return;
+      state.project_tracking=data;
+      closeFunding();
+      renderProjectTracking();
+      if($('#trackingDetail').open){
+        const updated=data.projects.find(r=>r.topic_id===row.topic_id);
+        if(updated)openTrackingDetail(updated,'已保存资金核对。');
+        else $('#trackingDetail').close();
+      }
+      toast('已保存资金核对。');
+    }catch(e){
+      if(!currentSession())return;
+      stale=e.status===409||e.status===403;
+      $('#fundingSave').textContent='保存修改';
+      error.textContent=stale?'金额或权限已变化，本次修改未保存。请关闭后刷新数据，再重新核对。':e.message;
+      if(!stale){
+        for(const control of form.elements)control.disabled=false;
+        for(const {input,select,reset} of inputs)input.disabled=select.disabled=!!reset?.checked;
+      }
+      $('#fundingCancel').disabled=false;
+    }finally{trackingLock(false)}
+  };
+  dialog.showModal();
+  dialog.scrollTop=0;
+}
 function trackingAmounts(row,status){
+  if(hasTrackingFunding(row,status))return fundingButton(row);
   if(['Rejection','申请人有话说'].includes(status))return '';
   if(['Pre-review','Submitted','Pending'].includes(status))return '申请 '+esc(row.proposal_budget||'—');
+  if(row.funding)return '';
   const approved=trackingApproved(row);
   const allocated=['fund_allocations.amount','ongoing_projects.total_funding'].includes(row.proposed_amount_source);
   const budget=approved?'批准 '+esc(approved):allocated?'拟资助 '+esc(row.proposed_amount??'—'):'批准 —';
@@ -790,7 +999,7 @@ function renderProjectTracking(){
   $('#trackingMode').textContent=canReviewTracking()?'预览不改数据，复核需逐项确认':'日期只读 · 可查看来源和差异';
   const scope={all:'全部项目',active:'在跑项目',one:'单帖'}[data.forum_refresh_scope];
   $('#trackingSync').innerHTML=`<span>论坛最近成功更新${scope?'（'+esc(scope)+'）':''} ${trackingWhen(data.forum_refreshed_at)}</span>
-    <span>资金同步 ${trackingWhen(data.funding_synced_at)}</span>
+    <span>Notion 对照更新 ${trackingWhen(data.funding_synced_at)}</span>
     <span>人工复核 ${trackingWhen(data.last_reviewed_at)}</span><span>北京时间</span>
     ${errors?`<span class="tracking-alert">上次刷新有 ${errors} 个帖子读取失败</span>`:''}`;
   const exact=/^#(\d+)$/.exec($('#trackingSearch').value.trim())?.[1];
@@ -804,7 +1013,7 @@ function renderProjectTracking(){
 function trackingLock(busy){
   trackingBusy=busy;
   $('#exportTracking').disabled=busy||!$('#trackingRows tr[data-topic]');
-  $$('#trackingTools button[type=button],#openTrackingTools,#previewTracking,#trackingAddTopic,#confirmImportTracking,.tracking-open,.agreement-open')
+  $$('#trackingTools button[type=button],#openTrackingTools,#previewTracking,#trackingAddTopic,#confirmImportTracking,.tracking-open,.agreement-open,.funding-open')
     .forEach(button=>button.disabled=busy);
   $$('.tracking-weekday').forEach(select=>select.disabled=busy||!canEditTracking());
 }
@@ -848,6 +1057,7 @@ function exportTracking(){
       return {topic_id:row.topic_id,name:row.name,proposal_url:row.proposal_url,category:trackingCategory(row),
         meeting_decision:trackingOutcome(row.topic_id)?.label,talk_tags:trackingTalkTags(row),
         current_status:row.current_status,update_agreement:agreementExport(row.update_agreement),
+        funding:hasTrackingFunding(row)?fundingDisplay(row):undefined,
         review:{issues,fields:dates,signals,board_status,last_reviewed_at}};
     })};
   const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'});
@@ -929,13 +1139,15 @@ function openTrackingDetail(row,notice='',focusAgreement=false){
     ${(review.fields||[]).map(f=>trackingField(row,f)).join('')}
     ${review.signals?.length?`<h3>其他字段对照 · 只读</h3>${trackingEvidence(review.signals)}`:''}
     <h3>资金来源对照</h3>
+    ${hasTrackingFunding(row)?fundingButton(row):''}
     <p>主帖申请 ${esc(row.proposal_budget||"—")} · 立项决议 ${esc(trackingApproved(row)||"—")}
       · 拟资助 ${esc(row.proposed_amount??"—")} ${esc(row.proposed_amount_source||"")}
-      · 资金表记录 ${esc(row.actual_amount??"—")} ${esc(row.actual_amount_source||"")}</p>
-    <p class="muted">结项表的资助金额不代表到账凭证。百分比按来源保留。</p>
+      · Notion 对照 ${esc(row.actual_amount??"—")} ${esc(row.actual_amount_source||"")}</p>
+    <p class="muted">Notion 金额仅供核对。${hasTrackingFunding(row)?'点击资金栏可查看公告及逐笔核验结果。':''}百分比按来源保留。</p>
     <h3>帖子阶段历史 · 仅供参考</h3>${trackingHistory(row)}
     ${trackingReviewHistory(review)}`;
   $('#trackingDetailBody').onclick=event=>{
+    if(event.target.closest('.funding-open'))return openFunding(row);
     const button=event.target.closest('button[data-action]');
     if(button&&canReviewTracking(row))confirmTrackingAction(row,button.dataset);
   };
@@ -1037,14 +1249,14 @@ function syncTrackingFunding(){
   if(!canEditTracking())return;
   if(!state.config?.notion_configured)return toast('请先配置 Notion Token',true);
   if(!state.project_tracking?.projects?.length)return toast('请先刷新在跑项目',true);
-  if(!confirm('读取 Notion 资金表并更新工作台中的资助金额？'))return;
-  $('#trackingStatusText').textContent='正在读取资金表…';
+  if(!confirm('更新工作台中的 Notion 对照记录？读入的金额仅供核对，不会覆盖手填金额。'))return;
+  $('#trackingStatusText').textContent='正在更新 Notion 对照…';
   return trackingRequest('sync-funding',{method:'POST',body:'{}'},data=>{
     const errors=data.funding_errors||[], conflicts=data.funding_conflicts||[];
     const unmatched=Object.values(data.funding_unmatched||{}).reduce((a,b)=>a+b,0);
-    toast(`资金同步更新 ${data.funding_updated||0} 个项目`+
-      (errors.length?`\n${errors.length} 张表读取失败，原有金额已保留`:'')+
-      (conflicts.length?`\n${conflicts.length} 个金额冲突，原有值已保留`:'')+
+    toast(`已更新 ${data.funding_updated||0} 个项目的 Notion 对照，仅供核对`+
+      (errors.length?`\n${errors.length} 张表读取失败，原对照记录已保留`:'')+
+      (conflicts.length?`\n${conflicts.length} 个金额冲突，原对照记录已保留`:'')+
       (unmatched?`\n${unmatched} 行金额未能安全匹配到跟踪项目`:''),!!(errors.length||conflicts.length));
   });
 }
@@ -3453,11 +3665,12 @@ try{
 trackingFreeze.onchange=applyTrackingFreeze;
 applyTrackingFreeze();
 $('#trackingRows').onclick=e=>{
-  const button=e.target.closest('.tracking-open,.agreement-open');
+  const button=e.target.closest('.tracking-open,.agreement-open,.funding-open');
   if(e.target.id==='trackingAddTopic')return refreshTrackingTopic(e.target.dataset.topic);
   if(!button||isGuest())return;
   const id=button.closest('tr').dataset.topic;
   const row=state.project_tracking.projects.find(r=>String(r.topic_id)===id);
+  if(row&&button.classList.contains('funding-open'))return openFunding(row);
   if(row)openTrackingDetail(row,'',button.classList.contains('agreement-open'));
 };
 $('#previewTracking').onclick=previewTracking;
@@ -5004,7 +5217,7 @@ $('#reviewApprove').onchange=toggleReviewApproval;
 $('#reviewDelete').onclick=deleteReviewDraft;
 $$('[data-review-queue]').forEach(button=>button.onclick=()=>selectReviewQueue(button.dataset.reviewQueue));
 $('#reviewClose').onclick=closeReview;
-window.addEventListener('beforeunload',e=>{if(reviewDirty()||reviewBusy){e.preventDefault();e.returnValue=''}});
+window.addEventListener('beforeunload',e=>{if(reviewDirty()||reviewBusy||fundingEditor?.dirty){e.preventDefault();e.returnValue=''}});
 document.addEventListener('keydown',e=>{
   if(!$('#view-review').classList.contains('active')||e.isComposing||$('#reviewCommentDialog').open||$('#reviewApplyDialog').open||$('#manualDraftDialog').open||$('#reviewSharedBasisDialog').open||$('#reviewPublicationDialog').open||$('#approvalDialog').open)return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();saveReviewEdit();return}
