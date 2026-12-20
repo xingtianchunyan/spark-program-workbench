@@ -35,6 +35,7 @@
       if (row.reply_matter === 'completion') return '结项待补材料';
     }
     if (row.decision === '提醒更新' && row.reply_matter === 'progress') return '回应日常进展';
+    if (row.first_notices?.length && row.status === '无需回复' && !row.decision && !row.majority) return '未决';
     if (row.terminal_stage || (!row.decision && ['无需回复','已暂缓'].includes(row.status))) return row.status;
     return row.decision || (row.status === '待定论 · 需回复' ? '待定论' :
       row.status === '本周无更新' ? '—' : row.majority ? '多数' + row.majority : '未决');
@@ -133,6 +134,23 @@
     return a;
   }
 
+  function firstNoticeLine(topic, notice) {
+    const floor = TalkBrief.number(notice.floor);
+    const line = el('div', 'wm-meta wm-first-notice');
+    if (!floor) {
+      line.textContent = '首款通知已起草';
+      return line;
+    }
+    // Group only the integer digits. A float conversion could round CKB amounts.
+    const amount = String(notice.amount || '').replace(/^\d+/, digits =>
+      digits.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+    line.append(notice.conflict ? '首款通知已发布 · 金额待核' :
+      ['首款已发放', notice.percent && notice.percent + '%',
+      amount && amount + ' ' + notice.currency].filter(Boolean).join(' · '));
+    if (TalkBrief.number(topic)) line.append(link(topic, '查看通知 #' + floor, floor));
+    return line;
+  }
+
   // Keep warnings and non-post material intact. A floor is only meaningful
   // within its own topic, including in the detached meeting window.
   function withReferences(text, topic, cls) {
@@ -229,7 +247,7 @@
     }
     for (const d of record.drafts || []) {
       const state = d.floor ? '已发布' : typeof draftProgress === 'function' ? draftProgress(d) : '待审阅';
-      const label = completionLabels[d.notice_format] || '回复';
+      const label = d.first_notice ? '首款通知' : completionLabels[d.notice_format] || '回复';
       history.append(el('div', '', label + ' #' + d.number + ' · ' + state + (d.floor ? '' : ' ' + d.count + '/3')));
     }
     for (const pub of record.publications || []) {
@@ -1141,6 +1159,7 @@
       const meta = [sceneNames[row.review_scene || row.execution?.scene] || phases[phaseOf(row)], round,
         row.past_round ? '历史轮次' : sourceLabel(row), context.items.length + ' 条意见'];
       project.append(title, el('div', 'wm-meta', meta.filter(Boolean).join(' · ')));
+      for (const notice of row.first_notices || []) project.append(firstNoticeLine(row.topic_id, notice));
       const decision = el('div', 'wm-choice');
       decision.append(el('strong', '', decisionLabel(row)));
       const reply = replyLabel(row);

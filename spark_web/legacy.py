@@ -761,6 +761,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                                                      payload.get("first_payment_confirmation"))
     elif "first_payment_confirmation" in payload:
         raise ValueError("首次打款核对仅适用于单帖的实际拨款通知。")
+    # A complete, standalone receipt must not inherit an unrelated execution vote.
+    # In automatic mode keep the original parser's validation of conflicting terms.
+    if manual_payment or (automatic and committee_opinions and not meeting_id
+                          and not payload.get("opinion_batch") and not payload.get("minutes_batch")
+                          and first_payment.facts([supplement_content])):
+        committee_opinions = public_opinions = opinion_material = None
     choice = meeting_drafts.resolve_draft_inputs(
         templates, topic_full, history, requested=template_name, role_author=(signer or {}).get("account", ""),
         resolution=resolution, opinions=public_opinions, supplement=supplement_content,

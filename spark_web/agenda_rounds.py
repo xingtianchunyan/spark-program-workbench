@@ -1,5 +1,6 @@
 """Freeze inherited opinions separately from the committee's actual weekly submissions."""
 import json
+from . import notice_scope
 from .meeting_agenda import opinion_items
 
 BUCKETS = ("in_progress", "pending", "submitted", "pre_review")
@@ -22,14 +23,16 @@ def write(conn, topic, week, info):
 
 def publication_index(conn, topic=None):
     """Use the draft's review week, even if the public post was linked weeks later."""
-    sql = """SELECT topic_id,reply_week,published_floor AS floor,published_post_id AS post_id
+    sql = """SELECT topic_id,reply_week,published_floor AS floor,published_post_id AS post_id,
+                    basis_json,draft_content
              FROM review_drafts WHERE published_floor IS NOT NULL AND reply_week<>''"""
     if topic is not None:
         sql += " AND topic_id=?"
     result = {}
     for row in conn.execute(sql + " ORDER BY reply_week DESC,id DESC", (topic,) if topic is not None else ()):
-        item = dict(row)
-        result.setdefault(item.pop("topic_id"), []).append(item)
+        if not notice_scope.first_notice(row["basis_json"], row["draft_content"]):
+            result.setdefault(row["topic_id"], []).append(
+                dict(reply_week=row["reply_week"], floor=row["floor"], post_id=row["post_id"]))
     return result
 
 
@@ -244,10 +247,33 @@ def sync(conn, week, cards, pre, now):
             business_records.record(conn, topic, week, now, info["title"])
 
 
-def publications(conn,topic,week):
-    return [r[0] for r in conn.execute("""SELECT published_post_id FROM review_drafts
-        WHERE topic_id=? AND reply_week=? AND published_post_id IS NOT NULL ORDER BY id""",(topic,week))]
+def publications(conn, topic, week):
+    """Review boundaries only. The queue and funding ledger keep every publication."""
+    return [post for post, basis, body in conn.execute(
+        """SELECT published_post_id,basis_json,draft_content FROM review_drafts
+           WHERE topic_id=? AND reply_week=? AND published_post_id IS NOT NULL ORDER BY id""",
+        (topic, week)) if not notice_scope.first_notice(basis, body)]
+
+
+def decision_drafts(conn, week, topic=None):
+    """Drafts occupying the current round. Also used inside the final write transaction."""
+    sql = """SELECT topic_id,published_post_id,basis_json,draft_content
+             FROM review_drafts WHERE reply_week=?"""
+    params = (week,)
+    if topic is not None:
+        sql += " AND topic_id=?"
+        params += (topic,)
+    handled = {}
+    for key, post, basis, body in conn.execute(sql + " ORDER BY id", params):
+        if post is not None and key not in handled:
+            handled[key] = read(conn, key, week).get("handled_posts", ())
+        if post not in handled.get(key, ()) and not notice_scope.first_notice(basis, body):
+            yield key, basis
+
+
+def closes_round(posts, info):
+    return bool(set(posts) - set(info.get("handled_posts", ())))
 
 
 def closed(conn,topic,week,info):
-    return bool(set(publications(conn,topic,week))-set(info.get("handled_posts",[])))
+    return closes_round(publications(conn, topic, week), info)

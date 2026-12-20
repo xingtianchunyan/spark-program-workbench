@@ -42,11 +42,11 @@ def _status(row, record, duplicate):
         return "待关联", "请点击「编辑」关联有效的 Nervos Talk 主帖"
     if duplicate:
         return "待核对", "同轮有不同人工决议，请在原纪要中核对"
+    drafts = business_records.decision_drafts(record)
     if record.get("publication_warning"):
         row["publication_warning"] = record["publication_warning"]
-        row["published_floors"] = [d["floor"] for d in record["drafts"] if d.get("floor")]
+        row["published_floors"] = [d["floor"] for d in drafts if d.get("floor")]
         return "待核对", row["publication_warning"]
-    drafts = record.get("drafts") or []
     if (any(d.get("notice_format") == "report" for d in drafts)
             and any(d.get("notice_format") == "short" for d in drafts)):
         posted = [d for d in drafts if d.get("floor")]
@@ -184,6 +184,11 @@ def _row(week, topic, number, record, source, current, duplicate):
         elif row["decision"] or majority in ("通过", "拒绝", "待定") or not info.get("has_evidence"):
             info["legacy"] = True
         row["execution"] = info
+    if number == current:
+        first = [dict(d["first_notice"], floor=d["floor"], number=d["number"])
+                 for d in record.get("drafts", ()) if d.get("first_notice")]
+        if first:
+            row["first_notices"] = first
     row["status"], row["reason"] = _status(row, record, duplicate)
     if number == current and record.get("followup_required") and not row.get("reopen_required"):
         row.update({k: record[k] for k in ("followup_floor", "followup_reason", "followup_deferred")})
