@@ -57,7 +57,7 @@
       <thead><tr>
         <th>项目 / 申请人</th><th>日期核对</th><th>开工</th><th>计划结项</th><th>实际结项</th>
         <th class="tracking-schedule">更新约定 · 北京时间</th><th>项目分类</th><th>最近动态 / 发帖</th>
-        <th class="tracking-money" title="批准额看立项决议，已发放看进行中项目表。分配及结项表另标来源">已批准 / 已发放</th><th>链接</th>
+        <th class="tracking-money" title="点击金额查看公告和链上核验结果，或手动核对。Notion 金额仅供比对。待核不等于零。">已批准 / 已发放</th><th>链接</th>
       </tr></thead>
       <tbody id="trackingRows"></tbody>
     </table>
@@ -517,9 +517,9 @@
     <div class="toolbar tracking-actions">
       <button type="button" id="refreshTracking">刷新在跑项目</button>
       <button type="button" id="rebuildTrackingAll">重建全部历史</button>
-      <button type="button" id="syncTrackingFunding">同步资金表</button>
+      <button type="button" id="syncTrackingFunding">更新 Notion 对照</button>
     </div>
-    <p class="muted">资金表仅读取 Notion，结果写入工作台。导入前请核对来源和项目编号。</p>
+    <p class="muted">从 Notion 读取的金额保存在工作台，仅供核对。导入前请核对来源和项目编号。</p>
     <div class="toolbar tracking-actions">
       <button type="button" id="importTrackingText" commandfor="importTrackingDialog" command="show-modal">粘贴表格导入</button>
       <button type="button" id="importTrackingZip">导入 Notion ZIP</button>
@@ -534,6 +534,17 @@
     <button commandfor="trackingDetail" command="close" autofocus>关闭</button>
   </div>
   <div id="trackingDetailBody"></div>
+</dialog>
+<dialog id="trackingFunding" aria-labelledby="fundingTitle">
+  <form id="fundingForm" autocomplete="off">
+    <h2 id="fundingTitle"></h2>
+    <div id="fundingBody"></div>
+    <div class="actions">
+      <p id="fundingError" role="alert"></p>
+      <button type="button" id="fundingCancel">关闭</button>
+      <button type="submit" id="fundingSave" class="primary" hidden>保存修改</button>
+    </div>
+  </form>
 </dialog>
 <template id="agreementEditor">
   <form class="agreement-editor">
