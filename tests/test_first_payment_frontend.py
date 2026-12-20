@@ -8,11 +8,12 @@ from urllib.parse import urlsplit
 
 import test_meeting_draft_api as fixture
 from spark_web import first_payment, legacy
+from spark_web.timeline_funding_history import HISTORY
 
 STATIC = Path(__file__).resolve().parents[1] / "spark_web" / "static"
 WALLET = ("ckb1qrg6n7rh4mfltcruh8zjkcdtjmgx7fg2u6yre3ls5fprmvyhdlyzzqvmyhr4"
           "mge5cz0rfgtqfqyygvku2mkfcnsqw0g8f")
-TX = "0x" + "ab" * 32
+TX = HISTORY["11218"]["13"]["payment"]["tx_hash"]
 LINK = "https://explorer.nervos.org/en/transaction/" + TX
 NOTE = "首次打款 20%，共 76,923 CKB，\n交易哈希\n" + LINK
 
@@ -84,6 +85,19 @@ class FirstPaymentFrontend(unittest.TestCase):
         with app.store.read_snapshot() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM review_drafts").fetchone()[0], 0)
 
+        # The same amount was sent to PayMOD. Its transaction must not pass the
+        # ShareCut confirmation dialog or create a draft even after confirmation.
+        foreign = HISTORY["11421"]["5"]["payment"]["tx_hash"]
+        find("#draftSupplement").fill(NOTE.replace(TX, foreign))
+        find("#generateDraft").click()
+        dialog.wait_for()
+        wallet.fill(WALLET)
+        dialog.locator("[type=submit]").click()
+        page.wait_for_function("!document.querySelector('#generateDraft').disabled")
+        self.assertIn("其他项目", find("#draftStatus").inner_text())
+        with app.store.read_snapshot() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM review_drafts").fetchone()[0], 0)
+
         find("#draftSupplement").fill(NOTE)
         find("#generateDraft").click()
         dialog.wait_for()
@@ -96,12 +110,12 @@ class FirstPaymentFrontend(unittest.TestCase):
         self.assertTrue(dialog.evaluate("el=>el.scrollWidth<=el.clientWidth && el.offsetHeight<=innerHeight"))
         dialog.locator("[type=submit]").click()
         page.wait_for_function("!document.querySelector('#generateDraft').disabled")
-        self.assertEqual([status for status, _, _ in drafts], [409, 409, 200])
+        self.assertEqual([status for status, _, _ in drafts], [409, 409, 400, 409, 200])
         _, payload, result = drafts[-1]
         self.assertEqual(payload["template"], first_payment.GENERAL_NAME)
         self.assertEqual(payload["supplement"], NOTE)
         self.assertEqual(payload["first_payment_confirmation"],
-                         dict(drafts[1][2]["first_payment_confirmation"], wallet=WALLET, confirmed=True))
+                         dict(drafts[-2][2]["first_payment_confirmation"], wallet=WALLET, confirmed=True))
         saved = app.store.review_document(result["draft_id"])
         self.assertEqual(saved["draft_content"], find("#draftOutput").input_value())
         self.assertEqual(saved["status"], "pending")

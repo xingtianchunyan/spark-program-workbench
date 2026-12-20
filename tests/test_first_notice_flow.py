@@ -118,16 +118,17 @@ class FirstNoticeFlow(unittest.TestCase):
         self.grant(topic)
         self.sync(topic)
         draft = self.notice(topic)
+        self.publish(draft, 9)
+        # Simulate a pre-upgrade published record. New writes reject stale receipts.
         basis = self.store.review_document(draft)["basis"]
         other = "0x" + "a" * 64
         basis["draft_context"]["materials"]["payment"].update(amount="76923", tx_hash=other)
         with self.store.transaction() as db:
             db.execute("UPDATE review_drafts SET basis_json=? WHERE id=?", (json.dumps(basis), draft))
-        self.publish(draft, 9)
         original = self.store.review_document(draft)
         with self.store.read_snapshot() as db:
             info = execution_funds.snapshot(db, topic, meetings=[])
-            self.assertEqual(info["paid_ckb"], "76923")
+            self.assertEqual(info["paid_ckb"], "")
             self.assertIn("第 9 楼打款通知与金额或交易记录不一致", info["warning"])
             self.assertTrue(mcp_tools.context(db, topic, WEEK, mcp_tools.board(db))["votable"])
             item, = mcp_weekly.decisions(db, topic, WEEK)
