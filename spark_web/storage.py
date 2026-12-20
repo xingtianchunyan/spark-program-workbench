@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import agenda_rounds, mcp_access, live_meeting, settlement, voice_vocabulary, task_archive
+from . import agenda_rounds, mcp_access, live_meeting, notice_scope, settlement, voice_vocabulary, task_archive
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
 from .review_basis import clean_basis_markers
@@ -582,6 +582,8 @@ class Store:
                 value = self._review_document(conn, row["id"], actor)
                 choice = {key: value[key] for key in ("id", "reply_number", "created_at", "revision", "status")}
                 basis = value.get("basis") or {}
+                if notice_scope.first_notice(basis, value["draft_content"]):
+                    choice["first_notice"] = True
                 context = basis.get("draft_context") or {}
                 signer = context.get("signer") or {}
                 if context.get("kind") != "report" and signer.get("account"):
@@ -599,6 +601,26 @@ class Store:
                 or draft["revision"] != revision):
             raise ReviewConflict("所选草稿已变更、已发布或不属于该项目与周次，请重新选择")
         return draft
+
+    @staticmethod
+    def _first_notice_retry(conn, topic, week, receipts, body, target_id):
+        """A retry can reuse a pristine identical notice, never overwrite a reviewed receipt."""
+        retry = None
+        for row in conn.execute("""SELECT id,basis_json,draft_content,reply_week,published_post_id,
+                                         status,edited_at FROM review_drafts WHERE topic_id=?""", (topic,)):
+            if row["id"] == target_id or receipts.isdisjoint(
+                    notice_scope.receipt_keys(row["basis_json"], row["draft_content"])):
+                continue
+            if (retry is None and target_id is None and not row["published_post_id"] and row["status"] == "pending"
+                    and not row["edited_at"] and row["reply_week"] == week and row["draft_content"] == body
+                    and not conn.execute("""SELECT 1 FROM review_draft_comments WHERE draft_id=?
+                        UNION ALL SELECT 1 FROM review_draft_reviews WHERE draft_id=?
+                        AND (decision IS NOT NULL OR approved_at IS NOT NULL) LIMIT 1""",
+                        (row["id"], row["id"])).fetchone()):
+                retry = row["id"]
+                continue
+            raise ReviewConflict("该交易已有首款通知，请在审阅队列中核对原记录")
+        return retry
 
     def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
                           content: str, analysis: str = "", basis: dict | None = None,
@@ -621,6 +643,7 @@ class Store:
                       and settlement.applicable(basis.get("resolution")))
         weekly = basis.get("meeting_id") == "async-" + reply_week
         automatic = weekly and target_id is None
+        receipts = notice_scope.receipt_keys(basis, content)
         uses_round = weekly or basis.get("supplement_week") or opinions or (minutes_batch and not basis.get("meeting_id"))
         with self.transaction() as conn:
             # Publication can be matched while the model is running. Independent
@@ -635,10 +658,9 @@ class Store:
                 replace_untouched = False
                 # Only an explicit, independent request can add the other format
                 # for exactly the same decision. A weekly batch never adds a second draft.
-                existing = conn.execute("SELECT basis_json FROM review_drafts WHERE topic_id=? AND reply_week=? LIMIT 2",
-                                        (topic_id, reply_week)).fetchall()
+                existing = [raw for _, raw in agenda_rounds.decision_drafts(conn, reply_week, topic_id)]
                 if existing and not (completion and not minutes_batch and len(existing) == 1
-                                     and _other_completion_format(json.loads(existing[0][0] or "{}"), basis)):
+                                     and _other_completion_format(json.loads(existing[0] or "{}"), basis)):
                     raise ReviewConflict("该项目本周已有草稿，请在审阅队列中核对")
                 if live_meeting.pending(conn, topic_id, reply_week):
                     raise ReviewConflict("该项目尚未完成会议评审，请等待主持人确认")
@@ -674,6 +696,11 @@ class Store:
                                        (PRE_REVIEW_META_PREFIX + decision.get("storage_id", topic_id),)).fetchone()
                 if not current or json.loads(current["value"])["id"] != decision["id"]:
                     raise ReviewConflict("预审决议已变更，请从上会项目重新打开")
+            if receipts:
+                replace_untouched = False
+                retry = self._first_notice_retry(conn, topic_id, reply_week, receipts, content, target_id)
+                if retry is not None:
+                    return retry
             if target_id is not None:
                 row = conn.execute("SELECT * FROM review_drafts WHERE id=?", (target_id,)).fetchone()
                 if (not row or row["topic_id"] != topic_id or row["reply_week"] != reply_week
@@ -681,6 +708,8 @@ class Store:
                     raise ReviewConflict("所选草稿已变更或已发布，请重新选择")
                 if target_round_token and self._review_document(conn, target_id)["round_token"] != target_round_token:
                     raise ReviewConflict("起草期间审阅或批注发生变化，请刷新后再核对")
+                if bool(receipts) != bool(notice_scope.first_notice(row["basis_json"], row["draft_content"])):
+                    raise ReviewConflict("首款通知与其他回复须分别起草，请选择新建回复")
                 self._archive_round(conn, row, now)
                 conn.execute("""UPDATE review_drafts SET title=?,source_url=?,template=?,draft_content=?,
                     analysis=?,basis_json=?,round_base=NULL,decision_ack=NULL,status='pending',edited_at=?,reviewed_at=NULL,reviewed_by=NULL,
@@ -689,14 +718,14 @@ class Store:
                 return target_id
             existing = None
             if replace_untouched:
-                existing = conn.execute(f"""SELECT d.id FROM review_drafts d
+                existing = conn.execute(f"""SELECT d.id,d.basis_json,d.draft_content FROM review_drafts d
                     WHERE d.topic_id=? AND d.template=? AND {_SAME_DRAFT_SIGNER} AND {_SAME_OPINION_WEEK}
                     AND d.status='pending' AND d.published_post_id IS NULL AND d.edited_at IS NULL
                     AND NOT EXISTS (SELECT 1 FROM review_draft_comments c WHERE c.draft_id=d.id)
                     AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
                                     WHERE r.draft_id=d.id AND (r.decision IS NOT NULL OR r.approved_at IS NOT NULL))
                     ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account, week)).fetchone()
-            if existing:
+            if existing and not notice_scope.first_notice(existing["basis_json"], existing["draft_content"]):
                 conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
                              analysis=?, basis_json=?, created_at=? WHERE id=?""",
                              (title, source_url, content, analysis, basis_json, utcnow(), existing["id"]))

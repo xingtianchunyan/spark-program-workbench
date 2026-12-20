@@ -111,7 +111,7 @@ def context(conn, topic, week, cache=None):
     agenda.opinion_key(topic, week)
     info, rows, prior = agenda_rounds.context(conn, topic, week, agenda_rounds.read(conn, topic, week))
     posts = agenda_rounds.publications(conn, topic, week)
-    closed = bool(prior or set(posts)-set(info.get("handled_posts", [])))
+    closed = bool(prior or agenda_rounds.closes_round(posts, info))
     visible = bool(cache is not None and week == current() and (
         topic in cache.get("visible", []) or topic in cache["summaries"] or info.get("bucket") == "pre_review"))
     if cache is not None and week == current() and "panel" in cache:

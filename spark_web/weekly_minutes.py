@@ -369,6 +369,6 @@ def meeting(store, meeting_id):
                 "SELECT week FROM agenda_rounds WHERE week=? UNION SELECT week FROM async_minutes WHERE week=? LIMIT 1",
                 (week, week)).fetchone():
             return None
-        result["drafted_topics"] = [row[0] for row in conn.execute(
-            "SELECT DISTINCT topic_id FROM review_drafts WHERE reply_week=?", (week,))]
+        result["drafted_topics"] = list(dict.fromkeys(
+            topic for topic, _ in agenda_rounds.decision_drafts(conn, week)))
     return result
