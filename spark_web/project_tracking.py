@@ -355,7 +355,12 @@ def refresh_from_forum(board: dict, fetcher: Callable[[str], dict] = fetch_topic
             row["evidence_complete"] = complete
             if complete:
                 from . import tracking_funding
-                if current in tracking_funding.STATES:
+                if current in ("Completion", "Closure"):
+                    from . import tracking_payouts
+                    row["payout_report"] = tracking_payouts.capture(
+                        topic_posts, topic_id, current, row["name"], row.get("payout_report"),
+                        notices=row.get("funding_notices"))
+                elif current == "In-Progress":
                     row["funding_notices"] = tracking_funding.capture(
                         topic_posts, first_post.get("username") or "", topic_id, row.get("funding_notices"))
                 # Detect edits and retractions even if a short excerpt or
