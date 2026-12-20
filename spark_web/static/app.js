@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.37.5";
+const CLIENT_BUILD="2.37.6";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -1686,6 +1686,7 @@ function renderDraftOptions(){
   model.innerHTML=(AI_MODELS[provider]||AI_MODELS.siliconflow).map(name=>`<option>${esc(name)}</option>`).join('');
   $("#draftProject").innerHTML='<option value="">手动输入 URL</option>'+draftProjects().map(project=>
     `<option value="${esc(project.url)}">${esc(project.labels.map(label=>`[${label}]`).join(' '))} #${esc(String(project.id))} ${esc(project.title)}</option>`).join('');
+  syncDraftProjectOption();
   for(const [key,select] of Object.entries({type,character,meeting,model})){
     if(selected[key]&&[...select.options].some(option=>option.value===selected[key]))select.value=selected[key];
   }
@@ -1850,8 +1851,9 @@ function rewriteConfirmation(number,original,character,fallback=''){
   return '重新生成回复 #'+number+' 将替换当前正文，归档本轮批注和审阅记录，开始新一轮审阅。\n'+
     signature+'。'+voice+'。继续吗？';
 }
-async function chooseDraftGeneration(payload, title=''){
+async function chooseDraftGeneration(payload, title='',isCurrent=()=>true){
   const result=await api('/api/ai/drafts/choices',{method:'POST',body:JSON.stringify(payload)});
+  if(!isCurrent())return null;
   if(!result.drafts.length)return {};
   return new Promise(resolve=>{
     const box=document.createElement('dialog');
@@ -2076,15 +2078,15 @@ function confirmFirstPayment(data){
     (data.wallet?cancel:wallet).focus();
   });
 }
-async function requestReplyDraft(payload){
+async function requestReplyDraft(payload,isCurrent=()=>true){
   const send=async terms=>await api('/api/ai/draft',{method:'POST',body:JSON.stringify({
     ...payload,approval_preview:true,...(terms?{approval_terms:terms}:{})
   })});
   try{return await send()}
   catch(error){
-    if(error.status!==409||!error.approvalConfirmation)throw error;
+    if(!isCurrent()||error.status!==409||!error.approvalConfirmation)throw error;
     const terms=await confirmApprovalTerms(error.approvalConfirmation);
-    if(!terms)return null;
+    if(!terms||!isCurrent())return null;
     try{return await send(terms)}
     catch(changed){
       if(changed.status===409)throw new Error(changed.message+'。请刷新本轮材料并重新核对后再起草。');
@@ -2124,9 +2126,34 @@ function draftSituationLines(situation){
     return (index+1)+'. '+label+' · '+basis.label+'（'+basis.source+'）'+(basis.detail?' · '+basis.detail:'');
   });
 }
-function resetDraftSituation(){
+// All routes into the single-post editor share one topic boundary. A different
+// slug or floor in the same Talk topic keeps the operator's current material.
+let draftTopic='',draftTopicRevision=0;
+function draftTopicKey(url){
+  try{return normalizeManualTopic(url)}catch{return url.trim()}
+}
+function syncDraftProjectOption(){
+  const select=$('#draftProject'),key=draftTopicKey($('#draftUrl').value);
+  select.value=[...select.options].find(option=>draftTopicKey(option.value)===key)?.value||'';
+}
+function setDraftTopic(url){
+  const key=draftTopicKey(url),previous=draftTopic;
+  $('#draftUrl').value=url;
+  syncDraftProjectOption();
+  if(key===previous)return false;
+  draftTopic=key;
+  draftTopicRevision++;
   $('#draftMatter').value='';$('#draftOutcome').value='';
   draftOpinionSourceWeek='';
+  if(!previous)return false;
+  $('#draftSupplement').value='';
+  $('#draftOutput').value='';
+  $('#draftPrompt').value='';
+  $('#draftOpenOriginal').hidden=true;
+  $('#draftOpenOriginal').removeAttribute('href');
+  showDraftContext(null);
+  $('#draftStatus').textContent='已清空上一项目的起草内容，请核对当前项目后填写。';
+  return true;
 }
 function approvalSummary(approval){
   const condition=approval.budget_only?'（仅调整金额）':approval.schedule_only?'（仅调整拨款方式）':'';
@@ -2235,41 +2262,50 @@ function confirmCommitteeReview(confirmation){
 async function generateDraft(){
   const button=$('#generateDraft'),template=$('#draftTemplate').value;
   if(meetingDraftBusy||button.dataset.running)return;
+  // Also catch autofill or a programmatic URL change without a change event.
+  if(setDraftTopic($('#draftUrl').value))return;
   if(minutesOnlyTemplates.has(template)&&!$('#draftMeeting').value){
     $('#draftMeeting').focus();
     return toast('请先关联相应周纪要，或在会议纪要中勾选该项起草。',true);
   }
+  const revision=draftTopicRevision,url=$('#draftUrl').value,supplement=$('#draftSupplement').value;
+  const isCurrent=()=>revision===draftTopicRevision&&url===$('#draftUrl').value&&
+    supplement===$('#draftSupplement').value&&template===$('#draftTemplate').value;
   try{
     button.dataset.running='true';button.disabled=true;button.textContent='正在读取帖子并生成…';
     const payload={
-      ...draftGenerationOptions(),template,topic_url:$('#draftUrl').value,
+      ...draftGenerationOptions(),template,topic_url:url,
       meeting_id:$('#draftMeeting').value,
-      supplement:$('#draftSupplement').value,
+      supplement,
       draft_matter:$('#draftMatter').value,
       draft_outcome:$('#draftOutcome').value,
       opinion_week:draftOpinionSourceWeek
     };
-    const choice=await chooseDraftGeneration(payload);
-    if(!choice)return;
+    const choice=await chooseDraftGeneration(payload,'',isCurrent);
+    if(!choice||!isCurrent())return;
     $('#draftStatus').textContent='生成中';
-    const submit=confirmed=>requestReplyDraft({...payload,...choice,...confirmed});
+    const submit=confirmed=>requestReplyDraft({...payload,...choice,...confirmed},isCurrent);
     let result;
     try{
       result=await submit({});
     }catch(error){
+      if(!isCurrent())return;
       if(error.status===409&&error.firstPaymentConfirmation){
         const receipt=await confirmFirstPayment(error.firstPaymentConfirmation);
+        if(!isCurrent())return;
         if(!receipt){$('#draftStatus').textContent='已取消起草';return}
         result=await submit({first_payment_confirmation:receipt});
       }else{
         const confirmation=error.reviewConfirmation;
         if(!confirmation)throw error;
         const outcome=await confirmCommitteeReview(confirmation);
+        if(!isCurrent())return;
         if(!outcome){$('#draftStatus').textContent='已取消起草';return}
         result=await submit({draft_outcome:outcome,confirm_formal_review:true,
           opinion_fingerprint:confirmation.fingerprint});
       }
     }
+    if(!isCurrent())return;
     if(!result){$('#draftStatus').textContent='已取消起草';return}
     $('#draftOutput').value=result.content;$('#draftPrompt').value=result.prompt;
     const original=$('#draftOpenOriginal');
@@ -2281,8 +2317,11 @@ async function generateDraft(){
     if(result.draft_context?.writing?.warnings?.length)notices.push('请核对起草依据中的提示');
     $('#draftStatus').textContent=notices.join('。');
     if(result.draft_id)await loadReviewBadge();
-  }catch(e){toast(e.message,true);$('#draftStatus').textContent=e.message}
-  finally{delete button.dataset.running;button.disabled=meetingDraftBusy;updateDraftAction()}
+  }catch(e){if(isCurrent()){toast(e.message,true);$('#draftStatus').textContent=e.message}}
+  finally{
+    if(!isCurrent()&&revision===draftTopicRevision)$('#draftStatus').textContent='起草材料已变化，请到审阅队列核对生成结果。';
+    delete button.dataset.running;button.disabled=meetingDraftBusy;updateDraftAction();
+  }
 }
 
 /* ============================== 常用链接 ============================== */
@@ -3606,9 +3645,7 @@ function showMiDetail(item,label,weekly){
       if(meetingDraftBusy||$('#generateDraft').dataset.running)return toast('请等待当前生成完成',true);
       if(!switchView('draft'))return;
       if(miDetailWindow){closeMiDetailWindow();window.focus()}
-      $('#draftProject').value=draftProjects().find(project=>String(project.id)===String(topicId))?.url||'';
-      resetDraftSituation();
-      $('#draftUrl').value=item.url;
+      setDraftTopic(item.url);
       draftOpinionSourceWeek=miDetailWeek(item);
       if(weekly)$('#draftUseWeekly').checked=true;
       if(preReview){
@@ -3758,13 +3795,19 @@ $("#draftFromTemplate").onclick=()=>{if(!templateSelectable(state.templates?.[cu
 $("#taskFromTemplate").onclick=async()=>{if(!currentTemplate)return toast('请先选择模板',true);const title=`使用【${templateLabel(currentTemplate)}】模板回帖/发帖`;try{await api('/api/tasks',{method:'POST',body:JSON.stringify({title,type:quickTaskType(title),project:'',deadline:'',note:'',link:''})});await load();toast(`已添加任务：${title}`)}catch(e){toast(e.message,true)}};
 $("#draftTemplate").onchange=updateDraftAction;
 $("#generateDraft").onclick=()=>generateDraft();$("#copyDraft").onclick=()=>navigator.clipboard.writeText($("#draftOutput").value).then(()=>toast('已复制'));
-$("#translateDraft").onclick=async()=>{try{const v=await api('/api/ai/translate',{method:'POST',body:JSON.stringify({text:$("#draftOutput").value})});$("#draftOutput").value=v.content}catch(e){toast(e.message,true)}};
+$("#translateDraft").onclick=async()=>{
+  const revision=draftTopicRevision,output=$('#draftOutput'),text=output.value;
+  try{
+    const v=await api('/api/ai/translate',{method:'POST',body:JSON.stringify({text})});
+    if(revision===draftTopicRevision&&text===output.value)output.value=v.content;
+  }catch(e){if(revision===draftTopicRevision)toast(e.message,true)}
+};
 function requirePasswordTransport(){
   if(location.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(location.hostname))
     throw new Error('请从本机或私有 HTTPS 入口访问，勿通过局域网 HTTP 输入访问密钥或 Talk 密码');
 }
-$("#draftProject").onchange=e=>{if(e.target.value&&$("#draftUrl").value!==e.target.value){resetDraftSituation();$("#draftUrl").value=e.target.value}};
-$("#draftUrl").onchange=e=>{resetDraftSituation();const v=e.target.value;const sel=$("#draftProject");const opt=[...sel.options].find(o=>o.value===v);if(opt)sel.value=v;else sel.value=''};
+$("#draftProject").onchange=e=>setDraftTopic(e.target.value);
+$("#draftUrl").onchange=e=>setDraftTopic(e.target.value);
 $("#draftMeeting").onchange=()=>{if(meetingDraftBusy)return;updateDraftAction();meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';renderMeetingDraftPlan()};
 $("#loadResolution").onclick=loadMeetingDraftPlan;
 $('#loadOpinionDraftPlan').onclick=loadOpinionDraftPlan;
@@ -3835,7 +3878,7 @@ $("#exportAllData").onclick=async()=>{
 $("#saveSettings").onclick=async()=>{try{const v=await api('/api/settings/ai',{method:'POST',body:JSON.stringify({provider:$("#settingProvider").value,model:$("#settingModel").value,api_key:$("#settingKey").value})});$("#settingKey").value='';await load();toast(v)}catch(e){toast(e.message,true)}};
 $("#saveLocalSettings").onclick=async()=>{try{const v=await api('/api/settings/local',{method:'POST',body:JSON.stringify({auto_notion:$("#settingAutoNotion").checked,team_mode:$("#settingTeamMode").checked})});await load();$("#localSettingsHint").textContent=v.restart_required?'团队模式已保存，重启本地服务后生效；Notion 自动写入已立即生效':'Notion 自动写入开关已立即生效';toast('开关已保存'+(v.restart_required?'（团队模式需重启服务生效）':''))}catch(e){toast(e.message,true)}};
 $("#saveForumSettings").onclick=async()=>{try{if(state.config?.team_mode)throw new Error('团队模式请联系管理员绑定论坛账号');const username=$("#settingTalkUsername").value.trim();if(!username)throw new Error('请填写 Talk 用户名');await api('/api/settings/forum',{method:'POST',body:JSON.stringify({talk_username:username})});await load();toast('Talk 用户名已保存')}catch(e){toast(e.message,true)}};
-document.addEventListener('click',e=>{const b=e.target.closest('.use-draft');if(b){switchView('draft');if($("#draftUrl").value!==b.dataset.url)resetDraftSituation();$("#draftUrl").value=b.dataset.url;$("#draftProject").value=b.dataset.url}const d=e.target.closest('.dismiss-job');if(d){if(!confirm('确定忽略该同步作业？将不再显示。'))return;api('/api/jobs/dismiss',{method:'POST',body:JSON.stringify({key:d.dataset.key})}).then(()=>load()).then(()=>toast('已忽略')).catch(err=>toast(err.message,true));return}const j=e.target.closest('.load-job');if(j){const job=(state.jobs||[]).find(x=>x.idempotency_key===j.dataset.key);if(job?.payload){switchView('notion');$("#workflow").value=job.workflow==='in_progress'?'new-project':job.workflow==='weekly'?'weekly':'completion';$("#payload").value=JSON.stringify(job.payload,null,2);toast('已载入作业载荷。请核对冲突字段后再执行。')}}});
+document.addEventListener('click',e=>{const b=e.target.closest('.use-draft');if(b&&switchView('draft'))setDraftTopic(b.dataset.url);const d=e.target.closest('.dismiss-job');if(d){if(!confirm('确定忽略该同步作业？将不再显示。'))return;api('/api/jobs/dismiss',{method:'POST',body:JSON.stringify({key:d.dataset.key})}).then(()=>load()).then(()=>toast('已忽略')).catch(err=>toast(err.message,true));return}const j=e.target.closest('.load-job');if(j){const job=(state.jobs||[]).find(x=>x.idempotency_key===j.dataset.key);if(job?.payload){switchView('notion');$("#workflow").value=job.workflow==='in_progress'?'new-project':job.workflow==='weekly'?'weekly':'completion';$("#payload").value=JSON.stringify(job.payload,null,2);toast('已载入作业载荷。请核对冲突字段后再执行。')}}});
 $("#manualProject").onclick=async()=>{const url=prompt('输入 Nervos Talk 项目帖子 URL');if(!url)return;const bucket=prompt('输入分组：submitted / pending / in_progress / rejection / completion / closure','in_progress');if(!bucket)return;try{await api('/api/board/manual',{method:'POST',body:JSON.stringify({url,bucket})});await load();boardBucket=bucket;renderBoardTabs();renderBoard();toast('项目已加入看板并保存分组规则')}catch(e){toast(e.message,true)}};
 $("#wlTarget").onchange=updateWlBar;$("#wlAdd").onclick=addWhitelist;
 async function loadInitialWorkbench(loadFn=load,delayFn=ms=>new Promise(resolve=>setTimeout(resolve,ms)),setStatus=text=>{$("#connection").textContent=text}){
