@@ -250,7 +250,8 @@ def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=Non
             log = row.get("agreement_log")
             if log:
                 view["review"]["last_reviewed_at"] = max(view["review"]["last_reviewed_at"] or "", log[-1]["at"])
-        funding = tracking_funding.presentation(row, stage, conn=conn, meetings=meetings, can_review=can_review)
+        funding = tracking_funding.presentation(row, stage, conn=conn, meetings=meetings,
+                                                can_review=can_review, projects=snapshot["projects"])
         if funding:
             view["funding"] = funding
         projects.append(view)

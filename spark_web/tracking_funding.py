@@ -8,7 +8,7 @@ from decimal import Decimal
 from . import execution_funds as funds, funding_notices, project_tracking as tracking, tracking_review
 from .timeline_funding_history import HISTORY
 
-PRIVATE = {"funding", "funding_overrides", "funding_log", "funding_notices"}
+PRIVATE = {"funding", "funding_overrides", "funding_log", "funding_notices", "payout_report"}
 STATES = ("In-Progress", "Completion", "Closure")
 UNITS = {"approved": ("USD", "CKB"), "paid": ("CKB", "USD", "%")}
 
@@ -270,9 +270,52 @@ def _exceeds(approved, paid, total):
     return bool(paid["unit"] == "CKB" and total and Decimal(paid["value"]) > Decimal(total))
 
 
-def presentation(row, stage, *, conn=None, meetings=(), can_review=False):
+def _final_view(row, stage, projects, can_review):
+    from . import tracking_payouts
+
+    peers = tracking_payouts.peers_for(row, projects)
+    view = tracking_payouts.project(row, peers, _field)
+    agreed = not stage or stage == row["current_status"]
+    overrides = [p for p in peers if "paid" in (p.get("funding_overrides") or {})]
+    editable = can_review and agreed
+    if not agreed:
+        view["notes"].append("看板与时间线分类不同，请先刷新核对。")
+        view["paid"]["conflict"] = True
+    if len(peers) > 1 or view["round_id"] != str(row["topic_id"]):
+        view["notes"].append(f"与 #{view['round_id']} 同轮的公示和报告共用发放明细，仅统计一次。")
+    if overrides:
+        # Never silently move, merge or overwrite existing per-topic manual entries.
+        own = overrides[0] is row
+        if own or len(overrides) == 1:
+            owner = overrides[0]
+            value = owner["funding_overrides"]["paid"]
+            if view["paid"]["display"]:
+                view["notes"].append(f"已发放自动读取值 {view['paid']['display']} · {view['paid']['source']}")
+            view["paid"] = _field(**_entry("paid", value["value"], value["unit"]), source="时间线手填",
+                                  manual=True, conflict=not agreed)
+            if not own:
+                view["notes"].append(f"手填记录来自 #{owner['topic_id']}，请在该主题编辑或恢复。")
+        editable = editable and own
+        if len(overrides) > 1:
+            if not own:
+                view["paid"] = _field()
+            view["paid"]["conflict"] = True
+            view["reset_only"] = True
+            view["notes"].append("同轮有多份手填记录，请到原主题核对后分别恢复。")
+    elif view["reset_only"]:
+        editable = False
+    view["verified_count"] = sum(r["status"] == "已核" for r in view["receipts"])
+    view["editable"] = editable
+    if editable:
+        view["version"] = tracking_review._key([peers, stage, view])
+    return view
+
+
+def presentation(row, stage, *, conn=None, meetings=(), can_review=False, projects=()):
     if row.get("current_status") not in STATES or not re.fullmatch("[1-9][0-9]{0,17}", str(row.get("topic_id"))):
         return None
+    if row["current_status"] in ("Completion", "Closure"):
+        return _final_view(row, stage, projects, can_review)
     agreed = not stage or stage == row["current_status"]
     view, total = _automatic(row, conn, meetings)
     if not agreed:
@@ -307,9 +350,15 @@ def decide(data, actor, store, board):
     from . import legacy
     meetings = legacy.load_data().get("meetings", ())
     with store.read_snapshot() as conn:
-        view = row and presentation(row, stage, conn=conn, meetings=meetings, can_review=True)
+        view = row and presentation(row, stage, conn=conn, meetings=meetings,
+                                    can_review=True, projects=state["projects"])
         if not view or not view["editable"] or data["version"] != view["version"]:
             raise tracking_review.Conflict("项目或金额来源已变化，请刷新后重新核对")
+        final = row["current_status"] in ("Completion", "Closure")
+        if final and "approved" in changes:
+            raise ValueError("已完成或已关停的项目仅可核对已发放金额")
+        if view.get("reset_only") and changes != {"paid": None}:
+            raise ValueError("此记录仅支持恢复自动读取")
         before = row.get("funding_overrides", {})
         after = before.copy()
         for key, item in changes.items():
@@ -321,10 +370,11 @@ def decide(data, actor, store, board):
                 raise ValueError("请填写数值和单位，或选择恢复自动读取")
         if after == before:
             raise ValueError("没有金额变更")
-        auto, total = _automatic(row, conn, meetings)
-        approved, paid = (after.get(k, auto[k]) for k in UNITS)
-        if after and _exceeds(approved, paid, "" if "approved" in after else total):
-            raise ValueError("已发放超过同单位的批准金额，请一并核对两项")
+        if not final:
+            auto, total = _automatic(row, conn, meetings)
+            approved, paid = (after.get(k, auto[k]) for k in UNITS)
+            if after and _exceeds(approved, paid, "" if "approved" in after else total):
+                raise ValueError("已发放超过同单位的批准金额，请一并核对两项")
         now = dt.datetime.now(dt.timezone.utc).isoformat()
         row["funding_overrides"] = after
         row.setdefault("funding_log", []).append(dict(id=uuid.uuid4().hex, user=actor, at=now,

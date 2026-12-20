@@ -95,12 +95,19 @@ def query(conn, grant, topic_id="", offset=0, version=""):
     for row in rows[offset:stop]:
         status = statuses.get(str(row["topic_id"]), "")
         item = _project(row, status)
-        view = tracking_funding.presentation(row, status, conn=conn, meetings=meetings)
+        view = tracking_funding.presentation(row, status, conn=conn, meetings=meetings,
+                                              projects=state["projects"])
         if view:
             item["funding"] = {field: {k: view[field][k] for k in
                                ("value", "unit", "source", "manual", "conflict", "extra")}
                                for field in tracking_funding.UNITS}
             item["funding"]["verified_count"] = view["verified_count"]
+            if "round_id" in view:
+                funding = item["funding"]
+                funding.pop("approved")
+                funding.update(round_id=view["round_id"], applicable=view["applicable"])
+                if view["paid"].get("assets"):
+                    funding["paid"]["assets"] = view["paid"]["assets"]
         items.append(item)
     return dict(version=key, total=len(rows), next_offset=stop if stop < len(rows) else None,
                 snapshot_counts=dict(completed_topics=len(completed), completed_projects=len(groups)),

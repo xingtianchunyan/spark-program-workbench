@@ -49,8 +49,10 @@ class TrackingFundingUI(TrackingBrowserCase):
                    project(15, "申请人有话说"), project(16, "Submitted")], role="viewer")
         for topic in (11, 12, 13):
             cell = self.money(topic).inner_text()
-            for text in ("批准 400 USD", "已发放 129,032 CKB", "20%", "查看来源"):
+            for text in ("已发放 129,032 CKB", "查看来源"):
                 self.assertIn(text, cell)
+            for text in ("批准 400 USD", "20%"):
+                self.assertEqual(text in cell, topic == 11)
         for topic in (14, 15, 16):
             self.assertEqual(self.money(topic).locator(".funding-open").count(), 0)
         self.open()
@@ -66,6 +68,9 @@ class TrackingFundingUI(TrackingBrowserCase):
         self.assertNotIn("editable", str(report))
         by_id = {row["topic_id"]: row for row in report["projects"]}
         self.assertEqual(by_id[11]["funding"]["paid"]["display"], "129,032 CKB")
+        self.assertIn("approved", by_id[11]["funding"])
+        for topic in (12, 13):
+            self.assertEqual(set(by_id[topic]["funding"]), {"paid"})
         self.assertNotIn("funding", by_id[14])
         self.assertEqual(self.requests, [])
 
@@ -85,10 +90,92 @@ class TrackingFundingUI(TrackingBrowserCase):
         self.assertIn("已发放 待核", self.money().inner_text())
         self.assertIn("已发放 20% 待核", self.money(12).inner_text())
         self.assertNotIn("$500", self.money(12).inner_text())
-        self.assertIn("拟资助 600", self.money(13).inner_text())
-        self.assertIn("结项表 800", self.money(13).inner_text())
+        self.assertIn("已发放 待核", self.money(13).inner_text())
+        self.assertNotIn("拟资助 600", self.money(13).inner_text())
+        self.assertNotIn("结项表 800", self.money(13).inner_text())
         self.assertNotIn("已发放 800", self.money(13).inner_text())
         self.assertNotIn("批准 600", self.money(13).inner_text())
+
+    def test_historical_mixed_assets_public_projection_and_safe_cross_topic_links(self):
+        assets = [dict(value="1400", unit="USDI"), dict(value="600", unit="USDT")]
+        display = "1,400 USDI + 600 USDT"
+        tx = "0x" + "a4" * 32
+        row = project(12, "Completion", round_id="11",
+                      paid=dict(value="", unit="", display=display, assets=assets, source="结项报告"),
+                      references=[dict(topic_id="11", floor=1, label="结项报告"),
+                                  dict(topic_id="11?bad", floor=1, label="无效")],
+                      receipts=[dict(chain="ethereum", topic_id="11", tx_hash=tx, floor=1,
+                                     status="仅核付款端", display="600 USDT"),
+                                dict(chain="bad", topic_id="11?bad", floor=1, tx_hash=tx, display="<img>")])
+        row.update(proposed_amount="750", proposed_amount_source="fund_allocations.amount",
+                   actual_amount="800", actual_amount_source="completed_projects.funding_amount",
+                   review=dict(signals=[dict(kind="grant", label="提案申请金额", value="900 USD")]))
+        self.p.set_viewport_size(dict(width=350, height=720))
+        self.load([row, project(15), project(16, "Closure", round_id="16"), project(17, "Closure", round_id="16")])
+        header = self.p.locator("th.tracking-money")
+        self.assertEqual(header.inner_text(), "资金")
+        for status, label in (("In-Progress", "已批准 / 已发放"), ("Closure", "已发放"), ("Completion", "已发放")):
+            self.p.select_option("#trackingStatus", status)
+            self.assertEqual(header.inner_text(), label)
+            if status == "Closure":
+                self.assertIn("已关停 2 个主题，去重后 1 轮申请", self.p.inner_text("#trackingStatusText"))
+        self.assertIn("与 #11 同一轮", self.money(12).inner_text())
+        detail = self.open_detail(12)
+        detail.locator(".funding-open").click()
+        for location in (self.money(12), detail, self.dialog):
+            self.assertIn(display, location.inner_text())
+            for text in ("批准", "提案申请金额", "立项决议", "拟资助", "Notion", "900 USD", "结项表"):
+                self.assertNotIn(text, location.inner_text())
+        self.assertFalse(self.save.is_visible())
+        self.assertTrue(self.dialog.evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        self.assertEqual(self.dialog.locator("input,select,img").count(), 0)
+        self.assertEqual([a.get_attribute("href") for a in self.dialog.locator("a").all()], [
+            "https://talk.nervos.org/t/11/1", "https://etherscan.io/tx/" + tx, "https://talk.nervos.org/t/11/1"])
+        self.assertIn("仅核付款端", self.dialog.inner_text())
+        self.p.keyboard.press("Escape")
+        self.p.keyboard.press("Escape")
+        with self.p.expect_download() as download:
+            self.p.locator("#exportTracking").click()
+        record = json.loads(download.value.path().read_text("utf-8"))["projects"][0]
+        self.assertEqual(record["funding"]["round_id"], "11")
+        self.assertEqual(record["funding"]["paid"]["assets"], assets)
+        self.assertEqual(record["review"]["signals"], [])
+        self.assertNotIn("approved", record["funding"])
+        self.assertNotIn("private", str(record))
+        self.assertEqual(self.requests, [])
+
+    def test_closed_legacy_missing_and_token_values_never_coerce_to_default_unit(self):
+        legacy = dict(topic_id=14, current_status="Closure", actual_amount="450",
+                      actual_amount_source="completed_projects.funding_amount")
+        self.load([project(11, "Closure", applicable=False, paid={}),
+                   project(12, "Completion", paid=dict(unit="USDI", value="700", display="700 USDI")),
+                   project(13, "Closure", paid=dict(value="0", unit="CKB", display="0 CKB", manual=True),
+                           reset_only=True), legacy])
+        self.assertEqual(self.money(14).inner_text(), "已发放 待核")
+        for topic, expected in ((11, "不适用"), (12, "700 USDI")):
+            self.assertIn(expected, self.money(topic).inner_text())
+            self.open(topic)
+            self.assertFalse(self.save.is_visible())
+            self.assertEqual(self.dialog.locator("input,select").count(), 0)
+            self.p.keyboard.press("Escape")
+        self.open(13)
+        self.assertTrue(self.save.is_disabled())
+        self.assertEqual(self.dialog.locator("input:not([type=checkbox]),select").count(), 0)
+        self.dialog.locator('input[name="paidReset"]').check()
+        self.save.click()
+        self.dialog.wait_for(state="hidden")
+        self.assertEqual(self.requests, [("POST", "funding", dict(
+            topic_id=13, version="private-revision", changes=dict(paid=None)))])
+
+    def test_closure_can_manual_edit_only_paid(self):
+        self.load([project(17, "Closure")])
+        self.open(17)
+        self.assertEqual(self.dialog.locator('[name="approved"],[name="approvedUnit"]').count(), 0)
+        self.dialog.locator('[name="paid"]').fill("120.653")
+        self.save.click()
+        self.dialog.wait_for(state="hidden")
+        self.assertEqual(self.requests, [("POST", "funding", dict(
+            topic_id=17, version="private-revision", changes=dict(paid=dict(value="120.653", unit="CKB"))))])
 
     def test_receipts_constrain_links_escape_text_and_never_write(self):
         valid = "0x" + "ab" * 32
