@@ -18,7 +18,7 @@ PAID = (
     "The first installment (20%, 129,032 CKB) has been disbursed.\n\n"
     "The funding has been transferred to the project's multi-signature wallet.\n\n"
     f"Transaction hash [{TX}](https://explorer.nervos.org/en/transaction/{TX}).")
-TOPIC = "11308"
+TOPIC = "99130"  # Legacy parser only. No independent recipient evidence for this fixture.
 WEEK = "2026-12-16"
 
 
@@ -51,7 +51,7 @@ class PublishedFunds(unittest.TestCase):
         detail = execution_context.describe(self.conn, TOPIC, WEEK, meetings=[])
         self.assertEqual(self.conn.total_changes, count)
         self.assertEqual((detail["grant_usd"], detail["grant_ckb"]), ("580", "645160"))
-        self.assertEqual(detail["grant_source"], "https://talk.nervos.org/t/11308/9")
+        self.assertEqual(detail["grant_source"], f"https://talk.nervos.org/t/{TOPIC}/9")
         self.assertEqual((detail["paid_ckb"], detail["reserved_ckb"]), ("129032", ""))
         self.assertIn("#9", detail["evidence"])
         self.assertIn("#16", detail["evidence"])

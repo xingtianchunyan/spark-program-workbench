@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import agenda_rounds, mcp_access, live_meeting, notice_scope, settlement, voice_vocabulary, task_archive
+from . import agenda_rounds, mcp_access, live_meeting, notice_scope, payment_edits, settlement, voice_vocabulary, task_archive
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
 from .review_basis import clean_basis_markers
@@ -603,13 +603,13 @@ class Store:
         return draft
 
     @staticmethod
-    def _first_notice_retry(conn, topic, week, receipts, body, target_id):
+    def _payment_notice_retry(conn, topic, week, receipts, body, target_id):
         """A retry can reuse a pristine identical notice, never overwrite a reviewed receipt."""
         retry = None
         for row in conn.execute("""SELECT id,basis_json,draft_content,reply_week,published_post_id,
                                          status,edited_at FROM review_drafts WHERE topic_id=?""", (topic,)):
             if row["id"] == target_id or receipts.isdisjoint(
-                    notice_scope.receipt_keys(row["basis_json"], row["draft_content"])):
+                    payment_edits.receipt_keys(row["basis_json"], row["draft_content"])):
                 continue
             if (retry is None and target_id is None and not row["published_post_id"] and row["status"] == "pending"
                     and not row["edited_at"] and row["reply_week"] == week and row["draft_content"] == body
@@ -619,7 +619,7 @@ class Store:
                         (row["id"], row["id"])).fetchone()):
                 retry = row["id"]
                 continue
-            raise ReviewConflict("该交易已有首款通知，请在审阅队列中核对原记录")
+            raise ReviewConflict("该交易已有首款或后续打款通知，请在审阅队列中核对原记录")
         return retry
 
     def save_review_draft(self, topic_id: str, title: str, source_url: str, template: str,
@@ -643,9 +643,10 @@ class Store:
                       and settlement.applicable(basis.get("resolution")))
         weekly = basis.get("meeting_id") == "async-" + reply_week
         automatic = weekly and target_id is None
-        receipts = notice_scope.receipt_keys(basis, content)
+        receipts = payment_edits.receipt_keys(basis, content)
         uses_round = weekly or basis.get("supplement_week") or opinions or (minutes_batch and not basis.get("meeting_id"))
         with self.transaction() as conn:
+            payment_edits.validate(conn, topic_id, basis, content)
             # Publication can be matched while the model is running. Independent
             # imported resolutions and free-form drafts do not consume a carry.
             if uses_round and agenda_rounds.prior_publication(conn, topic_id, reply_week):
@@ -698,7 +699,7 @@ class Store:
                     raise ReviewConflict("预审决议已变更，请从上会项目重新打开")
             if receipts:
                 replace_untouched = False
-                retry = self._first_notice_retry(conn, topic_id, reply_week, receipts, content, target_id)
+                retry = self._payment_notice_retry(conn, topic_id, reply_week, receipts, content, target_id)
                 if retry is not None:
                     return retry
             if target_id is not None:
@@ -708,8 +709,10 @@ class Store:
                     raise ReviewConflict("所选草稿已变更或已发布，请重新选择")
                 if target_round_token and self._review_document(conn, target_id)["round_token"] != target_round_token:
                     raise ReviewConflict("起草期间审阅或批注发生变化，请刷新后再核对")
-                if bool(receipts) != bool(notice_scope.first_notice(row["basis_json"], row["draft_content"])):
-                    raise ReviewConflict("首款通知与其他回复须分别起草，请选择新建回复")
+                if (bool(receipts) != bool(payment_edits.receipt_keys(row["basis_json"], row["draft_content"]))
+                        or bool(notice_scope.first_notice(basis, content)) != bool(
+                            notice_scope.first_notice(row["basis_json"], row["draft_content"]))):
+                    raise ReviewConflict("首款通知、后续打款通知与其他回复须分别起草，请选择新建回复")
                 self._archive_round(conn, row, now)
                 conn.execute("""UPDATE review_drafts SET title=?,source_url=?,template=?,draft_content=?,
                     analysis=?,basis_json=?,round_base=NULL,decision_ack=NULL,status='pending',edited_at=?,reviewed_at=NULL,reviewed_by=NULL,
@@ -725,7 +728,7 @@ class Store:
                     AND NOT EXISTS (SELECT 1 FROM review_draft_reviews r
                                     WHERE r.draft_id=d.id AND (r.decision IS NOT NULL OR r.approved_at IS NOT NULL))
                     ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account, week)).fetchone()
-            if existing and not notice_scope.first_notice(existing["basis_json"], existing["draft_content"]):
+            if existing and not payment_edits.receipt_keys(existing["basis_json"], existing["draft_content"]):
                 conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
                              analysis=?, basis_json=?, created_at=? WHERE id=?""",
                              (title, source_url, content, analysis, basis_json, utcnow(), existing["id"]))
@@ -768,6 +771,11 @@ class Store:
                         raise ReviewConflict("草稿审阅或发布状态已变更")
                 elif document["viewer_status"] not in {"reviewed", "published"}:
                     raise ReviewConflict("请先完成草稿审阅")
+                try:
+                    payment_edits.validate(conn, document["topic_id"], document["basis"], document["draft_content"],
+                                           public=post.get("_payment_fields"))
+                except ValueError as exc:
+                    raise ReviewConflict(str(exc)) from exc
                 used = conn.execute("SELECT id FROM review_drafts WHERE published_post_id=? AND id<>?",
                                     (post["id"], draft_id)).fetchone()
                 if used:
@@ -943,7 +951,7 @@ class Store:
                 prefix += 1
             while suffix < limit - prefix and before[-suffix-1] == content[-suffix-1]:
                 suffix += 1
-            self._save_review_text(conn, draft_id, content, utcnow())
+            self._save_review_text(conn, draft_id, content, utcnow(), actor)
             for comment in document["comments"]:
                 if comment.get("deleted_at"):
                     continue
@@ -956,7 +964,18 @@ class Store:
             return self._review_document(conn, draft_id, actor)
 
     @staticmethod
-    def _save_review_text(conn, draft_id, content, now):
+    def _save_review_text(conn, draft_id, content, now, actor):
+        # Both direct edits and accepted comments pass through here. Read the
+        # latest basis, including any fixed decision edited in this transaction.
+        row = conn.execute("SELECT topic_id,reply_week,basis_json,draft_content FROM review_drafts WHERE id=?",
+                           (draft_id,)).fetchone()
+        basis = payment_edits.load_basis(row["basis_json"])
+        if payment_edits.validate(conn, row["topic_id"], basis, content,
+                                  before=_visible_draft(row["draft_content"]), actor=actor, now=now):
+            receipts = payment_edits.receipt_keys(basis, content)
+            Store._payment_notice_retry(conn, row["topic_id"], row["reply_week"], receipts, content, draft_id)
+            conn.execute("UPDATE review_drafts SET basis_json=? WHERE id=?",
+                         (json.dumps(basis, ensure_ascii=False, sort_keys=True), draft_id))
         # Wording approvals apply to a particular text. Completed reviews belong to the round.
         conn.execute("""UPDATE review_drafts SET round_base=COALESCE(round_base,draft_content),
                      draft_content=?, edited_at=?, publication_candidates=NULL WHERE id=?""",

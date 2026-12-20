@@ -1,11 +1,11 @@
-"""Timeline-only funding projection. Never a payment or settlement input."""
+"""Timeline presentation. Its manual values are never a payment or settlement input."""
 import datetime as dt
 import re
 import sqlite3
 import uuid
 from decimal import Decimal
 
-from . import execution_funds as funds, funding_notices, project_tracking as tracking, tracking_review
+from . import execution_funds as funds, funding_evidence, funding_notices, project_tracking as tracking, tracking_review
 from .timeline_funding_history import HISTORY
 
 PRIVATE = {"funding", "funding_overrides", "funding_log", "funding_notices", "payout_report"}
@@ -142,19 +142,24 @@ def _automatic(row, conn, meetings):
     topic = str(row["topic_id"])
     notes, refs, receipts = [], [], []
     ledger, errors, linked = {}, [], {}
+    try:
+        observed = funding_evidence.collect(topic, row)
+    except (ValueError, ArithmeticError, TypeError, KeyError, AttributeError):
+        observed = funding_evidence.Evidence(indexed=True, errors=["资金凭据无效，请核对原帖。"])
+    notes.extend(observed.errors)
     if conn is not None:
         try:
-            ledger, errors, _, _, _, linked, _ = funds._ledger(conn, topic, "", "", meetings)
+            ledger, errors, _, _, _, linked, _ = funds._ledger(conn, topic, "", "", meetings, observed)
         except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
             notes.append("工作台拨款记录暂时无法核对。")
     # Keep full publication evidence independent of the operative funding ledger.
     # The archive supplies a baseline only before the first complete refresh.
-    notices = row.get("funding_notices", HISTORY.get(topic, {}))
-    grants, by_hash, parts = {}, {}, {}
+    notices = observed.notices
+    grants = {}
     grant_issue = any("立项" in e or "总额" in e for e in errors)
     if ledger.get("grant_usd"):
         grants[(ledger["grant_usd"], ledger["grant_ckb"])] = "工作台立项记录"
-    disputed = bool(errors) or "同一期次" in ledger.get("warning", "")
+    disputed = bool(errors or observed.errors) or "同一期次" in ledger.get("warning", "")
     if errors:
         notes.append("工作台关联记录与发布内容或金额有差异，请核对原帖。")
     for key, notice in sorted(notices.items(), key=lambda pair: int(pair[0])):
@@ -164,22 +169,12 @@ def _automatic(row, conn, meetings):
                 grant_issue = True
             else:
                 disputed = True
-        if notice.get("grant"):
+        if int(key) in observed.grants:
             usd, ckb = notice["grant"]
             grants[_number(usd), _number(ckb)] = "委员会立项公告"
             refs.append(dict(floor=int(key), label="立项公告"))
-        payment = notice.get("payment")
-        if not payment:
-            if notice.get("warning"):
-                notes.append(f"第 {key} 楼的资金信息不完整，请核对。")
-            continue
-        tx = payment["tx_hash"]
-        parts.setdefault(payment["part"], set()).add(tx)
-        old = by_hash.get(tx)
-        if old and old[1].get("chain") and notice.get("chain") and old[1]["chain"] != notice["chain"]:
-            disputed = True
-        if not old or not old[1].get("chain"):
-            by_hash[tx] = (int(key), notice)
+        if not notice.get("payment") and notice.get("warning"):
+            notes.append(f"第 {key} 楼的资金信息不完整，请核对。")
     approved, paid = _field(), _field()
     total = ""
     if len(grants) == 1:
@@ -193,9 +188,9 @@ def _automatic(row, conn, meetings):
 
     # The transaction, not the number of notices, identifies one transfer.
     # Never infer CKB from percentages or include an unspent reservation.
-    ambiguous = {tx for group in parts.values() if len(group) > 1 for tx in group}
+    by_hash, ambiguous = observed.by_hash, observed.ambiguous
     if ambiguous:
-        notes.append("同一期次有不同交易，相关款项暂未合计。")
+        notes.append("同一期次或同一交易有冲突，相关款项暂未合计。")
     received, percents = {}, []
     for tx, (floor, notice) in by_hash.items():
         payment, proof = notice["payment"], notice.get("chain")
@@ -325,7 +320,9 @@ def presentation(row, stage, *, conn=None, meetings=(), can_review=False, projec
         if view[key]["display"]:
             label = "批准" if key == "approved" else "已发放"
             view["notes"].append(f"{label}自动读取值 {view[key]['display']} · {view[key]['source']}")
-        view[key] = _field(**item, source="时间线手填", manual=True)
+        differs = bool(view[key]["value"] and view[key]["unit"] == item["unit"] and
+                       Decimal(view[key]["value"]) != Decimal(item["value"]))
+        view[key] = _field(**item, source="时间线手填", manual=True, conflict=differs)
     if _exceeds(view["approved"], view["paid"], "" if view["approved"]["manual"] else total):
         view["paid"]["conflict"] = True
         view["notes"].append("已发放超过批准金额，请核对手填值及来源。")

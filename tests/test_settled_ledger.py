@@ -91,7 +91,10 @@ class SettledLedgerTests(unittest.TestCase):
         row = settlement(grant_ckb="200000", paid_ckb="100000", settlement_ckb="100000")
         previously_paid = dict(currency="CKB", amount="100000", tx_hash=TX)
         self.save({}, payment=previously_paid, floor=3, topic="12345")
-        self.validate(row)
+        with self.assertRaisesRegex(ValueError, "其他项目"):
+            self.validate(row)
+        self.validate(dict(row, settlement_tx=OTHER))
+        self.conn.execute("DELETE FROM review_drafts WHERE topic_id='12345'")
         self.save({}, payment=previously_paid, floor=4)
         with self.assertRaisesRegex(ValueError, "交易"):
             self.validate(row)
