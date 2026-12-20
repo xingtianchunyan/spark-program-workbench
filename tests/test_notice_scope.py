@@ -30,13 +30,14 @@ class NoticeScope(unittest.TestCase):
             id=int(topic), title="Example", tags=["In-Progress"])))
         for topic, template in (("101", first_payment.GENERAL_NAME), ("202", first_payment.NAME)):
             with self.subTest(template=template):
+                tx = "0x" + topic.zfill(64)
                 status, result = app.call("/api/ai/draft", dict(
                     topic_id=topic, template=template,
-                    supplement=f"首次已打款 20%，共 61,538.4 CKB\n{WALLET}\n{TX}"))
+                    supplement=f"首次已打款 20%，共 61,538.4 CKB\n{WALLET}\n{tx}"))
                 self.assertEqual(status, 200, result)
                 doc = app.store.review_document(result["draft_id"])
                 self.assertEqual(notice_scope.first_notice(doc["basis"], doc["draft_content"]), EXPECTED)
-                self.assertEqual(notice_scope.receipt_keys(doc["basis"], doc["draft_content"]), {TX.lower()})
+                self.assertEqual(notice_scope.receipt_keys(doc["basis"], doc["draft_content"]), {tx})
 
     def test_legacy_exact_receipt_with_or_without_markdown(self):
         for greeting in ("", "Hi @alice ,", first_payment.greeting("alice")):

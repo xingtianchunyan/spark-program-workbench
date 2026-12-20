@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import funding_notices, settlement
+from . import funding_evidence, funding_notices, settlement
 
 _SHANNONS = 100_000_000
 _PARTIAL = {"部分通过并结项", "关停并部分拨款"}
@@ -142,7 +142,7 @@ def _check_printed(text, usd, ckb):
     return True
 
 
-def _published(conn, topic, warnings, errors, evidence):
+def _published(conn, topic, warnings, errors, evidence, timeline):
     """Use linked publications and committee evidence. Neither votes nor drafts are payments."""
     from .business_records import round_number as normalize_round
 
@@ -184,11 +184,23 @@ def _published(conn, topic, warnings, errors, evidence):
                     if "," in raw and not re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,8})?", raw):
                         raise ValueError
                     amount = _units(raw.replace(",", ""), "实际付款", positive=True)
-                    if payments.setdefault(tx, amount) != amount:
-                        errors.append("同一笔交易关联了不同的已付金额，请核对付款通知")
-                    if (not _check_printed(body, None, amount)
+                    proof = funding_evidence.corroborated(body, floor, timeline.verified)
+                    if proof:
+                        # The published notice and the recipient output agree.
+                        # Never count the superseded draft's transaction as well.
+                        if (tx not in timeline.verified or timeline.verified[tx] != proof
+                                or amount != _units(proof["amount"], "收款输出")):
+                            evidence.append(f"#{floor} 底稿已修订，按发布正文与已核收款输出核算")
+                    elif (not _check_printed(body, None, amount)
                             or set(re.findall(r"0x[0-9a-f]{64}", body.lower())) - {tx}):
                         errors.append(f"第 {floor} 楼打款通知与金额或交易记录不一致，请核对发布版本")
+                    elif (timeline.indexed and (tx not in timeline.verified
+                            or (str(floor) in timeline.notices and timeline.verified[tx]["floor"] != floor)
+                            or amount != _units(timeline.verified[tx]["amount"], "收款输出")
+                            or funding_notices.extract(body).get("payment"))):
+                        errors.append(f"第 {floor} 楼付款凭据未通过核对，请核对原帖")
+                    elif payments.setdefault(tx, amount) != amount:
+                        errors.append("同一笔交易关联了不同的已付金额，请核对付款通知")
                     else:
                         evidence.append(f"#{floor} 打款通知 · {_ckb(amount)} CKB")
             row = basis.get("resolution") or {}
@@ -218,7 +230,7 @@ def _published(conn, topic, warnings, errors, evidence):
     return published, locked, payments, receipts, notices
 
 
-def _legacy_evidence(notices, payments, receipt_hashes, warnings, errors, evidence):
+def _legacy_evidence(notices, payments, receipt_hashes, warnings, errors, evidence, timeline):
     """Rebuild old grants only from explicit public totals and unique CKB receipts."""
     grants, by_hash, by_part = {}, {}, {}
     for floor, item in sorted(notices.items()):
@@ -236,6 +248,9 @@ def _legacy_evidence(notices, payments, receipt_hashes, warnings, errors, eviden
                 amount = _units(payment["amount"], "通知实付", positive=True)
                 if not re.fullmatch(r"0x[0-9a-f]{64}", tx):
                     raise ValueError
+                if timeline.indexed and tx not in timeline.verified and tx not in receipt_hashes:
+                    errors.append(f"第 {floor} 楼历史打款未匹配已核收款输出，请核对付款通知")
+                    continue
                 by_hash.setdefault(tx, set()).add(amount)
                 by_part.setdefault(payment["part"], set()).add(tx)
                 evidence.append(f"#{floor} 历史打款通知 · {_ckb(amount)} CKB")
@@ -257,14 +272,29 @@ def _round_order(key):
     return week, int(number) if re.fullmatch("[0-9]{1,12}", number) else 0
 
 
-def _ledger(conn, topic, week, round_number, meetings):
+def _ledger(conn, topic, week, round_number, meetings, timeline=None):
+    from . import legacy, payment_guard
     from .business_records import round_number as normalize_round
 
     topic = str(topic)
     current = week, normalize_round(round_number)
+    if meetings is None:
+        meetings = legacy.load_data().get("meetings", ())
     records = confirmed_records(conn, topic, meetings)
     warnings, errors, evidence = [], [], []
-    published, locked, payments, receipts, notices = _published(conn, topic, warnings, errors, evidence)
+    if timeline is None:
+        try:
+            timeline = funding_evidence.collect(topic)
+        except (ValueError, AttributeError, TypeError, KeyError, ArithmeticError):
+            timeline = funding_evidence.Evidence(indexed=True, errors=["无法读取核验记录，请核对时间线资金依据"])
+    errors.extend(timeline.errors)
+    published, locked, payments, receipts, notices = _published(conn, topic, warnings, errors, evidence, timeline)
+    for floor, (usd, ckb) in timeline.grants.items():
+        pair = _totals(dict(grant_usd=usd, grant_ckb=ckb))
+        if pair not in locked:
+            locked[pair] = f"https://talk.nervos.org/t/{topic}/{floor}"
+            evidence.append(f"#{floor} 委员会立项公告 · {usd} USD / {ckb} CKB")
+        notices.pop(floor, None)
     records.update(published)
     # The short reply and report share a single (week, round). A transaction
     # announced again is still one transfer. Do not add the edited round's own
@@ -280,8 +310,33 @@ def _ledger(conn, topic, week, round_number, meetings):
             errors.append("同一笔交易关联了不同的已付金额，请核对付款通知")
         if key != current:
             payments.setdefault(tx, amount)
+    # Never revive an ambiguous or withdrawn receipt via an older text parser.
+    for floor, notice in timeline.notices.items():
+        if notice.get("payment") or notice.get("recheck"):
+            notices.pop(int(floor), None)
+    for tx, match in timeline.verified.items():
+        amount = _units(match["amount"], "收款输出", positive=True)
+        if tx in seen:
+            if match["part"] != "final" or any(
+                    p["tx_hash"] == tx and _units(p["amount"], "结项实付") != amount for p in receipts.values()):
+                errors.append("结项交易与已核收款输出或付款期次不符，请核对")
+            continue
+        if tx in payments and payments[tx] != amount:
+            errors.append("工作台金额与已核收款输出不一致，请核对付款通知")
+        payments[tx] = amount
+        evidence.append(f"#{match['floor']} 链上收款输出 · {_ckb(amount)} CKB")
     before = len(payments)
-    grants = _legacy_evidence(notices, payments, seen, warnings, errors, evidence)
+    grants = _legacy_evidence(notices, payments, seen, warnings, errors, evidence, timeline)
+    invalid = set()
+    for tx in list(payments):
+        try:
+            if not payment_guard.foreign_owner(conn, topic, tx, meetings=meetings):
+                continue
+            errors.append("付款交易已关联其他项目，未计入实付，请核对")
+        except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+            errors.append("无法确认交易所属项目，请核对付款依据")
+        invalid.add(tx)
+        del payments[tx]
     paid = sum(payments.values())
     committed = 0
     prior = []
@@ -304,7 +359,11 @@ def _ledger(conn, topic, week, round_number, meetings):
             # Manually verified prior transfers may not have separate published
             # notices. The pre-review paid balance plus this receipt is a floor,
             # not an extra installment on top of the transaction sum.
-            paid = max(paid, settled + (payout if key in receipts else 0))
+            recorded = settled + (payout if key in receipts else 0)
+            if (timeline.indexed or invalid) and recorded > paid:
+                errors.append("旧纪要累计实付高于已核交易合计，请先核对历史付款")
+            else:
+                paid = max(paid, recorded)
             # Each confirmation carries the pre-approval balances. Previously
             # approved installments stay reserved until confirmed paid.
             committed = max(committed, settled + held) + payout
@@ -320,7 +379,7 @@ def _ledger(conn, topic, week, round_number, meetings):
         locked[pair] = f"https://talk.nervos.org/t/{topic}/{floor}"
     elif grants:
         warnings.append("历史立项通知总额不一致，请核对原帖后填写")
-    result = dict(grant_usd="", grant_ckb="", grant_source="",
+    result = dict(grant_usd="", grant_ckb="", grant_source="", verified_balance=bool(timeline.verified),
                   funding_evidence="\n".join(dict.fromkeys(evidence)),
                   legacy_paid_only=len(payments) > before and not committed,
                   paid_ckb=_ckb(paid), reserved_ckb=_ckb(max(committed - paid, 0)))
@@ -334,6 +393,19 @@ def _ledger(conn, topic, week, round_number, meetings):
             errors.append("累计已付或已批款项超过立项总量，请核对原始记录")
     else:
         warnings.append("未找到已核对的立项通知，请按发布原文补录固定总额和累计发放情况")
+    # Timeline overrides are for comparison. An operator may enter a different
+    # unit there, so compare only like units and never convert or copy a value.
+    for key, field, unit in (("paid", "paid_ckb", "CKB"), ("approved", "grant_usd", "USD"),
+                             ("approved", "grant_ckb", "CKB")):
+        item = timeline.overrides.get(key, {}) if isinstance(timeline.overrides, dict) else {}
+        if not isinstance(item, dict) or item.get("unit") != unit or not result[field]:
+            continue
+        try:
+            if _units(item.get("value"), "时间线手填金额", usd=unit == "USD") != _units(
+                    result[field], "核验金额", usd=unit == "USD"):
+                warnings.append("时间线手填值与评审记录不同，请核对。手填值不参与拨款计算")
+        except ValueError:
+            warnings.append("请核对时间线手填金额")
     result["warning"] = "。".join(dict.fromkeys(errors + warnings))
     return result, errors, prior, records.get(current), current in published, payments, receipts.get(current, {})
 
@@ -341,6 +413,7 @@ def _ledger(conn, topic, week, round_number, meetings):
 def snapshot(conn, topic, *, week="", round_number="", meetings=None):
     """Read only. Supply the edited week and round to exclude its own reservation."""
     result = _ledger(conn, topic, week, round_number, meetings)[0]
+    result.pop("verified_balance")
     if result.pop("legacy_paid_only"):
         result["reserved_ckb"] = ""
         result["warning"] = "。".join(filter(None, (result["warning"],
@@ -378,10 +451,13 @@ def validate_snapshot(conn, topic, row, *, week="", meetings=None):
         raise ValueError("已发布的结项付款凭据不可添加、撤销或更换，请核对原始记录")
     if proof and not published and proof["tx_hash"] in payments:
         raise ValueError("该交易已用于本项目的其他付款，请勿重复记录结项发放")
+    if proof and not published:
+        from . import payment_guard
+        payment_guard.validate(conn, topic, dict(proof, part="final"))
     # Editing last month's wording must not re-authorize that installment or
     # compare its historical balances against payments made since then.
     if original and original.get("review_scene") and _terms(original) == _terms(row) and (
-            _balances(original) == _balances(row)):
+            _balances(original) == _balances(row) and settlement.recorded(original) == proof):
         return
     if published:
         raise ValueError("已发布的拨款决议不可重复审批或改动金额")
@@ -396,7 +472,7 @@ def validate_snapshot(conn, topic, row, *, week="", meetings=None):
         raise ValueError("后续已有拨款决议，请保留历史金额与期次")
     paid, reserved = _balances(row)
     seen_paid, seen_reserved = _balances(view)
-    if paid < seen_paid or reserved < seen_reserved:
+    if paid < seen_paid or reserved < seen_reserved or (view["verified_balance"] and paid != seen_paid):
         raise ValueError("实付或已批准未发放金额与已有记录冲突，请刷新并核对")
 
 
@@ -431,10 +507,17 @@ def validate_meetings(conn, before, after):
         validate_snapshot(conn, topic, {"round": number}, week=week, meetings=before)
     history = {}
     terminal = set()
+    claims = {}
     for key in sorted(proposed, key=lambda k: (k[0], _round_order(k[1:]))):
         topic, week, _ = key
         row = proposed[key]
         previous = old.get(key, {})
+        proof = settlement.recorded(row) if previous == row else settlement.receipt(row)
+        if proof:
+            from . import payment_guard
+            owner = payment_guard.round_id(topic)
+            if claims.setdefault(proof["tx_hash"], owner) != owner:
+                raise ValueError("同一笔尾款交易不能用于不同项目")
         earlier = history.setdefault(topic, [])
         paying = row.get("funding_action") in _APPROVING
         if paying and topic in terminal:

@@ -151,7 +151,7 @@ def _seed(s):
                 (3, "1,000 USD, 500,000 CKB", dict(approval=dict(
                     confirmed=True, amount="1000", ckb_total="500000", rate="0.002"))),
                 (4, "100,000 CKB", dict(materials=dict(payment=dict(
-                    amount="100000", currency="CKB", tx_hash="0x" + "a" * 64)))),
+                    amount="100000", currency="CKB", tx_hash="0x" + topic.zfill(64))))),
             ]:
                 conn.execute("""INSERT INTO review_drafts
                     (topic_id,reply_week,reply_number,created_at,draft_content,published_floor,basis_json)

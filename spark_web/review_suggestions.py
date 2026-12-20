@@ -133,7 +133,7 @@ def apply(store, session, data, *, context, authenticate):
         current = context(store._review_document(conn, draft_id, actor), renewed, connection=conn)
         _prepare(current, data)
         now = utcnow()
-        store._save_review_text(conn, draft_id, text, now)
+        store._save_review_text(conn, draft_id, text, now, actor)
         store._keep_legacy_acceptance(conn, draft_id, [target["id"], *target["overlap_ids"]])
         # Offsets refer to the visible pre-edit text, including on pre-cleanup legacy drafts.
         # Splice by known coordinates even if the same phrase occurs elsewhere.

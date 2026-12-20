@@ -296,7 +296,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 basis = {}
             if not isinstance(basis, dict):
                 basis = {}
-            first = notice_scope.first_notice(draft["basis_json"], draft["draft_content"])
+            first = notice_scope.first_notice(draft["basis_json"], draft["draft_content"],
+                                              topic=topic, floor=draft["published_floor"])
             handled = previous[topic].get(week, {}).get("handled_posts", ())
             prior_round = draft["published_post_id"] in handled
             # A standalone receipt may have been composed while opinions existed.
