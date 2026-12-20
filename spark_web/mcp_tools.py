@@ -412,7 +412,7 @@ def register_tools(register):
 
     @register
     def list_timeline(conn, grant, topic_id: str = "", offset: int = 0, version: str = ""):
-        """联络员只读查询时间线原值、历史阶段和最近五次日期核对。翻页传回 version。旧阶段可能误判，勿据此推断结项。"""
+        """联络员只读查询时间线日期、历史阶段、最近五次日期核对及资金展示值。翻页传回 version。旧阶段可能误判，勿据此推断结项。"""
         return mcp_timeline.query(conn, grant, topic_id, offset, version)
 
     @register

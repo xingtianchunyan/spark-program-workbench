@@ -228,13 +228,14 @@ def _review(row, board, can_review):
 
 
 def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=None):
-    from . import timeline_history, update_agreements
+    from . import legacy, timeline_history, tracking_funding, update_agreements
+    meetings = legacy.load_data().get("meetings", ()) if conn is not None else ()
     statuses = tracking._board_posts(board)[1] if board else {}
     projects = []
     for row in snapshot.get("projects") or []:
         view = {k: v for k, v in row.items() if k not in
                 {"date_review_log", "date_reviews", "date_evidence", "evidence_revision", "import_candidates",
-                 "historical", *update_agreements.PRIVATE}}
+                 "historical", *tracking_funding.PRIVATE, *update_agreements.PRIVATE}}
         if row.get("evidence_complete") is False:
             view.pop("planned_estimate", None)
         stage = statuses.get(str(row.get("topic_id")), "")
@@ -249,6 +250,9 @@ def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=Non
             log = row.get("agreement_log")
             if log:
                 view["review"]["last_reviewed_at"] = max(view["review"]["last_reviewed_at"] or "", log[-1]["at"])
+        funding = tracking_funding.presentation(row, stage, conn=conn, meetings=meetings, can_review=can_review)
+        if funding:
+            view["funding"] = funding
         projects.append(view)
     return {**snapshot, "projects": projects, "can_review": can_review,
             "last_reviewed_at": snapshot.get("last_reviewed_at"),

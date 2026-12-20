@@ -2532,6 +2532,20 @@ class Handler(BaseHTTPRequestHandler):
                             {"original": str(data.get("original") or "")})
                 self.json(200, result)
                 return
+            if path == "/api/project-tracking/funding":
+                from . import tracking_funding
+                if session["role"] not in {"operator", "administrator"}:
+                    raise PermissionError("只有操作员或管理员可修改跟踪金额")
+                data = self.body_json(max_bytes=8192)
+                try:
+                    value = tracking_funding.decide(data, session["username"], STORE, legacy.load_cache)
+                except tracking_review.Conflict as exc:
+                    self.json(409, {"error": str(exc)})
+                    return
+                STORE.audit(session["username"], "project_tracking_funding", str(data["topic_id"]),
+                            {"fields": sorted(data["changes"])})
+                self.json(200, _tracking_view(value, session))
+                return
             if path in {"/api/project-tracking/review", "/api/project-tracking/agreement"}:
                 if session["role"] not in {"operator", "administrator"}:
                     raise PermissionError("请由操作员或管理员核对项目记录")
