@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 
-from . import agenda_rounds, agenda_status, live_meeting, topic_titles, weekly_minutes, weekly_roster, settlement
+from . import agenda_rounds, agenda_status, live_meeting, notice_scope, topic_titles, weekly_minutes, weekly_roster, settlement
 from .execution_decisions import FUNDING, INTERIM, REPLY_FIELDS, reply_options_key
 from .execution_scenes import SETTLEMENT
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
@@ -111,10 +111,15 @@ def decision_fields(res):
     return fields + tuple(pair for pair in reply_options_key(res) if pair[0] != "internal_note")
 
 
+def decision_drafts(record):
+    """Keep the complete audit history but scope decision gates to this round."""
+    return [d for d in record.get("drafts", ()) if not d.get("first_notice") and not d.get("prior_round")]
+
+
 def liaison_followup(record, *, closed=False):
     """A coordination reminder is neither a ballot nor a decision to send a reply."""
     if (closed or record.get("terminal_stage") or record.get("prior_publication")
-            or record.get("earlier_request") or record.get("drafts") or record.get("live_pending")):
+            or record.get("earlier_request") or decision_drafts(record) or record.get("live_pending")):
         return {}
     pending_update = (record.get("phase") == "pending" and record.get("new_floors")
                       and "核对申请人新增回复" in record.get("tasks", ())
@@ -279,8 +284,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
         requests = defaultdict(list)
         coverage = defaultdict(list)
         for draft in conn.execute("""SELECT id,topic_id,title,reply_week,reply_number,basis_json,
-                published_floor,published_at,decision_ack,edited_at,created_at,
-                CASE WHEN published_floor IS NOT NULL THEN draft_content END AS published_body,
+                published_post_id,published_floor,published_at,decision_ack,edited_at,created_at,draft_content,
                 round_base IS NOT NULL AND round_base<>draft_content AS modified FROM review_drafts ORDER BY id"""):
             topic, week = draft["topic_id"], draft["reply_week"]
             if not topic.isdigit() or not week:
@@ -292,7 +296,12 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 basis = {}
             if not isinstance(basis, dict):
                 basis = {}
-            op = basis.get("committee_opinions") or {}
+            first = notice_scope.first_notice(draft["basis_json"], draft["draft_content"])
+            handled = previous[topic].get(week, {}).get("handled_posts", ())
+            prior_round = draft["published_post_id"] in handled
+            # A standalone receipt may have been composed while opinions existed.
+            # A later vote does not make that receipt a stale decision reply.
+            op = {} if first else basis.get("committee_opinions") or {}
             ctx = basis.get("draft_context") or {}
             formal = (ctx.get("committee_opinions") or {}).get("formal_review")
             if formal and not row["history"] and op and row.get("phase","pre_review")=="pre_review":
@@ -326,9 +335,11 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             if any(f[0] != original or any(f[2:]) for f in formal_state):
                 reasons.append("已有正式会议记录，请核对")
             stamp = hashlib.sha256(json.dumps([outcome if op else None,linked,formal_state]).encode()).hexdigest()
-            if draft["decision_ack"]:
+            if draft["decision_ack"] and not first:
                 reasons = [] if draft["decision_ack"] == stamp else ["决议与本轮提交时不一致"]
             floor = draft["published_floor"]
+            if first:
+                reasons, notices = [], []
             if reasons:
                 row["alerts"].append("回复 #{} · {}{}".format(draft["reply_number"],"、".join(reasons),
                                      "，已发布请检查是否需更正" if floor else "，发布前请复核"))
@@ -339,6 +350,10 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                          activity=hashlib.sha256(str((comments,draft["edited_at"])).encode()).hexdigest())
             if basis.get("notice_format") in ("short", "report"):
                 entry["notice_format"] = basis["notice_format"]
+            if first:
+                entry["first_notice"] = first
+            elif prior_round:
+                entry["prior_round"] = True
             receipt = basis.get("resolution") or {}
             if receipt.get("review_scene") and receipt.get("request_floor"):
                 requests[topic, str(receipt["request_floor"])].append(
@@ -346,11 +361,15 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                          published=bool(floor), number=draft["reply_number"]))
             row["drafts"].append(entry)
             if floor:
-                if row["formal"] or row.get("weekly_resolution"):
+                if not first and not prior_round and (row["formal"] or row.get("weekly_resolution")):
                     coverage[week, topic].append(publication_coverage.evidence(
-                        floor, draft["published_body"], basis, linked))
+                        floor, draft["draft_content"], basis, linked))
                 actual = date_week(draft["published_at"]) or week
                 pub = dict(floor=floor, date=draft["published_at"], reply_week=week)
+                if first:
+                    pub["first_notice"] = True
+                elif prior_round:
+                    pub["prior_round"] = True
                 row["publications"].append(pub)
                 if actual != week:
                     group(actual, topic, draft["title"])["publications"].append(pub)
@@ -499,14 +518,15 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
         if (not structured and evidence.get("has_evidence") and not row.get("opinions")
                 and (evidence.get("quiet") or evidence.get("waiting"))):
             row.pop("needs_reply", None)
-        if (no_reply or row["drafts"] or row.get("prior_publication") or row.get("earlier_request")
+        drafted = decision_drafts(row)
+        if (no_reply or drafted or row.get("prior_publication") or row.get("earlier_request")
                 or row.get("terminal_stage")):
             row.pop("needs_reply", None)
         if (active and not row.get("prior_publication") and (row["formal"] or
                 not row.get("origin_week") and row["outcome"] and not row.get("requires_discussion")
                 and not row.get("warning") and not row.get("deferred") and
                 (row.get("phase") != "in_progress" or row.get("weekly_resolution")))
-                and not row["drafts"] and not row.get("earlier_request") and not no_reply):
+                and not drafted and not row.get("earlier_request") and not no_reply):
             row["tasks"].append("起草阶段性回复" if INTERIM in outcomes else "起草正式回复")
         elif active and row.get("needs_reply"):
             row["tasks"].append("核对并回复申请人")

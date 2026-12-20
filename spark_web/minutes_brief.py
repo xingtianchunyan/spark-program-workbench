@@ -132,6 +132,8 @@ def _item(number, row):
                                          "等待更新", "无需回复", "已拒绝", "已结项", "已关停"} else "未决"
         if status == "待定论 · 需回复":
             fallback = "待定论"
+        if status == "无需回复" and row.get("first_notices") and not row.get("majority"):
+            fallback = "未决"
         return line + (choice or fallback)
     if not choice and len(notes) == 1:
         return line + notes[0]

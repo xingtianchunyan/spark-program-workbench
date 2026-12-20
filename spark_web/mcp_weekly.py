@@ -113,7 +113,7 @@ def _item(week, row, record, *, full=False):
     tasks = record.get("tasks", []) if active else []
     template = meeting_drafts._template_choice(row)[1] if row["selectable"] else ""
     result = mcp_tools.pick(row, "topic_id phase source status selectable confirmable past_round needs_reply majority")
-    result.update(mcp_tools.pick(row, "terminal_stage followup_floor followup_reason followup_deferred published_floors"))
+    result.update(mcp_tools.pick(row, "terminal_stage followup_floor followup_reason followup_deferred published_floors first_notices"))
     if active and week == mcp_tools.current():
         result.update(mcp_tools.pick(record, "review_optional agenda_label agenda_hint"))
     result.update(week=week, row_id=checksum(row["key"]), version=row["revision"],
@@ -125,7 +125,7 @@ def _item(week, row, record, *, full=False):
                   requires_grant_confirmation=bool(template and row["decision"] in ("通过", "有条件通过")),
                   followups=[t for t in tasks if row["selectable"] or not t.startswith("起草")][:12],
                   draft_count=len(drafts),
-                  drafts=[mcp_tools.pick(d, "id number floor count modified unresolved reasons notices notice_format")
+                  drafts=[mcp_tools.pick(d, "id number floor count modified unresolved reasons notices notice_format prior_round first_notice")
                           for d in drafts[-(20 if full else 3):]])
     # Retain the old async 'outcome' lookup, but never promote a ballot tally.
     result["outcome"] = result["decision"]
@@ -224,7 +224,7 @@ def check(conn, week="", offset=0):
             "reason selectable confirmable suggested_template requires_grant_confirmation "
             "review_scene execution funding_action payout_ckb needs_reply followup_floor "
             "review_optional agenda_label agenda_hint "
-            "followup_deferred followup_reason published_floors")
+            "followup_deferred followup_reason published_floors first_notices")
         item.update(flags=flags, warnings=[_public(w, 300) for w in warnings[:5]], followups=followups[:8],
                     stale_draft_count=len(stale), stale_drafts=[
                         mcp_tools.pick(d, "id number modified unresolved reasons notices") for d in stale[-5:]])
