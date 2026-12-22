@@ -163,7 +163,7 @@
     return line;
   }
 
-  function sourceLines(parent, topic, facts, primary=false) {
+  function sourceLines(parent, topic, facts) {
     for (const {floor,label,text,url} of TalkBrief.groups(facts,topic)) {
       if (url) {
         const external=el('a','wm-link',label+' · '+text+' ↗');
@@ -175,11 +175,10 @@
         parent.append(row);
         continue;
       }
-      const excerpt=primary && !floor ? TalkBrief.brief(text) || text : text;
-      const line=withReferences(excerpt,topic,primary?'wm-line wm-source':'wm-source');
-      if (label && !primary) line.prepend(el('span','wm-meta',label),text?' · ':'');
+      const line=withReferences(text,topic,'wm-source');
+      if (label) line.prepend(el('span','wm-meta',label),text?' · ':'');
       if (floor) {
-        const title=(primary?'申请 ':'')+'#'+floor;
+        const title='#'+floor;
         line.prepend(TalkBrief.number(topic)?link(topic,title,floor):title,' ');
       }
       parent.append(line);
@@ -223,7 +222,18 @@
     if (row.note) box.append(el('div', 'wm-text', row.note));
     if (row.internal_note) box.append(el('div', 'wm-text', '内部备注 · ' + row.internal_note));
     if (row.review_scene || row.execution) {
-      box.append(reviewCard({...row.execution, ...row, scene:row.review_scene || row.execution?.scene}, row.topic_id));
+      // The minutes status and a saved decision can differ from today's review target.
+      const info={...row.execution,...row,scene:row.review_scene || row.execution?.scene,reason:row.execution?.reason};
+      if (Array.isArray(row.execution?.review_items)) {
+        const current=row.execution;
+        if ((row.request_floor && row.request_floor!==current.request_floor) ||
+            (row.request_summary && ![current.request_summary,current.primary_summary].includes(row.request_summary))) {
+          sourceLines(box,row.topic_id,[{floor:row.request_floor,label:'决议记录',text:row.request_summary,keep:true}]);
+        }
+        info.request_floor=current.request_floor;
+        info.request_summary=current.request_summary;
+      }
+      box.append(reviewCard(info,row.topic_id));
     }
     if (past) box.append(el('div', 'wm-meta', [past.ended, past.reason].filter(Boolean).join(' · ')));
     box.append(el('strong', 'wm-label', '委员原始意见（' + items.length + '）'), originals(items));
@@ -231,6 +241,7 @@
 
     // The audit trail belongs to the topic/week, not necessarily the current round.
     const history = el('details', 'wm-history');
+    history.dataset.section='history';
     history.append(el('summary', '', '本周评审历史与草稿'));
     for (const warning of [record.warning, ...(record.alerts || [])]) {
       if (warning) history.append(el('div', 'wm-hint', warning));
@@ -333,28 +344,95 @@
     }
   }
 
-  function reviewCard(info, topic, onSettings, agreementSlot) {
+  const reviewKinds={payment:'拨款申请',review:'评审申请',question:'追问',progress:'进度更新',supplement:'补充材料'};
+  const legacyKinds={milestone:'评审或拨款',final:'最终评审或尾款',progress:'提问或跟进'};
+  const reviewStates={open:'待处理',waiting:'等补充',acknowledged:'已阶段回复'};
+  const kindLabel=item=>Object.hasOwn(reviewKinds,item.kind)?reviewKinds[item.kind]:
+    Object.hasOwn(legacyKinds,item.scene)?legacyKinds[item.scene]:'相关帖子';
+
+  function reviewPosts(panel,info,topic,items,primary) {
+    const number=TalkBrief.number;
+    const jump=(floor,label='#'+floor)=>number(topic)?link(topic,label,floor):label;
+    if (primary) {
+      const focus=el('div','wm-line execution-focus');
+      focus.append(el('strong','','本轮事项'),jump(primary.floor),el('strong','',kindLabel(primary)));
+      if (info.reason) focus.append(withReferences(info.reason,topic,'wm-meta'));
+      panel.append(focus);
+    }
+    const active=[], handled=[], reference=[];
+    for (const item of items) {
+      if (item.status==='handled') handled.push(item);
+      else if (item.status==='reference' && item!==primary) reference.push(item);
+      else active.push(item);
+    }
+    function group(rows,key,label) {
+      if (!rows.length) return;
+      const list=el(label?'details':'div','execution-posts');
+      list.dataset.section=key;
+      if (label) list.append(el('summary','',label+'（'+rows.length+'）'));
+      for (const item of rows) {
+        const line=el('div','wm-source execution-post');
+        const heading=el('div','execution-post-heading');
+        if (item.floor) heading.append(jump(item.floor));
+        heading.append(el('strong','',kindLabel(item)));
+        const state=Object.hasOwn(reviewStates,item.status)?reviewStates[item.status]:'';
+        const status=[state,item.resolution].filter(Boolean).join(' · ');
+        if (status) heading.append(el('span','wm-meta',status));
+        const refs=new Map();
+        for (const [key,label] of [['origin_floor','原帖'],['reply_floor','回复'],['payment_floor','拨款']]) {
+          if (!['number','string'].includes(typeof item[key])) continue;
+          const floor=number(item[key]);
+          if (floor && floor!==item.floor) refs.set(floor,refs.has(floor)?refs.get(floor)+'及'+label:label);
+        }
+        for (const [floor,label] of refs) heading.append(jump(floor,label+' #'+floor));
+        line.append(heading);
+        if (item.text) line.append(withReferences(item.text,topic,'execution-excerpt'));
+        list.append(line);
+      }
+      panel.append(list);
+    }
+    group(active,'active');
+    group(handled,'handled','已处理');
+    group(reference,'reference','参考记录');
+  }
+
+  // The meeting card is rebuilt when opinions refresh. Never transfer an open
+  // disclosure to a different section just because their positions changed.
+  function openSections(node) {
+    return new Set([...node.querySelectorAll('details[open][data-section]')].map(d=>d.dataset.section));
+  }
+
+  function restoreSections(open,card) {
+    if (!open) return;
+    for (const section of card.querySelectorAll('details[data-section]')) {
+      section.open=open.has(section.dataset.section);
+    }
+  }
+
+  function reviewCard(info, topic, onSettings, agreementSlot, previous) {
     const panel = el('div','execution-card');
+    const items=TalkBrief.reviewItems(info,topic);
+    const primary=items.find(r=>r.floor && r.floor===TalkBrief.number(info.request_floor) && r.status!=='handled');
     const line = el('div', 'wm-line');
-    line.append(el('strong', '', sceneNames[info.scene] || '执行中项目'),
-      el('span', 'wm-meta', info.manual ? '主持人已指定' : info.waiting ? '等待补充材料' : info.reason || ''));
+    line.append(el('strong', '', sceneNames[info.scene] || '执行中项目'));
+    if (info.manual) line.append(el('span','wm-meta','主持人已指定'));
+    if (!primary && info.reason) line.append(el('span','wm-meta',info.reason));
     if (onSettings) line.append(button('execution-settings', '跟进规则', onSettings));
     panel.append(line);
     const add = (parent, text, cls='wm-text') => { if (text) parent.append(el('div', cls, text)); };
-    sourceLines(panel,topic,[{floor:info.request_floor,text:info.request_summary}],true);
+    reviewPosts(panel,info,topic,items,primary);
     if (info.recommendation) panel.append(withReferences('建议 · ' + info.recommendation,topic,'wm-ready'));
     if (info.warning) panel.append(withReferences(info.warning,topic,'wm-hint'));
     const agreement=agreementSlot?agreementSlot.firstElementChild:agreementCard(info.update_agreement,topic);
     if (agreement&&!agreementSlot) panel.append(agreement);
     const more = el('details');
+    more.dataset.section='evidence';
     more.append(el('summary','','查看依据与资金'));
     if (info.start_date) more.append(withReferences((info.start_basis||'开始')+' '+info.start_date,topic,'wm-text'));
     const dates=[info.last_update && '上次更新 ' + info.last_update,
       info.due_date && '应更新 ' + info.due_date].filter(Boolean).join(' · ');
     if (!agreement&&dates) more.append(withReferences(dates,topic,'wm-text execution-legacy-dates'));
     sourceLines(more,topic,[
-      ...(info.requests || []).filter(r=>r.summary && r.summary!==info.request_summary)
-        .map(r=>({floor:r.floor,text:r.summary})),
       {label:'待核对材料',text:info.evidence,resources:true},
       {label:'立项依据',text:info.grant_source},
       {label:'交付核验',text:info.checklist,keep:true},
@@ -366,6 +444,7 @@
       info.reserved_ckb && '已批未付 ' + info.reserved_ckb + ' CKB',
       receipt && '本次实付 ' + receipt.amount + ' CKB'].filter(Boolean).join(' · '));
     panel.append(more);
+    if (previous) restoreSections(openSections(previous),panel);
     return panel;
   }
 
@@ -486,7 +565,8 @@
     const info = row.execution || {};
     const scenes = info.scenes || (typeof state !== 'undefined' && state?.ballot_rules?.execution) || {};
     const saved = row.review_scene ? row : {};
-    const source = {...info, ...saved};
+    const sameFloor=!saved.request_floor || String(saved.request_floor)===String(info.request_floor);
+    const source = {...info, request_summary:sameFloor ? info.primary_summary || info.request_summary : '', ...saved};
     let scene = saved.review_scene || info.scene;
     const status = el('div','wm-reply-help');
     status.setAttribute('aria-live','polite');
@@ -1100,8 +1180,7 @@
   }
 
   function render(container, week, records, options) {
-    const open = new Map([...container.querySelectorAll('.wm-row.is-open')].map(node =>
-      [node.dataset.key, node.querySelector('.wm-history')?.open]));
+    const open = new Map([...container.querySelectorAll('.wm-row.is-open')].map(node => [node.dataset.key,openSections(node)]));
     const index = new Map(records.filter(record => record.week === week.week).map(record => [String(record.topic_id), record]));
     const current = [], prior = [];
     for (const row of week.rows) (isPrior(row) ? prior : current).push(row);
@@ -1220,12 +1299,12 @@
       for (const control of action.children) control.disabled = busy;
       grid.append(select, project, decision, note, status, action);
       article.append(grid);
-      function expand(show, historyOpen = false) {
+      function expand(show, previous) {
         title.setAttribute('aria-expanded', String(show));
         article.classList.toggle('is-open', show);
         if (show) {
           article.append(details(row, context));
-          if (historyOpen) article.querySelector('.wm-history')?.setAttribute('open', '');
+          restoreSections(previous,article);
         }
         else article.querySelector('.wm-detail')?.remove();
       }

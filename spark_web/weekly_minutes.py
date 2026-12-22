@@ -290,9 +290,11 @@ def confirm(conn, topic, week, member, data, now):
     resolution = _resolution(topic, info, decision, note, budget)
     options = {key: data[key] for key in execution_decisions.REPLY_FIELDS if key in data}
     if scene:
-        for key in ("request_floor", "request_summary"):
-            if key not in options and context.get(key):
-                options[key] = context[key]
+        primary = execution_context.primary_request(context)
+        if primary.get("request_floor"):
+            options.setdefault("request_floor", primary["request_floor"])
+        if options.get("request_floor") == primary.get("request_floor") and primary.get("request_summary"):
+            options.setdefault("request_summary", primary["request_summary"])
         resolution = execution_context.with_request(dict(resolution, **options), context)
         resolution = execution_decisions.check_record(resolution)
         if resolution["funding_action"] in ("approve", "all"):

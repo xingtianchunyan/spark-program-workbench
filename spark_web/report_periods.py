@@ -58,7 +58,7 @@ def _date(text):
     return date(c, a, b) if parts[0].isalpha() else date(c, b, a)
 
 
-def report_evidence(text, flags):
+def report_evidence(text, flags, *, supplement=False):
     prose = re.sub(r"https?://\S+|@[\w.-]+|^[ \t]*>.*$", " ", text, flags=re.M)
     work = receipt = promise = reference = explicit = False
     periods, headings = set(), set()
@@ -81,7 +81,7 @@ def report_evidence(text, flags):
                 (periods if _PERIOD.search(clause) else headings).add(dates[-1])
         elif _WORK.search(clause):
             work = True
-    if explicit or (work and not flags and not _EXTRA.search(prose)):
+    if explicit or (work and not flags and not supplement and not _EXTRA.search(prose)):
         report = {"progress": True, "report_kind": "report"}
         try:
             dates = {_date(s) for s in (periods or headings)}
@@ -92,7 +92,7 @@ def report_evidence(text, flags):
         except ValueError:
             report["period_conflict"] = True
         return report
-    kind = ("request" if flags else "supplement" if _EXTRA.search(prose) else
+    kind = ("request" if flags else "supplement" if supplement or _EXTRA.search(prose) else
             "reference" if reference else "receipt" if receipt else "promise" if promise else "other")
     return {"progress": False, "report_kind": kind}
 

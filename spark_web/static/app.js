@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.37.6";
+const CLIENT_BUILD="2.37.7";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
@@ -3479,14 +3479,12 @@ function renderMeetingOpinions(pane,topicId,week){
       value.closed?'本轮已发布':value.warning||value.change||'供委员参考');
     rules=value.ballot_rules||state?.ballot_rules||{};
     const oldCard=section.querySelector('.execution-card');
-    const reviewingSources=oldCard?.querySelector('details')?.open;
     oldCard?.remove();
     const info=value.execution;
     if(value.bucket==='in_progress'&&info&&globalThis.MinutesTable?.reviewCard){
       const settings=(state?.can_confirm_week??state?.session?.role==='operator')?
         ()=>openExecutionSettings(section.ownerDocument,topicId,loadOpinions):null;
-      const card=MinutesTable.reviewCard(info,topicId,settings,agreementSlot);
-      if(reviewingSources)card.querySelector('details').open=true;
+      const card=MinutesTable.reviewCard(info,topicId,settings,agreementSlot,oldCard);
       section.prepend(card);
     }
     if(value.bucket==='in_progress'&&info){
