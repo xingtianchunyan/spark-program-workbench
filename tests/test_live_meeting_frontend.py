@@ -282,10 +282,12 @@ class MeetingUI(unittest.TestCase):
         topic = "https://talk.nervos.org/t/11308"
         self.assertEqual(popup.locator(".mi-weekly-line a").evaluate_all("nodes=>nodes.map(n=>n.href)"),
                          [topic + "/12"])
-        floors = [1, 9, 12, 18, 19]
-        self.assertCountEqual(links.evaluate_all("nodes=>nodes.map(n=>n.href)"),
-                              [f"{topic}/{floor}" for floor in floors])
-        self.assertCountEqual(re.findall(r"#\d+", evidence.inner_text()), [f"#{floor}" for floor in floors])
+        floors = [9, 19, 18, 12, 1]
+        self.assertEqual(evidence.locator("[data-evidence-section]").evaluate_all(
+            "nodes=>nodes.map(n=>n.dataset.evidenceSection)"), ["funds", "materials", "originals"])
+        self.assertEqual(links.evaluate_all("nodes=>nodes.map(n=>n.href)"),
+                         [f"{topic}/{floor}" for floor in floors])
+        self.assertEqual(re.findall(r"#\d+", evidence.inner_text()), [f"#{floor}" for floor in floors])
         editor = popup.locator(".mi-own-opinion")
         editor.fill("请核对部署记录。")
         self.assertEqual(p.evaluate("fixture.talk"), [dict(url=topic, reuse=True)])
