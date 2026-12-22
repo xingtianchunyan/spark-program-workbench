@@ -10,6 +10,30 @@ PANEL = Path(__file__).resolve().parents[1] / "browser-extension" / "spark-revie
 
 @unittest.skipUnless(shutil.which("node"), "Node.js required")
 class FloorNavigationTests(unittest.TestCase):
+    def test_corven_floor_order_with_legacy_or_structured_evidence(self):
+        subprocess.run(["node", "-e", r"""
+const assert = require('node:assert/strict');
+require('./talk_brief.js');
+const {reviewItems,brief}=TalkBrief;
+const old={request_floor:'44',request_summary:'#44 input\n#28 payment\n#18 installment\n#45 Any update?\n#41 links\n#36 report\n#23 explanation\n#21 clarification\n#17 news'};
+const floors=ex=>reviewItems(ex,10807).map(row=>row.floor);
+assert.deepEqual(floors(old),['45','44','41','36','28','23','21','18','17']);
+old.requests=[{floor:44,summary:'input',scene:'milestone'},{floor:'45',summary:'Any update?',scene:'progress'},
+              {floor:'9',summary:'extra',waiting:true}];
+const extra=reviewItems(old,10807);
+assert.equal(extra.length,10);
+assert.equal(extra[0].scene,'progress');
+assert.equal(extra.at(-1).status,'waiting');
+assert.equal(extra.at(-1).floor,'9');
+assert.equal(old.requests[0].floor,44);
+assert.deepEqual(floors({...old,review_items:[{floor:40},{floor:'40'},{floor:'../45'},{floor:99,topic_id:99},
+                                             {floor:[46]},null,{floor:45}]}),['45','40']);
+const long='Waiting for the next event. '.repeat(4)+'Request for an early installment.';
+const focus=reviewItems({request_floor:'28',review_items:[{floor:28,summary:long}]},10807);
+assert.equal(focus[0].text,long);
+assert.ok(!brief('through the event-specific sign-up link (?cohort=<event>) for the new survey. Long sentence follows.',80).endsWith('(?'));
+"""], cwd=PANEL, check=True, timeout=15)
+
     def test_floor_excerpts_keep_instructions_and_distinguish_project_links(self):
         subprocess.run(["node", "-e", r"""
 const assert = require('node:assert/strict');

@@ -105,6 +105,66 @@ class ProposalPanelTest(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.errors)
 
+    def test_review_focus_does_not_reorder_requests_or_reopen_history(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          Object.assign(fixture.alpha.execution,{
+            reason:'申请提前拨款',request_floor:'28',request_summary:'#44 旧摘要',
+            requests:[{floor:1,summary:'兼容字段'}],
+            review_items:[
+              {floor:28,kind:'payment',status:'open',summary:'Early installment'},
+              {floor:18,kind:'payment',status:'handled',summary:'Second installment',reply_floor:19,payment_floor:22},
+              {floor:44,kind:'progress',status:'reference',summary:'Survey draft'},
+              {floor:45,kind:'question',status:'open',summary:'Any update?'},
+              {floor:36,kind:'supplement',status:'acknowledged',summary:'Evidence',origin_floor:29,reply_floor:37},
+              {floor:23,kind:'review',status:'waiting',summary:'Demo <img src=x>',reply_floor:'../evil'},
+              {floor:17,kind:'progress',status:'reference',summary:'Week two'},
+              {floor:9,kind:'payment',status:'handled',summary:'Earlier',reply_floor:12,payment_floor:12}
+            ]
+          });
+          await refresh();
+        }""")
+        p.locator("main>textarea").fill("留着讨论")
+        for view in ("main","#proposalBody"):
+            if view=="#proposalBody":
+                p.locator("#proposalTab").click()
+            card=p.locator(view+" .execution")
+            focus=card.locator(".review-focus")
+            focus.wait_for()
+            self.assertIn("申请提前拨款",focus.inner_text())
+            self.assertEqual(focus.locator("a").inner_text(),"#28")
+            items=card.locator(":scope > .review-list .review-item")
+            self.assertEqual(items.locator(":scope > :first-child a").all_text_contents(),["#45","#36","#28","#23"])
+            self.assertEqual(items.locator(".brief-label").all_text_contents(),["追问","补充材料","拨款申请","评审申请"])
+            self.assertEqual(items.locator(".review-state").all_text_contents(),["待处理","已阶段回复","待处理","等补充"])
+            self.assertEqual(items.locator(".meta a").all_text_contents(),["原帖 #29","回复 #37"])
+            self.assertEqual(card.text_content().count("Early installment"),1)
+            for stale in ("旧摘要","兼容字段","../evil"):
+                self.assertNotIn(stale,card.text_content())
+            self.assertFalse(card.locator("img").count())
+            for title,excerpts in (("已处理",["Second installment","Earlier"]),("参考记录",["Survey draft","Week two"])):
+                history=card.locator("details").filter(has_text=title)
+                self.assertFalse(history.evaluate("el=>el.open"))
+                history.locator("summary").click()
+                self.assertEqual(history.locator(".brief-text").all_text_contents(),excerpts)
+            self.assertEqual(card.locator("details .meta a").evaluate_all("els=>els.map(e=>e.href)"),
+                             [f"https://talk.nervos.org/t/101/{n}" for n in (19,22,12)])
+            self.assertTrue(card.evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        p.locator("#reviewTab").click()
+        self.assertEqual(p.locator("main>textarea").input_value(),"留着讨论")
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_primary_progress_stays_visible_even_when_only_reference(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          Object.assign(fixture.alpha.execution,{scene:'progress',reason:'普通进展',request_floor:'45',
+            review_items:[{floor:45,kind:'progress',status:'reference',summary:'New report'}]});
+          await refresh();
+        }""")
+        self.assertIn('New report',p.locator('main .execution').inner_text())
+        self.assertEqual(p.locator('main .execution .review-item').count(),1)
+        self.assertFalse(p.evaluate("writes"))
+
     def test_cellcat_floor_links_keep_the_current_tab_vote_and_meeting(self):
         p=self.page
         proposal = "#1 原提案，须核对最终约定 · "
