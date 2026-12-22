@@ -1,8 +1,9 @@
 # Spark Committee · 浏览器扩展
 
-本分支维护评审侧栏，当前源码版本为 **v2.6.1**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
+本分支维护评审侧栏，当前源码版本为 **v2.6.2**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
 
 - [评审侧栏源码](spark-review-panel/) · [使用说明](spark-review-panel/README.md) · [隐私说明](spark-review-panel/PRIVACY.md)
+- [v2.6.2 开发包](spark-review-panel-v2.6.2.zip) 配合工作台 v2.37.7，在「我的评审」和「提案详情」置顶本轮事项，按楼层倒序展示跟进内容，分别折叠已处理事项及参考记录。可从关联楼层核对委员会回复与拨款依据。
 - [v2.6.1 开发包](spark-review-panel-v2.6.1.zip) 配合工作台 v2.37.1，新增独立的麦克风授权页和联络员 Gemini 试音。试音不会写入留言或表决。
 - [v2.6.0 开发包](spark-review-panel-v2.6.0.zip) 配合工作台 v2.37.0，在「我的评审」和「提案详情」展示更新约定、北京时间、首次更新、来源与只读提醒模拟。兼容未提供约定的旧工作台。不新增浏览器权限，不自动发送提醒。
 - [v2.5.1 开发包](spark-review-panel-v2.5.1.zip) 点击待审稿时优先复用已打开的线上工作台标签页，进入对应周次的审阅队列并显示所选草稿。与工作台 v2.35.1 联测。
@@ -18,6 +19,7 @@
 
 | 文件 | SHA-256 |
 | --- | --- |
+| spark-review-panel-v2.6.2.zip | `433e2267a18e7da705d1e375b0683dd1e7ba6440ab237cee889f626d7cb05779` |
 | spark-review-panel-v2.6.1.zip | `81fab4f6aba0517b496fab6238e921db2b81cf7cd5f8b0094899a3d4536601ac` |
 | spark-review-panel-v2.6.0.zip | `ca7715111849c7bc5b6c7db9c1059c50271983370909938136fef8bbe2570fde` |
 | spark-review-panel-v2.5.1.zip | `b9798ed44a61903d7b6b1e9dbf7589697456dc6827e42e8cd845e02ee4775ca8` |

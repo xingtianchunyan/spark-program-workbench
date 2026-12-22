@@ -275,6 +275,53 @@ function briefRows(parent,topic,rows) {
   }
 }
 
+function reviewHistory(box,topic,ex) {
+  const kinds={payment:'拨款申请',review:'评审申请',question:'追问',progress:'进度更新',supplement:'补充材料'};
+  const legacy={milestone:'评审或拨款',final:'最终评审或尾款',progress:'提问或跟进'};
+  const states={open:'待处理',waiting:'等补充',acknowledged:'已阶段回复'};
+  const label=row=>Object.hasOwn(kinds,row.kind) ? kinds[row.kind] :
+    Object.hasOwn(legacy,row.scene) ? legacy[row.scene] : '相关帖子';
+  const rows=TalkBrief.reviewItems(ex,topic);
+  const primary=TalkBrief.number(ex.request_floor);
+  if (primary) {
+    const head=add(box,'div','','review-focus');
+    const line=add(head,'div','本轮事项','row');
+    floorLink(line,topic,primary);
+    const item=rows.find(row=>row.floor===primary);
+    if (item) add(line,'span',label(item),'brief-label');
+    if (ex.reason) linkedText(add(head,'p','','meta'),topic,ex.reason);
+  } else if (ex.reason) linkedText(add(box,'p','','meta'),topic,ex.reason);
+
+  function list(items,title) {
+    if (!items.length) return;
+    const parent=title ? fold(box,title+' · '+items.length) : box;
+    const group=add(parent,'div','','brief-list review-list');
+    for (const item of items) {
+      const row=add(group,'div','','review-item');
+      const head=add(row,'div','','row');
+      if (item.floor) floorLink(head,topic,item.floor);
+      add(head,'span',label(item),'brief-label');
+      if (Object.hasOwn(states,item.status)) add(head,'span',states[item.status],'review-state');
+      if (item.text) add(row,'div',item.text,'brief-text');
+      const links=new Map();
+      for (const [key,name] of [['origin_floor','原帖'],['reply_floor','回复'],['payment_floor','拨款']]) {
+        const value=item[key];
+        if (!['number','string'].includes(typeof value)) continue;
+        const n=TalkBrief.number(value);
+        if (n && n!==item.floor) links.set(n,links.has(n)?links.get(n)+'及'+name:name);
+      }
+      if (item.resolution || links.size) {
+        const note=add(row,'div',item.resolution || '','row meta');
+        for (const [floor,name] of links) floorLink(note,topic,floor,name+' #'+floor);
+      }
+    }
+  }
+  const reference=r=>r.status==='reference' && r.floor!==primary;
+  list(rows.filter(r=>r.status!=='handled' && !reference(r)));
+  list(rows.filter(r=>r.status==='handled'),'已处理');
+  list(rows.filter(reference),'参考记录');
+}
+
 function applicantBrief(parent,p,summary) {
   const topic=String(p.topic_id), floor=TalkBrief.number(p.floor);
   const excerpt=TalkBrief.brief(summary) || TalkBrief.brief(p.update);
@@ -370,10 +417,8 @@ function executionSummary(ex, meeting, topic, parent=main, showAgreement=true) {
   }
   if (ex.manual && ex.suggested_scene !== ex.scene && PanelHost.scenes[ex.suggested_scene])
     add(box,'p','原建议 · '+PanelHost.scenes[ex.suggested_scene],'meta');
-  if (ex.reason) linkedText(add(box,'p','','meta'),topic,ex.reason);
-  const requests=TalkBrief.groups([{label:'申请',floor:ex.request_floor,text:ex.request_summary}],topic);
-  briefRows(box,topic,requests);
-  if (ex.waiting) add(box,'p','等待申请人补充材料','meta');
+  reviewHistory(box,topic,ex);
+  if (ex.waiting && !ex.reason?.includes('等待申请人补充材料')) add(box,'p','等待申请人补充材料','meta');
   if (ex.recommendation) linkedText(add(box,'p','','meta'),topic,'建议处理 · '+ex.recommendation);
   if (ex.warning) linkedText(add(box,'p','','warn'),topic,ex.warning);
   const amounts=[
@@ -389,10 +434,6 @@ function executionSummary(ex, meeting, topic, parent=main, showAgreement=true) {
     {label:'待核材料',text:ex.evidence,resources:true},
     {label:'后续跟进',text:ex.follow_up,keep:true}
   ];
-  for (const item of ex.requests || []) {
-    if (!requests.some(row=>row.floor===String(item.floor)))
-      facts.push({label:'申请',floor:item.floor,text:item.summary});
-  }
   const rows=TalkBrief.groups(facts,topic);
   let detail;
   const hasFacts=rows.length || dates.length || amounts.length;

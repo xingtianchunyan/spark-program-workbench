@@ -22,7 +22,7 @@
     const chars=Array.from(result);
     if (chars.length<=limit) return result;
     let part=chars.slice(0,limit-1).join('');
-    const end=part.search(/[。！？!?](?=[^。！？!?]*$)/);
+    const end=part.search(/(?:[。！？!]|\?(?![\w.-]+=))(?=[^。！？!?]*$)/);
     if (end>limit/2) return part.slice(0,end+1);
     if (/\w$/.test(part) && /\w/.test(chars[limit-1])) part=part.replace(/\s+\S{1,20}$/,'');
     return part.replace(/[\s，,、·]+$/,'')+'…';
@@ -106,5 +106,33 @@
       return {floor:row.floor,label:labels.join(' · '),text};
     });
   }
-  globalThis.TalkBrief = Object.freeze({number,brief,groups,references});
+  // The primary floor is chosen by the committee workflow. Keep it independent
+  // of the order of the excerpts, even on older servers that sort by priority.
+  function reviewItems(ex,topic) {
+    const byFloor=new Map();
+    const validFloor=value=>['number','string'].includes(typeof value) ? number(value) : '';
+    const primary=validFloor(ex.request_floor);
+    const structured=Array.isArray(ex.review_items);
+    const items=structured ? ex.review_items : ex.requests;
+    for (const item of Array.isArray(items) ? items : []) {
+      const floor=validFloor(item?.floor);
+      if (!floor || byFloor.has(floor) || (item.topic_id!=null && String(item.topic_id)!==String(topic))) continue;
+      const row=structured ? item : {scene:item.scene,status:item.waiting?'waiting':'open'};
+      const summary=item.summary || (floor===primary && ex.primary_summary) || '';
+      byFloor.set(floor,{...row,floor,text:brief(summary,floor===primary?220:90)});
+    }
+    if (structured && primary && !byFloor.has(primary) && ex.primary_summary)
+      byFloor.set(primary,{floor:primary,text:brief(ex.primary_summary,220)});
+    if (!structured) {
+      // A legacy summary may include more floors than its truncated requests
+      // array, or contain a single free-form note without a floor number.
+      for (const row of groups([{floor:ex.request_floor,text:ex.request_summary}],topic)) {
+        const match=byFloor.get(row.floor);
+        if (!match) byFloor.set(row.floor,row);
+        else if (row.text.length>match.text.length && row.text.startsWith(match.text)) match.text=row.text;
+      }
+    }
+    return [...byFloor.values()].sort((a,b)=>Number(b.floor)-Number(a.floor));
+  }
+  globalThis.TalkBrief = Object.freeze({number,brief,groups,references,reviewItems});
 })();

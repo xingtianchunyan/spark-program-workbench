@@ -109,8 +109,9 @@
     milestone.placeholder = '例如 M2';
     const summary = element(extra, 'details');
     element(summary,'summary','核验事项与后续跟进');
-    input(summary, 'request_floor', '申请楼层').inputMode = 'numeric';
-    input(summary, 'request_summary', '本次申请', 'textarea');
+    input(summary, 'request_floor', '事项楼层').inputMode = 'numeric';
+    const primarySummary=ex.primary_summary || ex.request_summary;
+    input(summary, 'request_summary', '本轮事项', 'textarea', primarySummary);
     input(summary, 'checklist', '交付与核验记录', 'textarea');
     input(summary, 'follow_up', '后续要求（可公开）', 'textarea');
     input(summary, 'internal_note', '仅供内部核对', 'textarea', '');
@@ -137,7 +138,7 @@
       const payload = {review_scene:ex.scene};
       if (extra.hidden) {
         if (ex.request_floor) payload.request_floor = String(ex.request_floor);
-        if (ex.request_summary) payload.request_summary = ex.request_summary;
+        if (primarySummary) payload.request_summary = primarySummary;
         return payload;
       }
       payload.funding_action = fundingFor(value,payout.checked);
@@ -155,7 +156,7 @@
       const fields = values(summary);
       if (fields.request_floor && !/^[1-9]\d{0,8}$/.test(fields.request_floor)) {
         summary.open = true;
-        return reject(controls.request_floor,'请核对申请楼层。');
+        return reject(controls.request_floor,'请核对事项楼层。');
       }
       if (value === '通过并结项' || value === '部分通过并结项' || value.startsWith('关停')) payload.notice_format = 'short';
       if (value === '肯定与鼓励' && !fields.request_summary && !fields.checklist && !form.elements.note.value.trim())
@@ -261,7 +262,7 @@
       const scene=element(dialog,'p',scenes[ex.scene],'accent');
       if (ex.request_floor && typeof floorLink==='function') {
         scene.append(' · ');
-        floorLink(scene,card.topic_id,ex.request_floor,'申请 #'+ex.request_floor);
+        floorLink(scene,card.topic_id,ex.request_floor,'本轮事项 #'+ex.request_floor);
       }
       if (ex.reason) element(dialog,'p',ex.reason,'meta');
     }
