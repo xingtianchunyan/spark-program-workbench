@@ -78,8 +78,8 @@ for(const tab of ['reviewed','published']){
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.37.6"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.37.6"', self.config)
+        self.assertIn('CLIENT_BUILD="2.37.7"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.37.7"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
 

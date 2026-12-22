@@ -2,6 +2,19 @@
 from . import agenda_rounds, execution_decisions, execution_scenes
 
 
+def _target_warning(info, signal):
+    """A changed suggestion cannot establish which post an existing ballot reviewed."""
+    targets = info.get("execution_targets", {})
+    current = signal.get("request_floor", "")
+    for member in info.get("execution_ballots", {}):
+        if member in targets:
+            if targets[member] != current:
+                return "本轮事项楼层已变化，请核对此前意见对应的原帖"
+        elif current and signal.get("review_items"):
+            return "本轮有旧版意见未记录对应楼层，请核对后再确认决议"
+    return ""
+
+
 def describe(conn, topic, week, *, meetings=None):
     from . import execution_signals, execution_funds
     info = agenda_rounds.read(conn, topic, week)
@@ -21,7 +34,8 @@ def describe(conn, topic, week, *, meetings=None):
     result.update(scene=scene, suggested_scene=suggested, manual=bool(manual),
                   has_evidence=bool(signal or manual or info.get("execution_scene")),
                   scenes=execution_scenes.SCENES, choices=execution_scenes.SCENES[scene],
-                  warning=" · ".join(filter(None, [signal.get("warning"), funds.get("warning")])))
+                  warning=" · ".join(filter(None, [signal.get("warning"), funds.get("warning"),
+                                                   _target_warning(info, signal)])))
     if scene != suggested:
         result.update(recommendation="", needs_reply=scene != "progress", waiting=False)
     if not manual and not info.get("execution_scene") and any(
@@ -39,6 +53,14 @@ def with_request(row, context):
     elif not floor or str(floor) != str(context.get("request_floor")):
         result.pop("request_hash", None)
     return result
+
+
+def primary_request(context):
+    """Never copy a mixed list of other floors into one decision or draft."""
+    fields = {key: context[key] for key in ("request_floor", "request_hash", "request_summary") if context.get(key)}
+    if context.get("primary_summary"):
+        fields["request_summary"] = context["primary_summary"]
+    return fields
 
 
 def set_scene(conn, topic, week, info, scene, actor, now):
@@ -77,10 +99,10 @@ def vote(conn, topic, week, info, username, decision, scene, budget):
         raise ValueError("仅拨款建议可填写立项总额比例或美元金额")
     # Unanimous async answers bypass the host form. Bind them to the same
     # applicant post so that a later edit is caught by the draft planner.
+    info.setdefault("execution_targets", {})[username] = current.get("request_floor", "")
     if scene == "progress":
-        info["execution_request"] = {key: current[key] for key in
-                                     ("request_floor", "request_hash", "request_summary") if current.get(key)}
-        info["execution_ambiguous"] = len(current.get("requests") or []) > 1
+        info["execution_request"] = primary_request(current)
+        info["execution_ambiguous"] = len(current.get("requests") or []) > 1 or bool(_target_warning(info, current))
     info["execution_reminder"] = current.get("reminder_level") or "gentle"
     info["execution_scene"] = scene
     info.setdefault("execution_ballots", {})[username] = dict(review_scene=scene, budget=budget.strip())
