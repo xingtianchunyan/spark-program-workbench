@@ -19,7 +19,7 @@ def clean(value):
         return PRIVATE.sub("[已隐藏]", value)
     if isinstance(value, dict):
         return {k: clean(minutes_brief.public_note(v) if k in {
-            "note", "original_note", "checklist", "follow_up", "request_summary", "evidence"
+            "note", "original_note", "checklist", "follow_up", "request_summary", "primary_summary", "evidence"
         } and isinstance(v, str) else v) for k, v in value.items() if k != "internal_note"}
     if isinstance(value, (list, tuple)):
         return [clean(x) for x in value]
@@ -42,12 +42,19 @@ PUBLIC_EXECUTION_FIELDS = (
 def execution_view(info, *, full=False):
     """Suggested assessment and observed evidence, separate from a formal decision."""
     fields = ("scene suggested_scene manual has_evidence legacy choices reason recommendation "
-              "request_floor request_summary needs_reply waiting quiet reminder_level warning "
+              "request_floor request_summary primary_summary needs_reply waiting quiet reminder_level warning "
               "budget_conflict suggested_budget")
     if full:
         fields += (" checklist follow_up evidence grant_usd grant_ckb paid_ckb reserved_ckb"
                    " start_date start_basis last_update due_date payment_requested")
-    return clean(pick(info, fields))
+    result = pick(info, fields)
+    if full and "review_items" in info:
+        result["review_items"] = []
+        for item in info["review_items"]:
+            entry = pick(item, "floor kind scene status reply_floor payment_floor origin_floor resolution")
+            entry["summary"] = minutes_brief.public_note(item.get("summary", ""))
+            result["review_items"].append(entry)
+    return clean(result)
 
 
 def current():
@@ -441,6 +448,11 @@ def register_tools(register):
         """一次核对项目、本周各人具体评审、申请人最新进展、周报、决议和草稿。用 version 准备表决。"""
         cache = board(conn)
         obj = context(conn, topic_id, current(), cache)
+        # Keep the list/version projection compact, but return the same safe
+        # chronology as the weekly detail on this single-project read.
+        execution = cache.get("cards", {}).get(topic_id, {}).get("execution") or {}
+        if "execution" in obj and "review_items" in execution:
+            obj["execution"]["review_items"] = execution_view(execution, full=True)["review_items"]
         post = next((p for p in legacy._all_cached_posts() if str(p.get("id")) == topic_id), {})
         fallback = conn.execute("SELECT title,lifecycle FROM projects WHERE topic_id=?", (topic_id,)).fetchone()
         obj.setdefault("title", post.get("title") or (fallback[0] if fallback else ""))

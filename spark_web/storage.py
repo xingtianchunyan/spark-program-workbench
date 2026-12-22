@@ -538,6 +538,7 @@ class Store:
             vote(conn, topic_id, week, info, username, decision, review_scene, budget)
             if not review_scene and username in info.get("execution_ballots", {}):
                 info["execution_ballots"].pop(username)
+                info.get("execution_targets", {}).pop(username, None)
                 agenda_rounds.write(conn, topic_id, week, info)
             conn.execute("""INSERT INTO meeting_opinions VALUES(?,?,?,?,?,?)
                           ON CONFLICT(topic_id, week, username) DO UPDATE

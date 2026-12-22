@@ -36,19 +36,24 @@ def _plain(text):
     return _QUOTES.sub("", text).replace("*", "").replace("`", "").replace("\u00a0", " ")
 
 
+def installment_name(part):
+    """Use the same installment identifiers for applicants and payment notices."""
+    if part["part"]:
+        return part["part"].lower()
+    cn = part["cn"]
+    if cn in ("中期款", "尾款"):
+        return "midterm" if cn == "中期款" else "final"
+    digit = cn[1] if cn.startswith("第") else "一"
+    index = int(digit) - 1 if digit.isdigit() else "一二三四五六七八九".index(digit)
+    return ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")[index]
+
+
 def _disbursement(text):
     for clause in re.split(r"[。；;\n]|(?<=[.!?])\s+", text):
         part = _INSTALLMENT.search(clause)
         if (part and _DISBURSED.search(clause) and not _MULTISIG.search(clause)
                 and not settlement._UNCERTAIN.search(clause)):
-            if part["part"]:
-                return part["part"].lower(), clause
-            cn = part["cn"]
-            if cn in ("中期款", "尾款"):
-                return ("midterm" if cn == "中期款" else "final"), clause
-            digit = cn[1] if cn.startswith("第") else "一"
-            index = int(digit) - 1 if digit.isdigit() else "一二三四五六七八九".index(digit)
-            return ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")[index], clause
+            return installment_name(part), clause
     return None
 
 

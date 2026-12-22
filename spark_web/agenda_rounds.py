@@ -123,7 +123,7 @@ def archive(conn, topic, week, info, now, reason):
     info.pop("carried_resolution", None)
     info.pop("deferred_fingerprint", None)
     for key in ("execution_scene", "execution_override", "execution_ballots", "execution_host",
-                "execution_request", "execution_ambiguous", "execution_reminder"):
+                "execution_request", "execution_targets", "execution_ambiguous", "execution_reminder"):
         info.pop(key, None)
     info.update(inherited=[],past=past,since=now,change=reason,warning="",pre_week="",closed=False,
                 number=info.get("number",1)+1)
