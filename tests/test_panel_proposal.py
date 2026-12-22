@@ -165,6 +165,83 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertEqual(p.locator('main .execution .review-item').count(),1)
         self.assertFalse(p.evaluate("writes"))
 
+    def test_evidence_sections_keep_receipts_and_applicant_materials_separate(self):
+        p = self.page
+        p.evaluate("""async fields=>{
+            setProposal({floor:19,title:'Seedsong',summary:'',update:''});
+            Object.assign(fixture.alpha.execution, fields);
+            await refresh();
+        }""", dict(grant_usd="1000", grant_ckb="679348", paid_ckb="169838", reserved_ckb="0",
+                    grant_source="https://talk.nervos.org/t/101/2", follow_up="复测首次铸造\n确认钱包连接\n#19 核对第 19 楼",
+                    evidence="\n".join([
+                        "#2 委员会立项公告 · 1000 USD / 679348 CKB",
+                        "#4 链上收款输出 · 135870 CKB", "#6 链上收款输出 · 33968 CKB",
+                        "#2 委员会范围调整，待核对 · 交付要求",
+                        "#1 原提案，须核对最终约定 · 原计划分四个里程碑",
+                        "#7 申请人提交，待核验 · https://demo.invalid/",
+                        "#15 申请人提交，待核验 · https://demo.invalid/",
+                        "#10 申请人提交，待核验 · 修复轻客户端问题",
+                        "#17 申请人提交，待核验 · 复测记录",
+                        "#19 申请人提交，待核验 · 测试钱包时遇到了问题：",
+                        "仓库 · https://github.com/example/synthetic"]),
+                    review_items=[
+                        dict(floor=19,topic_id=202,summary="其他主题摘要"),
+                        dict(floor=19,summary="优先使用公共 RPC 并调整界面"),
+                        dict(floor=15,summary="征集 Listening Room 用户反馈"),
+                        dict(floor=7,summary="M2 已完成")]))
+        p.locator("main>textarea").fill("保留正在编辑的意见")
+        self.assertIn("优先使用公共 RPC",p.locator("main .applicant-brief").inner_text())
+        for parent in ("main","#proposalBody"):
+            if parent=="#proposalBody":
+                p.locator("#proposalTab").click()
+            details=p.locator(parent+" .execution details").filter(has_text="查看依据与资金")
+            details.locator("summary").click()
+            self.assertEqual(details.locator("h2").all_text_contents(),[
+                "资金与批准依据","申请人提交材料","原提案与跟进要求"])
+            for name, expected in (("funds",[2,6,4]),("materials",[19,17,15,10,7]),("originals",[1])):
+                block=details.locator(f'[data-evidence-section="{name}"]')
+                self.assertEqual(block.locator("a.talk-floor").evaluate_all("a=>a.map(x=>x.href)"),
+                                 [f"https://talk.nervos.org/t/101/{n}" for n in expected])
+            amounts=details.locator(".fund-row span:last-child").all_text_contents()
+            self.assertEqual(amounts,["1000 USD · 679348 CKB","169838 CKB","0 CKB"])
+            self.assertIn("核对第 19 楼",details.inner_text())
+            funds=details.locator('[data-evidence-section="funds"]')
+            self.assertNotIn("待核材料",funds.inner_text())
+            self.assertIn("收款输出合计与实付一致",funds.inner_text())
+            self.assertEqual(funds.inner_text().count("链上收款输出"),2)
+            for value in ("135870 CKB","33968 CKB"):
+                self.assertIn(value,funds.inner_text())
+            materials=details.locator('[data-evidence-section="materials"]')
+            for value in ("M2 已完成","Listening Room","优先使用公共 RPC"):
+                self.assertIn(value,materials.inner_text())
+            self.assertNotIn("其他主题摘要",p.locator(parent).text_content())
+            originals=details.locator('[data-evidence-section="originals"]')
+            self.assertIn("原计划分四个里程碑",originals.inner_text())
+            self.assertIn("确认钱包连接",originals.inner_text())
+            self.assertEqual(originals.locator('a.link').get_attribute('href'),'https://github.com/example/synthetic')
+            self.assertTrue(details.evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        p.locator("#reviewTab").click()
+        self.assertEqual(p.locator("main>textarea").input_value(),"保留正在编辑的意见")
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_amounts_only_and_missing_same_floor_do_not_invent_content(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          setProposal({floor:19,summary:'',update:''});
+          Object.assign(fixture.alpha.execution,{
+            paid_ckb:0,request_floor:'19',primary_summary:'不能借用主事项',
+            review_items:[{floor:19,topic_id:202,summary:'其他主题'},
+                          {floor:17,summary:'其他楼层'}]});
+          await refresh();
+        }""")
+        preview=p.locator("main .applicant-brief")
+        self.assertEqual(preview.inner_text(),"#19 申请人更新")
+        detail=p.locator("main .execution details").filter(has_text="查看依据与资金")
+        detail.locator("summary").click()
+        self.assertEqual(detail.locator("h2").all_text_contents(),["资金与批准依据"])
+        self.assertEqual(detail.locator(".fund-row span:last-child").inner_text(),"0 CKB")
+        self.assertFalse(p.evaluate("writes"))
+
     def test_cellcat_floor_links_keep_the_current_tab_vote_and_meeting(self):
         p=self.page
         proposal = "#1 原提案，须核对最终约定 · "
@@ -238,7 +315,7 @@ class ProposalPanelTest(unittest.TestCase):
             self.assertEqual(details.inner_text().count("Testnet 部署与内测"),1)
             rows=details.locator(".brief-row")
             targets=rows.locator("a.talk-floor").evaluate_all("a=>a.map(x=>x.href)")
-            self.assertCountEqual(targets,[f"https://talk.nervos.org/t/101/{n}" for n in (1,9,12,18,19)])
+            self.assertEqual(targets,[f"https://talk.nervos.org/t/101/{n}" for n in (9,19,18,12,1)])
             for floor in (1,9,12,18,19):
                 row=rows.filter(has=p.locator(f'a[href$="/101/{floor}"]'))
                 self.assertEqual(row.locator("a.talk-floor").count(),1)
