@@ -75,6 +75,104 @@ class MinutesTableTests(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
+    def test_corven_review_focus_and_newest_first_posts_with_separate_history(self):
+        p = self.page
+        p.set_default_timeout(8000)
+        p.set_viewport_size(dict(width=360, height=780))
+        p.evaluate("""() => {
+          Object.assign(week.rows[0], {topic_id:'10807', phase:'in_progress', round:'4',
+            status:'需回复', reason:'本周需讨论', decision:'', execution:{
+              scene:'milestone', request_floor:'28', reason:'申请本期拨款',
+              request_summary:'#28 旧版合并摘要', requests:[{floor:'28',summary:'不应重复'}],
+              review_items:[
+                {floor:'18',kind:'payment',status:'handled',summary:'第二笔款项',reply_floor:'19',
+                 payment_floor:'22',resolution:'通过评审'},
+                {floor:'28',kind:'payment',status:'open',summary:'请提前拨款'},
+                {floor:'23',kind:'question',status:'acknowledged',reply_floor:'24',resolution:'待定论',summary:'计算方式？'},
+                {floor:'7',kind:'review',status:'waiting',reply_floor:8,resolution:'待补充说明',summary:'验收'},
+                {floor:'44',kind:'progress',status:'reference',
+                 summary:'调查问卷 through the event-specific sign-up link (?cohort=<event>). · I would welcome feedback on the survey draft before the event.'},
+                {floor:45,kind:'question',status:'open',summary:'Any update? <img src=x>'},
+                {floor:'36',kind:'supplement',status:'open',origin_floor:'28',summary:'补件'},
+                {floor:'19/x',kind:'question',status:'open',summary:'无效楼层'},
+                {floor:'46',topic_id:'9999',kind:'review',status:'open',summary:'其他主题'},
+                {floor:'45',kind:'question',status:'open',summary:'重复楼层'}
+              ]}});
+          render();
+        }""")
+        p.locator('.wm-row[data-key="ok"] .wm-toggle').click()
+        card = p.locator('.execution-card')
+        focus = card.locator('.execution-focus')
+        self.assertIn('拨款申请', focus.inner_text())
+        self.assertIn('申请本期拨款', focus.inner_text())
+        self.assertNotIn('本周需讨论', focus.inner_text())
+        self.assertEqual(focus.locator('a').get_attribute('href'), 'https://talk.nervos.org/t/10807/28')
+        active = card.locator('[data-section="active"]')
+        links = active.locator('.execution-post-heading > a:first-child')
+        self.assertEqual(links.evaluate_all('a=>a.map(x=>x.href.split("/").pop())'),
+                         ['45', '36', '28', '23', '7'])
+        for label in ('追问', '补充材料', '原帖 #28', '待处理', '已阶段回复', '等补充', '评审申请'):
+            self.assertIn(label, active.inner_text())
+        self.assertEqual(card.locator('img').count(), 0)
+        self.assertEqual(card.text_content().count('请提前拨款'), 1)
+        for text in ('无效楼层', '不应重复', '旧版合并摘要', '重复楼层', '其他主题'):
+            self.assertNotIn(text, card.text_content())
+        self.assertNotIn('第二笔款项', card.inner_text())
+        self.assertNotIn('调查问卷', card.inner_text())
+        handled = card.locator('[data-section="handled"]')
+        handled.locator('summary').click()
+        self.assertIn('通过评审', handled.inner_text())
+        self.assertEqual(handled.locator('a').evaluate_all('a=>a.map(x=>x.href.split("/").pop())'),
+                         ['18', '19', '22'])
+        self.assertTrue(card.evaluate('el=>el.scrollWidth<=el.clientWidth+1'))
+        p.evaluate('render()')
+        self.assertIn('第二笔款项', card.inner_text())
+        self.assertNotIn('调查问卷', card.inner_text())
+        card.locator('[data-section="reference"] summary').click()
+        self.assertIn('调查问卷', card.inner_text())
+        self.assertIn('(?cohort=<event>)', card.inner_text())
+
+    def test_legacy_excerpts_and_ordinary_progress_remain_readable(self):
+        p = self.page
+        p.evaluate(r"""() => {
+          const old = {request_floor:'44',request_summary:'#44 调查问卷\n#28 拨款\n#45 追问',
+            requests:[{floor:'44',scene:'milestone',summary:'调查问卷'}]};
+          const normal = {request_floor:'13',reason:'普通进展',review_items:[
+            {floor:'13',kind:'progress',status:'reference',summary:'本周进展'},
+            {floor:'8',kind:'progress',status:'reference',summary:'较早进展'}]};
+          document.body.replaceChildren(MinutesTable.reviewCard(old, '10807'),
+                                        MinutesTable.reviewCard(normal, '10807'));
+        }""")
+        old, normal = p.locator('.execution-card').all()
+        self.assertEqual(old.locator('.execution-excerpt').all_text_contents(), ['追问', '调查问卷', '拨款'])
+        self.assertNotIn('拨款申请', old.inner_text())
+        self.assertIn('本周进展', normal.inner_text())
+        self.assertNotIn('较早进展', normal.inner_text())
+        self.assertNotIn('待处理', normal.inner_text())
+
+    def test_new_resolution_uses_only_primary_summary_and_edits_keep_the_saved_text(self):
+        p = self.page
+        p.set_default_timeout(8000)
+        p.evaluate("""() => {
+          Object.assign(week.rows[0], {phase:'in_progress', source:'pending', decision:'',
+            execution:{scene:'milestone',scenes:{milestone:['通过评审']},choices:['通过评审'],review_items:[],
+              request_floor:'28',primary_summary:'本期拨款',request_summary:'合并多楼的兼容摘要'}});
+          render();
+        }""")
+        row = p.locator('.wm-row[data-key="ok"]')
+        row.locator('.wm-edit').click()
+        self.assertEqual(p.locator('.wm-request-summary').input_value(), '本期拨款')
+        p.keyboard.press('Escape')
+        p.locator('.wm-dialog').wait_for(state='detached')
+        p.evaluate("""Object.assign(week.rows[0],{review_scene:'milestone',decision:'通过评审',
+          request_floor:'18',request_summary:'人工核对的原申请'});render()""")
+        row.locator('.wm-toggle').click()
+        self.assertIn('人工核对的原申请', row.locator('.wm-detail').inner_text())
+        self.assertIn('本期拨款', row.locator('.execution-card').inner_text())
+        row.locator('.wm-edit').click()
+        self.assertEqual(p.locator('.wm-request-floor').input_value(), '18')
+        self.assertEqual(p.locator('.wm-request-summary').input_value(), '人工核对的原申请')
+
     def test_rejection_permission_defaults_in_confirmation_and_resets_on_change(self):
         p = self.page
         p.evaluate("Object.assign(week.rows[1], {majority:'拒绝', note:'欢迎重提'});render()")

@@ -51,6 +51,21 @@ class ExecutionWorkflow(unittest.TestCase):
             self.assertEqual(row["request_hash"], request["request_hash"])
             self.assertIsNone(weekly_minutes.automatic("101", dict(info, execution_ambiguous=True), ballots))
 
+    def test_different_review_floors_do_not_create_a_joint_answer(self):
+        request = dict(scene="progress", request_floor="44", request_summary="#44 Earlier",
+                       primary_summary="Earlier", requests=[{"floor": "44"}])
+        with patch.object(server.execution_signals, "describe", return_value=request):
+            self.vote(A, "progress", "回应问题")
+            request.update(request_floor="45", primary_summary="Later", request_summary="#45 Later",
+                           requests=[{"floor": "45"}])
+            self.vote(B, "progress", "回应问题")
+            self.assertIn("此前意见", self.view["current"]["execution"]["warning"])
+        with self.store.read_snapshot() as db:
+            info = agenda_rounds.read(db, "101", WEEK)
+            self.assertEqual(info["execution_request"]["request_summary"], "Later")
+            self.assertTrue(info["execution_ambiguous"])
+            self.assertIsNone(weekly_minutes.automatic("101", info, weekly_minutes._snapshot(db, "101", WEEK)))
+
     def test_host_override_archives_ballots_and_cannot_promote_nonmajority(self):
         self.vote(A, "progress", "提醒更新")
         before = self.view
