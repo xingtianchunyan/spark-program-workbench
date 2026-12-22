@@ -10,6 +10,94 @@ PANEL = Path(__file__).resolve().parents[1] / "browser-extension" / "spark-revie
 
 @unittest.skipUnless(shutil.which("node"), "Node.js required")
 class FloorNavigationTests(unittest.TestCase):
+    def test_evidence_groups_amounts_revisions_links_and_explicit_instructions(self):
+        subprocess.run(["node", "-e", r"""
+const assert=require('node:assert/strict');
+require('./talk_brief.js');
+const {evidenceSections:split,groups}=TalkBrief;
+const input={
+  grant_source:'https://talk.nervos.org/t/sample/123/6', reserved_ckb:'0',paid_ckb:'61538.4',
+  evidence:[
+    '#9 底稿已修订，按发布正文与已核收款输出核算',
+    '#6 已核定立项通知 · 400 USD / 307692 CKB',
+    '#9 链上收款输出 · 61538.4 CKB',
+    '#1 原提案，须核对最终约定 · 原始申请',
+    '#6 委员会立项通知 · 已确认工期',
+    '#8 申请人提交，待核验 · 链上收款输出 · 不是付款凭据',
+    '#11 申请人提交，待核验 · 公开测试版',
+    '#11 申请人提交，待核验 · 公开测试版',
+    '#23 申请人提交，待核验 · The deliverables are complete',
+    '仓库 · https://github.com/owner/repo','演示 · javascript:bad'
+  ].join('\n'),
+  review_items:[{floor:23,summary:'Can the $80 for user feedback be held back?'}],
+  follow_up:'复测首次启动\n#11 需重新验证',checklist:'#11 复核地址'
+};
+const copy=JSON.stringify(input), s=split(input,123);
+const floors=rows=>rows.map(r=>r.floor).filter(Boolean);
+assert.deepEqual(floors(s.funds),['6','9']);
+assert.deepEqual(floors(s.materials),['23','11','8']);
+assert.deepEqual(floors(s.originals),['1']);
+assert.match(s.funds[0].text,/400 USD \/ 307692 CKB/);
+assert.match(s.funds[0].text,/已确认工期/);
+assert.equal(s.funds[1].label,'链上收款输出');
+assert.equal(TalkBrief.receiptCheck(input,s.funds),'收款输出合计与实付一致');
+assert.match(s.funds[1].text,/61538\.4 CKB/);
+assert.match(s.funds[1].text,/底稿已修订/);
+assert.match(s.materials.find(r=>r.floor==='23').text,/\$80/);
+const row=s.materials.find(r=>r.floor==='11');
+assert.equal(row.text.match(/公开测试版/g).length,1);
+assert.match(row.text,/复核地址/);
+assert.match(row.text,/需重新验证/);
+assert.equal(s.notes[0].text,'复测首次启动');
+assert.deepEqual(Object.values(s).flat().map(r=>r.url).filter(Boolean),['https://github.com/owner/repo']);
+assert.equal(JSON.stringify(input),copy);
+assert.deepEqual(split(input,123),s);
+assert.deepEqual(floors(groups([{floor:2,text:'早'},{floor:8,text:'晚'}],123)),['2','8']);
+"""], cwd=PANEL, check=True, timeout=15)
+
+    def test_material_summary_requires_same_topic_and_unambiguous_floor(self):
+        subprocess.run(["node", "-e", r"""
+const assert=require('node:assert/strict');
+require('./talk_brief.js');
+const {evidenceSections:split}=TalkBrief;
+const source={request_summary:'#17 另一项',primary_summary:'不应借用',request_floor:17,
+  evidence:'#2 历史立项通知 · 500 USD / 384615 CKB\n#12 历史打款通知 · 8 CKB\n#7 打款通知 · 5 CKB\n'+
+    '#20 申请人提交，待核验 · https://example.org/file\n#17 申请人提交，待核验 · https://example.org/file'};
+const floors=items=>items.map(r=>r.floor);
+const plain=split(source,'123');
+assert.deepEqual(floors(plain.funds),['2','12','7']);
+assert.deepEqual(floors(plain.materials),['20','17']);
+assert(plain.materials.every(r=>r.text.includes('仅链接')));
+for(const review_items of [
+  [{topic_id:124,floor:20,summary:'其他主题'}],
+  [{floor:[20],summary:'非法楼层'}],
+  [{floor:'20',summary:'甲'},{floor:20,summary:'乙'}],
+  [{floor:'20',summary:'https://example.org/photo'}],
+  [{floor:'20',summary:'b'.repeat(64)}]
+])assert.deepEqual(split({...source,review_items},'123'),plain);
+const review_items=[{floor:'20',topic_id:'123',summary:'这里是附件说明'}];
+assert.deepEqual(split({...source,topic_id:'124',review_items},123),plain);
+assert.equal(split({...source,review_items},123).materials[0].text,'这里是附件说明');
+const material=(text,summary)=>split({evidence:'#7 申请人提交，待核验 · '+text,review_items:[{floor:7,summary}]},123).materials[0];
+assert.equal(material('','新交付').text,'新交付');
+assert.equal(material('开发进度 90%','另申请 80 USD').text,'开发进度 90%\n同楼摘录 · 另申请 80 USD');
+assert.equal(material('申请 80 USD：','已交付').text,'申请 80 USD：\n同楼摘录 · 已交付');
+assert.equal(material('申请 80 USD：','申请 80 USD：已交付').text,'申请 80 USD：已交付');
+assert.equal(material('支付 1,500 CKB','已支付 1500 CKB').text,'支付 1,500 CKB');
+assert.equal(material('已发布','1. CKB Testnet').text,'已发布');
+assert.equal(material('测试：','调整界面。测试：登录失败').text,'调整界面。测试：登录失败');
+assert.equal(material('测试：','测试： image557×884 25.2 KB 解码器为 160 KB').text,'测试： [图片] 解码器为 160 KB');
+const funds=split({evidence:'#6 链上收款输出 · 0.1 CKB\n#7 链上收款输出 · 0.2 CKB'},123).funds;
+const check=(extra,rows=funds)=>TalkBrief.receiptCheck({paid_ckb:'0.3',...extra},rows);
+assert.equal(check({}),'收款输出合计与实付一致');
+for (const extra of [{paid_ckb:'0.30000001'},{paid_ckb:''},{budget_conflict:true},{warning:'付款交易已关联其他项目，未计入实付，请核对'}])
+  assert.equal(check(extra),'');
+assert.equal(check({},[...funds,{label:'历史打款通知',text:'2 CKB'}]),'');
+const other=split({grant_source:'https://talk.nervos.org/t/124/9',evidence:'PR #44 已修复'},123);
+assert.deepEqual(floors(Object.values(other).flat()).filter(Boolean),[]);
+assert.deepEqual(split({},123),{funds:[],materials:[],originals:[],notes:[]});
+"""], cwd=PANEL, check=True, timeout=15)
+
     def test_corven_floor_order_with_legacy_or_structured_evidence(self):
         subprocess.run(["node", "-e", r"""
 const assert = require('node:assert/strict');
