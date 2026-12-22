@@ -150,6 +150,11 @@ textarea::placeholder,input::placeholder{color:#a4b5c8}
 .fund-row span:last-child{text-align:right}
 .execution details[open] summary{margin-bottom:6px}
 .execution details .brief-list{margin-top:5px}
+.execution [data-evidence-section]{margin-top:8px;min-width:0}
+.execution [data-evidence-section]+[data-evidence-section]{border-top:1px solid var(--line);padding-top:9px}
+.execution [data-evidence-section] h2{margin:0 0 4px;color:var(--fg);font-size:13px}
+.execution [data-evidence-section] .brief-list+.brief-list{border-left:2px solid var(--blue);padding-left:8px}
+.execution [data-evidence-section="funds"] .brief-text{font-variant-numeric:tabular-nums}
 .update-agreement {
   background:#141b25;border:1px solid var(--line);border-radius:8px;padding:9px 10px;
   font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums;overflow-wrap:anywhere
