@@ -259,6 +259,19 @@ dialog.wm-resolution {width:min(650px,calc(100vw - 26px));padding:22px;border-co
 .execution-post-heading {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}
 .execution-post-heading strong {color:#d9e3f2}
 .execution-excerpt {color:#c2cedd}
+.wm-evidence {
+  min-width:0;
+  margin-top:6px;
+  padding-top:7px;
+  border-top:1px solid #32475b;
+  font-size:12px;
+  line-height:1.6;
+  overflow-wrap:anywhere;
+}
+.wm-evidence > h4 {margin:0 0 4px;font-size:13px;color:#b5d7ff}
+.wm-evidence > .wm-text {font-variant-numeric:tabular-nums}
+.wm-evidence > .wm-text + .wm-source {margin-top:5px}
+.wm-evidence .wm-source:not([data-floor]) .wm-link {white-space:normal}
 .execution-card summary, .execution-options summary {cursor:pointer;color:#b3ceff}
 .execution-card .execution-settings {margin-left:auto;font-size:12px;padding:4px 8px}
 .mi-opinions label[hidden], .wm-dialog .execution-options[hidden], .live-dialog .wm-reply-options[hidden],
