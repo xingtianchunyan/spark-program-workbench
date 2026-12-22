@@ -150,6 +150,90 @@ class MinutesTableTests(unittest.TestCase):
         self.assertNotIn('较早进展', normal.inner_text())
         self.assertNotIn('待处理', normal.inner_text())
 
+    def test_evidence_sections_match_in_weekly_detail_and_editor(self):
+        p = self.page
+        p.set_default_timeout(8000)
+        p.set_viewport_size(dict(width=360, height=780))
+        topic = 'https://talk.nervos.org/t/10997'
+        info = dict(
+            scene='milestone', scenes={'milestone': ['通过评审']}, request_floor='19',
+            primary_summary='改进 RPC 和界面', grant_usd='1000', grant_ckb='679348',
+            paid_ckb='169838', reserved_ckb=0, grant_source=topic + '/2',
+            review_items=[
+                dict(floor='7', kind='progress', status='reference', summary='M2 里程碑已完成'),
+                dict(floor='15', kind='question', status='open', summary='邀请用户反馈'),
+                dict(floor='19', kind='supplement', status='open', summary='改进 RPC 和界面')],
+            checklist='测试铸造时间', follow_up='继续跟进使用反馈',
+            evidence='\n'.join([
+                '#2 委员会立项公告 · 1000 USD / 679348 CKB',
+                '#4 链上收款输出 · 135870 CKB', '#6 链上收款输出 · 33968 CKB',
+                '#2 委员会范围调整，待核对 · 确认预算', '#1 原提案，须核对最终约定 · 四个里程碑',
+                '#7 申请人提交，待核验 · https://demo.invalid/',
+                '#15 申请人提交，待核验 · https://demo.invalid/',
+                '#19 申请人提交，待核验 · 改进 RPC 和界面',
+                '仓库 · https://github.com/owner/seedsong']))
+        p.evaluate("""info=>{
+          Object.assign(week.rows[0], {topic_id:'10997', project:'Seedsong', phase:'in_progress',
+            source:'pending', execution:info, decision:''});
+          render();
+        }""", info)
+        row = p.locator('.wm-row[data-key="ok"]')
+        row.locator('.wm-toggle').click()
+        card = row.locator('.execution-card details[data-section=evidence]')
+        self.assertFalse(card.evaluate('node=>node.open'))
+        card.locator('summary').click()
+        expected = [topic + '/' + n for n in ('2','6','4','19','15','7','1')]
+        self.assertTrue(card.evaluate('el=>el.scrollWidth<=el.clientWidth+1'))
+        p.evaluate('render()')
+        self.assertTrue(card.evaluate('node=>node.open'))
+        row.locator('.wm-edit').click()
+        p.locator('.wm-decision').select_option('通过评审')
+        summary = p.locator('.wm-request-summary')
+        summary.fill('保留手填申请')
+        editor = p.locator('.wm-dialog details[data-section=evidence]')
+        editor.locator('summary').click()
+        for details in (card, editor):
+            self.assertEqual(details.locator('[data-evidence-section] > h4').all_text_contents(),
+                             ['资金与批准依据', '申请人提交材料', '原提案与跟进要求'])
+            self.assertEqual(details.locator('a[href^="https://talk.nervos.org/t/"]').evaluate_all(
+                'nodes=>nodes.map(n=>n.href)'), expected)
+            funds = details.locator('[data-evidence-section=funds]').inner_text()
+            for item in ('1000 USD', '679348 CKB', '实付 169838 CKB', '已批未付 0 CKB',
+                         '立项通知', '135870 CKB', '33968 CKB', '链上收款输出'):
+                self.assertIn(item, funds)
+            self.assertNotIn('待核材料', funds)
+            self.assertIn('收款输出合计与实付一致', funds)
+            materials = details.locator('[data-evidence-section=materials]').inner_text()
+            for item in ('M2 里程碑已完成', '邀请用户反馈', '改进 RPC 和界面'):
+                self.assertIn(item, materials)
+            originals = details.locator('[data-evidence-section=originals]')
+            for item in ('四个里程碑', '测试铸造时间', '继续跟进使用反馈'):
+                self.assertIn(item, originals.inner_text())
+            self.assertEqual(originals.locator('a[href^="https://github.com/"]').get_attribute('href'),
+                             'https://github.com/owner/seedsong')
+        self.assertEqual(summary.input_value(), '保留手填申请')
+        self.assertEqual(p.locator('.wm-request-floor').input_value(), '19')
+        self.assertEqual(p.locator('.wm-paid-ckb').input_value(), '169838')
+        self.assertEqual(p.locator('.wm-reserved-ckb').input_value(), '0')
+        self.assertEqual(p.evaluate('week.rows[0].execution'), info)
+
+    def test_evidence_without_posts_preserves_final_receipt_and_hides_empty_sections(self):
+        p = self.page
+        p.evaluate("""() => {
+          const settled={review_scene:'final', decision:'通过并结项', grant_usd:'700',
+            grant_ckb:'697634', paid_ckb:'139527', reserved_ckb:0,
+            settlement_receipt:{amount:'558107',tx_hash:'0x'+'a'.repeat(64)}};
+          document.body.replaceChildren(MinutesTable.reviewCard(settled,'10644'),
+                                        MinutesTable.reviewCard({follow_up:'补发清单'},'100'));
+        }""")
+        settled, notes = p.locator('.execution-card details[data-section=evidence]').all()
+        self.assertEqual(settled.locator('h4').all_text_contents(), ['资金与批准依据'])
+        for text in ('尾款前实付 139527 CKB', '本次实付 558107 CKB', '已批未付 0 CKB'):
+            self.assertIn(text, settled.text_content())
+        self.assertNotIn('0x', settled.text_content())
+        self.assertEqual(notes.locator('h4').all_text_contents(), ['原提案与跟进要求'])
+        self.assertIn('补发清单', notes.text_content())
+
     def test_new_resolution_uses_only_primary_summary_and_edits_keep_the_saved_text(self):
         p = self.page
         p.set_default_timeout(8000)
