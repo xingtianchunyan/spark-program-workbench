@@ -14,7 +14,7 @@ from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
 from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
-from . import execution_replies, template_catalog, settlement, reply_brief, clarification, resubmission
+from . import execution_replies, template_catalog, settlement, reply_brief, clarification, resubmission, pending_timeout
 from .execution_decisions import FUNDING, INTERIM, check_execution, valid_funding
 
 
@@ -431,7 +431,16 @@ def merged_templates() -> dict:
                  *draft_templates.REPORT_FORMATS, "周报互动-鼓励", "周报互动-轻柔提醒", "周报互动-压力提醒", "周报互动-最后通牒"):
         if name in merged:
             merged[name]["minutes_template"] = True
-    return template_catalog.catalog(merged, data)
+    # Procedural closure uses a fixed notice. Never terminate an existing grant.
+    merged[pending_timeout.TEMPLATE] = {
+        "desc": "仅关闭未立项且申请人超时未回复的提案。", "template": pending_timeout.BODY,
+        "source_text": pending_timeout.BODY, "minutes_template": True,
+        "structure": {"kind": "reply", "opening": "en", "knowledge": "off", "ending_language": "off",
+                      "sections": {"decision": pending_timeout.BODY, "closing": draft_templates.LIAISON_SIGNATURE}},
+    }
+    items = template_catalog.catalog(merged, data)
+    items[pending_timeout.TEMPLATE].update(can_edit=False, can_select=False, can_batch_select=False)
+    return items
 
 
 def save_template(name: str, original: str, desc: str, content: str,
@@ -750,7 +759,9 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     short_completion = (scene == "final" and resolution["decision"] in execution_replies.COMPLETIONS
                         and resolution.get("notice_format", "short") != "report")
     execution = bool(scene) or (resolution or {}).get("decision") in draft_situations.EXECUTION
+    timeout_notice = (resolution or {}).get("decision") == pending_timeout.DECISION
     interim = (resolution or {}).get("decision") == INTERIM
+    fixed_reply = interim or timeout_notice
     resolution_only = bool(resolution and (draft_situations.structured(resolution) or resolution.get("weekly_phase")
                                            or payload.get("minutes_batch")))
     opinion_material = None if resolution_only else public_opinions
@@ -792,7 +803,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     if execution:
         weekly_material = None
         supplement_content = ""
-    if interim:
+    if fixed_reply:
         recent = draft_templates.latest_applicant_reply(topic_full, history)
         sample = str((recent or {}).get("text") or post.get("content") or post.get("title") or "")
         chinese = len(re.findall(r"[\u4e00-\u9fff]", sample)) > len(re.findall(r"[A-Za-z]+", sample))
@@ -812,12 +823,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             and structure["sections"].get("closing") == draft_templates.LIAISON_SIGNATURE):
         structure = {**structure, "sections": {**structure["sections"], "closing": draft_templates.ZZ_SIGNATURE}}
     kind = structure["kind"]
-    mode = "off" if payment or interim or short_completion else str(payload.get("knowledge_mode") or structure["knowledge"])
+    mode = "off" if payment or fixed_reply or short_completion else str(payload.get("knowledge_mode") or structure["knowledge"])
     if mode not in draft_templates.KNOWLEDGE_MODES:
         raise ValueError("知识检索方式无效")
     profile = drafting_characters.public_profile(character)
     formal = choice.get("formal_decision") or (resolution or {}).get("decision")
-    liaison = (kind == "reply" and not payment and not interim and
+    liaison = (kind == "reply" and not payment and not fixed_reply and
                (profile["id"] == "xingtianchunyan" or template_name == approval_notice.ROLE))
     approval = None
     # A confirmed application carries the same financial terms regardless of the
@@ -842,7 +853,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     elif payload.get("approval_terms") is not None:
         raise ValueError("立项结论或材料已变化，请重新核对后起草")
     writing = None
-    if formal and kind == "reply" and not payment and not interim:
+    if formal and kind == "reply" and not payment and not fixed_reply:
         opinion_material, writing = committee_writing.prepare(
             (committee_opinions if not resolution_only else None) or {"items": [], "votes": {}},
             formal, payload, signer, profile,
@@ -860,7 +871,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             writing["warnings"].append("人工补充中标为内部的内容已排除")
         if writing["mode"] == "edit" and mode == "auto":
             mode = "off"
-    elif not interim and (payload.get("writing_mode") or payload.get("writing_base")):
+    elif not fixed_reply and (payload.get("writing_mode") or payload.get("writing_base")):
         raise ValueError("当前议项已变化，请重新核对起草方式")
     if approval:
         writing["warnings"].extend(approval["warnings"])
@@ -869,7 +880,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     notes = f"{opinion_notes}\n{public_note}\n{supplement_content}"
     if writing and writing["mode"] == "brief" and mode == "auto":
         mode = "off"
-    sources = [] if interim or short_completion else draft_templates.select_knowledge(
+    sources = [] if fixed_reply or short_completion else draft_templates.select_knowledge(
         tracker, mode, kind, post, notes, scopes=knowledge_scopes())
     if writing and mode != "off":
         technical = set(re.findall(r"\b[A-Z][A-Z0-9]{2,}\b", notes)) - {"CKB", "USD"}
@@ -906,11 +917,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     direct_progress = (template_name.startswith("周报互动-")
                        or template.get("role_template", {}).get("matter") == "progress")
     opening = draft_templates.opening_text(structure, history, post.get("author") or "",
-                                          greeting_only=execution or direct_progress or first_rejection or bool(pending))
+                                          greeting_only=timeout_notice or execution or direct_progress or first_rejection or bool(pending))
     if first_rejection:
         opening = "\n\n".join(filter(None, (opening, rejection["first"])))
     ending_key, ending = draft_templates.reply_ending(structure, history)
-    if pending or execution:
+    if timeout_notice or pending or execution:
         ending_key = ending = ""
     if approval:
         opening = draft_templates.opening_text(structure, history, post.get("author") or "", greeting_only=True)
@@ -931,7 +942,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             if language not in ("en", "zh"):
                 language = structure["opening"]
             signature = drafting_characters.reply_signature(signer, language, signature, kind)
-    if interim:
+    if fixed_reply:
         signature = drafting_characters.reply_signature(
             signer, language, draft_templates.LIAISON_SIGNATURE, "reply") if signer else ""
     if payment:
@@ -1024,9 +1035,12 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             style += "\n" + reference_style["guide"]
     fixed_body = ""
     interim_text = ""
-    if interim:
-        body = ("谢谢你提交材料。委员会已收到，目前仍在评审中。" if language == "zh" else
-                "Thank you for the update. The committee has received it and is still reviewing it.")
+    if fixed_reply:
+        if timeout_notice:
+            body = pending_timeout.NOTE if language == "zh" else pending_timeout.BODY
+        else:
+            body = ("谢谢你提交材料。委员会已收到，目前仍在评审中。" if language == "zh" else
+                    "Thank you for the update. The committee has received it and is still reviewing it.")
         context["fixed_decision"] = body
         interim_text = "\n\n".join(filter(None, (opening, body, signature)))
         stages = []
@@ -1992,6 +2006,7 @@ def meeting_items_refresh() -> dict:
     snapshots = {}
     author_floors = {}
     observations = {}
+    pending_observations = {}
     tracking = {str(item.get("topic_id")): item for item in project_tracking.load().get("projects") or []
                 if isinstance(item, dict)}
     meeting_items: dict[str, list] = {key: [] for key in _MEETING_BUCKETS}
@@ -2003,6 +2018,8 @@ def meeting_items_refresh() -> dict:
         if not post_id or not url or str(post_id) in seen:
             continue
         seen.add(str(post_id))
+        if cat_key == "pending":
+            pending_observations[str(post_id)] = pending_timeout.observe([], COMMITTEE_MEMBERS, incomplete=True)
         if cat_key == "in_progress":
             # A partial or failed refresh may flag a recheck, never a missed deadline.
             failed = execution_signals.observe([], "", tracking.get(str(post_id), {}), incomplete=True)
@@ -2016,6 +2033,9 @@ def meeting_items_refresh() -> dict:
             continue
 
         incomplete = getattr(posts_list, "incomplete", False)
+        if cat_key == "pending":
+            pending_observations[str(post_id)] = pending_timeout.observe(
+                posts_list, COMMITTEE_MEMBERS, incomplete=incomplete)
         posts_list = [p for p in posts_list if isinstance(p.get("post_number"), int)
                       and not p.get("deleted_at") and p.get("post_type",1)==1]
         main = next((p for p in posts_list if p["post_number"]==1),None)
@@ -2105,6 +2125,7 @@ def meeting_items_refresh() -> dict:
     _APPLICANT_SNAPSHOT = snapshots
     _EXECUTION_SNAPSHOT = (applicant_updates, observations)
     _MEETING_ITEMS["applicant_updates"] = applicant_updates
+    _MEETING_ITEMS["pending_observations"] = pending_observations
     _MEETING_ITEMS["author_floors"] = author_floors
     _MEETING_ITEMS["items"] = meeting_items
     _MEETING_ITEMS["updated_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")

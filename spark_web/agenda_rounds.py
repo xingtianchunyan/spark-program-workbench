@@ -74,7 +74,8 @@ def context(conn, topic, week, info):
     current, post = project_carry(info, week, posts)
     rows = conn.execute("""SELECT username,decision,note,updated_at FROM meeting_opinions
                            WHERE topic_id=? AND week=?""", (topic, week))
-    items = merge(current, rows)
+    from .review_reconcile import projected
+    items = projected(conn,topic,week,current,merge(current, rows))
     return current, items, inactive_publication(current, week, post, items)
 
 
@@ -105,7 +106,8 @@ def weekly_context(conn, week):
     for row in conn.execute("SELECT topic_id,data FROM agenda_rounds WHERE week=? ORDER BY rowid", (week,)):
         topic = row["topic_id"]
         info, post = project_carry(json.loads(row["data"]), week, published.get(topic, ()))
-        groups[topic] = merge(info, groups.get(topic, []))
+        from .review_reconcile import projected
+        groups[topic] = projected(conn,topic,week,info,merge(info, groups.get(topic, [])))
         rounds[topic] = dict(info, prior_publication=inactive_publication(info, week, post, groups[topic]))
     return groups, rounds
 
@@ -137,8 +139,9 @@ def archive(conn, topic, week, info, now, reason):
 
 def sync(conn, week, cards, pre, now):
     """Synchronize only known agenda cards. A project absent from a weekly report is not withdrawn."""
-    from . import business_records, weekly_minutes
+    from . import business_records, weekly_minutes, review_reconcile
 
+    associations = review_reconcile.links(conn)
     previous = {}
     for row in conn.execute("SELECT * FROM agenda_rounds WHERE week<? ORDER BY week",(week,)):
         previous[row["topic_id"]] = (row["week"],json.loads(row["data"]))
@@ -216,7 +219,8 @@ def sync(conn, week, cards, pre, now):
             if card.get("execution_terminal"):
                 reason = ""
             info["execution_materials"] = materials
-        if reason and bucket in ("pending","in_progress"):
+        linked = associations.get((week, topic), {})
+        if reason and (bucket in ("pending","in_progress") or linked.get("later") == week):
             archive(conn,topic,week,info,now,reason)
             info["handled_posts"] = publications(conn,topic,week)
         elif reason or (floor>1 and not baseline and info["inherited"]):

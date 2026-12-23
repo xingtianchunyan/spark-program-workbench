@@ -116,7 +116,7 @@ def _paid_amount(options, receipt, zh, *, short=False):
     return amount
 
 
-def completion_notice(project, amount, tx_hash="", *, partial=False, zh=False, pending=""):
+def completion_notice(project, amount, tx_hash="", *, partial=False, zh=False, pending="", correction=False):
     """Fixed short notice and template preview. A verified transaction gates receipt wording."""
     if zh:
         if partial:
@@ -131,6 +131,10 @@ def completion_notice(project, amount, tx_hash="", *, partial=False, zh=False, p
     else:
         result = ("The committee has completed its final review. "
                   f"Congratulations on the successful completion of {project or 'your project'}!")
+    if partial and correction:
+        result = (f"委员会已同意按已验收的部分为{project or '该项目'}结项。未获批准的余额不再发放。请在结项后补正报告。" if zh else
+                  f"We have approved the completion of {project or 'the project'} for the accepted work. "
+                  "The unapproved balance will not be disbursed. Please submit the report corrections after closure.")
     paragraphs = [result]
     if tx_hash:
         paragraphs.append(f"尾款 {amount} 已发放。" if zh else f"The final installment of {amount} has been disbursed.")
@@ -165,6 +169,12 @@ def settlement_balance(options, receipt=None):
         lines.append(f"The committee approved a final payment of {_number(options['payout_ckb'])} CKB in this review.")
     else:
         lines.append("The entire grant was already covered by earlier approvals.")
+    if options.get("settlement_basis"):
+        from .execution_funds import _balances, _ckb, _totals, _units
+        total = _totals(options)[1]
+        accepted = sum(_balances(options)) + _units(options["payout_ckb"], "本次批准")
+        lines.append(f"Cumulative funding approved is {_number(_ckb(accepted))} CKB. "
+                     f"The remaining {_number(_ckb(total - accepted))} CKB will not be disbursed.")
     return " ".join(lines)
 
 
@@ -201,6 +211,9 @@ def _review_decision(row, options, zh, receipt=None, project=""):
     if options.get("notice_format") == "report" and decision in COMPLETIONS:
         # The report's Budget Utilization section includes the full financial breakdown.
         if decision == "部分通过并结项":
+            if options.get("settlement_condition") == "after":
+                return outcome + ("请在结项后补正报告，未获批准的余额不再拨付。" if zh else
+                                  " Please correct the report after closure. The unapproved balance will not be awarded.")
             return (outcome + "未完成部分无需继续交付，未获批准的余额不再拨付。" if zh else
                     outcome + " No further work is required. The unapproved balance will not be awarded.")
         return outcome
@@ -218,6 +231,7 @@ def _review_decision(row, options, zh, receipt=None, project=""):
             amount = _paid_amount(options, receipt, zh, short=True)
         return completion_notice(project, amount, receipt["tx_hash"] if receipt else "",
                                  partial=decision == "部分通过并结项", zh=zh,
+                                 correction=options.get("settlement_condition") == "after",
                                  pending=_number(pending) + " CKB" if pending else "")
     sentences = [outcome]
     if amount:
@@ -307,6 +321,8 @@ def reply_instructions(situation, fixed):
                          "只输出有材料支撑的其他章节。未核验事项不可标记为已验证。")
             if decision == "部分通过并结项":
                 parts.append("清晰区分已验收和未完成的范围。已准予结项，无需继续交付未完成部分。")
+                if options.get("settlement_condition") == "after":
+                    parts.append("仅将已确认的报告补正事项作为结项后跟进要求，不得写成结项或支付的前置条件。")
         elif decision == "提醒更新":
             parts.append({"first": "这是首次更新提醒，不提恢复更新、再次催促或关停。",
                           "gentle": "请恢复进展更新，不发出警告。", "strong": "沿用有记录的联系事实，明确询问当前进展。",

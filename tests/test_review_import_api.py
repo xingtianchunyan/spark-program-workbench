@@ -135,6 +135,50 @@ class ReviewImportApiTests(unittest.TestCase):
         )
         self.assertEqual(self.store.review_drafts(), [])
 
+    def test_attach_to_original_week_and_check_source_revision(self):
+        resolution = dict(project="MeterNet", decision="拒绝", main_post_url="https://talk.nervos.org/t/11041")
+        meeting = dict(id="old", date="2026-12-15", resolutions=[resolution])
+        with patch.object(server.legacy, "load_data", return_value={"meetings": [meeting]}), \
+                patch.object(server.legacy, "load_cache", return_value={}), \
+                patch.object(server.project_tracking, "load", return_value={}):
+            status, queue = self.call("/api/drafts?work=1")
+            self.assertEqual(status, 200, queue)
+            source, = queue["undrafted"]
+            self.assertEqual(source["week"], "2026-12-09")
+            data = dict(source=source, topic_id="11041", content="Your application was declined.")
+            self.assertEqual(self.call("/api/drafts", dict(data, topic_id="11042"))[0], 409)
+            self.assertEqual(self.call("/api/drafts", dict(data, source=dict(source, revision="old")))[0], 409)
+            status, saved = self.call("/api/drafts", data)
+            self.assertEqual(status, 200, saved)
+            draft = self.store.review_document(saved["id"], "operator")
+            self.assertEqual(draft["reply_week"], source["week"])
+            self.assertEqual(draft["basis"]["resolution"]["decision"], "拒绝")
+            self.assertEqual(self.call("/api/drafts", data)[0], 409)
+            queue = self.call("/api/drafts?work=1")[1]
+            self.assertEqual(queue["undrafted"], [])
+            self.assertEqual(queue["drafts"][0]["publish_stage"], "待我审阅")
+            resolution["decision"] = "待定"
+            queue = self.call("/api/drafts?work=1")[1]
+            self.assertEqual(queue["drafts"][0]["publish_stage"], "依据变化待复核")
+
+    def test_plan_is_operator_only_and_cannot_overwrite_another_tab(self):
+        did = self.store.save_review_draft("701", "Alpha", "", "", "draft")
+        doc = self.store.review_document(did, "operator")
+        payload = dict(id=did, revision=doc["revision"], previous="", publish_on="2026-12-17")
+        path = "/api/drafts/plan"
+        self.assertEqual(self.call(path, payload, user="viewer")[0], 403)
+        self.assertEqual(self.call(path, payload, csrf=False)[0], 403)
+        self.assertEqual(self.call(path, dict(payload, publish_on="2026-02-30"))[0], 400)
+        self.assertEqual(self.call(path, payload)[0], 200)
+        self.assertEqual(self.call(path, payload)[0], 409)
+        self.store.mark_review_draft(did, "operator")
+        with patch("spark_web.publication_work.today", return_value="2026-12-18"):
+            pending = self.call("/api/drafts?status=pending")[1]
+            self.assertEqual(pending["drafts"], [])
+            self.assertEqual(pending["publication_due"], 1)
+        self.assertEqual(self.call(path, dict(payload, previous="2026-12-17", publish_on=""))[0], 200)
+        self.assertIsNone(self.store.review_document(did)["publish_on"])
+
     def test_manual_http_save_always_creates_a_new_draft(self):
         payload = {"topic_url": "https://talk.nervos.org/t/703", "title": "First", "content": "original"}
         first_status, first = self.call("/api/drafts", payload)

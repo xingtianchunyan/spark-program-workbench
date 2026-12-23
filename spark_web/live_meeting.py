@@ -69,6 +69,8 @@ def guard_opinion(conn, member, week, topic, number, meeting):
                     if own else None)
         if own and own.get("review_scene"):
             snapshot.update(review_scene=own["review_scene"], budget=own.get("budget", ""))
+            if own.get("budget_basis"):
+                snapshot["budget_basis"] = own["budget_basis"]
             expected = meeting["expected_own"]
             if isinstance(expected, dict) and expected.get("review_scene"):
                 expected = dict(expected, budget=expected.get("budget", ""))
@@ -138,6 +140,11 @@ def _view(conn, member, week, session, host_seen, now):
                            suggested_note="" if stale else weekly_minutes.suggested_note(conn, topic, week))
     if card["bucket"] == "in_progress":
         view["current"]["execution"] = execution_context.describe(conn, topic, week)
+    elif card["bucket"] == "pending" and not stale:
+        from . import pending_timeout
+        data = pending_timeout.read(conn, topic)
+        if data.get("state") == "overdue" and not next(pending_timeout.recorded(conn, topic, data), None):
+            view["current"].update(timeout_hint=pending_timeout.hint(data), timeout_basis=data["key"])
     # A stale dialog cannot confirm new votes or acknowledge a newly busy member.
     view["token"] = checksum([session["session_id"], session["revision"], topic, info, opinions,
                               closed, view["busy"], view["current"]])
@@ -269,6 +276,7 @@ def action(store, member, week, data):
         raise ValueError("会议操作格式无效")
     op = data.get("action")
     with store.transaction() as conn:
+        from . import review_calendar
         now, at = time.time(), utcnow()
         session, host_seen = _load(conn, week)
         details = {"week": week}
@@ -277,7 +285,16 @@ def action(store, member, week, data):
                 raise ReviewConflict("已有主持人，请加入正在进行的会议")
             if conn.execute("SELECT 1 FROM live_meeting WHERE week>?", (week,)).fetchone():
                 raise ReviewConflict("请刷新并打开本周议程")
+            if data.get("material_week"):
+                review_calendar.start(conn, week, at)
+                links = review_calendar.routes(conn, data["material_week"])
+                for topic in data.get("topics", ()):
+                    link = links.get(str(topic), {})
+                    if link.get("week", data["material_week"]) != week:
+                        raise ReviewConflict("会议材料或评审归属已变化，请刷新")
             session = _start(conn, member, week, data.get("topics"))
+            if data.get("material_week"):
+                session["scheduled_session"] = True
             details["count"] = len(session["queue"])
         else:
             if (not session or session["session_id"] != data.get("session_id")
@@ -316,6 +333,14 @@ def action(store, member, week, data):
                     details.update(_select_draft(conn, week, session, view, data))
                 elif op == "end":
                     details.update(_end(conn, week, session, view, data))
+                    if session.get("scheduled_session"):
+                        keep = [card["topic_id"] for card in session["completed"]
+                                if card.get("defer") or card.get("skipped")]
+                        keep.extend(c["topic_id"] for c in session["queue"][view["index"]:])
+                        original = review_calendar.get(conn, review_calendar.EVENT+week)
+                        required = set(original.get("due", keep))
+                        keep = [t for t in keep if t in required or agenda_rounds.effective(conn, t, week)]
+                        review_calendar.finish(conn, week, at, keep)
                 else:
                     raise ValueError("无效的会议操作")
             session["revision"] += 1

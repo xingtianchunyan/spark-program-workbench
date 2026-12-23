@@ -70,6 +70,9 @@ class MeetingRehearsal(unittest.TestCase):
         session = site["session"]
         self.assertFalse(site["config"]["notion_configured"])
         self.assertEqual(session["auth_method"], "demo")
+        calendar = request("meeting-calendar")
+        self.assertTrue(calendar["can_reconcile"])
+        self.assertEqual(request("review-reconcile")["week"], calendar["week"])
         extension = {"Origin": "chrome-extension://" + "a"*32, "X-Spark-Demo": "1"}
         panel = request("review-panel", headers=extension)
         self.assertTrue(panel["demo"])
@@ -84,6 +87,7 @@ class MeetingRehearsal(unittest.TestCase):
             ("review-panel", None, {"Origin": extension["Origin"]}),
             ("drafts/publication", {}, {}), ("notion/overview", None, {}),
             ("demo-role", {"member": "hanssen"}, extension),
+            ("review-reconcile", None, extension), ("meeting-calendar", {}, extension),
             ("ai/draft", {}, {"X-CSRF-Token": "invalid"}),
         ):
             with self.subTest(route=route), self.assertRaises(HTTPError) as error:

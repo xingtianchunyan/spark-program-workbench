@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import json
 import os
 
-from . import approval_notice, business_records, execution_decisions, execution_funds, legacy, meeting_drafts
+from . import approval_notice, business_records, execution_decisions, execution_funds, legacy, meeting_drafts, pending_timeout
 from .storage import ReviewConflict
 
 _FIELDS = ("project", "decision", "round", "budget", "note", "main_post_url", "talk_url")
@@ -109,6 +109,7 @@ def _replace(meetings, row, fields):
         item["weekly_phase"] = row["phase"]
     for key in execution_decisions.REPLY_FIELDS:
         item.pop(key, None)
+    item.pop("timeout_basis", None)
     item.update(fields)
     return source
 
@@ -129,7 +130,13 @@ def _supplement(meetings, week, row, fields):
 
 
 def save(conn, week, row, payload):
+    from . import review_reconcile
+    if row.get("reconcile_mode") == "late_round" and row.get("past_round"):
+        raise ReviewConflict("旧材料评审仅供查阅，请在原期当前轮次记录决议")
     fields = _fields(row, payload)
+    for target in {row.get("topic_id"), business_records.meeting_topic(fields)}:
+        if target:
+            review_reconcile.guard(conn, target, week, resolution=True)
     if row.get("reopen_required") and fields["decision"]:
         raise ReviewConflict("此前已发布，请先开启新一轮评审，当前可先保存备注")
     manual = row["source"] == "manual"
@@ -155,6 +162,14 @@ def save(conn, week, row, payload):
         raise ReviewConflict("会议中的决议请由主持人确认，当前可先保存备注")
     data = legacy.load_data()
     meetings = data.setdefault("meetings", [])
+    if fields["decision"] == pending_timeout.DECISION:
+        if (not row.get("pending_timeout") or business_records.meeting_topic(fields) != row["topic_id"] or
+                business_records.round_number(fields["round"] or row["round"]) != row["round"]
+                or row.get("past_round") or row.get("terminal_stage") or row.get("status") == "已发布"):
+            raise ValueError("请在当前 Pending 提案的有效轮次中核对超时关停")
+        fields["weekly_phase"] = row["phase"]
+        pending_timeout.bind(conn, row["topic_id"], week, fields, row.get("majority", ""),
+                             meetings=meetings, editing=manual)
     old_approval = row.get("review_scene") and row.get("funding_action") in ("approve", "all")
     if old_approval or fields.get("review_scene") and fields.get("funding_action") in ("approve", "all"):
         topic = business_records.meeting_topic(fields)

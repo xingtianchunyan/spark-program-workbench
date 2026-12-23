@@ -3,7 +3,8 @@ from decimal import Decimal
 import re
 
 from .committee_writing import public_text
-from . import settlement
+from . import settlement, pending_timeout
+from .execution_funds import PARTIAL_INPUTS
 from .execution_scenes import BALLOTS, COMMUNICATION, SCENES, SETTLEMENT
 
 COMBINED = "通过评审 + 同意拨款"
@@ -13,7 +14,7 @@ _APPROVAL = frozenset(("通过", "有条件通过", "待定", "拒绝"))
 _EXECUTION = FUNDING | {"通过评审", "未通过评审", "提醒更新", "暂无沟通", "完成", "关闭", INTERIM}
 _PHASES = {
     "in_progress": _EXECUTION,
-    "pending": _APPROVAL | {"暂无沟通"},
+    "pending": _APPROVAL | {"暂无沟通", pending_timeout.DECISION},
     "pre_review": _APPROVAL,
     "submitted": _APPROVAL,
     # Imported records without a known phase support either set of final decisions.
@@ -25,7 +26,7 @@ LEGACY_FIELDS = ("reply_matter", "funding_action", "milestone_id", "reminder_lev
                 "notice_format", "closure_scope")
 GRANT_FIELDS = ("grant_usd", "grant_ckb", "paid_ckb", "reserved_ckb", "grant_source", "payout_ckb")
 DETAIL_FIELDS = ("review_scene", "request_floor", "request_hash", "request_summary", "checklist", "follow_up", "internal_note")
-REPLY_FIELDS = LEGACY_FIELDS + GRANT_FIELDS + DETAIL_FIELDS + settlement.FIELDS + ("resubmission",)
+REPLY_FIELDS = LEGACY_FIELDS + GRANT_FIELDS + DETAIL_FIELDS + settlement.FIELDS + PARTIAL_INPUTS + ("resubmission",)
 _MATTERS = {
     "通过评审": ("milestone",), COMBINED: ("milestone",),
     "未通过评审": ("milestone", "funding", "completion"),
@@ -37,7 +38,7 @@ def reply_options(row):
     """Interpret only explicit choices within a decision. Never infer authority from prose."""
     if row.get("review_scene"):
         return _scene_options(row)
-    if any(row.get(k) for k in GRANT_FIELDS + DETAIL_FIELDS + settlement.FIELDS):
+    if any(row.get(k) for k in GRANT_FIELDS + DETAIL_FIELDS + settlement.FIELDS + PARTIAL_INPUTS):
         raise ValueError("请选择本次执行评审事项")
     chosen = {}
     for key in REPLY_FIELDS:
@@ -47,6 +48,10 @@ def reply_options(row):
         if value.strip():
             chosen[key] = value.strip()
     phase = row.get("weekly_phase") or row.get("phase")
+    if row.get("decision") == pending_timeout.DECISION:
+        if phase != "pending" or row.get("budget") or chosen:
+            raise ValueError("超时关停仅适用于 Pending 提案，不填写预算、拨款或重提许可")
+        return {}
     if "resubmission" in chosen:
         if (row.get("decision") != "拒绝" or phase not in (None, "", "pre_review", "submitted", "pending")
                 or len(chosen) != 1 or chosen["resubmission"] not in ("allow", "deny", "unspecified")):
@@ -174,7 +179,7 @@ def check_vote(phase, decision, majority, scene=""):
                 return
             raise ValueError("已有明确多数，不能确认为待定论")
         expected = "拒绝" if decision in ("未通过评审", "关闭") else "通过"
-    elif decision == "暂无沟通" and majority in ("", "待定"):
+    elif decision in ("暂无沟通", pending_timeout.DECISION) and majority in ("", "待定"):
         return
     else:
         expected = "通过" if decision == "有条件通过" else decision
@@ -238,6 +243,7 @@ def _scene_options(row):
         raise ValueError("本项无需填写金额，全部尾款将按立项总量核算")
     if action in ("all", "approve"):
         options.update({k: requested[k] for k in GRANT_FIELDS[:-1] if k in requested})
+        options.update({k: requested[k] for k in PARTIAL_INPUTS if k in requested})
         options["payout_ckb"] = calculate(dict(row, **options))
         if requested.get("payout_ckb", options["payout_ckb"]) != options["payout_ckb"]:
             raise ValueError("本次 CKB 数量已变化，请重新核对")
