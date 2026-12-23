@@ -88,6 +88,33 @@ class CommentApplyFrontend(unittest.TestCase):
         self.assertIn("待复核", self.page.locator("#reviewLamp").inner_text())
         self.assertEqual(self.page.locator("[data-adopt-kind], [data-manual-apply]").count(), 0)
 
+    def test_cross_week_plans_and_publication_recheck(self):
+        page = self.page
+        page.add_script_tag(content=(STATIC / "publication_work.js").read_text("utf-8"))
+        current = dict(DRAFT, comments=[], reply_number=1, publish_stage="待我审阅")
+        self.show(current, LIAISON)
+        page.evaluate("refreshReviewQueues()")
+        self.assertEqual(page.locator("#reviewWeek").input_value(), "*")
+        self.assertIn("全部未办 · 1", page.locator("#publicationSummary").inner_text())
+        self.response = dict(current, publish_on="2026-12-17", publish_due="逾期")
+        page.locator("#publishOn").fill("2026-12-17")
+        page.locator("#publicationPlan button[type=submit]").click()
+        page.wait_for_function("!reviewBusy && reviewDocument.publish_on==='2026-12-17'")
+        self.assertEqual(self.calls[-1], ("/api/drafts/plan",
+            dict(id=12, revision="r1", previous="", publish_on="2026-12-17")))
+        self.assertIn("逾期", page.locator("#publicationSummary").inner_text())
+        self.show(dict(current, viewer_status="reviewed"), LIAISON)
+        self.current = dict(current, viewer_status="reviewed", record_alerts=["会议决议已变化"])
+        page.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText:()=>{window.sent=true}}})")
+        page.locator("#reviewCopyDraft").click()
+        page.wait_for_function("reviewDocument.record_alerts?.length===1")
+        self.assertFalse(page.evaluate("!!window.sent"))
+        self.assertIn("会议决议已变化", page.locator("#recordWarning").text_content())
+        self.show(dict(current, viewer_status="published", published_post_id=23,
+                       published_at="2026-12-17T05:05:05Z", publish_stage="已发布"), LIAISON)
+        self.assertTrue(page.locator("#publicationPlan").is_hidden())
+        self.assertIn("实际发帖", page.locator("#publicationDate").text_content())
+
     def test_wording_selection_and_peer_apply(self):
         page = self.page
         self.show(dict(DRAFT, comments=[]), "hanssen")

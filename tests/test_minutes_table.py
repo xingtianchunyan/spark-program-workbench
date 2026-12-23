@@ -257,6 +257,25 @@ class MinutesTableTests(unittest.TestCase):
         self.assertEqual(p.locator('.wm-request-floor').input_value(), '18')
         self.assertEqual(p.locator('.wm-request-summary').input_value(), '人工核对的原申请')
 
+    def test_pending_timeout_confirmation_is_an_explicit_non_funding_choice(self):
+        p = self.page
+        p.set_default_timeout(12000)
+        p.evaluate("""Object.assign(week.rows[1], {majority:'', pending_timeout:'checked',
+          can_close_timeout:true, timeout_hint:'委员会要求 #2，超过两个月', reason:'请核对'});render()""")
+        p.locator(".wm-confirm").click()
+        self.assertEqual(p.locator(".wm-decision").input_value(), "")
+        p.locator(".wm-decision").select_option("因超时关停")
+        self.assertIn("委员会要求 #2", p.locator(".wm-dialog").inner_text())
+        self.assertFalse(p.locator(".wm-budget").is_visible())
+        self.assertFalse(p.locator(".wm-resubmission").is_visible())
+        self.assertIn("关闭本次申请", p.locator(".wm-note").input_value())
+        p.locator(".wm-save").click()
+        p.locator(".wm-dialog").wait_for(state="detached")
+        fields = p.evaluate("calls.find(x=>x[0]==='confirm')[2]")
+        self.assertEqual(fields["decision"], "因超时关停")
+        self.assertEqual(fields["budget"], "")
+        self.assertNotIn("resubmission", fields)
+
     def test_rejection_permission_defaults_in_confirmation_and_resets_on_change(self):
         p = self.page
         p.evaluate("Object.assign(week.rows[1], {majority:'拒绝', note:'欢迎重提'});render()")
@@ -453,7 +472,7 @@ class MinutesTableTests(unittest.TestCase):
         p = self.page
         approvals = ['通过', '有条件通过', '待定', '拒绝']
         execution = ['通过评审', '未通过评审', '提醒更新', '同意拨款', '暂无沟通', '完成', '关闭']
-        for phase, choices in [('pre_review', approvals), ('pending', approvals + ['暂无沟通']),
+        for phase, choices in [('pre_review', approvals), ('pending', approvals + ['因超时关停', '暂无沟通']),
                                ('in_progress', execution)]:
             p.evaluate("""phase=>{MinutesTable.editResolution({weekly_phase:phase,project:'Import'},
                         {onSave:fields=>calls.push(fields)})}""", phase)
