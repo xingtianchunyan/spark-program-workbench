@@ -48,6 +48,46 @@ def _balances(row):
             _units(row.get("reserved_ckb"), "已批准未发放 CKB 数量"))
 
 
+PARTIAL_INPUTS = ("settlement_basis", "settlement_input", "settlement_condition")
+
+
+def _check_partial_input(row):
+    """Check the operator's input against the incremental budget used by the ledger.
+
+    USD is a display/input unit only. Convert the *combined* CKB commitment
+    to the nearest cent once. Never round the underlying payments or reserve.
+    """
+    basis, raw, condition = (row.get(k, "") for k in PARTIAL_INPUTS)
+    if not all(isinstance(value, str) for value in (basis, raw, condition, row.get("budget"))):
+        raise ValueError("请核对部分结项的金额格式")
+    if row.get("decision") != "部分通过并结项" or row.get("review_scene") != "final":
+        raise ValueError("仅部分结项可以填写核定方式和报告补正要求")
+    if condition not in ("", "none", "after"):
+        raise ValueError("需要先补齐材料时，请选择待补充说明，暂不结项或批准尾款")
+    if condition == "after":
+        from .committee_writing import public_text
+        if not public_text(row.get("follow_up", "")):
+            raise ValueError("请填写结项后需要补正的报告内容")
+    if basis not in ("total", "add", "cut"):
+        raise ValueError("请选择累计核定、本次补发或不再发放")
+    match = _BUDGET.fullmatch(raw.strip())
+    if not match or (match[1] and match[3]) or (match[3] in ("%", "％") and basis != "add"):
+        raise ValueError("累计和扣减请填写美元金额，只有本次补发可使用立项总额比例")
+    if basis == "add":
+        if raw.strip() != row["budget"].strip():
+            raise ValueError("本次补发金额已变化，请重新核对")
+    else:
+        usd, ckb = _totals(row)
+        paid, reserved = _balances(row)
+        committed = ((paid + reserved) * usd * 2 + ckb) // (2 * ckb)
+        chosen = _units(match[2], "核定金额", usd=True, positive=True)
+        target = chosen if basis == "total" else usd - chosen
+        if target <= committed or target >= usd:
+            raise ValueError("部分结项的累计金额应高于此前已付与已批未付之和，且低于立项总额")
+        if _units(row["budget"], "本次补发金额", usd=True) != target - committed:
+            raise ValueError("累计核定、本次补发与此前已批金额不符，请刷新并重新核对")
+
+
 def calculate(row):
     """Return a canonical CKB amount, ignoring any payout supplied by the client."""
     action = row.get("funding_action")
@@ -62,6 +102,8 @@ def calculate(row):
     if available < 0:
         raise ValueError("已发放和已批准未发放的合计超过立项总量")
     budget = row.get("budget", "")
+    if any(row.get(k) for k in PARTIAL_INPUTS):
+        _check_partial_input(row)
     if action == "all":
         if budget or row.get("decision") in _PARTIAL:
             raise ValueError("全部结算由系统计算，请勿另填比例或金额")
@@ -74,6 +116,8 @@ def calculate(row):
     # Round down once, at the smallest transferable unit. Final settlement
     # uses the exact balance and therefore also settles any rounding residue.
     amount = ckb * numerator // denominator
+    if amount > available and row.get("decision") == "部分通过并结项":
+        raise ValueError(f"本次补发超过尚未批准的 {_ckb(available)} CKB。若填写的是最终总额，请切换到累计核定")
     if numerator > denominator or not 0 < amount <= available:
         raise ValueError("本次拨款须至少 0.00000001 CKB 且不得超过尚未批准的额度")
     if row.get("decision") in _PARTIAL and amount >= available:

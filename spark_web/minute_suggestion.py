@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 import re
 
 from . import committee_writing, legacy, live_meeting, meeting_agenda, weekly_minutes
@@ -9,6 +11,26 @@ from .storage import ReviewConflict
 
 
 _IDENTITY = re.compile("|".join(map(re.escape, live_meeting.MEMBERS)), re.I)
+
+
+TIMEOUT = 120
+
+
+def _failure(error, content):
+    msg = str(error or "").lower()
+    if "超时" in msg or "timeout" in msg or "timed out" in msg or "(504)" in msg:
+        return "timeout", "AI 整理超时，可稍后重试或切换模型"
+    if any(x in msg for x in ("(401)", "(403)", "api key")):
+        return "auth", "请核对工作台的 AI 密钥和模型权限"
+    if "(429)" in msg or "(402)" in msg:
+        return "quota", "AI 请求受限，请核对额度或稍后重试"
+    if "空内容" in msg or (not error and (not isinstance(content, str) or not content.strip())):
+        return "empty", "AI 未返回建议，请重试"
+    if error:
+        return "provider", "AI 服务暂时不可用，请核对连接或稍后重试"
+    if len(content) > 800:
+        return "length", "AI 建议过长，未采用，请重试"
+    return "", ""
 
 
 def suggest(store, member, week, data, call):
@@ -49,9 +71,17 @@ def summarize(title, phase, majority, opinions, call):
               "只用一两句中文，不带标题。\n" + json.dumps(
                   dict(project=_IDENTITY.sub("某委员", title), phase=phase,
                        majority=majority, notes=notes), ensure_ascii=False))
-    content, error = call("meeting_summary", provider, key, prompt, model, timeout=60)
-    if error or not isinstance(content, str) or not content.strip() or len(content) > 800:
-        raise ValueError("整理失败，请保留原文并手动填写")
+    started = time.monotonic()
+    try:
+        content, error = call("meeting_summary", provider, key, prompt, model, timeout=TIMEOUT)
+    except OSError as exc:
+        content, error = None, "timeout" if isinstance(exc, TimeoutError) else "network"
+    code, message = _failure(error, content)
+    if code:
+        # Provider exceptions can contain key fragments or the entire prompt.
+        logging.getLogger(__name__).warning("meeting_summary failure=%s elapsed_ms=%d",
+                                            code, (time.monotonic() - started) * 1000)
+        raise ValueError(message + "。已保留原文，可继续手动填写。")
     text = committee_writing.public_text(content).strip()
     if text.strip("。.!！") in ("", "无", "无共识"):
         raise ValueError("未提取到一致意见，请按实际讨论结果填写")

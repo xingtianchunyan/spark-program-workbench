@@ -474,6 +474,10 @@ def describe(conn, topic, week, *, meetings=None):
     if not source:
         return {}
     if source["week"] > week:
+        from . import review_reconcile
+        pair = review_reconcile.links(conn).get((week, topic))
+        if pair and pair["owner"] == week and pair.get("mode") == "late_round":
+            return pair["late_signal"]
         return _read(conn, f"execution_snapshot:{topic}:{week}")
     if source["week"] < week:
         source["incomplete"] = True

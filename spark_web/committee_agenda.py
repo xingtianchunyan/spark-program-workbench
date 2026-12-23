@@ -109,6 +109,10 @@ class Agenda:
         sequence = dict.fromkeys(str(t) for key in BUCKETS for t in order.get(key, []))
         sequence.update(dict.fromkeys(self.weekly))
         sequence.update(dict.fromkeys(self.selections))
+        from . import review_calendar
+        for topic, _ in review_calendar.open_pre_reviews(conn, self.week):
+            if topic not in self.stages:
+                sequence.setdefault(topic)
         # A pre-upgrade panel snapshot lists only discussions. Append the
         # remaining active board projects without reordering existing cards.
         sequence.update(dict.fromkeys(self.formal))
@@ -170,7 +174,9 @@ class Agenda:
             if bucket in weekly_roster.RECURRING:
                 card.update(agenda_status.describe(conn, topic, self.week, dict(info, bucket=bucket),
                                                    opinions.get(topic), execution=card.get("execution"),
-                                                   pending_quiet=card.get("quiet")))
+                                                   pending_quiet=card.get("quiet"), meetings=meetings))
+                if bucket == "pending" and not card["review_optional"]:
+                    card["quiet"] = False
             if report:
                 card["weekly"] = report
             groups[bucket].append(card)

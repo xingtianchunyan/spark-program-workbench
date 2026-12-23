@@ -31,7 +31,7 @@ def describe(conn, topic, week, *, meetings=None):
     result.update(funds)
     if notices:
         result["evidence"] = "\n".join(filter(None, [notices, result.get("evidence")]))
-    result.update(scene=scene, suggested_scene=suggested, manual=bool(manual),
+    result.update(scene=scene, suggested_scene=suggested, manual=bool(manual), partial_settlement=True,
                   has_evidence=bool(signal or manual or info.get("execution_scene")),
                   scenes=execution_scenes.SCENES, choices=execution_scenes.SCENES[scene],
                   warning=" · ".join(filter(None, [signal.get("warning"), funds.get("warning"),
@@ -64,10 +64,13 @@ def primary_request(context):
 
 
 def set_scene(conn, topic, week, info, scene, actor, now):
+    from . import review_reconcile
+    review_reconcile.guard(conn, topic, week, resolution=True)
     if info.get("bucket") != "in_progress" or not isinstance(scene, str) or scene not in execution_scenes.SCENES:
         raise ValueError("请选择进行中项目的评审事项")
     old = describe(conn, topic, week)
     if old["scene"] != scene or old.get("legacy"):
+        review_reconcile.guard(conn, topic, week, archive=True)
         reason = "主持人调整评审事项：" + {"progress": "日常跟进", "milestone": "阶段评审", "final": "最终评审"}[scene]
         agenda_rounds.archive(conn, topic, week, info, now, reason)
     info.update(execution_override=scene, execution_scene=scene, execution_host=actor)
@@ -75,10 +78,14 @@ def set_scene(conn, topic, week, info, scene, actor, now):
     return info["number"]
 
 
-def vote(conn, topic, week, info, username, decision, scene, budget):
+def vote(conn, topic, week, info, username, decision, scene, budget, budget_basis=""):
     from .storage import ReviewConflict
     if not isinstance(scene, str) or not isinstance(budget, str):
         raise ValueError("请核对本次事项和金额")
+    if budget_basis != "" and (decision != "部分通过并结项" or not budget or
+                               budget_basis not in ("total", "cut", "add") or
+                               (budget_basis != "add" and budget.strip().endswith(("%", "％")))):
+        raise ValueError("请核对部分结项建议的金额口径，只能按本次补发填写比例")
     if not scene:
         if decision in execution_scenes.BALLOTS or budget:
             raise ValueError("请选择本次评审事项")
@@ -105,5 +112,8 @@ def vote(conn, topic, week, info, username, decision, scene, budget):
         info["execution_ambiguous"] = len(current.get("requests") or []) > 1 or bool(_target_warning(info, current))
     info["execution_reminder"] = current.get("reminder_level") or "gentle"
     info["execution_scene"] = scene
-    info.setdefault("execution_ballots", {})[username] = dict(review_scene=scene, budget=budget.strip())
+    ballot = dict(review_scene=scene, budget=budget.strip())
+    if budget_basis:
+        ballot["budget_basis"] = budget_basis
+    info.setdefault("execution_ballots", {})[username] = ballot
     agenda_rounds.write(conn, topic, week, info)

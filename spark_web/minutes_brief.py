@@ -172,10 +172,12 @@ def markdown(week, records=()):
     """Render one minutes_view week, with a single final newline."""
     end = week.get("end") or (date.fromisoformat(week["week"]) + timedelta(days=6)).isoformat()
     blocks = [end.replace("-", ".") + " 委员会决议纪要："]
+    if week.get("session_summary"):
+        blocks = ["委员会决议纪要 · 材料期 " + week["week"] + " 至 " + end, week["session_summary"]]
     groups = {phase: [] for phase in _HEADINGS}
     titles = {str(record["topic_id"]): record.get("title") for record in records
               if record.get("week") == week.get("week")}
-    rows = [row for row in week["rows"] if not row.get("prior_publication")]
+    rows = [row for row in week["rows"] if not row.get("prior_publication") and not row.get("continuation_week")]
     current = {row["topic_id"] for row in rows if row.get("topic_id") and not row.get("past_round")}
     sections = _legacy_sections(rows)
     for row in rows:

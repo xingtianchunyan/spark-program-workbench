@@ -60,7 +60,7 @@ def snapshot(conn):
 
 def _counts(group):
     main = [row for row in group["rows"] if row["status"] != _APPENDIX]
-    return dict(week=group["week"], end=group["end"], total=len(main),
+    return dict(**mcp_tools.pick(group, "session_summary"), week=group["week"], end=group["end"], total=len(main),
                 selectable=sum(r["selectable"] for r in main),
                 needs_reply=sum(r["needs_reply"] for r in main),
                 recheck=sum(r["status"] == "待核对" for r in main),
@@ -95,7 +95,7 @@ def _public(text, limit):
 
 
 def _opinions(row, record):
-    if row.get("reopen_required"):
+    if row.get("reopen_required") or row.get("continuation_week"):
         return []
     if row["past_round"]:
         return next((p["items"] for p in record.get("past_rounds", [])
@@ -107,15 +107,22 @@ def _item(week, row, record, *, full=False):
     # A memo can temporarily change the display title. It must not become the
     # title, amount or wording supplied to another service.
     title = record.get("title") if row.get("memo_project") and row["source"] != "manual" else row["project"]
-    active = not (row["past_round"] or row.get("reopen_required") or row["status"] == _APPENDIX)
+    active = not (row["past_round"] or row.get("reopen_required") or row.get("continuation_week")
+                  or row["status"] == _APPENDIX)
     opinions = _opinions(row, record)
     drafts = record.get("drafts", []) if active else []
     tasks = record.get("tasks", []) if active else []
     template = meeting_drafts._template_choice(row)[1] if row["selectable"] else ""
-    result = mcp_tools.pick(row, "topic_id phase source status selectable confirmable past_round needs_reply majority")
+    result = mcp_tools.pick(row, "topic_id phase source status selectable confirmable past_round needs_reply majority continuation_week decision_saved_at")
+    result.update(mcp_tools.pick(row, "reconciled_week reconcile_required reconcile_mode material_floor material_at"))
     result.update(mcp_tools.pick(row, "terminal_stage followup_floor followup_reason followup_deferred published_floors first_notices"))
     if active and week == mcp_tools.current():
         result.update(mcp_tools.pick(record, "review_optional agenda_label agenda_hint"))
+    if active and row.get("pending_timeout") and record.get("pending_timeout"):
+        result.update(mcp_tools.pick(record, "review_optional agenda_label agenda_hint"))
+        result["pending_timeout"] = mcp_tools.pick(record["pending_timeout"],
+            "state latest_floor latest_at request_floor requested_at due_at checked_at")
+        result["can_close_timeout"] = bool(row.get("can_close_timeout") and row["confirmable"])
     result.update(week=week, row_id=checksum(row["key"]), version=row["revision"],
                   project=_public(title, 300), round=_public(row["round"], 60),
                   decision=_public(row["decision"], 80), decision_label=_public(minutes_brief.decision_label(row), 80),
@@ -125,7 +132,7 @@ def _item(week, row, record, *, full=False):
                   requires_grant_confirmation=bool(template and row["decision"] in ("通过", "有条件通过")),
                   followups=[t for t in tasks if row["selectable"] or not t.startswith("起草")][:12],
                   draft_count=len(drafts),
-                  drafts=[mcp_tools.pick(d, "id number floor count modified unresolved reasons notices notice_format prior_round first_notice")
+                  drafts=[mcp_tools.pick(d, "id number floor count modified unresolved reasons notices notice_format prior_round first_notice publish_on published_at")
                           for d in drafts[-(20 if full else 3):]])
     # Retain the old async 'outcome' lookup, but never promote a ballot tally.
     result["outcome"] = result["decision"]
@@ -139,7 +146,7 @@ def _item(week, row, record, *, full=False):
     if row["source"] == "carried":
         result["origin_week"] = record.get("origin_week", "")
     if full:
-        result["opinions"] = [dict(mcp_tools.pick(o, "username decision counted_as updated_at origin_week review_scene budget"),
+        result["opinions"] = [dict(mcp_tools.pick(o, "username decision counted_as updated_at origin_week submitted_week review_scene budget budget_basis"),
                                    note=_public(o.get("note"), meeting_agenda.OPINION_LIMIT))
                               for o in opinions[:10]]
     return mcp_tools.clean(result)
@@ -190,7 +197,7 @@ def check(conn, week="", offset=0):
         counts["no_reply"] += status == "无需回复"
         counts["published"] += status == "已发布" or bool(row.get("published_floors"))
         counts["drafted"] += status == "已起草"
-        if (row["past_round"] or row.get("reopen_required")
+        if (row["past_round"] or row.get("reopen_required") or row.get("continuation_week")
                 or status in ("本周无更新", "历史记录", "沿用", "会议中")
                 or status == "已暂缓" and not (row["needs_reply"] or row.get("followup_reason"))
                 or status == "已发布" and not row.get("review_scene")):
@@ -223,8 +230,9 @@ def check(conn, week="", offset=0):
             "row_id version topic_id project phase round status source decision decision_label budget "
             "reason selectable confirmable suggested_template requires_grant_confirmation "
             "review_scene execution funding_action payout_ckb needs_reply followup_floor "
-            "review_optional agenda_label agenda_hint "
-            "followup_deferred followup_reason published_floors first_notices")
+            "review_optional agenda_label agenda_hint pending_timeout can_close_timeout "
+            "followup_deferred followup_reason published_floors first_notices reconciled_week reconcile_required "
+            "reconcile_mode material_floor material_at")
         item.update(flags=flags, warnings=[_public(w, 300) for w in warnings[:5]], followups=followups[:8],
                     stale_draft_count=len(stale), stale_drafts=[
                         mcp_tools.pick(d, "id number modified unresolved reasons notices") for d in stale[-5:]])

@@ -17,6 +17,7 @@ from . import agenda_rounds, mcp_access, live_meeting, notice_scope, payment_edi
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
 from .review_basis import clean_basis_markers
+from . import publication_work
 
 
 PRE_REVIEW_META_PREFIX = "pre_review_decision:"
@@ -298,6 +299,8 @@ def _review_view(row, reviews, username: str, now: str | None = None, *, include
         basis = {}
     document = dict(row)
     document.pop("basis_json", None)
+    document.pop("publication_anchor", None)
+    document.update(publication_work.dates(document, now))
     if document.get("published_post_id"):
         viewer_status = "published"
     approvals = [{"username": r["username"], "approved_at": r["approved_at"]}
@@ -347,6 +350,7 @@ class Store:
                 "reply_week": "TEXT", "reply_number": "INTEGER", "review_started_at": "TEXT", "published_post_id": "INTEGER",
                 "published_floor": "INTEGER", "published_url": "TEXT", "published_at": "TEXT",
                 "published_by": "TEXT", "publication_candidates": "TEXT",
+                "publish_on": "TEXT", "publication_linked_at": "TEXT", "publication_anchor": "TEXT",
                 "ignored_publication_id": "INTEGER",
             }.items():
                 if column not in draft_columns:
@@ -495,7 +499,9 @@ class Store:
                     "token":checksum([info,rows,agenda_rounds.publications(conn,topic,week)]),"items":rows}
 
     def restart_agenda(self, topic, week, token, actor):
+        from . import review_reconcile
         with self.transaction() as conn:
+            review_reconcile.guard(conn, topic, week, archive=True)
             info = agenda_rounds.read(conn,topic,week)
             posts = agenda_rounds.publications(conn,topic,week)
             if not info or token != checksum([info,agenda_rounds.effective(conn,topic,week),posts]):
@@ -524,18 +530,21 @@ class Store:
                     and not agenda_rounds.closed(conn,topic,week,agenda_rounds.read(conn,topic,week))}
 
     def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str,
-                             *, agenda_title: str = "", round_number=None, guard=None, review_scene="", budget="") -> None:
+                             *, agenda_title: str = "", round_number=None, guard=None, review_scene="", budget="",
+                             budget_basis="") -> None:
         from .business_records import record
         with self.transaction() as conn:
             if guard:
                 guard(conn)
+            from . import review_reconcile
+            review_reconcile.guard(conn,topic_id,week)
             info = agenda_rounds.read(conn,topic_id,week)
             if round_number is not None and round_number != info.get("number",1):
                 raise ReviewConflict("评审轮次已变化，请刷新意见")
             if info and agenda_rounds.closed(conn,topic_id,week,info):
                 raise ReviewConflict("已发布，请先开启新一轮评审")
             from .execution_context import vote
-            vote(conn, topic_id, week, info, username, decision, review_scene, budget)
+            vote(conn, topic_id, week, info, username, decision, review_scene, budget, budget_basis)
             if not review_scene and username in info.get("execution_ballots", {}):
                 info["execution_ballots"].pop(username)
                 info.get("execution_targets", {}).pop(username, None)
@@ -544,6 +553,7 @@ class Store:
                           ON CONFLICT(topic_id, week, username) DO UPDATE
                           SET decision=excluded.decision, note=excluded.note, updated_at=excluded.updated_at""",
                          (topic_id, week, username, decision, note, utcnow()))
+            review_reconcile.changed_vote(conn,topic_id,week)
             record(conn, topic_id, week, utcnow(), agenda_title)
 
     def review_regeneration_guard(self, topic_id: str, template: str, signer_account: str = "",
@@ -647,6 +657,9 @@ class Store:
         receipts = payment_edits.receipt_keys(basis, content)
         uses_round = weekly or basis.get("supplement_week") or opinions or (minutes_batch and not basis.get("meeting_id"))
         with self.transaction() as conn:
+            if not notice_scope.first_notice(basis_json, content):
+                from . import review_reconcile
+                review_reconcile.guard(conn,topic_id,reply_week,resolution=True)
             payment_edits.validate(conn, topic_id, basis, content)
             # Publication can be matched while the model is running. Independent
             # imported resolutions and free-form drafts do not consume a carry.
@@ -668,6 +681,7 @@ class Store:
                     raise ReviewConflict("该项目尚未完成会议评审，请等待主持人确认")
             if minutes_guard is not None:
                 minutes_guard(conn)
+            anchor = publication_work.capture(conn, topic_id, reply_week)
             proof = (basis.get("draft_context") or {}).get("settlement_receipt")
             if proof:
                 from . import execution_funds
@@ -717,8 +731,8 @@ class Store:
                 self._archive_round(conn, row, now)
                 conn.execute("""UPDATE review_drafts SET title=?,source_url=?,template=?,draft_content=?,
                     analysis=?,basis_json=?,round_base=NULL,decision_ack=NULL,status='pending',edited_at=?,reviewed_at=NULL,reviewed_by=NULL,
-                    publication_candidates=NULL,ignored_publication_id=NULL,review_started_at=? WHERE id=?""",
-                    (title, source_url, template, content, analysis, basis_json, now, now, target_id))
+                    publication_candidates=NULL,ignored_publication_id=NULL,review_started_at=?,publication_anchor=? WHERE id=?""",
+                    (title, source_url, template, content, analysis, basis_json, now, now, anchor, target_id))
                 return target_id
             existing = None
             if replace_untouched:
@@ -731,15 +745,26 @@ class Store:
                     ORDER BY d.id DESC LIMIT 1""", (topic_id, template, signer_account, week)).fetchone()
             if existing and not payment_edits.receipt_keys(existing["basis_json"], existing["draft_content"]):
                 conn.execute("""UPDATE review_drafts SET title=?, source_url=?, draft_content=?,
-                             analysis=?, basis_json=?, created_at=? WHERE id=?""",
-                             (title, source_url, content, analysis, basis_json, utcnow(), existing["id"]))
+                             analysis=?, basis_json=?, created_at=?, publication_anchor=? WHERE id=?""",
+                             (title, source_url, content, analysis, basis_json, utcnow(), anchor, existing["id"]))
                 return int(existing["id"])
             cursor = conn.execute("""INSERT INTO review_drafts
-                (topic_id,title,source_url,template,draft_content,analysis,basis_json,status,created_at,reply_week,reply_number)
-                VALUES (?,?,?,?,?,?,?,'pending',?,?,?)""",
+                (topic_id,title,source_url,template,draft_content,analysis,basis_json,status,created_at,reply_week,reply_number,publication_anchor)
+                VALUES (?,?,?,?,?,?,?,'pending',?,?,?,?)""",
                 (topic_id, title, source_url, template, content, analysis, basis_json, now, reply_week,
-                 self._next_reply_number(conn, topic_id, reply_week)))
+                 self._next_reply_number(conn, topic_id, reply_week), anchor))
             return int(cursor.lastrowid)
+
+    def plan_draft_publication(self, draft_id, actor, revision, previous, date):
+        """Changing a reminder neither edits the draft nor resets reviews."""
+        day = publication_work.plan_day(date)
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
+            if (not row or row["published_post_id"] or revision != _review_revision(row)
+                    or (row["publish_on"] or "") != previous):
+                raise ReviewConflict("草稿、计划日期或发布状态已变更，请重新打开")
+            conn.execute("UPDATE review_drafts SET publish_on=? WHERE id=?", (day, draft_id))
+            return self._review_document(conn, draft_id, actor)
 
     def publication_drafts(self) -> list[dict]:
         rows = self.query("""SELECT d.*, EXISTS (SELECT 1 FROM review_draft_reviews r
@@ -761,7 +786,7 @@ class Store:
                 if not document["published_post_id"]:
                     raise ReviewConflict("此草稿没有发布关联")
                 conn.execute("""UPDATE review_drafts SET published_post_id=NULL,published_floor=NULL,
-                    published_url=NULL,published_at=NULL,published_by=NULL,publication_candidates=NULL,
+                    published_url=NULL,published_at=NULL,published_by=NULL,publication_candidates=NULL,publication_linked_at=NULL,
                     ignored_publication_id=? WHERE id=?""", (document["published_post_id"], draft_id))
             else:
                 if automatic:
@@ -782,9 +807,9 @@ class Store:
                 if used:
                     raise ReviewConflict("该楼层已关联另一份草稿")
                 conn.execute("""UPDATE review_drafts SET published_post_id=?,published_floor=?,
-                    published_url=?,published_at=?,published_by=?,publication_candidates=NULL,
+                    published_url=?,published_at=?,publication_linked_at=?,published_by=?,publication_candidates=NULL,
                     ignored_publication_id=NULL WHERE id=?""",
-                    (post["id"], post["post_number"], post["url"], post["created_at"] or utcnow(), actor, draft_id))
+                    (post["id"], post["post_number"], post["url"], post.get("created_at") or None, utcnow(), actor, draft_id))
             return self._review_document(conn, draft_id, actor)
 
     def save_publication_candidates(self, draft_id: int, revision: str, candidates: list[dict]) -> None:
@@ -794,17 +819,22 @@ class Store:
                 conn.execute("UPDATE review_drafts SET publication_candidates=? WHERE id=?",
                              (json.dumps(candidates), draft_id))
 
-    def review_drafts(self, status: str | None = None, username: str = "local-admin") -> list[dict]:
+    def review_drafts(self, status: str | None = None, username: str = "local-admin", *, connection=None) -> list[dict]:
         if status not in {None, "pending", "reviewed", "published"}:
             raise ValueError("无效的审阅队列状态")
-        rows = self.query("""SELECT id,topic_id,title,source_url,template,status,created_at,edited_at,reviewed_at,reviewed_by,
+        query = connection.execute if connection is not None else self.query
+        rows = query("""SELECT id,topic_id,title,source_url,template,status,created_at,edited_at,reviewed_at,reviewed_by,
+            publish_on,publication_linked_at,publication_candidates,
             basis_json,reply_week,reply_number,review_started_at,published_post_id,published_floor,published_url,published_at,published_by
             FROM review_drafts ORDER BY created_at,id""")
-        reviews = self.query("SELECT * FROM review_draft_reviews ORDER BY reviewed_at,username")
+        reviews = query("SELECT * FROM review_draft_reviews ORDER BY reviewed_at,username")
         grouped = {}
         for review in reviews:
             grouped.setdefault(review["draft_id"], []).append(review)
         documents = [_review_view(row, grouped.get(row["id"], []), username, include_basis=False) for row in rows]
+        if connection is None:
+            for document in documents:
+                document.pop("publication_candidates", None)
         return [document for document in documents if status is None or document["viewer_status"] == status]
 
     def review_draft(self, draft_id: int) -> dict | None:
