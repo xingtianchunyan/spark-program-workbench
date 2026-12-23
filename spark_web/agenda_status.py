@@ -3,7 +3,7 @@ import json
 import re
 from datetime import date, timedelta
 
-from . import meeting_agenda
+from . import meeting_agenda, pending_timeout
 
 FIELDS = ("agenda_label", "agenda_hint", "review_optional")
 CHECK_GRANT = "请核对资助条件、收款钱包、约定更新时间和首款发放记录。"
@@ -44,16 +44,29 @@ def _new_grant(conn, topic, week, execution):
                                       AND bucket='in_progress'""", (topic, published)).fetchone())
 
 
-def describe(conn, topic, week, info, opinions, *, execution=None, pending_quiet=None):
+def describe(conn, topic, week, info, opinions, *, execution=None, pending_quiet=None, meetings=None):
     bucket = info.get("bucket")
     item = dict(review_optional=False, agenda_label="", agenda_hint="")
     if bucket == "pending":
+        pending = pending_timeout.read(conn, topic)
+        if pending.get("state") == "overdue":
+            item.update(agenda_label=pending_timeout.ALERT, agenda_hint=pending_timeout.hint(pending))
+            prior = next(pending_timeout.recorded(conn, topic, pending, meetings), None)
+            if prior:
+                period, source, decision = prior
+                item.update(review_optional=True, agenda_label="超时关停已记录" if decision == pending_timeout.DECISION
+                            else "超时 · 已有决议待核对",
+                            agenda_hint=f"{period} 期已有{source}决议「{decision}」，请核对原纪要和发布情况。"
+                            + pending_timeout.hint(pending))
+            return item
         if pending_quiet is None:
             from . import committee_agenda
             pending_quiet = committee_agenda.is_quiet_pending(conn, topic, week, info, opinions)
         if pending_quiet:
             item.update(review_optional=True, agenda_label="本周无更新",
                         agenda_hint="本周没有新的待评审事项，仍可在会上讨论。")
+        if pending.get("state") == "unknown":
+            item.update(agenda_label="超时依据待核", agenda_hint="未能完整核实论坛记录，暂不判定超时。")
     elif bucket == "in_progress":
         evidence = execution or {}
         optional = (evidence.get("quiet") and not evidence.get("needs_reply") and not opinions

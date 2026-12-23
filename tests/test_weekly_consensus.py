@@ -123,6 +123,15 @@ class WeeklyPreview(unittest.TestCase):
         data = json.loads(args[3].splitlines()[-1])
         self.assertEqual((data["majority"], data["phase"], len(data["notes"])), ("待定", "pre_review", 2))
 
+    def test_errors_are_actionable_and_never_log_comments_or_credentials(self):
+        for raw, label in [('请求超时', '超时'), ('API 错误 (401)', '密钥'), ('API 错误 (429)', '受限'),
+                           ('API 返回了空内容', '未返回'), ('502', '暂时不可用')]:
+            self.call.return_value = None, raw + ' PRIVATE'
+            with self.assertLogs('spark_web.minute_suggestion') as logs, self.assertRaisesRegex(ValueError, label) as err:
+                self.preview(votes('PRIVATE', '另一条'))
+            self.assertNotIn('PRIVATE', str(err.exception) + str(logs.output))
+            self.assertEqual(self.call.call_args.kwargs["timeout"], 120)
+
     def test_preview_rejects_sensitive_or_unusable_responses(self):
         for response in ["无。", "无共识", "建议 500U", "批准立项", "已验收", "支付尾款", "Hanssen 的意见", "很" * 801]:
             self.call.return_value = response, None

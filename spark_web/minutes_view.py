@@ -37,9 +37,13 @@ def prepare_legacy_round(conn, record, week):
 
 def _status(row, record, duplicate):
     if row["past_round"]:
+        if row.get("reconcile_mode") == "late_round" and row.get("material_floor"):
+            return "历史轮次", f"第 {row['material_floor']} 楼对应的意见仅保留在本轮，不计入后续材料的评审"
         return "历史轮次", "已有新一轮评审，请查看当前轮次"
     if not row["topic_id"]:
         return "待关联", "请点击「编辑」关联有效的 Nervos Talk 主帖"
+    if record.get("reconcile_required"):
+        return "待核对", business_records.RECONCILE_WARNING
     if duplicate:
         return "待核对", "同轮有不同人工决议，请在原纪要中核对"
     drafts = business_records.decision_drafts(record)
@@ -54,9 +58,11 @@ def _status(row, record, duplicate):
             return "已起草", ("简短回复和公开报告中仍有内容未发布，请到审阅队列查看" if posted
                               else "简短回复和公开报告已分别起草，请到审阅队列核对")
     if any(d.get("floor") for d in drafts):
-        return "已发布", "本周已有公开回复，请到审阅队列查看"
+        return "已发布", "本期决议已发布，请到审阅队列查看实际发帖时间"
     if drafts:
-        return "已起草", "本周已有草稿，请到审阅队列查看"
+        return "已起草", "本期已有草稿，请到审阅队列查看"
+    if record.get("timeout_invalid"):
+        return "待核对", record["timeout_invalid"]
     if record.get("prior_publication"):
         post = row["prior_publication"] = record["prior_publication"]
         return "此前已发布", f"{post['reply_week']} 周的回复已发布在第 {post['floor']} 楼，本周不重复起草"
@@ -78,13 +84,24 @@ def _status(row, record, duplicate):
     if (row.get("request_hash") and row.get("request_floor") == evidence.get("request_floor")
             and evidence.get("request_hash") and row["request_hash"] != evidence["request_hash"]):
         return "待核对", "申请人已修改本次申请，请重新核对申请内容和评审结论"
+    if row.get("pending_timeout") and row["source"] in ("pending", "carried") and not row.get("decision"):
+        row["confirmable"] = bool(row["round"] and row.get("can_close_timeout"))
+        return "待核对", row["timeout_hint"]
     if row["source"] == "carried":
         return "沿用", "沿用此前意见，本周未重新评审"
-    if row["source"] != "manual":
+    # The host explicitly retained this resolution against these exact merged
+    # ballots. Its original saved fingerprint and amount are never rewritten.
+    retained = row["source"] == "host" and record.get("reconciled_opinions_confirmed")
+    if row["source"] != "manual" and not retained:
         if record.get("deferred"):
             return "已暂缓", "会议暂缓本项，请核对后再确认"
         if active and row["source"] == "pending" and evidence.get("budget_conflict"):
             return "待核对", "多数意见中的拨款建议不一致，请核对金额或占立项总额的比例"
+        if row.get("reconcile_mode") == "late_round" and row["source"] == "pending" and not row["majority"]:
+            reason = f"第 {row['material_floor']} 楼为本期新增材料，请重新评审。之前轮次的意见仅供查阅。"
+            if interim:
+                return "待定论 · 需回复", reason + "可先回复已收悉。"
+            return "待表决", reason
         if (active and row["source"] == "pending" and not row["majority"]
                 and evidence.get("recommendation") in ("提醒更新", "肯定与鼓励")):
             return "待核对", "建议" + evidence["recommendation"] + "，请核对后确认或编辑"
@@ -107,7 +124,7 @@ def _status(row, record, duplicate):
             return "历史记录", "缺少原评审轮次或阶段，可点击「编辑」补录决议"
         if row["source"] == "pending" and interim:
             return "待定论 · 需回复", "可核对后起草阶段性回复，或点击「编辑」记录本周决议"
-        communication = row["decision"] == execution_decisions.INTERIM or row["decision"] in COMMUNICATION
+        communication = row["decision"] in (execution_decisions.INTERIM, "因超时关停") or row["decision"] in COMMUNICATION
         if not row["majority"] and not (row["source"] == "host" and communication):
             return "待表决", "尚未形成多数，请委员确认表态"
         if record.get("requires_discussion") or row["source"] == "pending":
@@ -166,7 +183,17 @@ def _row(week, topic, number, record, source, current, duplicate):
                main_post_url=str(resolution.get("main_post_url") or ("https://talk.nervos.org/t/" + topic if topic else "")))
     for name in ("decision", "budget", "note"):
         row[name] = str(resolution.get(name) or "")
+    if record.get("reconcile_mode") == "late_round":
+        floor = record.get("current_floor") if number == current else (past or {}).get("floor")
+        if floor:
+            row.update(reconcile_mode="late_round", material_floor=floor)
+            if number == current:
+                row["material_at"] = record["material_at"]
     row.update({k: resolution[k] for k in execution_decisions.REPLY_FIELDS if k in resolution})
+    if number == current and row["decision"]:
+        stamp = record.get("manual_saved_at" if kind == "manual" else "confirmed_at")
+        if stamp and kind in ("manual", "host"):
+            row["decision_saved_at"] = stamp
     if proof := settlement.recorded(resolution):
         row["settlement_receipt"] = proof
     if phase == "in_progress":
@@ -176,6 +203,8 @@ def _row(week, topic, number, record, source, current, duplicate):
             tally = meeting_agenda.ballot_summary(record.get("opinions", ()))
             if "budget_conflict" in tally:
                 info.update(budget_conflict=tally["budget_conflict"], suggested_budget=tally["suggested_budget"])
+                if "suggested_budget_basis" in tally:
+                    info["suggested_budget_basis"] = tally["suggested_budget_basis"]
         if row.get("review_scene"):
             info.update(scene=row["review_scene"], choices=SCENES.get(row["review_scene"], []))
             if not evidence:
@@ -185,11 +214,27 @@ def _row(week, topic, number, record, source, current, duplicate):
             info["legacy"] = True
         row["execution"] = info
     if number == current:
+        if record.get("reconciled_week"):
+            row.update(reconciled_week=record["reconciled_week"], reconcile_required=record["reconcile_required"])
+        if resolution.get("timeout_basis"):
+            row["timeout_basis"] = resolution["timeout_basis"]
+        if phase == "pending" and record.get("pending_timeout"):
+            from . import pending_timeout
+            item = record["pending_timeout"]
+            row.update(pending_timeout=item["key"], timeout_hint=record["agenda_hint"],
+                       can_close_timeout=record.get("agenda_label") == pending_timeout.ALERT
+                       and majority in ("", "待定"))
         first = [dict(d["first_notice"], floor=d["floor"], number=d["number"])
                  for d in record.get("drafts", ()) if d.get("first_notice")]
         if first:
             row["first_notices"] = first
-    row["status"], row["reason"] = _status(row, record, duplicate)
+    if number == current and record.get("continuation_week") and (not source or automatic):
+        target = record["continuation_week"]
+        row.update(status="上期续评", continuation_week=target, reason=f"请在 {target} 期核对原议项",
+                   decision="", budget="", majority="", opinion_fingerprint="",
+                   selectable=False, confirmable=False, needs_reply=False)
+    else:
+        row["status"], row["reason"] = _status(row, record, duplicate)
     if number == current and record.get("followup_required") and not row.get("reopen_required"):
         row.update({k: record[k] for k in ("followup_floor", "followup_reason", "followup_deferred")})
     raw = json.dumps([row, record.get("agenda_revision")], sort_keys=True)
@@ -233,7 +278,8 @@ def _rows(week, meetings, records):
                     dict(right, round=number)):
                 duplicates.add(key)
     for topic, record in records.items():
-        if any(record.get(k) for k in ("roster", "prior_publication", "history", "opinions", "past_rounds", "since", "warning", "live_pending", "drafts")):
+        if any(record.get(k) for k in ("roster", "prior_publication", "history", "opinions", "past_rounds",
+                                       "since", "warning", "live_pending", "drafts", "continuation_week", "reconciled_week")):
             sources.setdefault((topic, current[topic], None), None)
         for past in record.get("past_rounds", []):
             sources.setdefault((topic, str(past["number"]), None), None)
@@ -297,5 +343,9 @@ def build(meetings, records, *, memos=None):
                 row["revision"] = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
         if rows or originals[week]:
             end = (date.fromisoformat(week) + timedelta(days=6)).isoformat()
-            result.append(dict(week=week, end=end, meeting_ids=[str(m["id"]) for m in originals[week]], rows=rows))
+            value = dict(week=week, end=end, meeting_ids=[str(m["id"]) for m in originals[week]], rows=rows)
+            summary = next((r["session_summary"] for r in reviews[week].values() if r.get("session_summary")), "")
+            if summary:
+                value["session_summary"] = summary
+            result.append(value)
     return result

@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Callable
 
 from . import committee_writing, decision_guard, draft_situations, execution_decisions, execution_replies
-from . import first_payment, meeting_agenda, role_reply_templates, settlement
+from . import first_payment, meeting_agenda, role_reply_templates, settlement, pending_timeout
 from .draft_templates import latest_applicant_reply, reply_history
 from .execution_decisions import COMBINED, INTERIM, check_execution
 from .forum import TALK_TOPIC_PATH
@@ -205,6 +205,8 @@ def output_resolution(row, notice_format="", *, template="", minutes_batch=False
 
 def _recorded_template(row, options):
     decision = row["decision"]
+    if decision == pending_timeout.DECISION:
+        return pending_timeout.TEMPLATE
     subject = options.get("reply_matter")
     if decision == INTERIM:
         return SIMPLE_TEMPLATE
@@ -282,6 +284,8 @@ def _recorded_conflict(row, receipt=None):
 
 def _template_choice(resolution: dict) -> tuple[str, str, str]:
     decision = str(resolution.get("decision") or "").strip()
+    if decision == pending_timeout.DECISION and not resolution.get("timeout_basis"):
+        return "blocked", "", "请在周纪要中核实申请人超时依据后，再确认关停申请"
     note = str(resolution.get("note") or "").strip()
     if decision == "暂无沟通":
         return "skip", "", "本轮暂无沟通，无需回复"
@@ -433,6 +437,13 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     reason = ""
     warnings = []
     decision = (resolution or {}).get("decision")
+    if decision == pending_timeout.DECISION:
+        try:
+            pending_timeout.verify_topic(topic, resolution)
+        except ValueError as exc:
+            raise DraftNeedsConfirmation(str(exc)) from exc
+    elif requested == pending_timeout.TEMPLATE:
+        raise DraftNeedsConfirmation("请先在 Pending 周纪要中确认因超时关停")
     if draft_situations.structured(resolution):
         if (decision in draft_situations.EXECUTION or decision in _REPORTS or resolution.get("review_scene")) and (
                 basis["project_stage"]["id"] not in ("in_progress", "unknown")):

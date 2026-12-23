@@ -95,6 +95,38 @@ class ExecutionWorkflow(unittest.TestCase):
             self.assertEqual(execution_funds.snapshot(conn, "101")["reserved_ckb"], "175000")
         self.assertEqual(self.view["phase"], "review")
 
+    def test_partial_settlement_vote_basis_and_host_confirmation(self):
+        self.act("scene", review_scene="final")
+        choice = "部分通过并结项"
+        for member, basis, amount in [(A, "total", "600"), (B, "", "")]:
+            self.store.save_meeting_opinion("101", WEEK, member, choice, "仅认可技术部分",
+                                            review_scene="final", budget=amount, budget_basis=basis,
+                                            round_number=self.view["current"]["number"])
+        self.view = live_meeting.state(self.store, HOST, WEEK)
+        self.assertEqual(self.view["suggested_budget_basis"], "total")
+        with self.store.read_snapshot() as conn:
+            self.assertFalse(weekly_minutes.resolutions(conn, WEEK))
+        data = dict(review_scene="final", decision=choice, force=True, request_floor="30",
+                    grant_usd="680", grant_ckb="580700", paid_ckb="348420", reserved_ckb="0",
+                    grant_source="立项第 4 楼", funding_action="approve", settlement_status="approved",
+                    note="现场测试不足，仅认可技术部分", follow_up="补正 H3",
+                    settlement_basis="total", settlement_input="600", settlement_condition="after")
+        with self.assertRaises(ValueError):
+            self.act("next", **data, budget="600")
+        self.act("next", **data, budget="192")
+        with self.store.read_snapshot() as conn:
+            saved, = weekly_minutes.resolutions(conn, WEEK)
+            self.assertEqual((saved["budget"], saved["settlement_input"], saved["payout_ckb"]),
+                             ("192", "600", "163962.35294117"))
+            with self.assertRaisesRegex(ValueError, "已有结项"):
+                execution_funds.validate_snapshot(conn, "101", dict(saved, round="5"), week="2026-12-16")
+        status, result = self.api.call("/api/business-records")
+        self.assertEqual(status, 200)
+        row = next(item for item in result["weeks"] if item["week"] == WEEK)["rows"][0]
+        self.assertEqual(row["settlement_basis"], "total")
+        self.assertEqual(row["budget"], "192")
+        self.assertTrue(row["selectable"], row)
+
     def test_completion_short_is_independent_of_reports_and_not_duplicated(self):
         self.act("scene", review_scene="final")
         for member in (A, B):

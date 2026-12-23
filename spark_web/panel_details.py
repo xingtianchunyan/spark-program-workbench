@@ -81,7 +81,7 @@ def _cached_posts(conn, topic, info, floor):
 
 def _opinions(items):
     return [{key: item[key] for key in ("username", "decision", "note", "updated_at", "origin_week",
-                                         "review_scene", "budget", "counted_as") if key in item}
+                                         "review_scene", "budget", "budget_basis", "counted_as") if key in item}
             for item in meeting_agenda.opinion_items(items)]
 
 
@@ -160,6 +160,9 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
                       or latest.get("week") == week and latest.get("roster"))
     when = week if is_current else max(latest.get("week", ""), max(reviews, default=""),
                                        historical[0] if historical else "") or week
+    if is_current:
+        from . import review_calendar
+        when = review_calendar.routes(conn, week).get(topic, {}).get("week", week)
     if when != week:
         info = agenda_rounds.read(conn, topic, when) or {}
     pre = reviews.get(when) or reviews.get(info.get("pre_week"))
@@ -200,6 +203,8 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
                   opinions=opinions, history=[_history(row) for row in record_rows],
                   closed=bool(info and agenda_rounds.closed(conn, topic, when, info)),
                   **meeting_agenda.ballot_summary(opinions))
+    if is_current and when != week:
+        result["material_week"] = week
     if bucket == "in_progress" and is_current:
         result["execution"] = execution_context.describe(conn, topic, when, meetings=meetings)
     return result

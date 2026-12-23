@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from . import execution_decisions, execution_replies
+from . import execution_decisions, execution_replies, pending_timeout
 from .committee_writing import public_text
 from .execution_decisions import COMBINED, FUNDING, INTERIM
 
@@ -26,7 +26,7 @@ OUTCOMES = {
     "itemized": "按单项记录分别核对",
 }
 MEETING_OUTCOMES = {"通过": "approved", "有条件通过": "approved", "待定": "deferred", "拒绝": "rejected",
-                    "完成": "completed", "关闭": "closed"}
+                    "完成": "completed", "关闭": "closed", pending_timeout.DECISION: "closed"}
 # Execution actions carry their own scope. Never infer another action from a
 # milestone name, a past transfer or a suggestion in the same paragraph.
 EXECUTION = {

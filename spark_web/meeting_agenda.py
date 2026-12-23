@@ -43,8 +43,12 @@ def ballot_summary(items):
     majority = next((name for name, count in votes.items() if count >= 2), "")
     result = dict(votes=dict(votes), leaning_votes=dict(leaning), majority=majority)
     if any(i.get("review_scene") for i in items):
-        amounts = {i["budget"] for i in items if i.get("budget") and i.get("decision") == majority}
-        result.update(budget_conflict=len(amounts) > 1, suggested_budget=next(iter(amounts)) if len(amounts)==1 else "")
+        amounts = {(i.get("budget_basis", ""), i["budget"]) for i in items
+                   if i.get("budget") and i.get("decision") == majority}
+        basis, amount = next(iter(amounts)) if len(amounts) == 1 else ("", "")
+        result.update(budget_conflict=len(amounts) > 1, suggested_budget=amount)
+        if amount and majority == "部分通过并结项":
+            result["suggested_budget_basis"] = basis or "legacy"
     return result
 
 

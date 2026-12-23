@@ -222,6 +222,10 @@ def settled(conn, topic, week):
         return False
     if all(i.get("origin_week") for i in snapshot["items"]):
         return bool(info.get("carried_resolution"))
+    from . import review_reconcile
+    link = review_reconcile.links(conn).get((week, topic))
+    if link:
+        return link["has_decision"] and not link["review_required"]
     return bool(automatic(topic, info, snapshot))
 
 
@@ -234,7 +238,11 @@ def carry(conn, topic, prior, old):
         return None
     if all(i.get("origin_week") for i in snapshot["items"]):
         return old.get("carried_resolution")
-    return _current(old, snapshot, latest(conn, topic, prior)) or automatic(topic, old, snapshot)
+    from . import review_reconcile
+    current = _current(old, snapshot, latest(conn, topic, prior))
+    if (prior, topic) in review_reconcile.links(conn):
+        return current
+    return current or automatic(topic, old, snapshot)
 
 
 def defer(conn, topic, week, *, only_with_opinions=False):
@@ -249,6 +257,8 @@ def defer(conn, topic, week, *, only_with_opinions=False):
 def confirm(conn, topic, week, member, data, now):
     """Called under the live meeting's write transaction and host/revision guard."""
     meeting_agenda.opinion_key(topic, week)
+    from . import review_reconcile
+    review_reconcile.guard(conn,topic,week,resolution=True)
     info = agenda_rounds.read(conn, topic, week)
     if not info or agenda_rounds.closed(conn, topic, week, info):
         raise ValueError("本轮已发布或议项已变更，请刷新会议")
@@ -288,6 +298,9 @@ def confirm(conn, topic, week, member, data, now):
     elif budget:
         raise ValueError("仅立项通过时填写批准预算")
     resolution = _resolution(topic, info, decision, note, budget)
+    from . import pending_timeout
+    if decision == pending_timeout.DECISION:
+        pending_timeout.bind(conn, topic, week, resolution, majority)
     options = {key: data[key] for key in execution_decisions.REPLY_FIELDS if key in data}
     if scene:
         primary = execution_context.primary_request(context)
@@ -331,6 +344,8 @@ def uses_published_votes(saved, post):
 
 
 def by_week(conn, week=None, *, published=None):
+    from . import review_reconcile
+    associations = review_reconcile.links(conn)
     groups = {}
     if published is None:
         published = agenda_rounds.publication_index(conn)
@@ -343,6 +358,9 @@ def by_week(conn, week=None, *, published=None):
                                                  published.get(row["topic_id"], ()))
         saved = json.loads(row["opinions"])
         if uses_published_votes(saved, post):
+            continue
+        linked = associations.get((row["week"], row["topic_id"]))
+        if linked and row["week"] == linked["later"]:
             continue
         value = _active(info, saved)
         if value:

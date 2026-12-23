@@ -213,6 +213,11 @@
     const dates=document.createElement('span');
     dates.textContent=reviewWeekLabel(week.week);
     $('#weeklyHeading').replaceChildren('委员会周纪要 · ',dates);
+    if(week.session_summary){
+      const info=document.createElement('small');
+      info.className='muted';info.textContent=' · '+week.session_summary;
+      $('#weeklyHeading').append(info);
+    }
     const raw=week.meeting_ids.map(meetingById).filter(Boolean);
     const m=raw.find(x=>String(x.id)===String(currentMeeting))||raw[0];
     editor.hidden=!m||!canManage();
@@ -362,6 +367,7 @@
     const lines=['# 委员会周纪要 · '+reviewWeekLabel(week.week),'',
       '> 仅供委员会内部使用。含委员原话和内部备注。','',
       '本周共 '+current.length+' 项，另附 '+originals.length+' 份原始纪要。'];
+    if(week.session_summary)lines.push('',week.session_summary);
     const opinions=items=>{
       for(const item of items){
         const label=[item.username,voteLabel(item,'仅具体意见'),item.origin_week&&'沿用自 '+item.origin_week].filter(Boolean);
@@ -370,6 +376,7 @@
       }
     };
     function appendNotes(row){
+      if(row.decision_saved_at)lines.push('','决议保存于 '+new Date(row.decision_saved_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 北京时间');
       const rec=records.get(String(row.topic_id));
       const items=row.reopen_required?[]:row.past_round?
         rec?.past_rounds?.find(r=>String(r.number)===row.round)?.items:rec?.opinions;

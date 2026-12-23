@@ -5,6 +5,7 @@ import re
 from . import agenda_rounds, business_records, legacy, mcp_access as auth, meeting_agenda as agenda, weekly_report
 from . import agenda_status, committee_agenda, execution_context, execution_decisions, minutes_brief, weekly_roster
 from .storage import Store, checksum, utcnow
+from . import review_calendar
 from .config import BUILD_VERSION
 
 VOTABLE = ("pre_review", "pending", "in_progress")
@@ -35,7 +36,7 @@ def pick(row, keys):
 PUBLIC_EXECUTION_FIELDS = (
     "reply_matter funding_action milestone_id reminder_level notice_format closure_scope "
     "review_scene request_floor request_summary checklist follow_up grant_usd grant_ckb "
-    "paid_ckb reserved_ckb payout_ckb"
+    "paid_ckb reserved_ckb payout_ckb settlement_basis settlement_input settlement_condition"
 )
 
 
@@ -43,7 +44,7 @@ def execution_view(info, *, full=False):
     """Suggested assessment and observed evidence, separate from a formal decision."""
     fields = ("scene suggested_scene manual has_evidence legacy choices reason recommendation "
               "request_floor request_summary primary_summary needs_reply waiting quiet reminder_level warning "
-              "budget_conflict suggested_budget")
+              "budget_conflict suggested_budget suggested_budget_basis")
     if full:
         fields += (" checklist follow_up evidence grant_usd grant_ckb paid_ckb reserved_ckb"
                    " start_date start_basis last_update due_date payment_requested")
@@ -110,22 +111,25 @@ def board(conn, *, include_agenda=True):
             selections[entry["topic_id"]] = entry["title"]
         source = committee_agenda.Agenda(week, {}, classified, weekly, selections)
         projected = source.project(conn, *agenda_rounds.weekly_context(conn, week))
+        review_calendar.attach(conn, projected)
         cache["cards"] = {c["post_id"]: c for group in projected["items"].values() for c in group}
     return cache
 
 
 def context(conn, topic, week, cache=None):
     agenda.opinion_key(topic, week)
+    material_week = week
+    card = (cache or {}).get("cards", {}).get(topic) if week == current() else None
+    week = (card or {}).get("review_week", week)
     info, rows, prior = agenda_rounds.context(conn, topic, week, agenda_rounds.read(conn, topic, week))
     posts = agenda_rounds.publications(conn, topic, week)
     closed = bool(prior or agenda_rounds.closes_round(posts, info))
-    visible = bool(cache is not None and week == current() and (
+    visible = bool(cache is not None and material_week == current() and (
         topic in cache.get("visible", []) or topic in cache["summaries"] or info.get("bucket") == "pre_review"))
-    if cache is not None and week == current() and "panel" in cache:
+    if cache is not None and material_week == current() and "panel" in cache:
         visible = topic in cache["panel"]
     stage = (cache or {}).get("stages", {}).get(topic)
     visible = visible and (not stage or stage == info.get("bucket"))
-    card = (cache or {}).get("cards", {}).get(topic) if week == current() else None
     snapshot = agenda.opinion_snapshot(week, rows) or {}
     extra = {}
     if card:
@@ -137,8 +141,10 @@ def context(conn, topic, week, cache=None):
                         closed=False, on_agenda=True, votable=False, version="", opinions=[],
                         votes={}, leaning_votes={}, majority="", review_optional=True,
                         agenda_label="待同步", agenda_hint="刷新上会项目后可评审。")
-        extra.update({k: card[k] for k in agenda_status.FIELDS if k in card})
-    if info.get("bucket") == "in_progress" and week == current():
+        extra.update({k: card[k] for k in (*agenda_status.FIELDS, "review_week", "review_change", "previous_week") if k in card})
+        if week != material_week:
+            extra["material_week"] = material_week
+    if info.get("bucket") == "in_progress" and material_week == current():
         evidence = (card or {}).get("execution") or execution_context.describe(conn, topic, week)
         extra["execution"] = execution_view(evidence, full=cache is None)
         if evidence.get("terminal") and not card:
@@ -201,7 +207,8 @@ def minutes(conn, topic, week):
     return mcp_weekly.decisions(conn, topic, week)
 
 
-DRAFT_FIELDS = "id topic_id title template reply_week reply_number viewer_status published_floor my_review my_approval approvals review_due_at"
+DRAFT_FIELDS = ("id topic_id title template reply_week reply_number viewer_status published_floor my_review "
+                "my_approval approvals review_due_at publish_on publish_due published_at published_week publication_linked_at")
 
 
 def progress(conn):
@@ -412,6 +419,7 @@ def register_tools(register):
         """本人身份、能力和本周周三日期。所有建议只存入本人待确认，不能自动生效。"""
         return dict(member=grant["member"], voting_member=grant["member"] in agenda.VOTING_MEMBERS,
                     prepare=bool(grant["prepare"]), week=current(), choices=list(agenda.BALLOTS),
+                    calendar=review_calendar.view(conn, current(), utcnow()),
                     execution_choices=execution_decisions.SCENES,
                     can_prepare_minutes=_can_prepare_minutes(conn, grant),
                     build_version=BUILD_VERSION, forum_snapshot_at=board(conn, include_agenda=False).get("at"),
@@ -438,8 +446,9 @@ def register_tools(register):
         queue = dict(projects=projects(conn, grant, True, True, "", offset),
                      drafts=list_drafts(conn, grant, offset=offset))
         if grant["member"] == "xingtianchunyan":
+            routes = review_calendar.routes(conn, current())
             records = {r["topic_id"]: r for r in mcp_weekly.snapshot(conn)["records"]
-                       if r["week"] == current() and r.get("followup_required")}
+                       if r["week"] == routes.get(r["topic_id"], {}).get("week", current()) and r.get("followup_required")}
             queue["followups"] = projects(conn, grant, True, False, "", offset, followups=records)
         return queue
 
@@ -463,7 +472,7 @@ def register_tools(register):
         overview = updates[0]["text"] if updates else (post.get("content") or post.get("excerpt") or "")
         return dict(**obj, current_stage=cache["stages"].get(topic_id, obj["bucket"]), proposal=overview[:5000], link="https://talk.nervos.org/t/"+topic_id, forum_snapshot_at=cache.get("at"),
                     latest=updates[-1] if updates and updates[-1]["floor"] > 1 else None, weekly=cache["summaries"].get(topic_id, []),
-                    resolutions=minutes(conn, topic_id, current()), drafts=list_drafts(conn, grant, "all", topic_id))
+                    resolutions=minutes(conn, topic_id, obj["week"]), drafts=list_drafts(conn, grant, "all", topic_id))
 
     @register
     def applicant_updates(conn, grant, topic_id: str):
@@ -550,7 +559,7 @@ def register_tools(register):
 
     @register
     def list_drafts(conn, grant, status: str = "pending", topic_id: str = "", offset: int = 0):
-        """本人审阅队列，status 为 pending/reviewed/published/all。同周多份按 id 和 reply_number 区分。"""
+        """本人跨周审阅队列。status 为 pending/reviewed/published/all。reply_week 为评审期，publish_on 为计划日，published_at 为论坛发帖时间。"""
         from .storage import _review_view
         if status not in ("pending", "reviewed", "published", "all"):
             raise ValueError("无效列表")
@@ -558,7 +567,7 @@ def register_tools(register):
         for review in conn.execute("SELECT * FROM review_draft_reviews"):
             reviews.setdefault(review["draft_id"], []).append(dict(review))
         rows = conn.execute("""SELECT id,topic_id,title,template,created_at,review_started_at,reply_week,
-            reply_number,published_floor,published_post_id FROM review_drafts
+            reply_number,published_floor,published_post_id,publish_on,published_at,publication_linked_at FROM review_drafts
             WHERE (?='' OR topic_id=?) ORDER BY created_at DESC,id DESC""", (topic_id, topic_id))
         items = []
         for row in rows:

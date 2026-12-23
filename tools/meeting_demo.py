@@ -221,6 +221,8 @@ def _handler(s):
                 return self._send(200, CSS.encode(), "text/css; charset=utf-8")
             if path == "/demo.js":
                 return self._send(200, CLIENT.encode(), "text/javascript; charset=utf-8")
+            if not self.extension and path in {"/api/meeting-calendar", "/api/review-reconcile"}:
+                return super().do_GET()
             if path == "/api/health":
                 return self.json(200, dict(demo=True))
             if path == "/api/review-panel/detail":
@@ -242,7 +244,7 @@ def _handler(s):
             path = urlparse(self.path).path
             if path in {"/api/client/open", "/api/client/heartbeat", "/api/client/close"}:
                 return self.json(200, dict(ok=True, active_pages=1))
-            if not self.extension and path == "/api/templates/save":
+            if not self.extension and path in {"/api/templates/save", "/api/meeting-calendar", "/api/review-reconcile"}:
                 return super().do_POST()
             if path.startswith("/api/") and path[5:] in POST:
                 return super().do_POST()
