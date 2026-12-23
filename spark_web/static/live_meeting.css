@@ -61,3 +61,80 @@
 .live-summary button{padding:5px 9px;font-size:12px;color:#c5ddff;border-color:#405b84}
 .live-consent button{margin-left:6px}
 .live-summary-text{white-space:pre-wrap;overflow:auto;max-height:23dvh;margin:7px 0;padding:9px 12px;background:#101a25;color:var(--text);border-radius:7px}
+
+/* Shared schedule stays outside the meeting cursor and the material filters. */
+#cycleBar,#cycleSettings,.cycle-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#cycleBar,#cycleSettings{justify-content:space-between}
+#cycleBar{background:var(--panel,#151a22);border:1px solid #333d50;border-radius:10px;padding:10px 12px;margin:12px 0}
+#cycleBar[hidden],#cycleSettings[hidden],.live-running #cycleBar{display:none}
+#cycleBar button,#cycleBar select{font-size:13px;padding:6px 10px;width:auto;min-height:32px}
+.cycle-line b,.cycle-prev{color:#b3d4ff}
+.cycle-line .cycle-soon{color:#baf664}
+.cycle-dialog{width:min(450px,94vw)}
+.cycle-dialog form{display:grid;gap:14px}
+.cycle-dialog label{display:grid;gap:6px}
+.cycle-dialog p{margin:0;line-height:1.65}
+.cycle-dialog .actions{justify-content:flex-end}
+.cycle-error{color:#ffd383}
+.cycle-error:empty{display:none}
+
+/* Compare adjacent material weeks without losing the selected agenda. */
+#cycleBar .cycle-reconcile-open{color:#bfdbff;border-color:#445d80}
+.cycle-reconcile{width:min(1100px,96vw);height:min(780px,94dvh);max-width:96vw;max-height:94dvh;padding:0;overflow:hidden}
+.cycle-reconcile[open]{display:flex;flex-direction:column}
+.cycle-reconcile :is(h3,h4,p){margin:0}
+.cycle-reconcile :is(button,input,select){min-width:0;max-width:100%;font-size:13px}
+.cycle-reconcile button:disabled{opacity:.6;cursor:wait}
+.cr-heading,.cr-tools,.cr-buttons,.cr-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cr-heading{justify-content:space-between;padding:14px 18px 0}
+.cr-heading h3{font-size:18px}
+.cr-tools{padding:12px 18px}
+.cr-tools :is(select,input){width:auto;flex:1 1 auto;min-height:36px}
+.cr-tools input{flex:1 1 150px}
+.cr-notice:not(:empty){padding:8px 18px;color:var(--green);background:#162420}
+.cr-notice[role=alert]:not(:empty){color:#ffcc96;background:#35252b}
+.cr-main{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:0;flex:1;border-top:1px solid var(--line)}
+.cr-list,.cr-details{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.cr-list{padding:8px;background:#0f1219;border-right:1px solid var(--line)}
+.cr-list button{display:block;text-align:left;width:100%;padding:9px 10px;margin-bottom:3px;background:none;border-color:transparent;font-weight:500}
+.cr-list button:hover{background:#1a2030}
+.cr-list button[aria-current=true]{background:#222e42;border-color:#54739a}
+.cr-list button strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.45}
+.cr-list button span{display:block;margin-top:4px;font-size:12px}
+.cr-details{padding:16px 18px}
+.cr-details h4{font-size:16px;line-height:1.45}
+.cr-status{margin:8px 0;color:#c8d3e7;font-size:13px}
+.cr-status strong{font-weight:600;border-radius:5px;background:#253144;padding:2px 7px}
+.cr-active{color:#b8ee82}
+.cr-check{color:#ffce85}
+.cr-locked{color:#a5b1c5}
+.cr-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.cr-period{border:1px solid #323b4d;border-radius:10px;background:#10141b;padding:12px;font-size:13px;min-width:0}
+.cr-buttons[hidden]{display:none}
+.cr-period .muted,.cr-details .muted{color:#a4afc1;font-size:12px}
+.cr-period p,.cr-period summary,.cr-vote{margin-top:6px}
+.cr-vote{padding-top:10px;border-top:1px solid var(--line)}
+.cr-vote + .cr-vote{margin-top:12px}
+.cr-period :is(summary,a){color:#99bfff}
+.cr-period summary{cursor:pointer}
+.cr-period details p{white-space:pre-wrap;line-height:1.65;color:#d0d9e7}
+.cr-confirm,.cr-buttons{margin-top:14px}
+.cr-confirm{padding:12px;border:1px solid #77603a;border-radius:9px;background:#251f16}
+.cr-confirm p{color:#ffe2a9;line-height:1.65}
+.cr-buttons{justify-content:flex-end}
+.cr-buttons .cr-undo{color:#ffc798;border-color:#755440}
+@media(max-width:810px){
+  .cr-main{grid-template-columns:200px minmax(0,1fr)}
+  .cr-columns{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:600px){
+  .cr-main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(68px,18dvh) minmax(0,1fr)}
+  .cr-list{border:0;border-bottom:1px solid var(--line)}
+  .cr-list button{margin-bottom:1px;padding:6px}
+  .cr-list button strong{-webkit-line-clamp:1}
+  .cr-heading{padding:8px 10px 0}
+  .cr-details,.cr-tools{padding:10px}
+  .cr-tools :is(select,input){padding:6px 8px;min-height:32px}
+  .cr-tools input{flex-basis:85px}
+  .cr-period{padding:10px}
+}

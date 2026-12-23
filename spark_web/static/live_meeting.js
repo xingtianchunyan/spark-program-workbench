@@ -280,7 +280,7 @@
     oldFocus=miLayout.dataset.focus;
     const float=!miDetailWindow&&room.phase!=='review'?openMiDetailWindow():null;
     try{
-      const result=starting?await post({action:'start',topics}):await api(endpoint);
+      const result=starting?await post({action:'start',topics,review_week:window.SparkCalendar?.selected()}):await api(endpoint);
       await float;
       ownFloat=!!float&&!!miDetailWindow;
       if(!result.active)throw new Error('会议状态已变化，请刷新后重试。');
@@ -333,6 +333,7 @@
       '<button type="button">确认并整理</button></div>'+
       '<div role="status"></div><div class="live-summary-text" hidden></div>'+
       '<button type="button" class="live-use" hidden>用作纪要说明</button>';
+    let beforeSuggestion='';
     const ask=ui.querySelector('.live-suggest'),consent=ui.querySelector('.live-consent');
     const submit=consent.querySelector('button'), output=ui.querySelector('.live-summary-text');
     const status=ui.querySelector('[role=status]'), use=ui.querySelector('.live-use');
@@ -345,6 +346,7 @@
     submit.onclick=async()=>{
       if(!current()||submit.disabled)return;
       submit.disabled=true;consent.hidden=true;
+      beforeSuggestion=fields.note.value;
       status.textContent='正在整理，仍可手动填写。';
       try{
         const result=await api(endpoint+'/suggest',{method:'POST',body:JSON.stringify({
@@ -363,6 +365,7 @@
     };
     use.onclick=()=>{
       if(!current()||ui.hidden||!output.textContent)return;
+      if(fields.note.value!==beforeSuggestion&&!confirm('手填说明已有变化，确认替换为建议文字？'))return;
       fields.note.value=output.textContent;
       use.hidden=true;status.textContent='已填入纪要说明，请核对后再提交。';
       fields.note.focus();
@@ -373,7 +376,7 @@
     const phase=s.current.bucket, progress=phase==='in_progress', majority=s.majority??s.current.majority;
     const info=s.current.execution;
     const review=progress && info?.scene && !info.legacy && !['通过','拒绝','待定'].includes(majority) ? info : null;
-    const choices=s.stale?[]:window.MinutesTable.confirmOptions(phase,majority,review);
+    const choices=s.stale?[]:window.MinutesTable.confirmOptions(phase,majority,review,!!s.current.timeout_hint);
     const waiting=s.missing||[], writing=s.busy||[], danger=waiting.length||writing.length;
     const box=modal(doc,'确认评审完毕');
     decisionDialog=box;box.dataset.token=s.token;
@@ -435,9 +438,10 @@
       fields.budget.parentElement.hidden=!funding;fields.budget.required=funding;
       if(!funding||progress)fields.budget.value='';
       text(form.querySelector('.comment-hint'),interim?'告知申请人评审仍在进行，不作结论或拨款承诺。':
+        value==='因超时关停'?s.current.timeout_hint+' 仅关闭本次申请。':
         value==='暂无沟通'?'仅记录纪要，不生成回复。':payout?'只记录拨款决议，不会执行付款。':
         value==='通过评审'?'仅通过本次评审。如需一并拨款，请勾选并填写比例或金额。':'');
-      fields.note.parentElement.hidden=!value||defer||interim;
+      fields.note.parentElement.hidden=!value||defer||interim||value==='因超时关停';
       form.querySelector('.live-summary').hidden=fields.note.parentElement.hidden||value==='暂无沟通';
       fields.note.required=value==='未通过评审';
       fields.note.placeholder=fields.note.required?'请填写可向申请人说明的未通过原因（必填）':'仅填写已达成共识的内容';
@@ -576,7 +580,10 @@
     if(action==='end'&&isHost()){
       const pending=room.busy?.length?names(room.busy)+' 仍在输入。':'';
       const question=discussing()?'仍有项目待讨论。提前结束会议并保留已确认的纪要吗？':'确定结束本次会议？未完成的草稿仍可在审阅队列处理。';
-      if(confirm(pending+question))await change('end',{force:!!discussing()||!!pending});
+      const open=room.queue.length-room.index+room.completed.filter(r=>r.defer||r.skipped).length;
+      if(confirm(pending+question+'\n本期保留 '+open+' 项未决或跳过的事项，未发布草稿仍可继续处理。')){
+        await change('end',{force:!!discussing()||!!pending});window.SparkCalendar?.refresh();
+      }
     }
     if(action==='queue'){
       const d=modal(doc,'本次会议议程');
@@ -636,8 +643,9 @@
         accept(latest,false);place();
         await openReview(false,drafts);
       }else{
-        const {drafts=[]}=await api('/api/drafts');
+        const queue=await api('/api/drafts?work=1'),{drafts=[]}=queue;
         if(!current())return;
+        globalThis.SparkPublication?.render(queue);
         const pending=drafts.filter(d=>d.viewer_status==='pending');
         const id=panelReviewLink==='#review'?0:Number(panelReviewLink.slice('#review-draft-'.length));
         const weekOf=d=>d.reply_week||reviewWeekKey(d.created_at);
@@ -663,6 +671,7 @@
       throw new Error('会议项目或轮次已切换，请刷新后再提交。');
     const snapshot=own?Object.fromEntries(['decision','note','origin_week','updated_at'].map(k=>[k,own[k]||''])):null;
     if(own?.review_scene)Object.assign(snapshot,{review_scene:own.review_scene,budget:own.budget||''});
+    if(own?.budget_basis)snapshot.budget_basis=own.budget_basis;
     return {meeting:{session_id:room.session_id,revision:room.revision,expected_own:snapshot}};
   }
   window.SparkMeeting={locked,busyChanged,draftChanged,includesDraft,opinionGuard};

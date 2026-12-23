@@ -15,7 +15,7 @@
   const settlementKeys = ['settlement_status','settlement_ckb','settlement_tx'];
   const caseKeys = ['request_floor','request_summary','checklist','follow_up','internal_note'];
   const replyKeys = ['reply_matter','funding_action','milestone_id','reminder_level','notice_format','closure_scope',
-    'review_scene',...caseKeys,...grantKeys,...settlementKeys,'payout_ckb','resubmission'];
+    'review_scene',...caseKeys,...grantKeys,...settlementKeys,'settlement_basis','settlement_input','settlement_condition','payout_ckb','resubmission'];
   const resubmissionLabels = {unspecified:'未说明，不邀请', allow:'允许邀请重提', deny:'明确不邀请重提'};
   const fundingLabels = {defer:'暂缓拨款', decline:'本期不予拨款'};
   const reminderLabels = {gentle:'普通提醒', strong:'加强提醒', final:'最终通知'};
@@ -78,12 +78,12 @@
   const approvals = ['通过','有条件通过','待定','拒绝'];
   function decisionOptions(phase) {
     if (phase === 'in_progress') return [...execution];
-    if (phase === 'pending') return [...approvals, '暂无沟通'];
+    if (phase === 'pending') return [...approvals, '因超时关停', '暂无沟通'];
     if (phase === 'pre_review' || phase === 'submitted') return [...approvals];
     return [...approvals, ...execution];
   }
 
-  function confirmOptions(phase, majority, review) {
+  function confirmOptions(phase, majority, review, timeout=false) {
     if (phase === 'in_progress') {
       if (review?.scene && review.choices?.length && !approvals.includes(majority)) {
         const allowed = review.choices.filter(v => v === majority ||
@@ -94,7 +94,8 @@
       return [...(votes[majority] || ['待定论']), '提醒更新', '暂无沟通'];
     }
     if (majority === '通过') return ['通过','有条件通过'];
-    if (phase === 'pending' && (!majority || majority === '待定')) return [majority, '暂无沟通'].filter(Boolean);
+    if (phase === 'pending' && (!majority || majority === '待定'))
+      return [majority, '暂无沟通', timeout && '因超时关停'].filter(Boolean);
     return [majority].filter(Boolean);
   }
 
@@ -298,10 +299,13 @@
     for (const d of record.drafts || []) {
       const state = d.floor ? '已发布' : typeof draftProgress === 'function' ? draftProgress(d) : '待审阅';
       const label = d.first_notice ? '首款通知' : completionLabels[d.notice_format] || '回复';
-      history.append(el('div', '', label + ' #' + d.number + ' · ' + state + (d.floor ? '' : ' ' + d.count + '/3')));
+      const plan=d.publish_on?' · 计划 '+d.publish_on:'';
+      history.append(el('div', '', label + ' #' + d.number + ' · ' + state + (d.floor ? '' : ' ' + d.count + '/3')+plan));
     }
     for (const pub of record.publications || []) {
       if (/^\d+$/.test(row.topic_id) && /^\d+$/.test(pub.floor)) {
+        const when=pub.date&&typeof fmtDate==='function'?fmtDate(pub.date):pub.date;
+        if(when)history.append(el('span','wm-meta','实际发帖 '+when+(pub.reply_week?' · 所属评审期 '+pub.reply_week+' 起 ':' ')));
         history.append(link(row.topic_id, '查看第 ' + pub.floor + ' 楼', pub.floor));
       }
     }
@@ -682,8 +686,62 @@
       '通过评审':payment.value,'通过并结项':'all','部分通过并结项':'approve',
       '待补充说明':'defer','关停并部分拨款':'approve','关停且不再拨款':'stop','关停项目':'stop'
     })[decision.value] || 'none';
+    const fundValues=()=>Object.fromEntries(grantKeys.map(k=>[k,controls[k].value.trim()]));
+    const partial=globalThis.PartialSettlement?.editor(budget,fundValues,{correct:options,changed:refresh,
+      paid:()=>settlement.value==='paid'||(!settlement.value&&decision.value===initial&&paymentReceipt(row))});
+    const updates=el('div','execution-wide wm-reply-help');
+    const last=(info.review_items||[]).filter(item=>item.status!=='handled'&&Number(item.floor)>Number(source.request_floor))
+      .sort((a,b)=>Number(b.floor)-Number(a.floor))[0];
+    if(last&&sameFloor){
+      updates.append(withReferences('原申请 #'+source.request_floor+' · 后续回复 #'+last.floor+' '+
+        (last.summary||'请核对新增内容'),row.topic_id,'wm-text'));
+    }
+    updates.hidden=true;
+    options.prepend(updates);
+    const proof=el('details','execution-wide partial-proof');
+    const proofTitle=el('summary','','核对立项依据与历史款项');
+    const originals=el('div','');
+    proof.append(proofTitle,originals);
+    preview.before(proof);
+    proof.hidden=true;
+    const locked=Object.fromEntries(grantKeys.map(k=>[k,controls[k].readOnly]));
+    const edit=el('button','partial-edit','更正历史款项');
+    edit.type='button';
+    const enableEdit=()=>{
+      for(const key of grantKeys) controls[key].readOnly=locked[key];
+      edit.hidden=true;
+    };
+    edit.onclick=enableEdit;
+    let partialVisible=false;
+    function partialUI(value){
+      const active=!!partial&&value==='部分通过并结项';
+      if(active===partialVisible)return;
+      partialVisible=active;
+      updates.hidden=!active||!updates.childElementCount;
+      if(active){
+        const existing=value===initial&&budget.value;
+        if(existing&&saved.settlement_input)budget.value=saved.settlement_input;
+        partial.reset(true,existing?saved.settlement_basis||'add':'total');
+        partial.showCondition(true,existing?saved.settlement_condition:'none');
+        for(const key of grantKeys)originals.append(controls[key].parentElement);
+        proof.hidden=false;
+        proof.open=grantKeys.some(k=>!controls[k].value.trim());
+        proof.append(edit);
+        if(!proof.open){
+          for(const key of grantKeys)controls[key].readOnly=true;
+          edit.hidden=false;
+        }else enableEdit();
+        if(!existing&&!settlement.value)settlement.value='approved';
+      }else{
+        partial?.reset(false);partial?.showCondition(false);
+        proof.hidden=true;
+        enableEdit();
+        for(const key of grantKeys)proof.before(controls[key].parentElement);
+      }
+    }
     function estimate(){
-      preview.hidden=!['approve','all'].includes(action());
+      preview.hidden=partialVisible||!['approve','all'].includes(action());
+      if(partialVisible)return {payout:partial.refresh().grant};
       const settled=settlement.value==='paid' || (!settlement.value && decision.value===initial && paymentReceipt(row));
       const quote=preview.hidden?null:previewGrant(controls,budget.value.trim(),action(),decision.value,settled);
       preview.textContent=quote?.label || '';
@@ -695,6 +753,7 @@
       const value=decision.value, interim=value==='待定论', hidden=!value||value==='defer';
       const funding=action(), financial=['approve','all'].includes(funding);
       const completion=scene==='final' && isCompletion(value);
+      partialUI(value);
       const paid=completion && settlement.value==='paid';
       controls.paid_ckb.parentElement.firstChild.textContent=completion?'尾款前已发放（CKB）':'已发放（CKB）';
       controls.reserved_ckb.parentElement.firstChild.textContent=completion?'尾款前已批未付（CKB）':'已批准未付（CKB）';
@@ -716,9 +775,9 @@
       }
       const tips = [];
       if (isCompletion(value)) tips.push('会议纪要只生成结项短回复。正式结项报告可稍后在「AI 起草」中单独生成。');
-      if (value === '部分通过并结项') tips.push('未完成部分不再要求交付，余下未获批准的资助不再发放。');
+      if (value === '部分通过并结项') tips.push('核定额包含此前已付与已批未付，本次仅批准差额。');
       if (funding==='all') tips.push('全部尾款按立项锁定总量扣除此前已发放和已批准未付的 CKB 计算。');
-      if (funding==='approve') tips.push('比例只按立项总额计算。');
+      if (funding==='approve'&&!partialVisible) tips.push('比例只按立项总额计算。');
       if (financial) tips.push(completion?'保存纪要不会转账。':'此处只记录批准，不会执行付款。');
       estimate();
       if (value==='暂无沟通') tips.push('只保留纪要，无需起草。');
@@ -742,7 +801,9 @@
       note.parentElement.hidden=interim || (confirming && hidden);
       note.parentElement.firstChild.textContent=hidden ? '内部备注' : '决议说明（可公开）';
       note.required=['关停项目','关停并部分拨款','关停且不再拨款','部分通过并结项','待补充说明','回应问题'].includes(value);
-      note.placeholder=note.required?'填写可向申请人说明的理由或具体要求（必填）':'只填写已确认的公开意见';
+      controls.follow_up.required=partialVisible&&partial.condition.value==='after';
+      controls.follow_up.placeholder=controls.follow_up.required?'填写需补正的报告内容（必填）':'';
+      note.placeholder=partialVisible?'填写部分验收及扣减依据（可公开，必填）':note.required?'填写可向申请人说明的理由或具体要求（必填）':'只填写已确认的公开意见';
     }
     function populate(values, selected) {
       decision.replaceChildren(new Option(confirming?'请选择本次决议':provisional?'仅记备注，保留原状态':'未决',''));
@@ -778,10 +839,21 @@
       if (!value && confirming) return fail(decision,'请选择决议。');
       if (!value || value==='defer') return base;
       if (value==='待定论') return {...base,review_scene:scene};
+      if (partialVisible&&partial.condition.value==='before')
+        return fail(partial.condition,'请改选「待补充说明」或暂缓本项，不能直接批准尾款。');
       if (note.required && !base.note) return fail(note,note.placeholder);
       if (!checks.details.hidden&&!checks.write(false)) return;
       const output = {...base,review_scene:scene,funding_action:action()};
-      if (budget.required) {
+      if (partialVisible) {
+        const terms=partial.read();
+        if(terms.error)return fail(budget,terms.error);
+        if(controls.follow_up.required&&!controls.follow_up.value.trim())return fail(controls.follow_up,controls.follow_up.placeholder);
+        // An untouched legacy resolution already uses the incremental budget.
+        // Keep its old snapshot stable when the operator is editing just the wording.
+        if(!saved.settlement_basis&&saved.decision===value&&saved.budget===terms.budget&&
+           terms.settlement_basis==='add'&&terms.settlement_condition==='none')output.budget=terms.budget;
+        else Object.assign(output,terms);
+      }else if (budget.required) {
         output.budget=budget.value.trim();
         if (!validFunding(output.budget)) return fail(budget,'请填写有效的美元金额或不超过 100% 的比例。');
       }
@@ -894,6 +966,11 @@
       const passed = decision.value === '通过评审', failed = decision.value === '未通过评审';
       const prompting = decision.value === '提醒更新', closing = decision.value === '关闭';
       const tips = [];
+      const timeout = decision.value === '因超时关停';
+      if (timeout) {
+        tips.push(row.timeout_hint || '请刷新上会项目并核实公开补充要求及两个月内的申请人发言。');
+        tips.push('仅关闭未立项申请，不涉及拒绝或终止资助。回复使用固定通知，发帖前请再核对有无新回复。');
+      }
       resubmission.parentElement.hidden = decision.value !== '拒绝';
       if (!resubmission.parentElement.hidden && initial === '拒绝' && !row.resubmission) {
         tips.push('原记录未单列重提许可，请核对原说明。保存后以本次选择为准。');
@@ -921,7 +998,7 @@
       options.hidden = ![...options.children].some(child => !child.hidden);
       label.textContent = paying() ? '拨款比例或美元金额' : originalLabel;
       const executionOnly = active || execution.includes(decision.value) || decision.value === '待定论';
-      budgetField.hidden = !paying() && (confirming ? !grant :
+      budgetField.hidden = timeout || !paying() && (confirming ? !grant :
         executionOnly && !!decision.value && !(decision.value === initial && originalBudget));
       budget.placeholder = paying() ? '如 40% 或 400 USD' : grant ? '请手动确认金额' : '';
       budget.required = paying() || grant;
@@ -932,7 +1009,17 @@
         failed ? '必填，请说明未通过评审的公开原因或需补充的材料' :
         decision.value === '待定论' ? '仅确认已收到申请，不承诺评审结果或拨款' : originalHint;
     }
+    const timeoutNote='委员会提出补充要求后超过两个月未收到申请人回复，决定关闭本次申请。';
+    let previousNote = note.value;
+    let previousChoice = decision.value;
     decision.addEventListener('change', () => {
+      if (decision.value === '因超时关停') {
+        previousNote = note.value;
+        note.value = timeoutNote;
+      } else if (previousChoice === '因超时关停' && note.value === timeoutNote) {
+        note.value = previousNote === timeoutNote ? '' : previousNote;
+      }
+      previousChoice = decision.value;
       reset({});
       refresh();
     });
@@ -951,6 +1038,8 @@
         control.focus();
       }
       if (confirming && !fields.decision) return fail(decision, '请选择本次决议或阶段性回复。');
+      if (fields.decision === '因超时关停' && !row.pending_timeout)
+        return fail(decision, '未核实超时依据，请刷新上会项目再检查申请人的最新回复。');
       if (paying() && !validFunding(fields.budget)) {
         return fail(budget, '请填写大于 0 且不超过 100% 的比例，或大于 0 的美元金额，最多两位小数。');
       }
@@ -1116,7 +1205,7 @@
     const dialog = el('dialog', 'wm-dialog');
     dialog.setAttribute('aria-label', '核对周纪要');
     dialog.append(el('h3', '', '核对周纪要'), el('strong', '', row.project));
-    const proposals=new Set(context.items.filter(i=>i.budget&&i.decision===row.majority).map(i=>i.budget));
+    const proposals=new Set(context.items.filter(i=>i.budget&&i.decision===row.majority).map(i=>(i.budget_basis||'')+'|'+i.budget));
     const warning = [context.split ? '委员表态有分歧，请核对原话。' : '',
       proposals.size>1?'委员建议的拨款金额不一致，请核对后填写。':'',row.reason].filter(Boolean).join(' ');
     if (warning) dialog.append(el('div', 'wm-hint', warning));
@@ -1126,7 +1215,7 @@
     const active = phase === 'in_progress';
     const review=active && row.execution?.scene && !row.execution.legacy && !approvals.includes(row.majority) &&
       (row.execution.has_evidence!==false || row.execution.manual) ? row.execution : null;
-    const choices = confirmOptions(phase, row.majority, review);
+    const choices = confirmOptions(phase, row.majority, review, row.can_close_timeout);
     const decision = el('select', 'wm-decision');
     if (active || !row.majority) {
       const prompt = new Option(choices.includes('待定论') ? '请选择决议或阶段性回复' : '请选择决议', '');
@@ -1180,6 +1269,7 @@
       const suggest = button('wm-suggest', 'AI 整理建议', async () => {
         error.textContent = '';
         preview.hidden = true;
+        const original = note.value;
         suggest.disabled = save.disabled = true;
         suggest.textContent = '整理中…';
         try {
@@ -1187,6 +1277,7 @@
           if (!dialog.open) return;
           if (!text?.trim()) throw new Error('未生成建议，请手动填写。');
           const adopt = button('wm-adopt', '采用建议', () => {
+            if (note.value !== original && !confirm('手填说明已有变化，确认替换为建议文字？')) return;
             note.value = text;
             preview.hidden = true;
             note.focus();
@@ -1197,7 +1288,7 @@
           error.textContent = err.message || '整理失败，请手动填写。';
         } finally {
           suggest.disabled = save.disabled = false;
-          suggest.textContent = 'AI 整理建议';
+          suggest.textContent = error.textContent ? '重试 AI 整理' : 'AI 整理建议';
         }
       });
       const line = el('div', 'wm-line');
@@ -1281,7 +1372,7 @@
         receipt.rel='noopener noreferrer';
         decision.append(receipt);
       }
-      if (row.budget) decision.append(el('span', 'wm-money', amountLabel(row.budget)));
+      if (row.budget) decision.append(el('span', 'wm-money', (row.decision==='部分通过并结项'?'本次补发 ':'')+amountLabel(row.budget)));
       else if (row.confirmable && row.phase !== 'in_progress' && row.majority === '通过') {
         decision.append(el('span', 'wm-hint', '待核金额'));
       }
@@ -1309,7 +1400,9 @@
       if (row.reason) status.title = row.reason;
       if (result?.message) status.append(el('div', result.status === 'success' ? 'wm-ready' : 'wm-hint', result.message));
       const action = el('div', 'wm-action');
-      if (row.source === 'manual' ? options.canManage : options.canEdit) {
+      const oldMaterial=row.reconcile_mode==='late_round' && row.past_round;
+      if (row.reconcile_required)status.append(el('span','wm-hint','请打开「跨周评审归并」复核'));
+      if (!oldMaterial && !row.reconcile_required && !row.continuation_week && (row.source === 'manual' ? options.canManage : options.canEdit)) {
         const edit = button('wm-edit', '编辑', () => editResolution(row, {
           context, onDirty:options.onDirty, onSave:fields => options.onEdit(row, fields)
         }));
@@ -1317,7 +1410,7 @@
         edit.title = '编辑纪要 · ' + row.project;
         action.append(edit);
       }
-      if (options.canEdit && row.meeting_id && 'memo' in row && !row.reopen_required) {
+      if (!oldMaterial && !row.reconcile_required && !row.continuation_week && options.canEdit && row.meeting_id && 'memo' in row && !row.reopen_required) {
         action.append(button('wm-edit-memo', '备注', () => editResolution(row, {
           context, title:'编辑内部备注', memoOnly:true, saveText:'保存备注', onDirty:options.onDirty,
           onSave:fields => options.onEdit(row, {...fields, memo_only:true})
