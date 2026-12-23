@@ -74,7 +74,7 @@
     }
     const votes=Object.entries(p.votes || {}).map(([k,v])=>k+' '+v+' 票');
     add(body,'h2',p.archived?'对应周委员意见':'本轮委员意见');
-    add(body,'p',[p.week,...votes,p.majority && '多数 '+p.majority].filter(Boolean).join(' · '),'meta');
+    add(body,'p',[p.material_week?'原期续评 · '+p.week:p.week,...votes,p.majority && '多数 '+p.majority].filter(Boolean).join(' · '),'meta');
     if (p.opinions?.length) opinions(body,p.opinions);
     else add(body,'p','暂无委员意见','meta');
     if (p.history?.length) {

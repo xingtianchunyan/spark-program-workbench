@@ -254,14 +254,14 @@
       user=await api('review-panel');
       status();
     }
-    if (user.csrf_token!==state.user.csrf_token || user.member!==latest.member || user.week!==latest.week)
+    if (user.csrf_token!==state.user.csrf_token || user.member!==latest.member || (!latest.active&&user.week!==latest.week))
       throw Object.assign(Error('账号或评审周已变化，请重新连接。'),{signedOut:true});
     state.user=user;
     let next=latest;
     if(!latest.active){
       const topics=user.meeting_topics || user.projects.map(p=>p.topic_id);
       if(!topics.length)throw Error('本周暂无议程，请先刷新上会项目。');
-      next=assertIdentity(await api('live-meeting',{action:'start',topics}));
+      next=assertIdentity(await api('live-meeting',{action:'start',topics,review_week:user.calendar?.meeting_week}));
       // Starting synchronizes this week's rounds. Fetch summaries for newly created cards.
       try {
         const updated=await api('review-panel');
@@ -289,7 +289,8 @@
     const snapshotOf=v=>v?{decision:v.decision||'',note:v.note||'',
       origin_week:v.origin_week||'',updated_at:v.updated_at||'',
       ...(v.review_scene ? {review_scene:v.review_scene} : {}),
-      ...(v.budget ? {budget:v.budget} : {})}:null;
+      ...(v.budget ? {budget:v.budget} : {}),
+      ...(v.budget_basis ? {budget_basis:v.budget_basis} : {})}:null;
     if(JSON.stringify(snapshotOf(own))!==JSON.stringify(snapshotOf(previous)))
       throw Error('你在另一处修改过本轮意见。请先复制当前内容，退出跟随后重新加入核对。');
     return {...guard(live),expected_own:snapshotOf(own)};
