@@ -24,3 +24,21 @@ dialog.host-dialog {
 .host-dialog .host-fields {display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
 .host-dialog .host-fields input:read-only {background:#202b3b;color:#cadbf5}
 .host-dialog .host-fields details .host-field {margin-top:6px}
+
+/* One compact grant breakdown for the vote, chair and weekly editor. */
+.partial-head,.partial-box,.partial-condition,.partial-proof{min-width:0;grid-column:1/-1}
+.partial-box[hidden],.partial-head[hidden],.partial-condition[hidden],.partial-proof[hidden]{display:none!important}
+.partial-head:not([hidden]),.partial-condition:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.partial-head select,.partial-condition select{min-width:0;max-width:100%;width:auto;flex:1 1 155px}
+.partial-box:not([hidden]){background:#101820;border:1px solid #354657;border-radius:10px;padding:10px;display:grid;gap:7px;font-size:13px;overflow-wrap:anywhere}
+.partial-note{color:#b6c4d9;font-size:12px;line-height:1.65}
+.partial-note summary,.partial-proof summary{color:#add2ff;cursor:pointer}
+.partial-error{color:#ffcd77;font-size:13px}
+.partial-bar{display:flex;overflow:hidden;border-radius:4px;height:8px;gap:2px}
+.partial-bar i{background:#94bbec}.partial-bar i.add{background:#baf568}.partial-bar i.cut{background:#ffc279}.partial-bar i.held{background:#c9b5ff}
+.partial-values{display:flex;gap:6px;flex-wrap:wrap}
+.partial-values div{flex:1 1 68px;color:#cdd9ea;line-height:1.6;font-size:12px}
+.partial-values strong{display:block;font-size:16px;color:#f0f6fd;font-variant-numeric:tabular-nums}
+.partial-values .add strong{color:#baf568}
+.partial-proof[open]>div{margin:9px 0;display:grid;gap:9px;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}
+.partial-fix{font-size:13px;white-space:normal}

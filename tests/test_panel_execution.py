@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import test_meeting_draft_api as fixture
 
@@ -22,11 +22,18 @@ class ExecutionPanelTest(unittest.TestCase):
     def test_manual_skip_without_votes_or_resolution(self):
         self.run_panel(skip=True)
 
-    def run_panel(self, skip=False):
+    @unittest.skipUnless(hasattr(server, "review_calendar"), "Requires the review calendar workbench")
+    def test_wednesday_continuation_displays_reads_and_votes_in_original_week(self):
+        self.run_panel(carry=True)
+
+    def run_panel(self, skip=False, carry=False):
         from playwright.sync_api import sync_playwright
         app = fixture.MeetingDraftApiTests()
         app.setUp()
         self.addCleanup(app.tearDown)
+        if carry:
+            now = "2026-12-22T06:43:00+00:00"
+            self.enterContext(patch.object(server, "utcnow", side_effect=lambda: now))
         week = server._meeting_week(None)
         token = "ckb-wallet.fixture.test"
         with app.store.transaction() as db:
@@ -36,7 +43,8 @@ class ExecutionPanelTest(unittest.TestCase):
             cards = {"590": dict(title="Atlas", bucket="in_progress")}
             if skip:
                 cards["591"] = dict(title="Pending quiet", bucket="pending")
-            server.agenda_rounds.sync(db, week, cards, [], server.utcnow())
+            if not carry:
+                server.agenda_rounds.sync(db, week, cards, [], server.utcnow())
         cached = {"updated_at": server.utcnow(), "items": {"in_progress": [
             dict(post_id=590, title="Atlas", latest_op_content="Update")]}}
         self.enterContext(patch.object(server, "WALLET_BINDINGS", {"fixture": "hanssen"}))
@@ -45,7 +53,7 @@ class ExecutionPanelTest(unittest.TestCase):
         if skip:
             cached["items"] = {}
         board = {"classified": {card["bucket"]: [dict(id=topic, title=card["title"])]
-                                for topic, card in cards.items()}} if skip else {}
+                                for topic, card in cards.items()}} if skip or carry else {}
         self.enterContext(patch.object(server.legacy, "load_cache", return_value=board))
         has_agreements = hasattr(server, "update_agreements")
         if has_agreements:
@@ -57,7 +65,23 @@ class ExecutionPanelTest(unittest.TestCase):
         self.enterContext(patch.object(server.execution_signals, "describe", return_value=dict(
             scene="progress", request_floor="15", request_summary="Delivery", quiet=skip,
             evidence="Demo & <em>expected</em>")))
-        calls, errors = [], []
+        if carry:
+            # A Tuesday vote before cancellation and a Wednesday vote on the
+            # same material must remain in the same review round.
+            cached["items"]["in_progress"][0].update(latest_op_floor=15, latest_hash="same", body_hash="a")
+            self.enterContext(patch.object(server, "_current_forum_weekly", return_value=None))
+            self.enterContext(patch.object(server, "_pre_review_decisions", return_value=[]))
+            self.enterContext(patch.object(server.mcp_access, "enabled", return_value=False))
+            server._sync_agenda(cached)
+            app.store.save_meeting_opinion("590", week, "zz_tovarishch", "肯定与鼓励", "周二意见",
+                                            review_scene="progress", round_number=1)
+            with app.store.transaction() as db:
+                plan = server.review_calendar.view(db, week, now)["periods"][0]
+                server.review_calendar.change(db, week,
+                    dict(action="cancel", week=week, revision=plan["revision"]), now)
+            now = cached["updated_at"] = "2026-12-23T03:02:00+00:00"
+            server._sync_agenda(cached)
+        calls, errors, reads = [], [], []
         pw = self.enterContext(sync_playwright())
         path = os.environ.get("SPARK_TEST_CHROMIUM", pw.chromium.executable_path)
         if not Path(path).is_file():
@@ -80,6 +104,8 @@ class ExecutionPanelTest(unittest.TestCase):
             if req.method == "OPTIONS":
                 return route.fulfill(status=204, headers=headers)
             body = req.post_data_json if req.post_data else None
+            if req.method == "GET" and url.path == "/api/meeting-items/opinions":
+                reads.append(parse_qs(url.query))
             if body:
                 self.assertEqual(req.headers.get("x-csrf-token"), app.csrf)
                 calls.append(body)
@@ -97,12 +123,33 @@ class ExecutionPanelTest(unittest.TestCase):
             chrome.windows={getCurrent:async()=>({id:1})};
         """)
         p = context.new_page()
-        p.set_default_timeout(4500)
+        p.set_default_timeout(15000 if carry else 4500)
         p.on("pageerror", lambda error: errors.append(str(error)))
         def click(label):
             p.get_by_role("button", name=label, exact=True).click()
         try:
             p.goto("https://panel.invalid/panel.html")
+            if carry:
+                p.get_by_text("2026-12-16 期会议取消 · 继续异步评审", exact=True).wait_for()
+                click("全部项目")
+                card = p.locator("main .card").filter(has_text="Atlas")
+                self.assertIn("续评 · 2026-12-16", card.inner_text())
+                self.assertEqual(p.locator("#place").inner_text(), "2026-12-23 起")
+                card.click()
+                p.locator("main>textarea").wait_for()
+                self.assertEqual(p.locator("#place").inner_text(), "2026-12-16 起")
+                self.assertEqual(reads[-1]["week"], [week])
+                click("肯定与鼓励")
+                p.locator("main>textarea").fill("周三异步意见")
+                click("提交第 1 轮评审")
+                p.locator("#notice").filter(has_text="已提交").wait_for()
+                votes = [b for b in calls if b.get("topic_id") == "590"]
+                self.assertEqual([(b["week"], b["number"]) for b in votes], [(week, 1)])
+                self.assertEqual({v["note"] for v in app.store.meeting_opinions("590", week)},
+                                 {"周二意见", "周三异步意见"})
+                self.assertFalse(app.store.meeting_opinions("590", "2026-12-23"))
+                self.assertFalse(errors)
+                return
             if skip:
                 p.get_by_text("待办 0",exact=True).wait_for()
                 click("全部项目")
