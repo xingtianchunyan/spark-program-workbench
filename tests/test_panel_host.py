@@ -124,6 +124,22 @@ class PanelHostTest(unittest.TestCase):
         with self.store.read_snapshot() as conn:
             self.assertEqual(weekly_minutes.resolutions(conn, WEEK)[0]["budget"], "400.00")
 
+    def test_timeout_requires_server_evidence_and_explicit_choice(self):
+        room = self.start(votes=("通过", "拒绝", "待定"))
+        room["current"].update(timeout_hint="请核对委员会要求 #2", suggested_note="私有说明")
+        self.show(room)
+        p = self.page
+        p.set_default_timeout(12000)
+        self.assertEqual(p.locator("select").input_value(), "defer")
+        p.locator("select").select_option("因超时关停")
+        self.assertIn("委员会要求 #2", p.locator(".host-dialog").inner_text())
+        self.assertFalse(p.locator("textarea").is_visible())
+        self.assertFalse(p.locator("input[name=budget]").is_visible())
+        self.click("写入纪要并继续")
+        p.locator(".host-dialog").wait_for(state="detached")
+        data = p.evaluate("result")
+        self.assertEqual((data["decision"], data["note"], data["budget"]), ("因超时关停", "", ""))
+
     def test_pending_no_majority_can_record_silence_and_stale_round_can_only_defer(self):
         room = self.start(votes=("通过", "待定", "拒绝"))
         p = self.page
@@ -162,6 +178,15 @@ class PanelHostTest(unittest.TestCase):
         p.evaluate("respond({text:'<img src=x>已停止维护'})")
         self.assertEqual(p.locator("textarea").input_value(), "已填写")
         self.assertEqual(p.locator("img").count(), 0)
+        dialogs = []
+        def preserve(dialog):
+            dialogs.append(dialog.message)
+            dialog.dismiss()
+        p.once("dialog", preserve)
+        self.click("用作纪要说明")
+        self.assertIn("手填说明已有变化", dialogs[0])
+        self.assertEqual(p.locator("textarea").input_value(), "已填写")
+        p.once("dialog", lambda dialog: dialog.accept())
         self.click("用作纪要说明")
         self.assertEqual(p.locator("textarea").input_value(), "<img src=x>已停止维护")
         p.locator("textarea").fill("已停止维护")
@@ -220,13 +245,18 @@ class PanelHostTest(unittest.TestCase):
         self.assertEqual(live_meeting.action(self.store, HOST, WEEK, data)["phase"], "review")
 
     def test_no_votes_allow_neutral_reply_only_after_missing_voter_check(self):
-        self.show(self.start("102", ("", "", "")))
+        room = self.start("102", ("", "", ""))
+        self.show(room)
         p = self.page
-        self.assertEqual(p.locator("option").all_text_contents(),
-                         ["请选择本次处理方式", "待定论 · 需回复", "提醒更新", "暂无沟通", "暂缓本项，不起草"])
-        p.locator("select").select_option("待定论")
+        scene = room["current"].get("execution") or {}
+        choices = (["肯定与鼓励", "提醒更新", "回应问题", "暂无沟通", "待定论 · 需回复"]
+                   if scene.get("scene") == "progress" and not scene.get("legacy")
+                   else ["待定论 · 需回复", "提醒更新", "暂无沟通"])
+        self.assertEqual(p.locator("select[name=decision] option").all_text_contents(),
+                         ["请选择本次处理方式", *choices, "暂缓本项，不起草"])
+        p.locator("select[name=decision]").select_option("待定论")
         self.assertTrue(p.locator("input[name=budget]").is_hidden())
-        self.assertTrue(p.locator("textarea").is_hidden())
+        self.assertTrue(p.locator("textarea[name=note]").is_hidden())
         self.click("写入纪要并继续")
         self.assertIn("未完成", p.get_by_role("alert").inner_text())
         p.locator("input[name=force]").check()
@@ -312,6 +342,33 @@ class PanelHostTest(unittest.TestCase):
                              ("200 USD", "500000", "仅内部核对"))
             self.assertNotIn("仅内部核对", data["note"])
             self.assertNotIn("payout_ckb", data)
+
+    def test_meter_net_cumulative_partial_in_sidebar(self):
+        p = self.page
+        p.add_script_tag(path=PANEL / "partial_settlement.js")
+        self.execution("final", "部分通过并结项", partial_settlement=True, grant_usd="680",
+                       grant_ckb="580700", paid_ckb="348420", reserved_ckb="0")
+        amount = p.locator("[name=budget]")
+        amount.fill("600")
+        self.assertIn("163,962.35294117", p.locator(".partial-box").inner_text())
+        p.locator(".partial-mode").select_option("cut")
+        self.assertEqual(amount.input_value(), "80")
+        p.locator(".partial-mode").select_option("add")
+        self.assertEqual(amount.input_value(), "192")
+        p.locator(".partial-mode").select_option("total")
+        self.assertEqual(amount.input_value(), "600")
+        p.locator("[name=note]").fill("只验收技术交付")
+        p.locator(".partial-timing").select_option("before")
+        self.click("写入纪要并继续")
+        self.assertIn("待补充说明", p.get_by_role("alert").inner_text())
+        p.locator(".partial-timing").select_option("after")
+        p.locator("[name=follow_up]").fill("补正 H3")
+        self.assertTrue(p.locator("dialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        self.click("写入纪要并继续")
+        row = p.evaluate("result")
+        self.assertEqual((row["budget"], row["settlement_input"], row["settlement_basis"]),
+                         ("192", "600", "total"))
+        self.assertEqual((row["settlement_status"], row["settlement_condition"]), ("approved","after"))
 
     def test_full_settlement_and_review_only_are_distinct(self):
         p = self.page
