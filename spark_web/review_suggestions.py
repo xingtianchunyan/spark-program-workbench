@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from . import comment_rewrite, legacy
+from . import comment_rewrite, decision_guard, legacy
 from .storage import ReviewConflict, comment_body, utcnow
 
 
@@ -42,6 +42,7 @@ def decorate(doc, session, members, *, local=False):
     liaison = member == "xingtianchunyan" or (local and actor == "local-admin")
     manual = liaison or session["role"] == "administrator"
     notes = doc["comments"]
+    doc["protected_ranges"] = comment_rewrite.protected_ranges(doc)
     for c in notes:
         if not _attached(doc["draft_content"], c):
             c["start_offset"] = c["end_offset"] = None
@@ -68,8 +69,13 @@ def _prepare(doc, data):
     if not target or not _open(target):
         raise ReviewConflict("批注已处理或已删除，请刷新后核对。")
     kind, manual = data.get("kind"), data.get("manual", False)
+    position = data.get("position", "replace")
     if kind not in ("replace", "rewrite") or type(manual) is not bool:
         raise ValueError("请选择直接替换或按说明改写。")
+    if position != "replace" and not manual:
+        raise PermissionError("仅联络员或管理员可手动选择补充位置或等义措辞。")
+    if position == "wording" and kind != "replace":
+        raise ValueError("请直接使用已核对的结项措辞。")
     detached = target["start_offset"] is None
     if manual:
         if not target["can_manual"]:
@@ -95,10 +101,22 @@ def _prepare(doc, data):
         target["overlap_ids"] = _overlaps(doc["comments"], target)
     elif any(key in data for key in ("start", "end", "quote")):
         raise ValueError("请按原批注的选区处理。")
+    comment_rewrite.check_position(doc, target, position)
+    if "repair_wording" in data:
+        spans = comment_rewrite.protected_selection(doc, target)
+        if (position not in ("before", "after") or not manual or len(spans) != 1
+                or not spans[0].get("needs_repair") or not data["repair_wording"]):
+            raise ValueError("请重新核对原决议和补正要求。")
+        comment_rewrite.check_position(doc, dict(target, body=data["repair_wording"]), "wording")
+    elif position in ("before", "after"):
+        # No selected text is replaced, so overlapping notes remain actionable.
+        target["overlap_ids"] = []
     # A manual edit or re-selection can change the preview. Never splice a client-supplied
     # replacement or reuse a confirmation for a different amount.
     change = comment_rewrite.usd_change(doc, target)
     if change:
+        if position != "replace":
+            raise ValueError("请单独核对金额，不能把金额变更作为理由插入。")
         if not manual or not target["can_confirm_usd"]:
             raise PermissionError("仅联络员可以核对并确认金额。")
         if kind != "replace":
@@ -107,7 +125,7 @@ def _prepare(doc, data):
             raise ConfirmAmount(change)
     elif "usd_confirmation" in data:
         raise ReviewConflict("选段或金额已变化，请重新核对批注。")
-    return target, kind, manual, change
+    return target, kind, manual, change, position
 
 
 def apply(store, session, data, *, context, authenticate):
@@ -117,15 +135,41 @@ def apply(store, session, data, *, context, authenticate):
         raise ValueError("请选择有效的草稿和批注。")
     actor = session["username"]
     doc = context(store.review_document(draft_id, actor), session)
-    target, kind, manual, change = _prepare(doc, data)
-    if change:
-        replacement = change["replacement"]
-    else:
-        replacement = target["body"] if kind == "replace" else comment_rewrite.rewrite(doc, target)
-    replacement = comment_rewrite.validate_replacement(doc, target, replacement, confirmed_usd=bool(change))
+    target, kind, manual, change, position = _prepare(doc, data)
     start, end = target["start_offset"], target["end_offset"]
-    text = doc["draft_content"][:start] + replacement + doc["draft_content"][end:]
-    shift = len(replacement) - (end - start)
+    revised = None
+    edits = []
+    repair = data.get("repair_wording")
+    if repair:
+        revised = comment_rewrite.approved_opening(doc, dict(target, body=repair))
+        edits.append((start, end, repair))
+    if position in ("before", "after"):
+        start, replacement, applied = comment_rewrite.insert_paragraph(doc, target, position, ai=kind == "rewrite")
+        end = start
+    elif position == "wording":
+        revised = comment_rewrite.approved_opening(doc, target)
+        replacement = applied = target["body"]
+    else:
+        if change:
+            replacement = change["replacement"]
+        else:
+            replacement = target["body"] if kind == "replace" else comment_rewrite.rewrite(doc, target)
+        replacement = applied = comment_rewrite.validate_replacement(
+            doc, target, replacement, confirmed_usd=bool(change))
+    applied_kind = kind if position == "replace" else position + "-" + kind
+    if repair:
+        applied_kind = "corrected-" + applied_kind
+    edits.append((start, end, replacement))
+    # Both operations refer to pre-edit offsets. At the same starting point,
+    # replace the opening first, then prepend the independent paragraph.
+    edits.sort(reverse=True)
+    text = doc["draft_content"]
+    for start, end, part in edits:
+        text = text[:start] + part + text[end:]
+    if repair:
+        if len(text) > 100_000:
+            raise ValueError("补充后草稿超过 100,000 字符，请缩短正文。")
+        decision_guard.validate_edit(doc, text, approved_wording=True)
     with store.transaction() as conn:
         renewed = authenticate()
         if not renewed or any(renewed.get(k) != session.get(k) for k in ("username", "role", "forum_username")):
@@ -133,6 +177,8 @@ def apply(store, session, data, *, context, authenticate):
         current = context(store._review_document(conn, draft_id, actor), renewed, connection=conn)
         _prepare(current, data)
         now = utcnow()
+        if revised:
+            store._save_review_decision(conn, draft_id, revised)
         store._save_review_text(conn, draft_id, text, now, actor)
         store._keep_legacy_acceptance(conn, draft_id, [target["id"], *target["overlap_ids"]])
         # Offsets refer to the visible pre-edit text, including on pre-cleanup legacy drafts.
@@ -141,8 +187,11 @@ def apply(store, session, data, *, context, authenticate):
             if c["deleted_at"]:
                 continue
             left, right = c["start_offset"], c["end_offset"]
-            if left is not None:
+            for start, end, part in edits:
+                if left is None:
+                    break
                 if left >= end:
+                    shift = len(part) - (end - start)
                     left, right = left + shift, right + shift
                 elif right > start:
                     left = right = None
@@ -151,12 +200,13 @@ def apply(store, session, data, *, context, authenticate):
         conn.execute("""UPDATE review_draft_comments SET disposition='已采纳', handled_at=?, handled_by=?,
                      applied_text=?, applied_quote=?, applied_kind=?, applied_instruction=?, applied_manually=?
                      WHERE draft_id=? AND id=?""",
-                     (now, actor, replacement, target["quote"], kind, target["body"], manual, draft_id, target["id"]))
+                     (now, actor, applied, target["quote"], applied_kind, target["body"], manual, draft_id, target["id"]))
         conn.executemany("""UPDATE review_draft_comments SET disposition='已被替代', superseded_by=?,
                          handled_by=?, handled_at=? WHERE draft_id=? AND id=?""",
                          [(target["id"], actor, now, draft_id, i) for i in target["overlap_ids"]])
         result = store._review_document(conn, draft_id, actor)
-        details = dict(comment_id=target["id"], kind=kind, manual=manual,
+        details = dict(comment_id=target["id"], kind=kind, position=position, manual=manual,
+                       corrected_opening=bool(repair),
                        legacy_accepted=target["legacy_accepted"], usd_confirmed=bool(change),
                        superseded=target["overlap_ids"], before=doc["revision"], after=result["revision"])
         conn.execute("""INSERT INTO audit_events(actor,action,target,details_json,created_at)

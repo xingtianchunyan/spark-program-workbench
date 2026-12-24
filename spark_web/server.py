@@ -32,7 +32,7 @@ from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, v
 from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
-from . import publication_work, review_calendar, review_reconcile
+from . import publication_work, review_calendar, review_reconcile, review_window
 
 
 REQUIRED_WEEKLY = ("topic_id", "project_name", "update_key", "date", "progress")
@@ -459,6 +459,89 @@ def _draft_opinions(payload: dict) -> tuple[dict | None, str, dict | None]:
     return snapshot, week, meeting
 
 
+def _completion_sources(topic_id, actor):
+    """Find explicit topic links only. Do not infer a decision from a project name or today's week."""
+    from . import settlement
+
+    meetings = [m for m in legacy.load_data().get("meetings", []) if not m.get("automatic")]
+    with STORE.read_snapshot() as conn:
+        meetings.extend(weekly_minutes.build(week, rows) for week, rows in weekly_minutes.by_week(conn).items())
+    sources = {}
+    for meeting in meetings:
+        week = business_records.date_week(meeting.get("date"))
+        meeting_id = str(meeting.get("id") or "")
+        if not week or not meeting_id:
+            continue
+        for index, row in enumerate(meeting.get("resolutions") or []):
+            if not settlement.applicable(row) or business_records.meeting_topic(row) != topic_id:
+                continue
+            fingerprint = meeting_drafts.resolution_fingerprint(meeting_id, index, row)
+            source = dict(week=week, meeting_id=meeting_id, meeting_title=meeting.get("title"),
+                          resolution_index=index, resolution_fingerprint=fingerprint,
+                          decision=row["decision"], round=row.get("round"), budget=row.get("budget"),
+                          payout_ckb=row.get("payout_ckb"), drafts=[])
+            try:
+                opinions, _, current = _draft_opinions(dict(topic_id=topic_id, meeting_id=meeting_id))
+                if topic_id in (current or {}).get("manual_topics", ()):
+                    continue
+                source["opinion_fingerprint"] = (opinions or {}).get("fingerprint", "")
+            except ReviewConflict as exc:
+                source["blocked"] = str(exc)
+            sources[week, fingerprint] = source
+
+    for draft in STORE.draft_generation_choices(topic_id, "", actor, completion_history=True):
+        key = draft["week"], draft["resolution_fingerprint"]
+        if key not in sources:
+            sources[key] = {k: draft[k] for k in ("week", "meeting_id", "meeting_title", "decision",
+                                                  "resolution_index", "resolution_fingerprint")}
+            sources[key].update(drafts=[], blocked="原结项决议已变化或找不到对应主帖，请到会议纪要核对。原稿仍可查看。")
+        source = sources[key]
+        if draft["status"] != "published" and draft["opinion_fingerprint"] != source.get("opinion_fingerprint", ""):
+            source.setdefault("blocked", "原稿对应的委员意见已变化，请到会议纪要核对后再起草。")
+        source["drafts"].append(draft)
+    for source in sources.values():
+        if any(other["week"] == source["week"] and other is not source and other["drafts"]
+               for other in sources.values()):
+            source.setdefault("blocked", "同周已有其他结项决议的文稿，请先在会议纪要和审阅队列核对。")
+    return sorted(sources.values(), key=lambda item: item["week"], reverse=True)
+
+
+def _draft_target(data, topic_id):
+    """Bind a rewrite to the stored document before looking up the review week."""
+    if "target_id" not in data:
+        return None
+    if type(data["target_id"]) is not int or not isinstance(data.get("target_revision"), str):
+        raise ValueError("请选择要重新生成的草稿及其版本")
+    target = STORE.draft_generation_target(topic_id, None, data["target_id"], data["target_revision"])
+    if data.get("target_round_token", target["round_token"]) != target["round_token"]:
+        raise ReviewConflict("草稿的批注或审阅已更新，请查看原稿后重新选择")
+    previous = target.get("basis") or {}
+    resolution = previous.get("resolution") or {}
+    kind = previous.get("notice_format")
+    if not kind or resolution.get("review_scene") != "final":
+        if data.get("notice_format"):
+            raise ReviewConflict("结项文稿不能替换普通回复，请从结项决议单独起草")
+        return target
+    template = data.get("template")
+    if ((template not in (None, "", role_reply_templates.AUTO_TEMPLATE, target["template"])
+         and meeting_drafts.completion_format(template) != kind)
+            or data.get("notice_format", kind) != kind):
+        raise ReviewConflict("结项短回复和正式结项报告分别保存，请选择原文档类型，或另建一份文稿")
+    meeting_id, index = previous.get("meeting_id"), previous.get("resolution_index")
+    fingerprint = meeting_drafts.resolution_fingerprint(meeting_id, index, resolution)
+    if (not meeting_id or type(index) is not int or (data.get("meeting_id") or meeting_id) != meeting_id
+            or (data.get("opinion_week") or target["reply_week"]) != target["reply_week"]
+            or data.get("resolution_index", index) != index
+            or data.get("resolution_fingerprint", fingerprint) != fingerprint):
+        raise ReviewConflict("所选会议、周次或决议与原稿不符，请在 AI 起草中重新选择原结项决议")
+    opinions = (previous.get("committee_opinions") or {}).get("fingerprint", "")
+    if data.get("opinion_fingerprint", opinions) != opinions:
+        raise ReviewConflict("原稿对应的委员意见已变化，请核对会议纪要")
+    data.update(meeting_id=meeting_id, resolution_index=index, resolution_fingerprint=fingerprint,
+                opinion_fingerprint=opinions, notice_format=kind, template=target["template"])
+    return target
+
+
 def _pre_topics(week):
     topics = set(_board_candidates(week))
     for row in STORE.query("SELECT topic_id,bucket FROM agenda_rounds WHERE week=?",(week,)):
@@ -883,8 +966,13 @@ def _reconcile(session, week=None, data=None):
 def _calendar(session, data=None):
     if data is not None and not _can_confirm_week(session):
         raise PermissionError("请由联络员维护委员会日程")
+    if data is not None and not isinstance(data, dict):
+        raise ValueError("请检查会议日程参数")
     week, now = _meeting_week(None), utcnow()
-    with (STORE.transaction() if data is not None else STORE.read_snapshot()) as conn:
+    action = (data or {}).get("action")
+    writing = data is not None and action != "preview_window"
+    plan = None
+    with (STORE.transaction() if writing else STORE.read_snapshot()) as conn, legacy._LOCK:
         if data is not None:
             keep = ()
             if data.get("action") == "finish":
@@ -892,7 +980,12 @@ def _calendar(session, data=None):
                 if data.get("work_version") != work["work_version"]:
                     raise ReviewConflict("议项或决议刚刚有更新，请刷新后再结束本期")
                 keep = work["keep"]
-            review_calendar.change(conn, week, data, now, keep=keep)
+            if action in ("preview_window", "window"):
+                plan = review_window.configure(conn, week, data, _records(connection=conn), session["username"], now)
+                if not writing:
+                    return plan
+            else:
+                review_calendar.change(conn, week, data, now, keep=keep)
             if data.get("action") != "settings":
                 source = _agenda_sources(week)
                 agenda = source.project(conn, *agenda_rounds.weekly_context(conn, week))
@@ -903,11 +996,15 @@ def _calendar(session, data=None):
         result = review_calendar.view(conn, week, now)
         result["can_manage"] = _can_confirm_week(session)
         result["can_reconcile"] = result["can_manage"]
+        if plan:
+            result["applied_window"] = plan
         if result["can_manage"]:
             records = _records(connection=conn)
             result["comparisons"] = review_calendar.comparisons(conn, week)
             for period in result["periods"]:
                 period.update(review_calendar.check_work(conn, period["week"], records))
+                if period["window"] and period["week"] == review_calendar.earlier(week):
+                    period["window_items"] = review_window.summary(conn, week, period, records)
     return result
 
 
@@ -920,7 +1017,7 @@ def _current_agenda(meetings=None):
     source = _agenda_sources(_meeting_week(None))
     with STORE.read_snapshot() as conn:
         agenda = source.project(conn, *agenda_rounds.weekly_context(conn, source.week), meetings=meetings)
-        return review_calendar.attach(conn, agenda)
+        return review_calendar.attach(conn, agenda, utcnow())
 
 
 def _sync_agenda(refreshed):
@@ -944,7 +1041,10 @@ def _sync_agenda(refreshed):
         agenda_rounds.sync(conn, week, cards, (), utcnow())
         agenda = source.project(conn, *agenda_rounds.weekly_context(conn, week))
         review_calendar.capture(conn, week, agenda, cached_only=not source.cached.get("updated_at"))
-        review_calendar.attach(conn, agenda)
+        if review_calendar.get(conn, review_calendar.EVENT + review_calendar.earlier(week)).get("window"):
+            with legacy._LOCK:
+                review_window.on_sync(conn, week, _records, utcnow())
+        review_calendar.attach(conn, agenda, utcnow())
         panel = committee_agenda.topics(agenda)
         weekly_roster.capture(conn, week, classified=source.board, panel=panel, refreshed=refreshed,
                               quiet_pending=[r["post_id"] for r in agenda["items"]["pending"] if r.get("quiet")])
@@ -992,7 +1092,7 @@ def _review_panel(session):
     with STORE.read_snapshot() as conn:
         opinions, rounds = agenda_rounds.weekly_context(conn, week)
         agenda = source.project(conn, opinions, rounds, meetings=meetings)
-        review_calendar.attach(conn, agenda)
+        review_calendar.attach(conn, agenda, utcnow())
         calendar = review_calendar.view(conn, week, utcnow())
         topics = committee_agenda.topics(agenda)
         visible = {item["post_id"]: item for rows in agenda["items"].values() for item in rows}
@@ -2624,7 +2724,7 @@ class Handler(BaseHTTPRequestHandler):
                         live_meeting.guard_opinion(conn, _live_member(session), week, topic_id,
                                                    data.get("number"), data["meeting"])
                     else:
-                        review_calendar.validate_target(conn, topic_id, _meeting_week(None), week, data)
+                        review_calendar.validate_target(conn, topic_id, _meeting_week(None), week, data, utcnow())
                     if decision in meeting_agenda.LEGACY_BALLOTS and not any(
                             v["username"] == username and v["decision"] == decision
                             for v in agenda_rounds.effective(conn, topic_id, week)):
@@ -2898,6 +2998,11 @@ class Handler(BaseHTTPRequestHandler):
                     draft_guard=lambda topic_id, template: _draft_choice_hint(topic_id, week))
                 self.json(200, result)
                 return
+            if path == "/api/ai/drafts/completions":
+                data = self.body_json()
+                topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
+                self.json(200, {"topic_id": topic_id, "sources": _completion_sources(topic_id, session["username"])})
+                return
             if path == "/api/ai/drafts/choices":
                 data = self.body_json()
                 topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
@@ -2932,38 +3037,41 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if data.get("weekly_pre_review") or data.get("pre_review_decision_id"):
                         raise ValueError("AI 预审为内部材料，请从上会项目按委员会立项评审起草。")
+                    topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
+                    # Batch minutes only create new drafts. Do not look up an
+                    # existing document before validating the selected rows.
+                    target = None if "minutes_selection" in data else _draft_target(data, topic_id)
                     opinions, week, meeting = _draft_opinions(data)
+                    if target and week != target["reply_week"]:
+                        raise ReviewConflict("该草稿不属于此评审周，请重新选择")
+                    if data.get("notice_format") and "resolution_fingerprint" in data:
+                        try:
+                            saved = meeting_drafts.validated_resolution(
+                                meeting or {}, data.get("meeting_id"), data.get("resolution_index"),
+                                data["resolution_fingerprint"], topic_id)
+                        except ValueError as exc:
+                            raise ReviewConflict("原结项决议已更新，请刷新起草页并核对会议纪要") from exc
+                        if (business_records.meeting_topic(saved) != topic_id or topic_id in meeting.get("manual_topics", ())
+                                or (data.get("opinion_week") and data["opinion_week"] != week)):
+                            raise ReviewConflict("所选主帖或评审周与结项决议不一致，请核对会议纪要")
                     if data.get("confirm_formal_review") is True and (
                             not opinions or not data.get("opinion_fingerprint")
                             or data.get("draft_outcome") not in {"approved", "deferred", "rejected"}):
                         raise ValueError("请根据最新的委员意见确认本次结论")
-                    topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
                     if "minutes_selection" in data:
                         phases = _minutes_selection(session, data, topic_id=topic_id)
                         if data.get("week") != week:
                             raise ReviewConflict("起草周次不一致，请刷新周纪要")
                         data["minutes_batch"] = True
                         data["minutes_phase"] = phases[data["resolution_index"]]
-                    target = None
-                    if "target_id" in data:
-                        if type(data["target_id"]) is not int or not isinstance(data.get("target_revision"), str):
-                            raise ValueError("请选择要重新生成的草稿及其版本")
-                        target = STORE.draft_generation_target(
-                            topic_id, week, data["target_id"], data["target_revision"])
-                        previous = target.get("basis") or {}
-                        if previous.get("notice_format") and (previous.get("resolution") or {}).get("review_scene") == "final":
-                            requested = meeting_drafts.completion_format(data.get("template"))
-                            if (not meeting or data.get("meeting_id") != previous.get("meeting_id")
-                                    or (requested and requested != previous["notice_format"])
-                                    or data.get("notice_format", previous["notice_format"]) != previous["notice_format"]):
-                                raise ReviewConflict("请从原结项决议按原文档类型重新起草")
-                            data["notice_format"] = previous["notice_format"]
-                            data["template"] = target["template"]
                     plan = legacy.ai_draft_plan(
                         data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
                         forum_username=forum_username, committee_opinions=opinions, target=target,
                         initial_candidate=topic_id in _pre_topics(week),
                         weekly_meeting=meeting if meeting and meeting.get("automatic") else None)
+                    if (target and plan["draft_basis"].get("notice_format")
+                            and not (target.get("basis") or {}).get("notice_format")):
+                        raise ReviewConflict("结项文稿不能替换普通回复，请从结项决议单独起草")
                     if meeting and meeting.get("supplement_week"):
                         plan["draft_basis"]["supplement_week"] = meeting["supplement_week"]
                     if plan["is_pre_review"]:
@@ -2978,7 +3086,7 @@ class Handler(BaseHTTPRequestHandler):
                     _check_legacy_invitation(plan, week)
                     source = plan.get("draft_basis") or {}
                     if (not data.get("minutes_batch") and source.get("meeting_id")
-                            and (plan["draft_context"].get("approval") or source["meeting_id"].startswith("async-")
+                            and (source.get("notice_format") or plan["draft_context"].get("approval") or source["meeting_id"].startswith("async-")
                                  or plan["draft_context"].get("draft_situation", {}).get("recorded_decision"))):
                         current = _find_meeting(source["meeting_id"]) or {}
                         fingerprint = meeting_drafts.resolution_fingerprint(

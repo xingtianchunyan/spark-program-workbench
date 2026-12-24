@@ -271,6 +271,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row.update(phase=info["bucket"],current_floor=info.get("floor"),past_rounds=info["past"],round_number=info["number"],
                            pre_week=info.get("pre_week",""),warning=info.get("warning",""),
                            since=info.get("since",""), agenda_revision=revision)
+                if info.get("separate_since"):
+                    row["separate_since"] = info["separate_since"]
                 opinions[key] = effective
                 if (info.get("carried_resolution") and not info.get("warning") and effective
                         and all(i.get("origin_week") for i in effective)):
@@ -282,6 +284,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             if row.get("continuation_week"):
                 # The stored snapshots still belong to their source week, but
                 # must not resurface as another active decision on the pointer.
+                continue
+            if row.get("separate_since") and r["at"] < row["separate_since"]:
                 continue
             if row.get("reconcile_mode") == "late_round" and r["at"] < row["since"]:
                 # Earlier votes are still visible in past_rounds. Do not use

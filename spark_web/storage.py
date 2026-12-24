@@ -583,13 +583,22 @@ class Store:
             ON CONFLICT(topic_id,week) DO UPDATE SET last_number=last_number+1
             RETURNING last_number""", (topic_id, week)).fetchone()[0]
 
-    def draft_generation_choices(self, topic_id: str, week: str, actor: str) -> list[dict]:
+    def draft_generation_choices(self, topic_id: str, week: str, actor: str, *,
+                                 completion_history: bool = False) -> list[dict]:
+        """The completion picker also links published documents in earlier review weeks."""
+        from .meeting_drafts import resolution_fingerprint
+
         conn = self._connect()
         try:
             conn.execute("BEGIN")
             choices = []
-            for row in conn.execute("""SELECT id FROM review_drafts WHERE topic_id=? AND reply_week=?
-                    AND published_post_id IS NULL ORDER BY reply_number""", (topic_id, week)):
+            for row in conn.execute("""SELECT id,basis_json FROM review_drafts WHERE topic_id=?
+                    AND (? OR (reply_week=? AND published_post_id IS NULL))
+                    ORDER BY reply_week DESC,reply_number""", (topic_id, completion_history, week)):
+                if completion_history:
+                    raw = json.loads(row["basis_json"] or "{}")
+                    if raw.get("notice_format") not in ("short", "report") or not settlement.applicable(raw.get("resolution")):
+                        continue
                 value = self._review_document(conn, row["id"], actor)
                 choice = {key: value[key] for key in ("id", "reply_number", "created_at", "revision", "status")}
                 basis = value.get("basis") or {}
@@ -600,15 +609,22 @@ class Store:
                 if context.get("kind") != "report" and signer.get("account"):
                     choice["signer"] = {field: signer.get(field) for field in ("account", "name")}
                 if basis.get("notice_format") in ("short", "report") and settlement.applicable(basis.get("resolution")):
-                    choice["notice_format"] = basis["notice_format"]
+                    meeting_id, index = basis.get("meeting_id"), basis.get("resolution_index")
+                    choice.update(notice_format=basis["notice_format"], meeting_id=meeting_id,
+                                  resolution_index=index, round_token=value["round_token"],
+                                  resolution_fingerprint=resolution_fingerprint(meeting_id, index, basis["resolution"]))
+                    if completion_history:
+                        choice.update(week=value["reply_week"], meeting_title=basis.get("meeting_title"),
+                                      decision=basis["resolution"]["decision"],
+                                      opinion_fingerprint=(basis.get("committee_opinions") or {}).get("fingerprint", ""))
                 choices.append(choice)
             return choices
         finally:
             conn.close()
 
-    def draft_generation_target(self, topic_id: str, week: str, draft_id: int, revision: str) -> dict:
+    def draft_generation_target(self, topic_id: str, week: str | None, draft_id: int, revision: str) -> dict:
         draft = self.review_document(draft_id)
-        if (draft["topic_id"] != topic_id or draft["reply_week"] != week or draft["published_post_id"]
+        if (draft["topic_id"] != topic_id or (week is not None and draft["reply_week"] != week) or draft["published_post_id"]
                 or draft["revision"] != revision):
             raise ReviewConflict("所选草稿已变更、已发布或不属于该项目与周次，请重新选择")
         return draft
@@ -689,7 +705,7 @@ class Store:
                 if proof != settlement.receipt(source):
                     raise ReviewConflict("结项付款凭据已变化，请核对后重新起草")
                 execution_funds.validate_snapshot(conn, topic_id, source, week=reply_week)
-            if automatic:
+            if automatic or (weekly and target_id is not None and settlement.applicable(basis.get("resolution"))):
                 from . import weekly_minutes
                 entries = weekly_minutes.resolutions(conn, reply_week)
                 if not basis.get("resolution") or basis["resolution"] not in entries:
@@ -959,23 +975,11 @@ class Store:
                 return document
             saved = document.get("basis") or {}
             ctx = saved.get("draft_context") or {}
-            if (saved.get("resolution") or {}).get("review_scene") or ctx.get("fixed_decision"):
+            if (saved.get("resolution") or {}).get("review_scene") or ctx.get("fixed_decision") or ctx.get("fixed_funding"):
                 from .decision_guard import validate_edit
                 revised = validate_edit(document, content, human_edit=True)
                 if revised:
-                    # Change just the displayed decision and its reference. The minutes and
-                    # every other archived source must remain byte-for-byte equivalent.
-                    raw = conn.execute("SELECT basis_json FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
-                    basis = json.loads(raw["basis_json"])
-                    context = basis["draft_context"]
-                    previous = context["fixed_decision"]
-                    context["fixed_decision"] = revised
-                    for entry in (basis.get("paragraph_evidence") or {}).get("paragraphs", []):
-                        if entry.get("text") == previous and any(
-                                key == "D" or key.startswith("C") for key in entry.get("source_ids", [])):
-                            entry["text"] = revised
-                    conn.execute("UPDATE review_drafts SET basis_json=? WHERE id=?",
-                                 (json.dumps(basis, ensure_ascii=False, sort_keys=True), draft_id))
+                    self._save_review_decision(conn, draft_id, revised)
             prefix = suffix = 0
             limit = min(len(before), len(content))
             while prefix < limit and before[prefix] == content[prefix]:
@@ -993,6 +997,26 @@ class Store:
                 conn.execute("UPDATE review_draft_comments SET start_offset=?, end_offset=? WHERE id=?",
                              (start, end, comment["id"]))
             return self._review_document(conn, draft_id, actor)
+
+    @staticmethod
+    def _save_review_decision(conn, draft_id, revised):
+        # Read the raw snapshot. Change the displayed decision and its references
+        # only, never the resolution, transaction evidence or archived sources.
+        raw = conn.execute("SELECT basis_json FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
+        basis = json.loads(raw["basis_json"])
+        context = basis["draft_context"]
+        previous = context["fixed_decision"]
+        context["fixed_decision"] = revised
+        references = {previous: revised}
+        # Short notices are one protected block but indexed by paragraph.
+        if previous.partition("\n\n")[1:] == revised.partition("\n\n")[1:]:
+            references[previous.partition("\n\n")[0]] = revised.partition("\n\n")[0]
+        for entry in (basis.get("paragraph_evidence") or {}).get("paragraphs", []):
+            if entry.get("text") in references and any(
+                    key == "D" or key.startswith("C") for key in entry.get("source_ids", [])):
+                entry["text"] = references[entry["text"]]
+        conn.execute("UPDATE review_drafts SET basis_json=? WHERE id=?",
+                     (json.dumps(basis, ensure_ascii=False, sort_keys=True), draft_id))
 
     @staticmethod
     def _save_review_text(conn, draft_id, content, now, actor):
