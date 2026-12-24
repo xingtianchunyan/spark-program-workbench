@@ -114,6 +114,21 @@ class RewriteFrontend(unittest.TestCase):
         p.evaluate("reviewDocument.published_post_id=19; runRewrite()")
         self.assertEqual(len(p.evaluate("calls")), 1)
 
+    def test_independent_review_rewrite_retains_target_without_opinion_matching(self):
+        p = self.p
+        p.evaluate("""()=>{
+          reviewDocument.basis.standalone=true;
+          reviewDocument.basis.draft_context.draft_situation={
+            request:{source:'委员指定',ids:['progress']},conclusion:{source:'委员指定',id:'respond'}};
+          return runRewrite();
+        }""")
+        data, = p.evaluate("calls")
+        self.assertTrue(data["standalone"])
+        self.assertEqual((data["target_id"],data["target_revision"]), (8,"v3"))
+        self.assertEqual((data["draft_matter"],data["draft_outcome"]), ("progress","respond"))
+        for key in ("opinion_week","opinion_fingerprint","manual_destination","replace_body_only"):
+            self.assertNotIn(key, data)
+
     def test_legacy_voice_and_explicit_fallback(self):
         p = self.p
         p.evaluate("delete reviewDocument.basis.draft_context.style_manual; runRewrite()")
