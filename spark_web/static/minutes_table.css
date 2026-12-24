@@ -274,6 +274,13 @@ dialog.wm-resolution {width:min(650px,calc(100vw - 26px));padding:22px;border-co
 .wm-evidence .wm-source:not([data-floor]) .wm-link {white-space:normal}
 .execution-card summary, .execution-options summary {cursor:pointer;color:#b3ceff}
 .execution-card .execution-settings {margin-left:auto;font-size:12px;padding:4px 8px}
+.execution-card .mi-scene-edit {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.mi-scene-edit select {flex:1 1 150px;min-width:0;color:#d9e3f2}
+.mi-scene-edit :is(select,button) {font-size:12px;padding:6px 8px}
+.mi-scene-edit button:enabled {background:var(--green);color:#11190b}
+.mi-scene-edit button:disabled {opacity:.65}
+.mi-scene-hint:empty {display:none}
+.execution-card ~ .mi-opinion-buttons {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr))}
 .mi-opinions label[hidden], .wm-dialog .execution-options[hidden], .live-dialog .wm-reply-options[hidden],
 .execution-options label[hidden] {display:none}
 .mi-opinions input.mi-vote-budget {width:100%;min-width:0;margin:6px 0}

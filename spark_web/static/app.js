@@ -1,8 +1,8 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.38.4";
+const CLIENT_BUILD="2.38.5";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
-let currentAgendaWeek='',weeklyAgendaWeek='',weeklyUploadBusy=false,boardImportBusy=false,boardImportResult=null;
+let currentAgendaWeek='',weeklyAgendaWeek='',boardImportBusy=false,boardImportResult=null;
 const boardImportSelected=new Set(),meetingOpinionEdits=new Map();
 let manualImportItems=[],manualDraftBusy=false,manualDraftMode='single';
 const guestViews=new Set(['overview','board','timeline']);
@@ -3187,54 +3187,22 @@ async function loadMeetingItems(){
     }
   }catch(error){if(request===meetingItemsRequest)toast('读取上会项目失败：'+error.message,true)}
 }
-function showForumWeekly(value){
-  const report=value.report;
-  forumWeeklyAgenda=(value.agenda||[]).filter(row=>Object.hasOwn(MEETING_BUCKET_LABELS,row.bucket));
-  const status=$('#forumWeeklyStatus');
-  weeklyAgendaWeek=report?.agenda_week||(report?reviewWeekKey(report.imported_at):'');
-  status.textContent=report?(report.period||report.title)+' · 已导入 '+forumWeeklyAgenda.length+' 个相关项目':
-    '导入每周汇总，查看新提案和跟帖动态。';
-  updateWeeklyUploadButton();
-  renderMeetingItems();
-}
+// Existing reports still supply project cards and draft-linked historical views.
 async function loadForumWeekly(){
   const request=++forumWeeklyRequest;
   try{
-    const value=await api('/api/forum-weekly');
-    if(request===forumWeeklyRequest)showForumWeekly(value);
+    const {agenda,report}=await api('/api/forum-weekly');
+    if(request!==forumWeeklyRequest)return;
+    forumWeeklyAgenda=(agenda||[]).filter(row=>Object.hasOwn(MEETING_BUCKET_LABELS,row.bucket));
+    weeklyAgendaWeek=report?.agenda_week||(report?reviewWeekKey(report.imported_at):'');
+    renderMeetingItems();
   }catch(error){
-    if(request===forumWeeklyRequest)$('#forumWeeklyStatus').textContent='读取周报失败：'+error.message;
+    if(request===forumWeeklyRequest)toast('读取周报失败：'+error.message,true);
   }
 }
-async function importForumWeekly(){
-  const input=$('#forumWeeklyFile'),file=input.files[0];
-  if(!file)return;
-  input.value='';
-  if(!/\.docx$/i.test(file.name))return toast('请选择 .docx 周报',true);
-  ++forumWeeklyRequest;
-  weeklyUploadBusy=true;updateWeeklyUploadButton();
-  $('#forumWeeklyStatus').textContent='正在读取 Word 周报…';
-  try{
-    const value=await api('/api/forum-weekly',{method:'POST',body:file,
-      headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}});
-    ++forumWeeklyRequest;
-    $('#forumWeeklySearch').value='';showForumWeekly(value);
-    await refreshRecords('meeting-items');
-  }catch(error){
-    $('#forumWeeklyStatus').textContent='导入失败：'+error.message;
-  }finally{
-    weeklyUploadBusy=false;updateWeeklyUploadButton();
-  }
-}
-$('#forumWeeklyUpload').onclick=()=>$('#forumWeeklyFile').click();
-$('#forumWeeklyFile').onchange=importForumWeekly;
-$('#forumWeeklySearch').oninput=renderMeetingItems;
 
 const REVIEW_TOPIC_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',pre_review:'预审项目'};
 const MEETING_BUCKET_LABELS=REVIEW_TOPIC_BUCKET_LABELS;
-function updateWeeklyUploadButton(){
-  $('#forumWeeklyUpload').disabled=weeklyUploadBusy||state?.session?.role==='viewer';
-}
 
 // The retired AI decisions are an on-demand, read-only archive. They never
 // enter the active roster, counters, draft inputs or meeting order.
@@ -3310,7 +3278,6 @@ function renderMeetingItems(){
   currentAgendaWeek=state?.agenda?.week||currentAgendaWeek||reviewWeekKey(new Date().toISOString());
   $('#miAgendaWeek').textContent='素材周 · '+reviewWeekLabel(currentAgendaWeek);
   const groups=meetingAgendaItems(),seen=new Map();
-  const filter=$('#forumWeeklySearch').value.trim().toLowerCase();
   const hasItems=state?.agenda||lastMeetingItems||Object.values(groups).some(rows=>rows.length);
   miDetailsByTopic.clear();
   for(const [key,label] of Object.entries(MEETING_BUCKET_LABELS)){
@@ -3320,9 +3287,7 @@ function renderMeetingItems(){
       seen.set(item.post_id,agendaTags(item,record(item)));
       miDetailsByTopic.set(item.post_id,{item,label,weekly:item.weekly});
     }
-    const shown=list.filter(item=>!agendaFilter||seen.get(item.post_id).includes(agendaFilter))
-      .filter(item=>!filter||[item.title,item.post_id,item.ai_summary,...(item.weekly?.entries||[]).map(entry=>entry.summary)]
-        .join(' ').toLowerCase().includes(filter));
+    const shown=list.filter(item=>!agendaFilter||seen.get(item.post_id).includes(agendaFilter));
     const pane=$('#mi-'+key);
     pane.replaceChildren();$('#miCount-'+key).textContent=hasItems?'('+shown.length+')':'';
     const makeRow=item=>{
@@ -3483,6 +3448,7 @@ function renderMeetingOpinions(pane,topicId,week){
   let savedBasis='';
   const tally=section.querySelector('.mi-tally');
   let ownDecision='',savedDecision='',savedNote='',savedBudget='',canVote=false,busy=false,loaded=false,context={},rules={};
+  let sceneControls;
   save.disabled=true;editor.disabled=true;
   const restart=document.createElement('button');restart.type='button';restart.textContent='开启新一轮评审';
   restart.hidden=true;save.after(restart);
@@ -3542,6 +3508,7 @@ function renderMeetingOpinions(pane,topicId,week){
   };
   function controls(){
     reload.disabled=busy;restart.disabled=busy||!loaded;editor.disabled=busy||!loaded||context.closed;
+    sceneControls?.(editor.disabled);
     save.disabled=editor.disabled||(!(canVote&&ownDecision)&&!editor.value.trim());
     save.textContent=canVote?'提交评审':'提交留言';
     save.classList.toggle('mi-submit-note',preview);
@@ -3563,6 +3530,73 @@ function renderMeetingOpinions(pane,topicId,week){
     choice.querySelector('strong').textContent=ownDecision?
       (base?'':'沿用旧表态 · '+ownDecision+'　')+(preview?'模拟表态 · ':'本票计为')+(rules.counted_as?.[ownDecision]||ownDecision):'';
     if(savedDecision&&!ownDecision&&canVote)save.textContent='改为仅留言';
+  }
+  function renderSceneEditor(card,value){
+    const edit=value.scene_edit,info=value.execution;
+    if(!edit||value.closed||value.archived||pane.dataset.quick==='false'||globalThis.SparkMeeting?.locked())return;
+    const doc=section.ownerDocument;
+    const hint=doc.createElement('div');
+    hint.className='mi-scene-hint wm-hint';
+    hint.setAttribute('role','status');
+    card.firstElementChild.after(hint);
+    if(edit.blocked){hint.textContent=edit.blocked;return}
+    if(!edit.token)return;
+    const names=MinutesTable.sceneNames;
+    card.querySelector('.wm-line > strong').textContent=info.legacy?'本轮沿用旧版表决':'本次评审事项';
+    const row=doc.createElement('div');
+    row.className='mi-scene-edit';
+    row.innerHTML='<select aria-label="调整评审事项"></select><button type="button" disabled>切换事项</button>';
+    const select=row.querySelector('select'),change=row.querySelector('button');
+    for(const [key,label] of Object.entries(names)){
+      const option=doc.createElement('option');
+      option.value=key;option.textContent=label;select.append(option);
+    }
+    select.value=info.scene;
+    hint.before(row);
+    const changed=()=>Object.hasOwn(names,select.value)&&(info.legacy||select.value!==info.scene);
+    sceneControls=disabled=>{
+      select.disabled=disabled;
+      change.disabled=disabled||!changed();
+    };
+    select.onchange=()=>{
+      hint.textContent=changed()?'当前仍按「'+(info.legacy?'旧版表决':names[info.scene])+'」评审。确认后所有委员同步切换。':'';
+      controls();
+    };
+    change.onclick=async()=>{
+      if(busy||!loaded||context!==value||!section.isConnected||!changed())return;
+      if(globalThis.SparkMeeting?.locked()){hint.textContent='请在会议中调整评审事项。';return}
+      if(globalThis.SparkVoice?.busy()||section.querySelector('.spark-voice[data-state="on"], .sv-polish:disabled, .sv-result:not([hidden])')){
+        hint.textContent='请先结束语音输入，等待转写完成并核对整理结果。';return;
+      }
+      if(meetingOpinionEdits.has(key)||editor.value!==savedNote){
+        hint.textContent='本轮有未提交的修改，请先提交或还原后再切换。';return;
+      }
+      const scene=select.value;
+      const message=reviewWeekLabel(week)+' · 项目 #'+topicId+'\n切换为「'+names[scene]+'」并开启第 '+(value.number+1)+' 轮？'+
+        '\n所有委员将同步切换。'+(edit.has_opinions?'本轮意见和表态将归档，需重新评审。':'')+
+        (preview&&ownDecision?'本地模拟选择和金额将清空。':'');
+      if(!section.ownerDocument.defaultView.confirm(message)){select.value=info.scene;select.onchange();return}
+      busy=true;controls();hint.textContent='正在切换…';
+      const revision=agreementSlot?.dataset.revision;
+      try{
+        const result=await api('/api/meeting-items/scene',{method:'POST',body:JSON.stringify({
+          topic_id:topicId,week,number:value.number,token:edit.token,review_scene:scene
+        })});
+        if(result.username!==value.username||result.number!==value.number+1||result.execution?.scene!==scene){
+          loaded=false;hint.textContent='身份或评审事项已变化，请刷新意见后核对。';return;
+        }
+        if(section.isConnected&&!globalThis.SparkMeeting?.locked()){
+          show(result,revision);
+          status.textContent='已切换至「'+names[scene]+'」';
+        }
+        refreshRecords('meeting-items').then(()=>{
+          if(section.isConnected&&context===result)showHistory(result);
+        });
+      }catch(error){
+        if([403,409].includes(error.status))loaded=false;
+        hint.textContent=error.message+(loaded?'':' 请刷新意见后重试。');
+      }finally{busy=false;controls()}
+    };
   }
   function showHistory(value){
     section.querySelector('.mi-rounds')?.remove();
@@ -3610,11 +3644,13 @@ function renderMeetingOpinions(pane,topicId,week){
     rules=value.ballot_rules||state?.ballot_rules||{};
     const oldCard=section.querySelector('.execution-card');
     oldCard?.remove();
+    sceneControls=null;
     const info=value.execution;
     if(value.bucket==='in_progress'&&info&&globalThis.MinutesTable?.reviewCard){
       const settings=(state?.can_confirm_week??state?.session?.role==='operator')?
-        ()=>openExecutionSettings(section.ownerDocument,topicId,loadOpinions):null;
+        ()=>{if(!busy)openExecutionSettings(section.ownerDocument,topicId,loadOpinions)}:null;
       const card=MinutesTable.reviewCard(info,topicId,settings,agreementSlot,oldCard);
+      renderSceneEditor(card,value);
       section.prepend(card);
     }
     if(value.bucket==='in_progress'&&info){
