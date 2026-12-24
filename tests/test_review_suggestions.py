@@ -304,3 +304,123 @@ class SuggestionFlow(unittest.TestCase):
         self.call("liaison", APPLY, data | {"start": 8, "end": 11, "quote": "500"}, status=409)
         applied = self.call("liaison", APPLY, data)
         self.assertEqual(applied["draft_content"], "Budget $400, paid in CKB.")
+
+    def completion(self, *, correction=False, report=False):
+        # Archived two-paragraph notice from before post-completion requests.
+        from test_partial_settlement import ROW
+        row = dict(ROW, weekly_phase="in_progress")
+        if correction:
+            row.update(settlement_condition="after", follow_up="修正 H3 的验收结论并补充资金使用明细")
+        opening = ("The committee has completed its final review. We have approved the completion "
+                   "of Demo based on the accepted portion of the work. No further work is required. "
+                   "The unapproved balance of the grant will not be disbursed.")
+        payment = "The committee has approved a final payment of 163,962.35294117 CKB (192 USD)."
+        fixed = opening + "\n\n" + payment
+        ctx = dict(fixed_decision=fixed, kind="report" if report else "reply")
+        basis = dict(resolution=row, draft_context=ctx, paragraph_evidence=dict(
+            paragraphs=[dict(text=opening, source_ids=["D", "G"]), dict(text=payment, source_ids=["D", "G"])]))
+        text = "Hi 🌱,\n\n" + fixed + "\n\nBest,\nTest"
+        with self.store.transaction() as conn:
+            conn.execute("UPDATE review_drafts SET draft_content=?,basis_json=? WHERE id=?",
+                         (text, json.dumps(basis), self.draft_id))
+        self.note("liaison", opening, "请补充两名用户参与了测试", "rewrite")
+        return opening, payment, fixed
+
+    def test_protected_preflight_before_provider_and_forbidden_insertions(self):
+        opening, _, _ = self.completion()
+        doc = self.item("liaison")
+        data = self.payload(doc, manual=True)
+        with patch.object(comment_rewrite, "_model") as model:
+            error = self.call("liaison", APPLY, data, status=400)
+            self.assertIn("整段前后", error["error"])
+            self.call("two", APPLY, dict(data, manual=False, position="before"), status=403)
+            self.call("liaison", APPLY, dict(data, position="partial"), status=400)
+            self.call("liaison", APPLY, dict(data, position="after", body="内部备注：不可发送"), status=400)
+            model.assert_not_called()
+        for bad in ("$500", "We have paid you.", "All deliverables were accepted.",
+                    "We have approved the project.", "Please correct the report before payment.",
+                    "Internal only\nPrivate", "Two paragraphs.\n\nExtra.", opening):
+            with self.subTest(bad=bad):
+                self.call("liaison", APPLY, dict(data, kind="replace", position="after", body=bad), status=400)
+                with patch.object(comment_rewrite, "_model", return_value=bad):
+                    self.call("liaison", APPLY, dict(data, position="before"), status=400)
+        self.assertEqual(self.item("liaison"), doc)
+        self.assertFalse(self.store.query("SELECT * FROM audit_events WHERE action='review_comment_applied'"))
+
+    def test_insert_around_entire_notice_preserves_overlaps_and_detaches_crossing_notes(self):
+        opening, payment, fixed = self.completion()
+        self.note("two", "Demo", "Name")
+        self.note("two", "192 USD).", "Verify")
+        self.note("two", "USD).\n\nBest,", "Crosses insertion")
+        self.note("two", "Best,", "Regards,")
+        doc = self.item("liaison")
+        reason = "Two participants tested the payment flow."
+        with patch.object(comment_rewrite, "_model", return_value=reason) as model:
+            result = self.call("liaison", APPLY, self.payload(doc, manual=True, position="after"))
+        prompt = model.call_args.args[0]
+        self.assertIn(opening, prompt)
+        self.assertNotIn("192 USD", prompt)
+        self.assertNotIn("Crosses insertion", prompt)
+        self.assertEqual(result["draft_content"], doc["draft_content"].replace(fixed, fixed + "\n\n" + reason))
+        self.assertEqual(doc["basis"], result["basis"])
+        self.assertEqual(result["comments"][0]["applied_kind"], "after-rewrite")
+        self.assertEqual(result["comments"][0]["applied_text"], reason)
+        self.assertIsNone(result["comments"][3]["start_offset"])
+        self.assertTrue(all(not note["disposition"] for note in result["comments"][1:]))
+        data = self.payload(result, 2, manual=True, position="before", body="One device was available.")
+        updated = self.call("liaison", APPLY, data)
+        self.assertIn("One device was available.\n\n" + fixed, updated["draft_content"])
+        for i in (0, 1, 2, 4):
+            note = updated["comments"][i]
+            self.assertEqual(updated["draft_content"][note["start_offset"]:note["end_offset"]], note["quote"])
+
+    def test_exact_reversible_wording_preserves_amount_and_reference(self):
+        opening, payment, fixed = self.completion()
+        doc = self.item("liaison")
+        wording = doc["protected_ranges"][0]["wording"]
+        data = self.payload(doc, manual=True, position="wording", body=wording, kind="replace")
+        for forged in (wording.replace("Demo", "Demo 2"), wording + " Paid.", wording + "\n\n" + payment):
+            self.call("liaison", APPLY, dict(data, body=forged), status=400)
+        self.call("liaison", APPLY, dict(data, kind="rewrite"), status=400)
+        result = self.call("liaison", APPLY, data)
+        revised = wording + "\n\n" + payment
+        self.assertEqual(result["draft_content"], doc["draft_content"].replace(fixed, revised))
+        self.assertEqual(result["basis"]["draft_context"]["fixed_decision"], revised)
+        self.assertEqual(result["basis"]["paragraph_evidence"]["paragraphs"][0]["text"], wording)
+        self.assertEqual(result["basis"]["resolution"], doc["basis"]["resolution"])
+        for bad in (opening + "\n\n" + revised, fixed + "\n\n" + revised, fixed.replace("192 USD", "193 USD")):
+            with self.assertRaises(ValueError):
+                self.store.edit_review_draft(self.draft_id, result["revision"], bad, actor="liaison")
+        restored = self.store.edit_review_draft(self.draft_id, result["revision"], doc["draft_content"], actor="liaison")
+        self.assertEqual(restored["basis"], doc["basis"])
+
+    def test_formal_report_never_offers_or_allows_opening_replacement(self):
+        opening, _, _ = self.completion(report=True)
+        doc = self.item("liaison")
+        self.assertNotIn("wording", doc["protected_ranges"][0])
+        self.call("liaison", APPLY, self.payload(doc, manual=True, kind="replace", position="wording",
+                  body=opening.replace("has completed", "has now completed")), status=400)
+
+    def test_operator_can_explicitly_correct_old_waiver_and_insert_atomically(self):
+        opening, payment, fixed = self.completion(correction=True)
+        self.note("two", payment, "Check funding")
+        doc = self.item("liaison")
+        wording = doc["protected_ranges"][0]["wording"]
+        self.assertIn("Please submit the report corrections after closure.", wording)
+        data = self.payload(doc, manual=True, position="before", repair_wording=wording)
+        reason = "Only two users joined the test."
+        with patch.object(comment_rewrite, "_model", return_value=reason) as model:
+            self.call("liaison", APPLY, dict(data, repair_wording=wording + " Other."), status=400)
+            model.assert_not_called()
+            with patch.object(self.store, "_save_review_text", side_effect=ValueError("stop")):
+                self.call("liaison", APPLY, data, status=400)
+            self.assertEqual(self.item("liaison"), doc)
+            result = self.call("liaison", APPLY, data)
+        revised = wording + "\n\n" + payment
+        self.assertEqual(result["draft_content"], doc["draft_content"].replace(fixed, reason + "\n\n" + revised))
+        self.assertEqual(result["basis"]["draft_context"]["fixed_decision"], revised)
+        self.assertEqual(result["basis"]["resolution"], doc["basis"]["resolution"])
+        self.assertEqual(result["comments"][0]["applied_kind"], "corrected-before-rewrite")
+        note = result["comments"][1]
+        self.assertEqual(result["draft_content"][note["start_offset"]:note["end_offset"]], payment)
+        self.call("liaison", APPLY, data, status=409)

@@ -107,6 +107,7 @@ class Editor(unittest.TestCase):
     def test_legacy_budget_uses_incremental_and_can_correct_without_autosave(self):
         d = self.edit(**{k:v for k,v in ROW.items() if not k.startswith('settlement_')})
         self.assertEqual(d.locator('.partial-mode').input_value(), 'add')
+        self.assertIn('旧决议未单独记录补正时间', d.inner_text())
         d.locator('.wm-budget').fill('600')
         self.assertIn('272',d.locator('.partial-error').first.inner_text())
         d.locator('.partial-fix').click()
@@ -115,6 +116,8 @@ class Editor(unittest.TestCase):
         d.locator('.wm-save').click()
         self.assertIsNone(self.p.evaluate('window.saved'))
         d.locator('.partial-timing').select_option('after')
+        self.assertIn('报告补正不作为付款条件', d.inner_text())
+        self.assertTrue(d.locator('.wm-follow-up').evaluate('e => e.required'))
         d.locator('.wm-follow-up').fill('请修正 H3 并补充资金使用明细')
         d.locator('.wm-save').click()
         saved = self.p.evaluate('window.saved')

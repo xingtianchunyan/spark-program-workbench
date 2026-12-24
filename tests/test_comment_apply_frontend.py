@@ -348,3 +348,55 @@ class CommentApplyFrontend(unittest.TestCase):
         self.assertIn("待联络员确认金额", row.inner_text())
         self.assertFalse(row.locator("[data-manual-apply], [data-adopt-kind]").count())
         self.assertTrue(self.page.locator("#reviewApplyOpen").is_hidden())
+
+    def test_protected_comment_previews_whole_block_insert_and_preserves_typed_reason(self):
+        page = self.page
+        page.set_viewport_size({"width": 375, "height": 760})
+        item = dict(FIRST, kind="rewrite", body="补充测试人数", can_manual=True, author=LIAISON)
+        span = dict(start=START, end=len(TEXT), opening_end=END, wording="Reviewed wording.", needs_repair=True)
+        draft = dict(DRAFT, comments=[item], protected_ranges=[span])
+        self.show(draft, LIAISON)
+        self.assertEqual(page.locator("[data-adopt-kind]").count(), 0)
+        page.locator("[data-manual-apply]").click()
+        position = page.locator("#reviewApplyPosition")
+        self.assertEqual(position.input_value(), "after")
+        # Playwright's is_disabled() for an option reports its parent select.
+        self.assertTrue(position.locator('option[value="replace"]').evaluate("el=>el.disabled && el.matches(':disabled')"))
+        self.assertTrue(page.locator("#reviewApplyRepair").is_visible())
+        self.assertFalse(page.locator("#reviewApplyRepair").is_checked())
+        self.assertIn("补正", page.locator("#reviewApplyProtection").inner_text())
+        page.locator("#reviewApplyBody").fill("指出实际测试人数")
+        position.select_option("wording")
+        self.assertTrue(page.locator("#reviewApplyBody").is_hidden())
+        self.assertEqual(page.locator("#reviewApplyWording").inner_text(), span["wording"])
+        position.select_option("before")
+        self.assertEqual(page.locator("#reviewApplyBody").input_value(), "指出实际测试人数")
+        self.assertTrue(page.locator("#reviewApplyDialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        page.locator("#reviewApplyRepair").check()
+        self.status, self.response = 409, {"error": "草稿已变更"}
+        page.locator("#reviewApplySubmit").click()
+        page.wait_for_function("!reviewBusy")
+        self.assertEqual(len(self.calls), 1)
+        payload = self.calls[0][1]
+        self.assertEqual((payload["position"], payload["body"], payload["kind"], payload["repair_wording"]),
+                         ("before", "指出实际测试人数", "rewrite", span["wording"]))
+        self.assertEqual(page.locator("#reviewDraft").input_value(), TEXT)
+        self.assertEqual(page.locator("#reviewApplyBody").input_value(), "指出实际测试人数")
+        self.assertIn("草稿已变更", page.locator("#reviewApplyError").inner_text())
+
+    def test_manual_insertion_never_claims_overlapping_comments_are_superseded(self):
+        page = self.page
+        item = dict(FIRST, can_manual=True, overlap_ids=[12])
+        other = dict(FIRST, id=12, overlap_ids=[11])
+        self.show(dict(DRAFT, comments=[item, other]), LIAISON)
+        page.locator("[data-manual-apply]").click()
+        self.assertTrue(page.locator("#reviewApplyWarning").is_visible())
+        page.locator("#reviewApplyPosition").select_option("after")
+        self.assertTrue(page.locator("#reviewApplyWarning").is_hidden())
+        self.assertIn("不调用 AI", page.locator("#reviewApplyHint").inner_text())
+        self.status, self.response = 400, {"error": "请核对"}
+        page.locator("#reviewApplySubmit").click()
+        page.wait_for_function("!reviewBusy")
+        payload = self.calls[0][1]
+        self.assertEqual((payload["position"], payload["kind"]), ("after", "replace"))
+        self.assertNotIn("repair_wording", payload)
