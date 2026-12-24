@@ -966,13 +966,18 @@ class Store:
             raise ReviewConflict("草稿已被其他成员更新。请先保留本地改动，再关闭重开查看最新版。")
 
     def edit_review_draft(self, draft_id: int, revision: str, content: str,
-                          actor: str = "local-admin") -> dict:
+                          actor: str = "local-admin", *, offer_manual=False,
+                          manual_guard=None, round_token=None) -> dict:
         content = _visible_draft(content)
         if not content.strip() or len(content) > 100_000:
             raise ValueError("草稿正文须为 1–100,000 字符")
         with self.transaction() as conn:
             document = self._review_document(conn, draft_id, actor)
             self._check_review_version(document, revision)
+            if manual_guard is not None:
+                if not revision or document["published_post_id"] or round_token != document["round_token"]:
+                    raise ReviewConflict("草稿、审阅或批注已变化。请先保留编辑内容，再重新打开核对。")
+                manual_guard(conn, document)
             before = document["draft_content"]
             if content == before:
                 return document
@@ -980,9 +985,26 @@ class Store:
             ctx = saved.get("draft_context") or {}
             if (saved.get("resolution") or {}).get("review_scene") or ctx.get("fixed_decision") or ctx.get("fixed_funding"):
                 from .decision_guard import validate_edit
-                revised = validate_edit(document, content, human_edit=True)
-                if revised:
-                    self._save_review_decision(conn, draft_id, revised)
+                try:
+                    revised = validate_edit(document, content, human_edit=True)
+                except ValueError as error:
+                    if not offer_manual and manual_guard is None:
+                        raise
+                    from . import manual_text
+                    prompt = manual_text.confirmation(document, content)
+                    if not prompt:
+                        raise
+                    if manual_guard is None:
+                        raise manual_text.ConfirmationRequired(error, prompt) from error
+                    # Preserve the raw evidence, including the original protected text.
+                    raw = conn.execute("SELECT basis_json FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
+                    basis = json.loads(raw["basis_json"])
+                    basis["manual_full_text"] = {"actor": actor, "at": utcnow()}
+                    conn.execute("UPDATE review_drafts SET basis_json=? WHERE id=?",
+                                 (json.dumps(basis, ensure_ascii=False, sort_keys=True), draft_id))
+                else:
+                    if revised:
+                        self._save_review_decision(conn, draft_id, revised)
             prefix = suffix = 0
             limit = min(len(before), len(content))
             while prefix < limit and before[prefix] == content[prefix]:

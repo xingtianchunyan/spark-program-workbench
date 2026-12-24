@@ -1,0 +1,56 @@
+/* Only the shell shares a document with the real editor. Page styles live in the practice shadow root. */
+#sparkTraining {
+  color-scheme:dark;position:fixed;inset:0;margin:0;padding:0;width:100%;height:100dvh;
+  max-height:none;max-width:none;overflow:hidden;border:0;border-radius:0;
+  font:14px/1.58 system-ui,"Microsoft YaHei",sans-serif;
+  background:#0b0d11;color:#eef1f6;box-sizing:border-box;
+  overscroll-behavior:contain;letter-spacing:normal;text-align:left;
+}
+#sparkTraining:not([open]),#sparkTraining [hidden]{display:none!important}
+#sparkTraining::backdrop{background:#080a0f}
+#sparkTraining #stPractice{position:absolute;inset:0;display:block;overflow:hidden}
+#sparkTraining .st-directory {
+  position:absolute;inset:0;display:grid;align-items:center;justify-items:center;
+  background:#02060bb8;z-index:2147483400;isolation:isolate;overscroll-behavior:contain;
+}
+#sparkTraining .st-directory *{box-sizing:border-box;min-width:0}
+#sparkTraining .st-scroll {
+  width:min(496px,95vw);max-height:94dvh;overflow:auto;overscroll-behavior:contain;
+  padding:21px;border-radius:16px;border:1px solid #4b576a;background:#171c25;
+  box-shadow:0 10px 42px #0009;scrollbar-width:thin;overflow-wrap:anywhere;
+}
+#sparkTraining .st-label{font-size:12px;color:#b8f55b;letter-spacing:1px;font-weight:670}
+#sparkTraining .st-row{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
+#sparkTraining .st-kicker{font-size:13px;color:#c1ccdf}
+#sparkTraining h2{font-size:21px;line-height:1.42;margin:6px 0}
+#sparkTraining p{color:#c2cdde;margin:7px 0;font-size:14px}
+#sparkTraining small{display:block;font-size:12px;color:#b8c2d4;font-weight:460}
+#sparkTraining button {
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  min-height:34px;margin:0;padding:6px 10px;background:#242c39;border-radius:8px;
+  color:#f0f4fa;border:1px solid #374252;cursor:pointer;line-height:1.45;
+  font:600 13px/1.45 system-ui,"Microsoft YaHei",sans-serif;white-space:normal;
+}
+#sparkTraining button:hover{background:#354356;border-color:#8392a7}
+#sparkTraining button:focus-visible{outline:2px solid #9bc7ff;outline-offset:2px}
+#sparkTraining .st-link{color:#afcdfd;background:transparent;border-color:transparent}
+#sparkTraining .st-chapter{width:100%;margin:5px 0;text-align:left;border-radius:10px;padding:10px 12px;gap:13px}
+#sparkTraining .st-chapter b{font-size:17px;color:#b8f55b}
+#sparkTraining .st-chapter strong{font-size:15px;display:block}
+#sparkTraining .st-chapter span:last-child{margin-left:auto;font-size:12px;color:#bdd8fd;white-space:nowrap}
+#sparkTraining .st-recommended{background:#253427;border-color:#81ad4e}
+#sparkTraining .st-recommended:hover{background:#31402b}
+#sparkTraining .st-demos{font-size:13px;color:#b3c3db;justify-content:flex-start;margin:4px 0}
+#sparkTraining .st-start{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;margin-top:12px}
+#sparkTraining .st-primary{background:#b8f55b;color:#142008;border-color:#b8f55b}
+#sparkTraining .st-primary:hover{background:#cef991}
+#sparkTraining .st-x{min-width:32px;font-size:19px;padding:2px}
+.st-entry-highlight{outline:3px solid #b8f55b!important;outline-offset:3px}
+@media(max-width:430px),(max-height:620px){
+  #sparkTraining .st-scroll{padding:12px 13px}
+  #sparkTraining .st-chapter{padding:7px 8px;margin:3px 0;gap:8px}
+  #sparkTraining h2{font-size:18px}
+  #sparkTraining p{font-size:13px}
+  #sparkTraining .st-link{padding:4px 5px}
+  #sparkTraining .st-demos{gap:2px}
+}

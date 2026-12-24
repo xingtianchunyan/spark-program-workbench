@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.38.5";
+const CLIENT_BUILD="2.39.1";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',boardImportBusy=false,boardImportResult=null;
@@ -26,6 +26,9 @@ async function api(path,options={},csrfRetry=true){
     const freshResponse=await fetch('/api/workbench',{cache:'no-store'});
     if(freshResponse.ok){
       const fresh=await freshResponse.json();
+      if(path==='/api/drafts/edit'&&state?.session?.username!==fresh.session?.username){
+        throw new Error('登录身份已变化，修改仍在编辑器中。请先保留正文，再重新登录。');
+      }
       // A retry must not sign a confirmed draft under another tab's new session.
       if((path==='/api/ai/draft'||path==='/api/ai/drafts/choices')&&signer!==fresh.session?.draft_identity?.account){
         throw new Error('登录身份已变化，已停止起草。请刷新页面并核对署名。');
@@ -35,7 +38,7 @@ async function api(path,options={},csrfRetry=true){
       return api(path,options,false)
     }
   }
-  if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,approvalConfirmation:v.approval_confirmation,firstPaymentConfirmation:v.first_payment_confirmation,usd_change:v.usd_change,status:r.status});
+  if(!r.ok)throw Object.assign(new Error(v.error||`HTTP ${r.status}`),{walletNetworks:v.wallet_login,walletOnly:v.wallet_only,reviewConfirmation:v.review_confirmation,approvalConfirmation:v.approval_confirmation,firstPaymentConfirmation:v.first_payment_confirmation,manualSave:v.manual_save,usd_change:v.usd_change,status:r.status});
   return v
 }
 function toast(value,bad=false){const el=$("#toast");el.hidden=false;el.textContent=typeof value==="string"?value:JSON.stringify(value,null,2);el.style.borderColor=bad?"#8b4250":"#587b31";clearTimeout(el._timer);el._timer=setTimeout(()=>el.hidden=true,12000)}
@@ -186,6 +189,10 @@ function render(){
   document.body.classList.toggle('guest-access',guest);
   $$('.nav-item').forEach(item=>{item.hidden=guest&&!guestViews.has(item.dataset.view)});
   $$('[data-committee-only]').forEach(item=>{item.hidden=guest});
+  globalThis.SparkTour?.bind({
+    surface:'web', account:session.forum_username||session.username||'',
+    role:guest?'guest':state.can_vote?'voter':state.can_confirm_week?'liaison':'unknown'
+  });
   if(guest&&!guestViews.has($('.view.active')?.id.replace('view-','')))switchView('overview');
   const logout=$('#logout');
   logout.hidden=!state.config.team_mode;
@@ -5131,8 +5138,21 @@ async function persistReviewEdit(){
   const draft=reviewDocument;
   if(draft.approvals?.length&&!confirm('修改正文会清除当前版本的全部同意表态，保留已完成的审阅记录。确认保存修改？'))
     throw new Error('已取消保存，正文修改仍保留在编辑器中。');
-  applyReviewDocument(await api('/api/drafts/edit',{method:'POST',body:JSON.stringify({id:draft.id,revision:draft.revision,content:reviewEditor().value})}));
-  reviewStatus('修改已保存');
+  const edit={id:draft.id,revision:draft.revision,content:reviewEditor().value};
+  const save=body=>api('/api/drafts/edit',{method:'POST',body:JSON.stringify(body)});
+  let updated;
+  try{
+    updated=await save(edit);
+  }catch(error){
+    if(!error.manualSave||error.status!==400)throw error;
+    if(draft!==reviewDocument||edit.content!==reviewEditor().value)throw new Error('编辑内容已变化，请重新保存。');
+    if(!confirm('按人工全文保存？\n\n'+error.manualSave+'\n\n确认后将原样保存编辑框中的全文。'))
+      throw new Error('已取消保存，正文修改仍保留在编辑器中。');
+    updated=await save({...edit,manual_full_text:true,round_token:draft.round_token,decision_stamp:draft.decision_stamp});
+  }
+  if(draft!==reviewDocument)throw new Error('草稿页面已切换，请重新打开核对保存结果。');
+  applyReviewDocument(updated);
+  reviewStatus(updated.basis?.manual_full_text?'人工全文已保存，原决议未变':'修改已保存');
 }
 async function saveReviewEdit(){
   if(!reviewDirty()||reviewBusy)return;
