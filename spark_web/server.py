@@ -32,7 +32,7 @@ from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, v
 from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
-from . import publication_work, review_calendar, review_reconcile, review_window
+from . import publication_work, review_calendar, review_reconcile, review_window, manual_text
 
 
 REQUIRED_WEEKLY = ("topic_id", "project_name", "update_key", "date", "progress")
@@ -912,6 +912,8 @@ def _review_context(draft, session=None, *, connection=None):
     item = next((d for d in record.get("drafts", []) if d["id"] == draft["id"]), {})
     draft.update(record_alerts=item.get("reasons", []), record_notices=item.get("notices", []),
                  decision_stamp=item.get("decision_stamp"), publish_stage=publication_work.progress(item, draft))
+    if (draft.get("basis") or {}).get("manual_full_text"):
+        draft["record_notices"] = [*draft["record_notices"], manual_text.NOTICE]
     if session and draft["comments"]:
         query = "SELECT username,forum_username FROM users"
         users = connection.execute(query) if connection is not None else STORE.query(query)
@@ -2159,6 +2161,7 @@ class Handler(BaseHTTPRequestHandler):
                              if key not in {"unknown", "itemized"}},
             }
             value["ballot_rules"] = meeting_agenda.ballot_rules()
+            value["can_vote"] = _meeting_opinion_can_vote(session)
             value["mcp_enabled"] = mcp_access.enabled() and session.get("auth_method") == "wallet"
             value["session"] = {"username": session["username"], "role": session["role"],
                                 "csrf_token": session["csrf_token"],
@@ -3398,8 +3401,24 @@ class Handler(BaseHTTPRequestHandler):
                     content = data.get("content")
                     if not isinstance(content, str):
                         raise ValueError("草稿正文必须为文本")
-                    result = STORE.edit_review_draft(draft_id, revision, content, actor=session["username"])
-                    action = "review_draft_edited"
+                    manual = data.get("manual_full_text") is True
+                    can_manage = session["role"] in {"operator", "approver", "administrator"}
+                    if manual and not can_manage:
+                        raise PermissionError("需要草稿管理权限才能确认人工全文稿")
+
+                    def check_decision(conn, doc):
+                        current = _review_context(doc, connection=conn)
+                        if "decision_stamp" not in data or current["decision_stamp"] != data["decision_stamp"]:
+                            raise ReviewConflict("决议有更新。请先保留编辑内容，再重新打开核对。")
+
+                    try:
+                        result = STORE.edit_review_draft(
+                            draft_id, revision, content, actor=session["username"], offer_manual=can_manage,
+                            manual_guard=check_decision if manual else None, round_token=data.get("round_token"))
+                    except manual_text.ConfirmationRequired as exc:
+                        self.json(400, {"error": str(exc), "manual_save": exc.prompt})
+                        return
+                    action = "review_draft_full_text_saved" if manual else "review_draft_edited"
                 elif path == "/api/drafts/comment":
                     start, end, body = data.get("start"), data.get("end"), data.get("body")
                     if type(start) is not int or type(end) is not int or not isinstance(body, str):
