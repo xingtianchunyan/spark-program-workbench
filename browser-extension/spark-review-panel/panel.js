@@ -64,7 +64,7 @@ async function task(fn) {
 
 // Business requests originate here. Logout is sent from a dedicated same-origin workbench tab.
 const readable = new Set(['review-panel','review-panel/detail','drafts','meeting-items/opinions','live-meeting','voice','voice/vocabulary']);
-const writable = new Set(['meeting-items/opinions','meeting-items/continuity','meeting-items/refresh','live-meeting','live-meeting/suggest',
+const writable = new Set(['meeting-items/opinions','meeting-items/scene','meeting-items/continuity','meeting-items/refresh','live-meeting','live-meeting/suggest',
                           'voice','voice/polish','voice/vocabulary']);
 async function api(path, body, csrf) {
   if (!(body ? writable : readable).has(path.split('?')[0])) throw Error('未支持的操作');
@@ -423,18 +423,61 @@ function syncAgreement(current) {
     if (view && view.topic===String(current.topic_id)) view.render(current.execution.update_agreement);
   }
 }
-function executionSummary(ex, meeting, topic, parent=main, showAgreement=true) {
+async function switchAsyncScene(topic,week,data,scene) {
+  const {scene_edit:edit,number,execution}=data;
+  if (!Object.hasOwn(PanelHost.scenes,scene) || (scene===execution.scene && !execution.legacy)) return;
+  const editor=state.editor, user=state.user;
+  function check() {
+    if (PanelMeeting.joined() || state.editor!==editor || editor?.topic!==topic || editor.week!==week ||
+        editor.number!==number || user!==state.user || user.member!==data.username)
+      throw Error('项目、身份或评审轮次已变化，请刷新后核对。');
+    if (state.dirty || PanelVoice.listening() || PanelVoice.busy())
+      throw Error('请先结束语音输入，提交或保存正在编辑的意见后再切换。');
+  }
+  check();
+  const message=[
+    '#'+topic+' · '+week+' 起 · 第 '+number+' 轮',
+    '将「'+PanelHost.scenes[execution.scene]+'」切换为「'+PanelHost.scenes[scene]+'」，所有委员将进入新一轮评审。',
+    edit.has_opinions?'原表态与留言将归档，请委员重新评审。':'',
+    main.querySelector('.practice [aria-pressed="true"]')?'本页模拟选择和金额将清空，不会提交表决。':''
+  ].filter(Boolean).join('\n');
+  if (!await ask('切换评审事项？',message)) return;
+  check();
+  const result=await api('meeting-items/scene',{topic_id:topic,week,number,token:edit.token,review_scene:scene});
+  // Once saved, retire the old ballot even if reloading the project fails.
+  await PanelVoice.detach();
+  state.editor=null;
+  page('project',topic,topic);
+  status('已切换，正在读取新一轮评审…');
+  try {
+    await load();
+    if (user.csrf_token!==state.user.csrf_token || user.member!==state.user.member)
+      throw Object.assign(Error('登录身份已变化，请重新连接。'),{signedOut:true});
+    const next=project(topic);
+    if (!next || next.closed || next.archived || next.bucket!=='in_progress' ||
+        (next.review_week || state.user.week)!==week || next.number!==result.number ||
+        next.number<=number || next.execution?.scene!==scene) throw Error('当前事项已变化');
+    await openProject(next);
+    status('已切换到「'+PanelHost.scenes[scene]+'」 · 第 '+next.number+' 轮');
+  } catch (error) {
+    if (error.signedOut) throw error;
+    throw Error('切换已保存，请刷新核对最新项目和轮次，勿重复提交。');
+  }
+}
+function executionSummary(ex, meeting, topic, parent=main, showAgreement=true, edit=null) {
   const box=add(parent,'section','','box execution');
   add(box,'strong',ex.legacy ? '本轮沿用旧版表决' : PanelHost.scenes[ex.scene] || '请核对评审事项','accent');
-  if (ex.legacy) add(box,'p','主持人可切换到新评审事项。切换后需重新表决。','meta');
-  if (ex.manual) add(box,'small',' · 主持人已调整');
-  if (meeting && meeting.host === meeting.member) {
+  if (ex.legacy) add(box,'p','切换到新评审事项后需重新表决。','meta');
+  if (ex.manual) add(box,'small','已手动调整');
+  if (edit?.blocked) add(box,'p',edit.blocked,'meta');
+  else if (meeting ? meeting.host === meeting.member : edit?.switchScene) {
     const row=add(box,'div','','row');
     const select=add(row,'select');
     select.setAttribute('aria-label','调整评审事项');
     for (const [key,label] of Object.entries(PanelHost.scenes)) add(select,'option',label).value=key;
     select.value=ex.scene;
-    const change=button(row,'切换',()=>PanelMeeting.switchScene(meeting,select.value));
+    const change=button(row,meeting?'切换':'切换事项',()=>meeting ?
+      PanelMeeting.switchScene(meeting,select.value) : edit.switchScene(select.value));
     change.disabled=!ex.legacy;
     select.onchange=()=>{change.disabled=!select.value || (!ex.legacy && select.value===ex.scene);};
   }
@@ -626,7 +669,14 @@ async function openProject(p,meeting=null) {
   title(p,labels[p.bucket]+' · 第 '+data.number+' 轮'+(followup?' · '+followupLabel(p):''));
   if (!data.closed && !data.archived) agendaNote(main,p);
   if (data.warning||data.change) linkedText(add(main,'p','','warn'),topic,data.warning||data.change);
-  if (context) executionSummary(context,meeting,topic,main,!p.archived && !data.archived);
+  if (context) {
+    const edit=!meeting && !p.closed && !data.closed && !p.archived && !data.archived &&
+      data.execution && data.scene_edit;
+    executionSummary(context,meeting,topic,main,!p.archived && !data.archived,edit && {
+      blocked:edit.blocked,
+      switchScene:edit.token && (scene=>switchAsyncScene(topic,week,data,scene))
+    });
+  }
   applicantBrief(main,p,p.summary,data.archived ? null : context);
   const drafts=meeting ? [] : state.drafts.filter(d=>String(d.topic_id)===topic);
   for (const draft of drafts) button(main,'审阅 '+draft.reply_week+' · '+reply(draft)+' →',async()=>{
