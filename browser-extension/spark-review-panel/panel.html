@@ -7,6 +7,7 @@
 <link href="panel.css" rel="stylesheet">
 <link href="voice.css" rel="stylesheet">
 <link href="host.css" rel="stylesheet">
+<link href="member_tour.css" rel="stylesheet">
 <script defer src="talk.js"></script>
 <script defer src="talk_brief.js"></script>
 <script defer src="partial_settlement.js"></script>
@@ -14,6 +15,7 @@
 <script defer src="host.js"></script>
 <script defer src="meeting.js"></script>
 <script defer src="proposal.js"></script>
+<script defer src="member_tour.js"></script>
 <script defer src="panel.js"></script>
 </head>
 <body>
@@ -24,6 +26,7 @@
 <header>
   <div class="row">
     <button class="flat" id="home">我的待办</button>
+    <button type="button" class="tour-launch" data-spark-tour="panel" aria-haspopup="dialog" hidden>新手教程</button>
     <span class="space"></span>
     <button id="follow" class="flat" aria-pressed="true">跟随 Talk</button>
     <button id="reload" class="flat">刷新</button>
@@ -61,6 +64,7 @@
     <select id="proposalPicker" aria-label="选择提案"></select>
     <div class="row">
       <small id="proposalTarget"></small>
+      <button type="button" class="tour-launch" data-spark-tour="panel" aria-haspopup="dialog" hidden>新手教程</button>
       <button type="button" id="refreshProposal" class="flat link">刷新详情</button>
     </div>
     <p id="proposalEditing" class="warn" hidden></p>

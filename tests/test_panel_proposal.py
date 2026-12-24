@@ -1,4 +1,5 @@
-"""Browser regressions for the persistent read-only proposal tab. No network or microphone."""
+"""Browser regressions for the proposal tab and local tutorial. No network or microphone."""
+import json
 import os
 from pathlib import Path
 import unittest
@@ -34,6 +35,10 @@ class ProposalPanelTest(unittest.TestCase):
             if url.hostname != "panel.invalid" or url.path[1:] not in {p.name for p in PANEL.iterdir()}:
                 self.errors.append(route.request.url)
                 return route.abort()
+            if url.path == "/panel.html":
+                manifest = json.loads((PANEL/"manifest.json").read_text(encoding="utf-8"))
+                return route.fulfill(path=PANEL/"panel.html", headers={
+                    "Content-Security-Policy": manifest["content_security_policy"]["extension_pages"]})
             return route.fulfill(path=PANEL / url.path[1:])
 
         p.route("**/*",serve)
@@ -60,6 +65,7 @@ class ProposalPanelTest(unittest.TestCase):
             room.active=false;
             await refresh(false);
           };
+          chrome.windows={create:async info=>{opened.push(info.url);return {id:7}}};
           chrome.tabs={query:async()=>[{url:'https://talk.nervos.org/t/'+active}],
             onActivated:{addListener:f=>{tabEvent=f}},onUpdated:{addListener(){}},
             create:async info=>{opened.push(info.url);return {id:5}}};
@@ -109,11 +115,185 @@ class ProposalPanelTest(unittest.TestCase):
             throw new Error('Unexpected request '+address);
           };
         """)
-        p.goto("https://panel.invalid/panel.html")
-        p.locator("main>textarea").wait_for()
+        # Loading packaged styles and the practice snapshot can take longer on a busy CI runner.
+        p.goto("https://panel.invalid/panel.html",timeout=15000)
+        p.locator("main>textarea").wait_for(timeout=15000)
 
     def tearDown(self):
         self.assertFalse(self.errors)
+
+    def start_panel_practice(self):
+        dialog=self.page.locator("dialog#sparkTraining[open]")
+        # The first chapter compiles the real page and sidebar styles in the isolated view.
+        dialog.locator('.st-recommended[data-go="panel"]').click(timeout=15000)
+
+    def test_tutorial_keeps_the_real_review_and_read_only_detail_intact(self):
+        p=self.page
+        p.get_by_role("button",name="通过评审",exact=True).click()
+        p.locator("[name=suggested_budget]").fill("40%")
+        p.locator("main>textarea").fill("未发送的意见")
+        launch=p.locator('button[data-spark-tour="panel"]:visible')
+        dialog=p.locator("dialog#sparkTraining[open]")
+        self.assertEqual(launch.count(),1)
+        self.assertTrue(p.locator("header > .row").first.evaluate(
+            "row=>row.scrollWidth<=row.clientWidth && row.offsetHeight<48"))
+        saved_choice=p.evaluate("state.editor.choice()")
+        launch.click()
+        self.start_panel_practice()
+        self.assertTrue(dialog.evaluate("d=>d.matches(':modal') && d.scrollWidth<=d.clientWidth"))
+        self.assertNotIn("未发送的意见",dialog.locator("#screen").inner_text())
+        # IDs in the practice DOM intentionally match the live panel. Never leak its keystrokes.
+        p.evaluate("""()=>{
+          window.tourKeys=[];
+          document.addEventListener('keydown', e=>tourKeys.push(e.key));
+        }""")
+        p.keyboard.press("Control+s")
+        dialog.locator("#coach #catalog").click()
+        dialog.locator(".st-directory [data-start]").click()
+        p.keyboard.press("Control+s")
+        p.keyboard.press("ArrowRight")
+        self.assertEqual(p.evaluate("tourKeys"),[])
+        # Keep the real pending vote intact across tab updates and header rebinds.
+        p.evaluate("talk('202')")
+        self.assertTrue(dialog.is_visible())
+        p.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
+        p.locator("#proposalTab").click()
+        p.get_by_text("Update Beta").wait_for()
+        self.assertEqual(launch.count(),1)
+        launch.click()
+        dialog.locator(".st-directory [data-exit]").click()
+        dialog.wait_for(state="hidden")
+        self.assertEqual(p.locator("#proposalBody h1").inner_text(),"Beta")
+        p.locator("#reviewTab").click()
+        self.assertTrue(p.evaluate("state.dirty && state.editor.topic==='101'"))
+        self.assertEqual(p.evaluate("state.editor.choice()"),saved_choice)
+        self.assertEqual(p.locator("[name=suggested_budget]").input_value(),"40%")
+        self.assertEqual(p.locator("main>textarea").input_value(),"未发送的意见")
+        self.assertFalse(p.evaluate("writes.length || opened.length || PanelVoice.listening()"))
+
+    def test_tutorial_availability_during_speech_meeting_and_signout(self):
+        p=self.page
+        launch=p.locator('button[data-spark-tour="panel"]:visible')
+        p.locator(".pv-mic").click()
+        p.get_by_text("同意并开启",exact=True).click()
+        p.wait_for_function("PanelVoice.listening()")
+        self.assertTrue(launch.is_disabled())
+        p.locator("#proposalTab").click()
+        self.assertTrue(launch.is_disabled())
+        p.locator("#reviewTab").click()
+        p.locator(".pv-mic").click()
+        p.wait_for_function("!PanelVoice.listening() && !PanelVoice.busy()")
+        self.assertTrue(launch.is_enabled())
+        p.get_by_role("button",name="加入会议").click()
+        p.get_by_role("button",name="退出跟随").wait_for()
+        self.assertFalse(launch.count())
+        p.locator("#proposalTab").click()
+        self.assertFalse(launch.count())
+        p.evaluate("login()")
+        p.get_by_text("打开钱包登录",exact=True).wait_for()
+        requests=p.evaluate("requests.length")
+        # Joining the real meeting above can open the forum. Practice must not open a wallet.
+        opened=p.evaluate("opened")
+        launch.click()
+        self.start_panel_practice()
+        p.locator('#sparkTraining #screen #extensionStoreOpen').click()
+        p.locator('#sparkTraining #screen #wallet').click()
+        self.assertTrue(p.locator('#sparkTraining #screen #wind').is_visible())
+        self.assertEqual(p.evaluate("opened"),opened)
+        self.assertFalse(p.evaluate("state.user"))
+        p.keyboard.press("Escape")
+        p.locator("#sparkTraining").wait_for(state="hidden")
+        self.assertTrue(p.get_by_text("打开钱包登录",exact=True).is_visible())
+        self.assertEqual(p.evaluate("requests.length"),requests)
+        self.assertFalse(p.evaluate("writes"))
+
+    def run_panel_practice(self, liaison):
+        p=self.page
+        launch=p.locator('button[data-spark-tour="panel"]:visible')
+        dialog=p.locator("dialog#sparkTraining[open]")
+        self.assertEqual(launch.get_attribute("data-new"),"true")
+        launch.click()
+        self.assertTrue(dialog.locator(".st-scroll").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        self.start_panel_practice()
+        screen=dialog.locator("#screen")
+        coach=dialog.locator("#coach")
+        screen.locator("#extensionStoreOpen").click()
+        screen.locator("#wallet").click()
+        self.assertFalse(p.evaluate("opened.length"))
+        screen.locator("#wind").click()
+        self.assertEqual(screen.locator("#reviewTab").get_attribute("aria-selected"),"true")
+        screen.locator("#proposalTab").click()
+        self.assertIn("暂不申请阶段验收",screen.locator("#proposalBody").inner_text())
+        screen.locator("#reviewTab").click()
+        self.assertIn("通过评审",screen.locator(".execution-votes").inner_text())
+        self.assertEqual(screen.locator("#panelScene").count(),int(liaison))
+        coach.locator("#continue").click()
+        scene=screen.locator("#panelScene")
+        change=screen.locator("#switchScene")
+        self.assertTrue(change.is_disabled())
+        self.assertTrue(screen.locator("#main").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        self.assertTrue(coach.locator("#tip").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        self.assertLess(scene.bounding_box()["y"],screen.locator(".execution-votes").bounding_box()["y"])
+        scene.select_option(label="日常项目跟进")
+        change.click()
+        self.assertIn("第 1 轮",screen.locator("#confirm").inner_text())
+        screen.locator('#confirm button[value="yes"]').click()
+        self.assertIn("In-Progress · 第 2 轮",screen.locator("#main").inner_text())
+        self.assertEqual(screen.locator(".execution > .accent").inner_text(),"日常项目跟进")
+        self.assertEqual(screen.locator("#panelScene").count(),int(liaison))
+        coach.locator("#continue").click()
+        self.assertIn("肯定与鼓励",screen.locator(".execution-votes").inner_text())
+        self.assertEqual(screen.locator("#actions .primary").inner_text(),"提交留言")
+        screen.locator(".execution-votes button").filter(has_text="肯定与鼓励").click()
+        if liaison:
+            screen.locator("#simulate").click()
+            self.assertIn("不计票",screen.locator("#practiceHint").inner_text())
+        submit=screen.locator("#actions .primary")
+        self.assertEqual(submit.inner_text(),"提交留言" if liaison else "提交第 2 轮评审")
+        self.assertTrue(submit.is_disabled())
+        coach.locator("#sample").click()
+        field=screen.locator("#panelNote")
+        self.assertTrue(field.input_value())
+        field.fill("练习输入只留在当前步骤")
+        submit.click()
+        self.assertIn("仅留言" if liaison else "计入肯定与鼓励",screen.locator("#notice").inner_text())
+        screen.locator("#draft").click()
+        self.assertIn("萤火地图 · 回复 #2",screen.locator("#reviewTitle").inner_text())
+        self.assertIn("请在原帖回复测试结果",screen.locator("#reviewPracticeQuote").inner_text())
+        coach.locator("#continue").click()
+        dialog.locator(".st-finish").wait_for()
+        dialog.locator(".st-finish [data-exit]").click()
+        self.assertNotIn("练习输入只留在当前步骤",p.evaluate("JSON.stringify(localStorage)"))
+        self.assertEqual(launch.get_attribute("data-new"),"false")
+        self.assertFalse(p.evaluate("writes.length || opened.length || state.dirty || PanelVoice.listening()"))
+        self.assertEqual(p.locator("body > main > textarea").input_value(),"")
+        self.assertFalse(p.evaluate("state.editor.choice()"))
+        launch.click()
+        self.assertIn("1/4",dialog.locator(".st-kicker").inner_text())
+        dialog.locator(".st-directory [data-exit]").click()
+
+    def test_panel_tutorial_finishes_locally_and_keeps_progress_per_account(self):
+        p=self.page
+        self.run_panel_practice(liaison=False)
+        launch=p.locator('button[data-spark-tour="panel"]:visible')
+        dialog=p.locator("dialog#sparkTraining[open]")
+        p.evaluate("asLiaison()")
+        self.assertEqual(launch.get_attribute("data-new"),"true")
+        launch.click()
+        self.assertIn("联络员练习",dialog.locator(".st-kicker").inner_text())
+        self.assertIn("0/4",dialog.locator(".st-kicker").inner_text())
+        dialog.locator('[data-act="role"]').click()
+        self.assertIn("委员练习",dialog.locator(".st-kicker").inner_text())
+        self.assertIn("0/4",dialog.locator(".st-kicker").inner_text())
+        dialog.locator(".st-directory [data-exit]").click()
+        self.assertFalse(p.evaluate("state.user.can_vote || writes.length || opened.length"))
+
+    def test_panel_tutorial_liaison_switches_then_leaves_a_comment_without_a_vote(self):
+        self.page.set_viewport_size({"width":390, "height":780})
+        self.page.evaluate("async()=>{await asLiaison();await refresh()}")
+        self.run_panel_practice(liaison=True)
+        self.assertFalse(self.page.evaluate("state.user.can_vote || writes.length || opened.length"))
 
     def open_scene(self):
         self.page.evaluate("""async()=>{

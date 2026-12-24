@@ -3,6 +3,8 @@
 const BASE = 'https://spark-workbench-pilot-production.up.railway.app';
 const $ = id => document.getElementById(id);
 const main = $('main'), actions = $('actions');
+const tourLaunchers = document.querySelectorAll('[data-spark-tour="panel"]');
+const taskControls = [main, actions, $('room'), $('home'), $('reload'), $('follow'), $('logout'), ...tourLaunchers];
 const labels = {pending:'Pending', in_progress:'In-Progress', pre_review:'预审项目'};
 const state = {
   user:null, drafts:[], filter:'todo', view:'list', id:null, topic:null,
@@ -45,7 +47,7 @@ function ask(title, text) {
 async function task(fn) {
   if (state.busy || PanelMeeting.switching()) return;
   state.busy = true;
-  for (const el of [main, actions, $('room'), $('home'), $('reload'), $('follow'), $('logout')]) el.inert = true;
+  for (const el of taskControls) el.inert = true;
   status();
   try {
     await fn();
@@ -53,7 +55,7 @@ async function task(fn) {
     if (e.signedOut) login();
     status(e.message, true);
   } finally {
-    for (const el of [main, actions, $('room'), $('home'), $('reload'), $('follow'), $('logout')]) el.inert = false;
+    for (const el of taskControls) el.inert = false;
     state.busy = false;
     if (state.pendingFollow) {
       state.pendingFollow = false;
@@ -91,7 +93,16 @@ function header() {
   $('member').hidden = !user;
   $('home').textContent = !user ? 'Spark 委员会' : state.view === 'list' ? '我的待办' : '‹ 我的待办';
   $('who').textContent = user ? user.member + (user.can_vote ? '' : ' · 联络员') : '';
-  const lock = state.dirty || PanelMeeting.joined() || PanelVoice.listening() || PanelVoice.busy();
+  const speaking = PanelVoice.listening() || PanelVoice.busy();
+  const lock = state.dirty || PanelMeeting.joined() || speaking;
+  globalThis.SparkTour?.bind({surface:'panel', account:user?.member || '',
+    role:user ? (user.can_vote ? 'voter' : 'liaison') : 'unknown'});
+  // Practice uses a separate dialog. Keep the real editor, vote and amount mounted.
+  for (const launcher of tourLaunchers) {
+    launcher.hidden = !globalThis.SparkTour || PanelMeeting.joined();
+    launcher.disabled = speaking;
+    launcher.title = speaking ? '请先结束语音输入，等待处理完成。' : '打开实景练习，使用虚构提案，不提交真实评审';
+  }
   $('home').disabled = PanelMeeting.joined();
   $('home').textContent = PanelMeeting.joined() ? '会议模式' : $('home').textContent;
   $('follow').hidden = !user || PanelMeeting.joined();
@@ -941,6 +952,7 @@ $('logout').onclick=()=>task(async()=>{
 });
 PanelProposal.setup();
 PanelMeeting.setup();
+header();
 chrome.tabs.onActivated.addListener(readTalk);
 chrome.tabs.onUpdated.addListener((id,change,tab)=>{
   if(tab.active && (change.url || change.status==='complete')) readTalk();

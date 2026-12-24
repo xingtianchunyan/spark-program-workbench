@@ -1,8 +1,9 @@
 # Spark Committee · 浏览器扩展
 
-本分支维护评审侧栏，当前源码版本为 **v2.7.1**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
+本分支维护评审侧栏，当前源码版本为 **v2.8.1**。[打开 Chrome 应用商店](https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca) 查看已发布版本。安装时请确认扩展名为「Spark Committee · 评审侧栏」并停用手动加载的旧版。商店审核期间，线上安装版本可能低于源码版本。
 
 - [评审侧栏源码](spark-review-panel/) · [使用说明](spark-review-panel/README.md) · [隐私说明](spark-review-panel/PRIVACY.md)
+- [v2.8.1 开发包](spark-review-panel-v2.8.1.zip) 配合工作台 v2.39.1，在「我的评审」和「提案详情」中提供实景版新手教程。用虚构提案练习上会评审、查阅周纪要、给草稿添加批注和使用侧栏。联络员在上方切换评审事项，委员在下方表态。使用教程无需登录，练习进度仅在当前浏览器保存。未增加浏览器权限。包的 SHA-256 为 `736dbb40755d61f2c91cd3bbfe59090dfef4443a5f234993e87cc91d0715453e`。
 - [v2.7.1 开发包](spark-review-panel-v2.7.1.zip) 配合工作台 v2.38.5。联络员可在「我的评审」直接调整进行中项目的评审事项，确认后归档旧轮意见并刷新选项。保留联络员模拟表态和会议主持权限。未增加浏览器权限。包的 SHA-256 为 `9ce1f73e7b85768c50de1950fda2fbcb8b7ab99304a7fe7b4c1bc45a63e14128`。
 - [v2.7.0 开发包](spark-review-panel-v2.7.0.zip) 配合工作台 v2.38.3，展示共享例会安排和续评原期，跨周提交前检查材料与轮次。支持部分结项金额核对、Pending 超时关停及 AI 建议复核。未新增浏览器权限。包的 SHA-256 为 `c52aff8c667e681257ef73b779d3a72e445b526ef3ad970e74d63a0bc843f3af`。
 - [v2.6.3 开发包](spark-review-panel-v2.6.3.zip) 配合工作台 v2.37.8。「查看依据与资金」分为资金与批准依据、申请人提交材料、原提案与跟进要求。摘要仅从同帖同楼补充，兼容旧记录，点击楼层可核对原文。不新增浏览器权限，不更改业务字段。
