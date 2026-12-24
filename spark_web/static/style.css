@@ -475,6 +475,11 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .topbar { min-height: 90px; height: auto; gap: 16px; flex-wrap: wrap; padding-block: 12px; }
 .top-actions { flex-wrap: wrap; justify-content: flex-start; }
 .top-actions button, .top-actions .button-link { flex: 0 0 auto; }
+#memberGuide { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; color: var(--green); border-color: #526b31; background: #1b2518; }
+#memberGuide[hidden] { display: none; }
+#memberGuide[data-new="true"], #memberGuide:hover { color: #172109; border-color: var(--green); background: var(--green); }
+#memberGuide:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+@media(max-width:620px){#memberGuide { min-height: 42px; margin-right: 0; }}
 #extensionStoreOpen svg{vertical-align:-3px;margin-right:6px;color:var(--blue)}
 #extensionStoreOpen:hover,#extensionStoreSettings:hover{border-color:#596276}
 #extensionStatus{font-size:12px;color:#aab4c7;margin-left:6px}
