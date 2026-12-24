@@ -27,7 +27,7 @@ from .forum import (ai_json, extract_completion, extract_new_project, extract_we
 from . import legacy, meeting_agenda, meeting_drafts, committee_agenda, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
 from .notion import NotionClient, NotionConflict, NotionError
 from . import notion_preview, business_records, panel_details, agenda_status, tracking_review
-from . import execution_context, execution_signals, execution_funds, update_agreements
+from . import async_scene, execution_context, execution_signals, execution_funds, update_agreements
 from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, voice_provider, voice_vocabulary
 from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
@@ -1059,17 +1059,46 @@ def _sync_agenda(refreshed):
     return agenda
 
 
+def _scene_edit(conn, topic, week, current, info, execution, now):
+    return async_scene.control(conn, topic, week, current, now, info, execution,
+                               legacy.load_data().get("meetings", []),
+                               (legacy.load_cache() or {}).get("classified") or {})
+
+
+def _switch_async_scene(session, data):
+    if not _can_confirm_week(session):
+        raise PermissionError("请由联络员调整异步评审事项")
+    if not isinstance(data, dict) or set(data) != {"topic_id", "week", "number", "token", "review_scene"}:
+        raise ValueError("请确认项目、评审期、轮次和本次评审事项")
+    topic, week = meeting_agenda.opinion_key(str(data["topic_id"]), str(data["week"]))
+    with STORE.transaction() as conn, legacy._LOCK:
+        now = utcnow()
+        current = meeting_agenda.week_start(now)
+        info = STORE.agenda_context(topic, week, connection=conn)
+        if info.get("bucket") != "in_progress":
+            raise ReviewConflict("仅可调整进行中项目的评审事项，请刷新上会项目")
+        execution = execution_context.describe(conn, topic, week)
+        edit = _scene_edit(conn, topic, week, current, info, execution, now)
+        async_scene.switch(conn, topic, week, current, now, _meeting_opinion_identity(session),
+                           data, info, execution, edit)
+    return _meeting_opinion_payload(topic, week, session)
+
+
 def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
-    info = STORE.agenda_context(topic_id,week)
-    items = meeting_agenda.opinion_items(info["items"])
-    extra = {}
-    if info.get("bucket") == "in_progress":
-        with STORE.read_snapshot() as conn:
-            extra["execution"] = execution_context.describe(conn, topic_id, week)
-            if week == _meeting_week(None):
-                card = dict(topic_id=topic_id, bucket="in_progress", **extra)
+    with STORE.read_snapshot() as conn:
+        info = STORE.agenda_context(topic_id, week, connection=conn)
+        extra = {}
+        if info.get("bucket") == "in_progress":
+            execution = execution_context.describe(conn, topic_id, week)
+            current = _meeting_week(None)
+            if _can_confirm_week(session):
+                extra["scene_edit"] = _scene_edit(conn, topic_id, week, current, info, execution, utcnow())
+            if week == current:
+                card = dict(topic_id=topic_id, bucket="in_progress", execution=execution)
                 _display_agreements(conn, [card], week)
-                extra["execution"] = card["execution"]
+                execution = card["execution"]
+            extra["execution"] = execution
+    items = meeting_agenda.opinion_items(info["items"])
     return {**extra, "material": review_calendar.material(info), "items": items, "number": info.get("number", 1),
             "ballot_rules": meeting_agenda.ballot_rules(), **meeting_agenda.ballot_summary(items),
             "floor":info.get("floor"),"change":info.get("change",""),"bucket":info.get("bucket"),
@@ -2693,6 +2722,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.body_json()
                 _sync_agenda(legacy.meeting_items_get(refresh_if_empty=False))
                 self.json(200, {"ok": True})
+                return
+            if path == "/api/meeting-items/scene":
+                self.json(200, _switch_async_scene(session, self.body_json(max_bytes=2048)))
                 return
             if path == "/api/meeting-items/restart":
                 data = self.body_json()
