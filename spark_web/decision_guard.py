@@ -4,7 +4,7 @@ import unicodedata
 from decimal import Decimal
 from collections import Counter
 
-from . import applicant_update, execution_echo, proposal_prose, reply_quality, resubmission
+from . import applicant_update, completion_prose, execution_echo, proposal_prose, reply_quality, resubmission
 
 from .execution_decisions import COMBINED, FUNDING, allowed, reply_options, valid_funding
 from .execution_replies import CLOSURES, COMPLETIONS
@@ -46,7 +46,10 @@ _COMPLETION_EVIDENCE = re.compile(r"仍需补充材料才能完成结项|结项(
                                   r"\b(?:more|additional) evidence to complete (?:its |the )?final review\b")
 _INCOMPLETE = re.compile(r"项目(?:尚未|未|没有)结项|\bproject (?:is|has) not (?:yet |been ){0,2}complete[d]?\b")
 _PARTIAL = re.compile(r"部分(?:通过|验收)|\b(?:partially (?:approved|accepted)|partial (?:approval|acceptance|completion))\b")
-_FULL = re.compile(r"全部(?:通过|完成|验收|达标)|\ball (?:of the |the )?(?:agreed )?deliverables (?:[a-z]+ ){0,3}(?:accepted|complete[d]?|verified)\b")
+_FULL = re.compile(r"全部(?:通过|完成|验收|达标)|(?:通过|验收|批准)(?:了)?全部交付物"
+                   r"|\ball (?:of the |the )?(?:agreed )?deliverables (?:[a-z]+ ){0,3}(?:accepted|complete[d]?|verified)\b"
+                   r"|\b(?:accepted|approved) all (?:of )?(?:the )?(?:submitted )?(?:deliverables|work)\b"
+                   r"|\b(?:project|work|deliverables) (?:has been |was |is )?(?:fully approved|accepted in full)\b")
 _NO_MORE = re.compile(r"不再(?:批准|支付|拨付|发放)?(?:任何|其他|新的)?(?:拨款|款项|资金)|\bno (?:additional|further) (?:funding|payments?)\b")
 _NO_SCOPE = re.compile(r"退还(?:已付)?(?:款项|资金|资助)|要求退款|锁帖|\b(?:refund (?:the |your )?(?:funds|grant)|return the funds|lock the thread)\b")
 _OTHER_BASE = re.compile(
@@ -123,6 +126,8 @@ def validate_body(text, resolution):
     budget = (unicodedata.normalize("NFKC", resolution.get("budget") or "").strip()
               if decision in FUNDING or scene and options.get("funding_action") == "approve" else "")
     body = unicodedata.normalize("NFKC", text).lower().translate(_MARKUP)
+    if decision == "部分通过并结项":
+        completion_prose.validate_timing(body)
     for raw in _PART.split(body):
         part = " ".join(raw.split())
         if not part:
@@ -257,8 +262,31 @@ def validate_prose(text, context, resolution, project=""):
         execution_echo.validate(text, context, resolution)
 
 
-def validate_edit(document, after, *, human_edit=False) -> str | None:
-    """Validate changed paragraphs and return a replacement decision only for a manual rewording."""
+def completion_wordings(document):
+    """Return allowed short notices and whether their old opening needs a correction."""
+    basis = document.get("basis") or {}
+    context = basis.get("draft_context") or {}
+    resolution = basis.get("resolution") or {}
+    fixed = context.get("fixed_decision")
+    situation = context.get("draft_situation") or {}
+    if (not fixed or resolution.get("review_scene") != "final"
+            or resolution.get("decision") not in ("部分通过并结项", "通过并结项")
+            or situation.get("recorded_decision") not in (None, "", resolution["decision"])
+            or context.get("kind") == "report" or context.get("notice_format") == "report"
+            or (situation.get("reply_options") or {}).get("notice_format") == "report"
+            or resolution.get("notice_format") == "report"):
+        return (), False
+    if completion_prose.requires_regeneration(resolution, fixed):
+        return completion_prose.repair_options(resolution, fixed), True
+    return completion_prose.equivalents(fixed), False
+
+
+def _count_block(text, statement):
+    return len(re.findall(r"(?:^|\n\n)" + re.escape(statement.strip()) + r"(?=\n\n|$)", text.strip()))
+
+
+def validate_edit(document, after, *, human_edit=False, approved_wording=False) -> str | None:
+    """Validate changed paragraphs and return the exact new decision when reworded."""
     basis = document.get("basis") or {}
     context = basis.get("draft_context") or {}
     fixed = context.get("fixed_decision")
@@ -266,13 +294,14 @@ def validate_edit(document, after, *, human_edit=False) -> str | None:
     # Unstructured legacy drafts have neither a reliable scope nor a fixed sentence.
     # Their existing payment and legacy USD confirmation rules still apply.
     recorded = (context.get("draft_situation") or {}).get("recorded_decision")
-    if not (fixed or resolution.get("weekly_phase") or recorded):
+    if not (fixed or context.get("fixed_funding") or resolution.get("weekly_phase") or recorded):
         return
     before = document["draft_content"]
     can_rephrase = (human_edit is True and fixed and not context.get("fixed_funding")
                     and resolution.get("decision") == "待补充说明" and recorded in (None, "", "待补充说明")
                     and resolution.get("review_scene") in ("final", "milestone"))
     replacement = None
+    variants = ()
     outcome = proposal_outcome(context, resolution)
     if human_edit and fixed and outcome in ("拒绝", "待定") and not context.get("fixed_funding"):
         blocks = [block.strip() for block in _PARAGRAPHS.split(after)]
@@ -287,10 +316,22 @@ def validate_edit(document, after, *, human_edit=False) -> str | None:
             replacement = _manual_clarification(after, resolution)
     elif fixed or context.get("fixed_funding"):
         # A surrounding insertion ("not", "~~" etc.) can reverse an intact substring.
+        variants, needs_repair = completion_wordings(document)
+        if variants:
+            # Match the whole block, including every payment paragraph. A second
+            # copy of even just its opening is not an alternative wording.
+            choices = (fixed, *variants)
+            hits = [v for v in choices if _count_block(after, v)]
+            openings = {v.split("\n\n", 1)[0] for v in choices}
+            if (_count_block(before, fixed) != 1 or len(hits) != 1
+                    or sum(p.strip() in openings for p in _PARAGRAPHS.split(after)) != 1):
+                _reject("请完整保留一处结项决定和资金明细，可在整段前后补充理由")
+            if hits[0] != fixed and (approved_wording or (human_edit and not needs_repair)):
+                replacement = hits[0]
         for statement in filter(None, (fixed, context.get("fixed_funding"))):
-            needle = re.compile(r"(?:^|\n\n)" + re.escape(statement.strip()) + r"(?=\n\n|$)")
-            count = len(needle.findall(before.strip()))
-            if count and count != len(needle.findall(after.strip())):
+            expected = replacement if replacement and statement == fixed else statement
+            count = _count_block(before, statement)
+            if count and count != _count_block(after, expected):
                 _reject("不能更改已确认的决议句或资金明细")
     if not resolution:
         # Votes-only proposal drafts can have a fixed decision without a meeting.
@@ -322,6 +363,9 @@ def validate_edit(document, after, *, human_edit=False) -> str | None:
         if unchanged[paragraph]:
             unchanged[paragraph] -= 1
         else:
+            if variants and replacement and paragraph == replacement.split("\n\n", 1)[0]:
+                # The new template opening was matched as part of the complete block above.
+                continue
             validate_body(paragraph, resolution)
             if fixed and paragraph.strip() != replacement:
                 if fixed in paragraph:

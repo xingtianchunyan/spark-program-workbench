@@ -269,4 +269,9 @@ def check_record(row):
     saved = recorded_options(row)
     result = {k: v for k, v in row.items() if k not in REPLY_FIELDS}
     result.update(saved)
+    if choice == "部分通过并结项":
+        # Check the public instruction at confirmation and again when drafting
+        # legacy decisions. Never add inferred timing to the stored snapshot.
+        from .completion_prose import correction_required
+        correction_required(result)
     return result

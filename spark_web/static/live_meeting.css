@@ -138,3 +138,17 @@
   .cr-tools input{flex-basis:85px}
   .cr-period{padding:10px}
 }
+
+#weeklyCycle{margin:10px 0;padding:10px 12px;border-radius:9px;background:#121922;border:1px solid #303c4c}
+#weeklyCycle[hidden]{display:none}
+#weeklyCycle button,.cycle-window button{font-size:13px;min-height:32px;padding:6px 10px}
+.cycle-window,.cycle-issues{flex-basis:100%;min-width:0;margin-top:8px;line-height:1.55;font-size:13px}
+.cycle-window summary,.cycle-issues summary{cursor:pointer;color:#b3d4ff}
+.cycle-issues summary{color:#ffd383}
+.cycle-window label{display:grid;gap:4px;min-width:0}
+.cycle-window input{max-width:100%;min-width:0;font-size:14px}
+.cycle-window .cycle-line{align-items:end;gap:12px}
+.cycle-results:not(:empty),.cycle-window .cycle-error:not(:empty){margin-top:10px}
+.cycle-window-list{padding:0;margin:8px 0;max-height:min(290px,40vh);overflow:auto;list-style:none}
+.cycle-window-list li{padding:6px 2px;border-top:1px solid #303c4c;overflow-wrap:anywhere}
+.cycle-window-list small{display:block;font-size:12px}

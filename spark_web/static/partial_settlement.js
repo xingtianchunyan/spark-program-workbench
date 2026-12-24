@@ -147,9 +147,9 @@
     });
     let condition;
     if(!vote){
-      const line=node('label','partial-condition execution-wide','补充材料会影响结项吗？');
+      const line=node('label','partial-condition execution-wide','报告是否需要补正？');
       condition=node('select','partial-timing');
-      for(const [key,title] of [['none','无需补充材料'],['after','可先结项，报告中补正'],['before','先补齐材料，再决定结项']])
+      for(const [key,title] of [['none','无需补充材料'],['after','结项后补正报告，不影响尾款批准'],['before','先补齐材料，再决定结项或付款']])
         condition.add(new Option(title,key));
       line.append(condition);
       const hint=node('span','partial-error','请改选「待补充说明」或暂缓本项。本次不能结项或批准尾款。');

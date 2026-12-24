@@ -191,3 +191,29 @@ class CommentRewriteTests(unittest.TestCase):
         self.answer(new)
         self.assertEqual(edits.rewrite(*self.draft(old)), new)
         self.assertIn("a"*5000, self.ai.call_args.args[2])
+
+    def test_paragraph_insertion_ignores_selection_whitespace_and_retains_language(self):
+        doc, note = self.draft("\nTwo local users tested the device.\n", "Hi 🌱,\n", "\nBest,")
+        self.answer("两人体验了装置。")
+        with self.assertRaisesRegex(ValueError, "语言"):
+            edits.insert_paragraph(doc, note, "after", ai=True)
+        self.answer("Two users participated.")
+        for position in ("before", "after"):
+            offset, splice, applied = edits.insert_paragraph(doc, note, position, ai=True)
+            expected = ["Hi 🌱,", note["quote"].strip(), "Best,"]
+            expected.insert(1 if position == "before" else 2, applied)
+            original = doc["draft_content"]
+            self.assertEqual(original[:offset]+splice+original[offset:], "\n\n".join(expected))
+        chinese, note = self.draft("仅有两人参与了测试。")
+        with self.assertRaisesRegex(ValueError, "语言"):
+            edits.insert_paragraph(chinese, note, "before", ai=True)
+
+    def test_fixed_funding_may_be_followed_but_not_rewritten_or_split(self):
+        doc, note = self.draft("192 USD", "Intro.\n\nApproved.\n\n", "\n\nBest,", "Tests were reproducible.")
+        doc["basis"]["draft_context"] = {"fixed_funding": "Approved.\n\n192 USD"}
+        with self.assertRaisesRegex(ValueError, "整段前后"):
+            edits.rewrite(doc, note)
+        self.ai.assert_not_called()
+        start, part, _ = edits.insert_paragraph(doc, note, "before", ai=False)
+        self.assertEqual(start, len("Intro.\n\n"))
+        self.assertEqual(part, "Tests were reproducible.\n\n")

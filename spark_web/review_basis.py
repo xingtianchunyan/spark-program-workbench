@@ -4,7 +4,7 @@ import datetime as dt
 import re
 from collections import Counter
 
-from . import applicant_update, clarification, edit_fidelity, execution_echo, proposal_prose, decision_guard, execution_replies, reply_quality, settlement
+from . import applicant_update, clarification, completion_prose, edit_fidelity, execution_echo, proposal_prose, decision_guard, execution_replies, reply_quality, settlement
 from .committee_writing import public_text
 from .execution_decisions import FUNDING
 from .draft_templates import (
@@ -340,8 +340,9 @@ def finish_draft(plan, content, sources):
     situation = context.get("draft_situation") or {}
     execution_line = context.get("fixed_decision", "")
     if closing and context.get("kind") == "reply":
-        # Only the confirmed outcome and funds belong in the short notice.
-        content = ""
+        # Ignore model output. A separately editable paragraph can explain a
+        # confirmed report correction without changing the decision or ledger.
+        content = completion_prose.short_content(resolution, sources, zh=context.get("language") == "zh")
     fixed_decision = execution_line or pending or rejection.get("decision", "")
     if execution_line:
         content = content.replace("[[decision_only]]", "")
