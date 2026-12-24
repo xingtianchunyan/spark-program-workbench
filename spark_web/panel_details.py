@@ -162,7 +162,7 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
                                        historical[0] if historical else "") or week
     if is_current:
         from . import review_calendar
-        when = review_calendar.routes(conn, week).get(topic, {}).get("week", week)
+        when = review_calendar.input_routes(conn, week).get(topic, {}).get("week", week)
     if when != week:
         info = agenda_rounds.read(conn, topic, when) or {}
     pre = reviews.get(when) or reviews.get(info.get("pre_week"))

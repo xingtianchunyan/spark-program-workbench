@@ -1,0 +1,189 @@
+"""Single-topic drafting must keep the review period, exact decision and document separate."""
+import json
+import unittest
+from unittest.mock import patch
+
+import test_execution_workflow as workflow
+import test_payment_switch_ui as browser
+from spark_web import role_reply_templates, server
+
+AUTO = role_reply_templates.AUTO_TEMPLATE
+
+
+class CompletionPickerAPI(unittest.TestCase):
+    def setUp(self):
+        flow = workflow.ExecutionWorkflow()
+        self.addCleanup(flow.doCleanups)
+        flow.setUp()
+        self.api, self.store = flow.api, flow.store
+        flow.act("scene", review_scene="final")
+        for member in (workflow.A, workflow.B):
+            flow.vote(member, "final", "部分通过并结项")
+        flow.act("next", review_scene="final", decision="部分通过并结项", force=True,
+                 request_floor="30", grant_usd="680", grant_ckb="580700", paid_ckb="348420", reserved_ckb="0",
+                 grant_source="立项第 4 楼", funding_action="approve", settlement_status="approved",
+                 note="现场测试不足，仅认可技术部分", follow_up="补正 H3", internal_note="PRIVATE_SCOPE",
+                 settlement_basis="total", settlement_input="600", settlement_condition="after", budget="192")
+
+    def sources(self, topic="101"):
+        status, result = self.api.call("/api/ai/drafts/completions", dict(topic_id=topic))
+        self.assertEqual(status, 200, result)
+        self.assertNotIn("PRIVATE_SCOPE", str(result))
+        return result["sources"]
+
+    def create(self, kind="short"):
+        source, = self.sources()
+        self.assertNotIn("blocked", source)
+        payload = {k: source[k] for k in ("meeting_id", "resolution_index", "resolution_fingerprint", "opinion_fingerprint")}
+        status, result = self.api.call("/api/ai/draft", dict(
+            payload, topic_id="101", template=AUTO if kind == "short" else "结项报告模板",
+            opinion_week=source["week"], notice_format=kind, knowledge_mode="off"))
+        self.assertEqual(status, 200, result)
+        return self.store.review_document(result["draft_id"])
+
+    def test_original_week_and_document_round_survive_regeneration_without_meeting(self):
+        self.assertEqual(self.sources("202"), [])
+        source, = self.sources()
+        self.assertEqual((source["week"], source["budget"], source["payout_ckb"]),
+                         (workflow.WEEK, "192", "163962.35294117"))
+        short = self.create()
+        with patch.object(server, "_call_ai", return_value=("Recovery demo verified.\n[[basis:V1]]", None)):
+            report = self.create("report")
+        source, = self.sources()
+        self.assertEqual([d["notice_format"] for d in source["drafts"]], ["short", "report"])
+        request = dict(topic_id="101", template=AUTO, meeting_id="", target_id=short["id"],
+                       target_revision=short["revision"], target_round_token=short["round_token"])
+        self.store.comment_on_review_draft(short["id"], short["revision"], 0, 4, "核对 H3", "operator")
+        self.assertEqual(self.api.call("/api/ai/draft", request)[0], 409)
+        request["target_round_token"] = self.sources()[0]["drafts"][0]["round_token"]
+        for wrong in (dict(topic_id="202"), dict(opinion_week="2026-12-23"), dict(resolution_index=1),
+                      dict(template="结项报告模板"), dict(meeting_id="other"), dict(template="打款通知")):
+            with self.subTest(wrong=wrong):
+                self.assertEqual(self.api.call("/api/ai/draft", dict(request, **wrong))[0], 409)
+        status, result = self.api.call("/api/ai/draft", request)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["draft_id"], short["id"])
+        new = self.store.review_document(short["id"])
+        self.assertEqual(new["reply_week"], workflow.WEEK)
+        self.assertEqual(new["basis"]["resolution"], short["basis"]["resolution"])
+        self.assertEqual(new["history"][0]["comments"][0]["body"], "核对 H3")
+        self.assertEqual(self.store.review_document(report["id"])["revision"], report["revision"])
+
+    def update_saved_resolution(self, edit):
+        with self.store.transaction() as conn:
+            row = conn.execute("SELECT id,opinions FROM async_minutes WHERE topic_id='101' ORDER BY id DESC LIMIT 1").fetchone()
+            saved = json.loads(row["opinions"])
+            edit(saved["resolution"])
+            conn.execute("UPDATE async_minutes SET opinions=? WHERE id=?", (json.dumps(saved), row["id"]))
+
+    def test_2383_unlinked_client_and_legacy_meter_net_without_settlement_condition(self):
+        def legacy_resolution(row):
+            for field in ("settlement_condition", "settlement_basis", "settlement_input", "follow_up"):
+                row.pop(field, None)
+            row.update(project="MeterNet", note="建议认可技术部分，要求修正 H3 的验收结论并补充资金使用明细。")
+
+        self.update_saved_resolution(legacy_resolution)
+        short = self.create()
+        original = short["basis"]["resolution"]
+        self.assertNotIn("settlement_condition", original)
+        # The 2.38.3 single-topic form only supplied target_id and target_revision
+        # after the user chose a draft. No meeting, format, index or fingerprints.
+        payload = dict(topic_url="https://talk.nervos.org/t/101", meeting_id="", template=AUTO,
+                       opinion_week=workflow.WEEK, character="", supplement="", draft_matter="", draft_outcome="")
+        status, choices = self.api.call("/api/ai/drafts/choices", payload)
+        self.assertEqual(status, 200, choices)
+        target, = choices["drafts"]
+        status, result = self.api.call("/api/ai/draft", dict(payload, target_id=target["id"],
+                                                           target_revision=target["revision"]))
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["draft_id"], short["id"])
+        self.assertEqual(result["draft_basis"]["resolution"], original)
+        self.assertIn("163,962.35294117 CKB (192 USD)", result["content"])
+        self.assertIn("H3", result["content"])
+        self.assertIn("after closure", result["content"])
+
+    def test_changed_decision_remains_viewable_but_cannot_be_rewritten(self):
+        short = self.create()
+        self.update_saved_resolution(lambda row: row.update(note="会议补充新条件"))
+        sources = self.sources()
+        self.assertTrue(all(s["blocked"] for s in sources))
+        self.assertEqual([d["id"] for s in sources for d in s["drafts"]], [short["id"]])
+        with patch.object(server, "_call_ai", side_effect=AssertionError("stale decision")):
+            status, result = self.api.call("/api/ai/draft", dict(topic_id="101", template=AUTO,
+                                          target_id=short["id"], target_revision=short["revision"]))
+        self.assertEqual(status, 409, result)
+        self.assertIn("决议", result["error"])
+        self.assertEqual(self.store.review_document(short["id"])["revision"], short["revision"])
+
+
+class CompletionPickerUI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        browser.PaymentSwitchUI.setUpClass.__func__(cls)
+
+    def setUp(self):
+        browser.PaymentSwitchUI.setUp(self)
+        self.p = p = self.page
+        self.extra.fill("")
+        p.evaluate("""()=>{
+          const base=api;
+          window.source={week:'2026-12-16',meeting_id:'async-2026-12-16',meeting_title:'周纪要',
+            resolution_index:2,resolution_fingerprint:'case-v1',opinion_fingerprint:'votes-v1',
+            decision:'部分通过并结项',round:'4',budget:'192',payout_ckb:'163962.35294117',
+            drafts:[{id:15,reply_number:2,revision:'rev1',round_token:'round1',status:'pending',notice_format:'short'}]};
+          api=async (path,request)=>{
+            if(path.endsWith('/completions')){
+              const {topic_id}=JSON.parse(request.body);
+              return {topic_id,sources:topic_id==='11218'?[source]:[]};
+            }
+            return base(path,request);
+          };
+          window.confirm=msg=>{window.confirmation=msg;return window.accepted};
+        }""")
+        p.locator("#draftTemplate").select_option(value=AUTO)
+        self.panel = p.locator("#draftCompletion")
+        self.panel.get_by_text("重新生成结项短回复").wait_for()
+
+    def test_show_rewrite_or_create_report_with_exact_decision(self):
+        p = self.p
+        self.assertEqual(p.locator("#draftMeeting").input_value(), "async-2026-12-16")
+        self.assertIn("本次批准 192 USD", self.panel.inner_text())
+        self.assertIn("163962.35294117 CKB", self.panel.inner_text())
+        self.assertTrue(p.locator("#generateDraft").is_hidden())
+        self.panel.get_by_text("重新生成结项短回复").click()
+        self.assertIn("归档本轮批注", p.evaluate("window.confirmation"))
+        self.assertEqual(p.evaluate("sent"), [])
+        p.evaluate("window.accepted=true")
+        self.panel.get_by_text("重新生成结项短回复").click()
+        self.panel.get_by_text("新建正式结项报告").click()
+        short, report = p.evaluate("sent")
+        for item in (short, report):
+            self.assertEqual(item["meeting_id"], "async-2026-12-16")
+            self.assertEqual(item["opinion_week"], "2026-12-16")
+            self.assertEqual(item["opinion_fingerprint"], "votes-v1")
+            self.assertEqual(item["resolution_index"], 2)
+            self.assertEqual(item["resolution_fingerprint"], "case-v1")
+        self.assertEqual((short["notice_format"], short["target_id"], short["target_round_token"]), ("short", 15, "round1"))
+        self.assertEqual((report["notice_format"], report["template"]), ("report", "结项报告模板"))
+        self.assertNotIn("target_id", report)
+        self.project.select_option(value=browser.NEW)
+        self.assertTrue(self.panel.is_hidden())
+        self.assertTrue(p.locator("#generateDraft").is_visible())
+        self.assertEqual(p.locator("#draftMeeting").input_value(), "")
+
+    def test_view_original_and_never_overwrite_archived_or_stale_docs(self):
+        p = self.p
+        p.evaluate("""async()=>{
+          source.blocked='原结项决议已变化';
+          source.drafts.push({id:20,reply_number:3,status:'published',notice_format:'report'});
+          await loadDraftCompletions();
+          refreshReviewQueues=async()=>{reviewQueues={pending:[],reviewed:[],published:[
+            {id:12,reply_week:'2026-12-16'},{id:20,reply_week:'2026-12-16'}]}};
+          showReviewItem=async()=>{window.selected=reviewList[reviewIndex].id};
+        }""")
+        self.assertIn("原结项决议已变化", self.panel.inner_text())
+        self.assertNotIn("重新生成", self.panel.inner_text())
+        self.assertNotIn("新建", self.panel.inner_text())
+        self.panel.get_by_text("查看正式结项报告", exact=False).click()
+        self.assertEqual(p.evaluate("window.selected"), 20)
+        self.assertEqual(p.evaluate("sent"), [])

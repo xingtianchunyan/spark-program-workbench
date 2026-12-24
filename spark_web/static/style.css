@@ -598,6 +598,7 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .comment-dialog{width:min(590px,calc(100vw - 26px));max-height:90dvh;padding:20px 22px;overflow:auto;border-color:#45526a}
 .comment-dialog form,.comment-dialog fieldset{min-width:0;margin:0;padding:0;border:0}
 .comment-dialog h3{margin:0 0 16px;font-size:18px}
+.comment-dialog [hidden]{display:none!important}
 .comment-dialog label{display:block;color:#c8d2e0;margin:12px 0 8px;font-size:13px}
 .comment-dialog textarea,.comment-dialog select{display:block;width:100%;min-width:0;max-width:100%;margin-top:5px;font-size:14px}
 .comment-dialog textarea{min-height:94px;max-height:34vh}
@@ -797,3 +798,9 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #publicationPlan button,#publicationPlan input{font-size:12px;padding:5px 8px;width:auto}
 #publicationSchedule[hidden],#publicationPlan[hidden]{display:none}
 .publish-due{color:var(--amber);font-weight:600}
+
+#draftCompletion {margin:12px 0;overflow-wrap:anywhere}
+#draftCompletion article {padding:12px;border:1px solid var(--border,#414958);border-radius:9px;margin-top:9px}
+#draftCompletion p {margin:6px 0 10px}
+#draftCompletion .actions {display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+#draftCompletion .actions button {white-space:normal}

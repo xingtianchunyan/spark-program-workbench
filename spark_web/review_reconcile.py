@@ -1,4 +1,4 @@
-"""Human-confirmed association of adjacent review periods, without migrating any ballots.
+"""Association of adjacent review periods after explicit item or date selection, without migrating any ballots.
 
 A link freezes only the incoming submissions from the later round. Original rows,
 dates, draft references and funding decisions remain at their original addresses.
@@ -91,7 +91,7 @@ def apply_routes(conn, week, result):
         result.pop(topic, None)
         if _same_round(info, data["owner_round"]):
             result[topic] = dict(week=a, number=info["number"], signature=calendar.material(info),
-                                 reconciled=True, review_required=data["review_required"])
+                                 reconciled=True, windowed=bool(data.get("window")), review_required=data["review_required"])
     return result
 
 
@@ -170,7 +170,7 @@ def _period(conn, week, topic, row, info, record, manual):
     return public, flags
 
 
-def _classify(periods, flags, infos, existing, busy):
+def _classify(periods, flags, infos, existing, busy, *, pending_seat=False):
     if not all(periods):
         return "仅一期", "仅一期有记录，保留原有归属。"
     a, b = periods
@@ -186,12 +186,13 @@ def _classify(periods, flags, infos, existing, busy):
     if a["phase"] != b["phase"] or a["floor"] != b["floor"]:
         return "分开评审", "项目阶段或申请人最新楼层不同，请分别核对新旧材料。"
     new = [o for o in b["opinions"] if not o.get("origin_week")]
-    if not new and b["opinions"] and all(o.get("origin_week") for o in b["opinions"]):
+    if not pending_seat and not new and b["opinions"] and all(o.get("origin_week") for o in b["opinions"]):
         return "已沿用", "后一期仅沿用此前表态，不重复计票。"
     if right["confirmed"] or right["drafts"] or b["decision"]:
         return "保留分期", "后期已有决议或草稿，不能将独立事项并回原期。"
-    if (not new and b["status"] in ("本周无更新", "无需回复", "等待更新", "等待补充材料")
-            or not new and a["phase"] != "in_progress"):
+    if not pending_seat and not new and (
+            b["status"] in ("本周无更新", "无需回复", "等待更新", "等待补充材料")
+            or a["phase"] != "in_progress"):
         return "无需归并", "后期没有独立评审意见或重复待办。"
     if any(x["ambiguous"] or x["warning"] for x in flags) or infos[1].get("since"):
         return "分开评审", "有独立轮次变化、冲突或待核实的申请依据。"
@@ -209,7 +210,7 @@ def _classify(periods, flags, infos, existing, busy):
             left["hashes"] and right["hashes"] or
             all((info.get("execution_materials") or {}).get(requested) for info in infos)):
         return "依据不足", "最新楼层与评审申请不是同一楼，请核对两期申请原文版本。"
-    if a["phase"] == "in_progress" and not new and not (
+    if not pending_seat and a["phase"] == "in_progress" and not new and not (
             a["opinions"] or a["decision"] or a["status"] == "已暂缓" or infos[0].get("deferred_fingerprint") is not None):
         return "无需归并", "原期没有待延续的意见、暂缓或决议。"
     old = {x["username"]:x for x in a["opinions"]}
@@ -223,18 +224,18 @@ def _classify(periods, flags, infos, existing, busy):
 
 
 
-def _late_material(conn, topic, owner, later, periods, flags, infos):
+def _late_material(conn, topic, owner, later, periods, flags, infos, *, evidence_only=False):
     """A Tuesday update first observed on Wednesday needs a separate original-week round."""
     if not all(periods) or any(i.get("bucket") != "in_progress" for i in infos):
         return ""
     a, b = infos
     first, last = a.get("floor") or 0, b.get("floor") or 0
-    if not 0 < first < last or periods[1]["opinions"] or b.get("past"):
+    if not 0 < first < last or not evidence_only and (periods[1]["opinions"] or b.get("past")):
         return ""
-    if any(x["published"] or x["terminal"] or x["confirmed"] or x["drafts"] or x["warning"]
+    if not evidence_only and any(x["published"] or x["terminal"] or x["confirmed"] or x["drafts"] or x["warning"]
            or x["ambiguous"] or x["saved_outcome"] for x in flags):
         return ""
-    if any(p["decision"] for p in periods) or (a.get("body") or "") != (b.get("body") or ""):
+    if (not evidence_only and any(p["decision"] for p in periods)) or (a.get("body") or "") != (b.get("body") or ""):
         return ""
     before, after = (i.get("execution_materials") or {} for i in infos)
     if not before.get(str(first)) or not after.get(str(last)) or str(last) in before:
@@ -282,7 +283,7 @@ def _open_late_round(conn, topic, saved, at):
     saved["owner_round"] = _marker(info)
 
 
-def _preview(conn, later, current, records):
+def _preview(conn, later, current, records, *, window=False):
     from . import business_records, minutes_edit, minutes_view, execution_signals
     owner = calendar.earlier(later)
     periods = (owner, later)
@@ -312,6 +313,7 @@ def _preview(conn, later, current, records):
     active = links(conn)
     live = calendar.live_week(conn, "") in periods
     routes = calendar.routes(conn, later)
+    due = set(calendar.get(conn, calendar.EVENT+owner).get("due", ())) if window else set()
     items, checks = [], {}
     topics = {t for w,t in rows.keys() | rounds.keys() | originals.keys() if t}
     for topic in sorted(topics):
@@ -331,14 +333,23 @@ def _preview(conn, later, current, records):
             flags.append(status)
         busy = live or any((w,topic) in active for w in periods)
         linked = bool(pair.get("active"))
-        state, reason = _classify(displayed, flags, infos, bool(routes.get(topic,{}).get("week"))
-                                  or busy and not live, live)
+        route = routes.get(topic, {}).get("week")
+        already_assigned = bool(route and not (window and route == owner)) or (busy and not live)
+        quiet = (displayed[1] or {}).get("status") in ("本周无更新", "无需回复", "等待更新", "等待补充材料")
+        pending_seat = window and (route == owner or (topic in due and not quiet))
+        state, reason = _classify(displayed, flags, infos, already_assigned, live, pending_seat=pending_seat)
         material_at = pair.get("material_at", "") if linked else ""
         if not linked and state == "分开评审":
             material_at = _late_material(conn, topic, owner, later, displayed, flags, infos)
             if material_at:
                 state = "可归并"
                 reason = "申请人于原期提交新材料。保留原楼层意见，在原期另开一轮，旧票不计入新轮。"
+        evidence_at = ""
+        if not linked and state == "分开评审" and not material_at:
+            evidence_at = _late_material(conn, topic, owner, later, displayed, flags, infos, evidence_only=True)
+            if evidence_at:
+                reason = ("第 " + str(infos[1]["floor"]) + " 楼属于原期。已有决议、草稿或独立轮次，"
+                          "保留两期记录，请分别核对，旧票不计入新材料。")
         context = checksum([topic, periods, flags])
         has_new = [v for v in (displayed[1] or {}).get("opinions",[]) if not v.get("origin_week")]
         mode = pair.get("mode") if linked else (
@@ -369,7 +380,7 @@ def _preview(conn, later, current, records):
         title = next((r.get("title") for r in reversed(infos) if r.get("title")),None) or next(
             (rows[(w,topic)]["project"] for w in periods if (w,topic) in rows), "#"+topic)
         item = dict(topic_id=topic,title=title,revision=revision,state=state,reason=reason,
-                    mode=mode, material_at=material_at, can_merge=not linked and state=="可归并",can_undo=unchanged and not live,can_review=reviewable,
+                    mode=mode, material_at=material_at, evidence_at=evidence_at, can_merge=not linked and state=="可归并",can_undo=unchanged and not live,can_review=reviewable,
                     periods=displayed,review_required=required,affected_drafts=sum(
                         not d["posted"] for f in flags if f for d in f["drafts"]))
         items.append(item)
@@ -394,8 +405,15 @@ def change(conn, current, data, records, actor, at):
     if (not check or check["row"]["revision"] != data.get("revision")
             or not check["row"]["can_"+action]):
         raise ReviewConflict("两期材料、意见或决议已变化，或不允许此操作，请刷新后核对")
+    _apply(conn, current, records, actor, at, owner, later, topic, action, check)
+
+
+def _apply(conn, current, records, actor, at, owner, later, topic, action, check, *, window=None):
+    """Apply a check computed in the same write transaction, once per topic."""
     old = check["initial"]
     audit = dict(owner=owner,later=later,action=action,version=old.get("version",0)+1,actor=actor,at=at)
+    if window:
+        audit["window"] = window
     if action=="merge":
         incoming = [dict(v,submitted_week=later) for v in check["incoming"]]
         saved = dict(audit, active=True, mode=check["row"]["mode"], material_at=check["row"]["material_at"],
@@ -420,7 +438,7 @@ def change(conn, current, data, records, actor, at):
         saved = dict(audit,active=False,later_round=old["later_round"])
     calendar.put(conn,_key(topic,later),saved)
     conn.execute("INSERT INTO audit_events(actor,action,target,details_json,created_at) VALUES(?,?,?,?,?)",
-                 (actor, "review_reconcile_"+action, topic, json.dumps(dict(audit,revision=data["revision"])),at))
+                 (actor, "review_reconcile_"+action, topic, json.dumps(dict(audit,revision=check["row"]["revision"])),at))
 
 
 def changed_vote(conn,topic,week):

@@ -111,7 +111,7 @@ def board(conn, *, include_agenda=True):
             selections[entry["topic_id"]] = entry["title"]
         source = committee_agenda.Agenda(week, {}, classified, weekly, selections)
         projected = source.project(conn, *agenda_rounds.weekly_context(conn, week))
-        review_calendar.attach(conn, projected)
+        review_calendar.attach(conn, projected, utcnow())
         cache["cards"] = {c["post_id"]: c for group in projected["items"].values() for c in group}
     return cache
 
@@ -368,6 +368,9 @@ def confirm(store, owner, key, bindings):
                            data.get("note", ""), data.get("draft_id", 0), data.get("quote", ""), data.get("target", ""))
         if rebuilt != item:
             raise ValueError("材料已变化，请重新准备")
+        if kind == "vote" and data["week"] == current():
+            from . import review_window
+            review_window.begin_independent(conn, current(), topic, utcnow())
         conn.execute("DELETE FROM ai_proposals WHERE id=?", (key,))
         auth.event(conn, owner, "confirmed_"+kind, topic,
                    dict(grant=grant["id"], draft=data.get("draft_id"), week=data.get("week"), choice=data.get("decision"),

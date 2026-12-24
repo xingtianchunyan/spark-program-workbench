@@ -182,6 +182,7 @@
       selected.clear();results.clear();activeWeek=week?.week||'';
       editor.open=false;message.textContent='';
     }
+    window.SparkCalendar?.minutesSchedule?.();
     const list=$('#meetingList');list.replaceChildren();
     $('#weeklyPanel').hidden=!week;
     const tools=$('#weeklyPanel .week-tools');

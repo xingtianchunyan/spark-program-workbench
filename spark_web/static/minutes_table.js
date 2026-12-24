@@ -775,7 +775,14 @@
       }
       const tips = [];
       if (isCompletion(value)) tips.push('会议纪要只生成结项短回复。正式结项报告可稍后在「AI 起草」中单独生成。');
-      if (value === '部分通过并结项') tips.push('核定额包含此前已付与已批未付，本次仅批准差额。');
+      if (value === '部分通过并结项') {
+        tips.push('核定额包含此前已付与已批未付，本次仅批准差额。');
+        if (partialVisible && partial.condition.value === 'after') {
+          tips.push('请在后续要求中只填已确认的报告修改项。无需继续开发，报告补正不作为付款条件。');
+        } else if (partialVisible && initial === value && !saved.settlement_condition && partial.condition.value === 'none') {
+          tips.push('旧决议未单独记录补正时间。如有补正要求，请核对原决议并选择对应选项。');
+        }
+      }
       if (funding==='all') tips.push('全部尾款按立项锁定总量扣除此前已发放和已批准未付的 CKB 计算。');
       if (funding==='approve'&&!partialVisible) tips.push('比例只按立项总额计算。');
       if (financial) tips.push(completion?'保存纪要不会转账。':'此处只记录批准，不会执行付款。');
@@ -802,7 +809,7 @@
       note.parentElement.firstChild.textContent=hidden ? '内部备注' : '决议说明（可公开）';
       note.required=['关停项目','关停并部分拨款','关停且不再拨款','部分通过并结项','待补充说明','回应问题'].includes(value);
       controls.follow_up.required=partialVisible&&partial.condition.value==='after';
-      controls.follow_up.placeholder=controls.follow_up.required?'填写需补正的报告内容（必填）':'';
+      controls.follow_up.placeholder=controls.follow_up.required?'填写结项后需补正的报告内容，如修正 H3 的验收结论并补充资金使用明细':'';
       note.placeholder=partialVisible?'填写部分验收及扣减依据（可公开，必填）':note.required?'填写可向申请人说明的理由或具体要求（必填）':'只填写已确认的公开意见';
     }
     function populate(values, selected) {

@@ -2,6 +2,7 @@
 import re
 from decimal import Decimal, localcontext
 
+from . import completion_prose
 from .execution_decisions import COMBINED, FUNDING, INTERIM, valid_funding
 from .execution_scenes import SETTLEMENT
 
@@ -31,7 +32,7 @@ TEMPLATES = {
         "说明需要提供的材料与核验方式，不先行判定通过或失败。"),
     "结项 · 部分验收": (
         "确认委员会按已完成部分准予结项，说明本次批准的最终款项。",
-        "仅发送结项和拨款决定，验收细节另见公开报告。",
+        "简述已核定的补正要求，验收细节另见公开报告。补正不影响已作出的结项与拨款决定。",
         "未完成的部分不再要求继续交付，未获批准的余额不再拨付。"),
     "关停 · 酌情拨款": (
         "说明未通过验收，项目关停，委员会酌情批准一次最终拨款。",
@@ -127,14 +128,15 @@ def completion_notice(project, amount, tx_hash="", *, partial=False, zh=False, p
     elif partial:
         result = ("The committee has completed its final review. "
                   f"We have approved the completion of {project or 'the project'} based on the accepted portion of the work. "
-                  "No further work is required. The unapproved balance of the grant will not be disbursed.")
+                  "No further development is required. The unapproved balance of the grant will not be disbursed.")
     else:
         result = ("The committee has completed its final review. "
                   f"Congratulations on the successful completion of {project or 'your project'}!")
     if partial and correction:
-        result = (f"委员会已同意按已验收的部分为{project or '该项目'}结项。未获批准的余额不再发放。请在结项后补正报告。" if zh else
+        result = (f"委员会已同意按已验收的部分为{project or '该项目'}结项。无需继续开发，未获批准的余额不再发放。请在结项后补正报告。" if zh else
                   f"We have approved the completion of {project or 'the project'} for the accepted work. "
-                  "The unapproved balance will not be disbursed. Please submit the report corrections after closure.")
+                  "No further development is required. The unapproved balance will not be disbursed. "
+                  "Please submit the report corrections after closure.")
     paragraphs = [result]
     if tx_hash:
         paragraphs.append(f"尾款 {amount} 已发放。" if zh else f"The final installment of {amount} has been disbursed.")
@@ -208,14 +210,16 @@ def _review_decision(row, options, zh, receipt=None, project=""):
                    "The committee has decided to terminate the project.")
     else:
         return ""
+    correction = completion_prose.correction_required(row)
     if options.get("notice_format") == "report" and decision in COMPLETIONS:
         # The report's Budget Utilization section includes the full financial breakdown.
         if decision == "部分通过并结项":
-            if options.get("settlement_condition") == "after":
-                return outcome + ("请在结项后补正报告，未获批准的余额不再拨付。" if zh else
-                                  " Please correct the report after closure. The unapproved balance will not be awarded.")
+            if correction:
+                return outcome + ("无需继续开发，请在结项后补正报告，未获批准的余额不再拨付。" if zh else
+                                  " No further development is required. Please correct the report after closure. "
+                                  "The unapproved balance will not be awarded.")
             return (outcome + "未完成部分无需继续交付，未获批准的余额不再拨付。" if zh else
-                    outcome + " No further work is required. The unapproved balance will not be awarded.")
+                    outcome + " No further development is required. The unapproved balance will not be awarded.")
         return outcome
     amount = ""
     if action in ("all", "approve") and Decimal(options["payout_ckb"]):
@@ -231,7 +235,7 @@ def _review_decision(row, options, zh, receipt=None, project=""):
             amount = _paid_amount(options, receipt, zh, short=True)
         return completion_notice(project, amount, receipt["tx_hash"] if receipt else "",
                                  partial=decision == "部分通过并结项", zh=zh,
-                                 correction=options.get("settlement_condition") == "after",
+                                 correction=correction,
                                  pending=_number(pending) + " CKB" if pending else "")
     sentences = [outcome]
     if amount:
@@ -321,8 +325,7 @@ def reply_instructions(situation, fixed):
                          "只输出有材料支撑的其他章节。未核验事项不可标记为已验证。")
             if decision == "部分通过并结项":
                 parts.append("清晰区分已验收和未完成的范围。已准予结项，无需继续交付未完成部分。")
-                if options.get("settlement_condition") == "after":
-                    parts.append("仅将已确认的报告补正事项作为结项后跟进要求，不得写成结项或支付的前置条件。")
+                parts.append("只在决议明确要求时写结项后的报告补正，不能把建议当要求，不能把补正写成结项或支付的前置条件。")
         elif decision == "提醒更新":
             parts.append({"first": "这是首次更新提醒，不提恢复更新、再次催促或关停。",
                           "gentle": "请恢复进展更新，不发出警告。", "strong": "沿用有记录的联系事实，明确询问当前进展。",

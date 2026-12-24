@@ -37,7 +37,7 @@
       try{
         const result=await api(url,{method:'POST',body:JSON.stringify(send())});
         request++;model=result;owner.close();draw();
-        await refreshRecords('meeting-items');
+        await refreshRecords(f.dataset.view||'meeting-items');
         toast('已更新委员会日程。');
       }catch(err){error.textContent=err.message; if(!owner.open)toast(err.message,true)}
       finally{pending=false;b.disabled=false}
@@ -55,9 +55,13 @@
     Object.assign(lead,{type:'number',min:0,max:1440,value:r.lead,required:true});
     buttons(f,()=>({action:'settings',week:e.week,revision:e.revision,weekday:Number(day.value),clock:clock.value,lead:Number(lead.value)}));
   }
-  function edit(e,action){
+  function edit(e,action,fromMinutes=false){
+    if(fromMinutes&&window.SparkMinutes?.editing?.()){
+      toast('请先保存或关闭正在编辑的纪要。',true);return;
+    }
     const title={reschedule:'调整本次会议',restore:'恢复例会时间',cancel:'临时取消会议',finish:'结束本期评审'}[action];
     const f=form(title);
+    if(fromMinutes)f.dataset.view="meetings";
     node(f,'p',e.week+' 至 '+e.end+' 期 · 北京时间','muted');
     const body={action,week:e.week,revision:e.revision};
     if(action==='reschedule'){
@@ -70,7 +74,7 @@
       node(f,'p','共 '+e.total+' 项，已处理 '+e.settled+' 项，等待或无需回复 '+e.waiting+' 项。');
       node(f,'p','保留 '+e.keep.length+' 项未决事项。已确认的决议和未发布的草稿继续留在原期，不会自动发帖。');
       body.work_version=e.work_version;
-    }else node(f,'p',action==='cancel'?'只取消这次会议，委员仍可继续提交本期意见。后续例会照常。':'本次会议将改回统一设置的星期和时间。');
+    }else node(f,'p',action==='cancel'?'只取消这次会议，委员仍可继续提交本期意见。后续例会照常。确认后可预览并保存跨周补评时段。':'本次会议将改回统一设置，停止自动归并新记录。已有归并保留。');
     buttons(f,()=>body,'确认'+(action==='cancel'?'取消会议':action==='restore'?'恢复':'结束本期'));
   }
   // Only display the server's original submissions. Never combine or total votes in the browser.
@@ -189,7 +193,7 @@
       node(status,'strong',item.state,tone(item));
       node(status,'span',item.reason);
       const lateRound=item.mode==='late_round',continuing=item.mode==='continue';
-      if(item.material_at)node(details,'p','新材料发布于 '+localStamp(item.material_at),'muted');
+      if(item.material_at||item.evidence_at)node(details,'p','新材料发布于 '+localStamp(item.material_at||item.evidence_at),'muted');
       if(item.can_merge&&lateRound)node(details,'p',
         '新楼层属于原期。归回后独立评审，原轮意见和决议留在原轮。','cr-check');
       if(item.can_merge&&continuing)node(details,'p',
@@ -294,6 +298,104 @@
     owner.showModal();
     load();
   }
+  const minutesCycle=document.getElementById('weeklyCycle');
+  const inputs=new Map();
+  const windowLabel=w=>w.start.replace('T',' ')+' 至 '+w.end.replace('T',' ')+' 北京时间';
+  function windowList(host,items){
+    const list=node(host,'ul','','cycle-window-list');
+    for(const row of items){
+      const li=node(list,'li','');
+      node(li,'strong',row.state+(row.review_required?' · 需复核':''),row.review_required?'cr-check':row.automatic?'cr-active':'');
+      node(li,'span','　#'+row.topic_id+' '+row.title);
+      if(row.material_at)node(li,'small',localStamp(row.material_at));
+      if(row.material_floor&&/^\d+$/.test(row.topic_id)&&/^\d+$/.test(row.material_floor)){
+        const link=node(li,'a','查看原期第 '+row.material_floor+' 楼');
+        link.href='https://talk.nervos.org/t/'+row.topic_id+'/'+row.material_floor;
+        link.target='_blank';link.rel='noopener noreferrer';
+      }
+      node(li,'small',row.reason,'muted');
+    }
+  }
+  function windowControls(parent,e,fromMinutes){
+    if(!model.can_manage||!model.can_reconcile||(!e.changed&&e.status!=='cancelled')||
+       ['live','finished'].includes(e.status)||e.week<day(model.week,-7))return;
+    const box=node(parent,'details','','cycle-window');
+    const key=e.week+e.revision;
+    const values=inputs.get(key)||e.window||{start:day(e.week,7)+'T00:00',
+      end:(e.changed&&e.planned.slice(0,10)>=day(e.week,7)&&e.planned.slice(0,10)<=day(e.week,13)?
+        e.planned.slice(0,10):day(e.week,7))+'T23:59'};
+    box.open=!e.window||inputs.has(key);
+    node(box,'summary',e.window?'补评时段已保存 · '+windowLabel(e.window):'设置跨周补评时段（北京时间）');
+    node(box,'p','只收集下一期对原议题的补评，含起止分钟。新申请分开评审，已归并的记录不会因调整时段撤销。','muted');
+    const line=node(box,'div','','cycle-line');
+    const field=(label,value)=>{
+      const input=node(node(line,'label',label),'input','');
+      Object.assign(input,{type:'datetime-local',min:day(e.week,7)+'T00:00',max:day(e.week,13)+'T23:59',value,required:true});
+      return input;
+    };
+    const start=field('补评开始',values.start),end=field('补评截止',values.end);
+    const preview=button(line,'预览归并',()=>submit());
+    const msg=node(box,'div','','cycle-error');msg.setAttribute('role','status');
+    const results=node(box,'div','','cycle-results');
+    const reset=()=>{
+      inputs.set(key,{start:start.value,end:end.value});
+      msg.textContent='';results.replaceChildren();
+    };
+    start.oninput=end.oninput=reset;
+    async function submit(fingerprint){
+      if(pending||!start.reportValidity()||!end.reportValidity())return;
+      if(fromMinutes&&window.SparkMinutes?.editing?.()){
+        msg.textContent='请先保存或关闭正在编辑的纪要。';return;
+      }
+      const body={action:fingerprint?'window':'preview_window',week:e.week,revision:e.revision,
+        start:start.value,end:end.value,fingerprint};
+      pending=true;request++;results.replaceChildren();msg.textContent=fingerprint?'正在保存…':'正在核对两期数据…';
+      start.disabled=end.disabled=preview.disabled=true;
+      try{
+        const next=await api(url,{method:'POST',body:JSON.stringify(body)},false);
+        if(fingerprint){
+          inputs.delete(key);model=next;draw();
+          await refreshRecords(fromMinutes?'meetings':'meeting-items');
+          toast('已保存补评时段，本次归并 '+next.applied_window.total+' 项。');
+          return;
+        }
+        if(!box.isConnected)return;
+        msg.textContent='';
+        node(results,'b',next.future?'已选下一期时段。跨周同步时自动核对。':
+          '将归并 '+next.total+' 项至 '+dates(e.week)+'，保留原文、决议、金额和草稿。');
+        windowList(results,next.items);
+        button(results,'确认时段并归并',()=>submit(next.fingerprint),'primary');
+      }catch(error){
+        msg.textContent=(error.message||'操作失败')+'，请重新预览。';
+        if(!box.isConnected)toast(msg.textContent,true);
+      }finally{pending=false;start.disabled=end.disabled=preview.disabled=false}
+    }
+    const issues=(e.window_items||[]).filter(r=>r.review_required||r.material_at||r.automatic||
+      ['分开评审','依据不足','保留分期'].includes(r.state));
+    if(issues.length){
+      const note=node(parent,'details','','cycle-issues');
+      note.open=issues.some(r=>r.material_floor||r.review_required);
+      node(note,'summary','补评核对 · '+issues.length+' 项，含新增材料、保留分期或待复核项目');
+      windowList(note,issues);
+      button(note,'逐项核对或撤销',()=>reconcile(fromMinutes));
+    }
+  }
+  function minutesSchedule(){
+    if(!minutesCycle)return;
+    const active=window.SparkMinutes?.currentWeek?.()?.week;
+    const e=model?.periods.find(p=>p.week===active);
+    minutesCycle.replaceChildren();minutesCycle.hidden=!e||!model.can_manage||!model.can_reconcile;
+    if(minutesCycle.hidden)return;
+    const line=node(minutesCycle,'div','','cycle-line');
+    node(line,'b',states[e.status]);
+    node(line,'span',(e.status==='cancelled'?'原定 ':'')+e.planned.replace('T',' ')+' 北京时间','muted');
+    if(!['finished','live'].includes(e.status)){
+      if(e.status!=='cancelled')button(line,'临时取消会议',()=>edit(e,'cancel',true));
+      button(line,e.status==='cancelled'?'重新安排':'调整会议时间',()=>edit(e,'reschedule',true));
+      if(e.changed||e.status==='cancelled')button(line,'恢复例会时间',()=>edit(e,'restore',true));
+      windowControls(minutesCycle,e,true);
+    }
+  }
   function draw(){
     if(!model)return;
     const rows=model.periods;
@@ -321,6 +423,8 @@
       if(e.changed||e.status==='cancelled')button(actions,'恢复例会时间',()=>edit(e,'restore'));
       button(actions,'结束本期评审',()=>edit(e,'finish'));
     }
+    windowControls(bar,e,false);
+    minutesSchedule();
     const other=rows.slice(1).filter(x=>x.week!==week && x.status!=='finished' && (x.keep?.length || x.changed || x.status==='cancelled'));
     if(other.length)button(bar,'查看原期安排 · '+range(other[0]),()=>{week=other[0].week;draw()},'cycle-prev');
     const allowed=!!(model.can_manage&&model.can_reconcile);
@@ -345,11 +449,11 @@
     }catch(err){
       if(id!==request)return;
       if(minutesButton)minutesButton.hidden=true;
-      model=null;bar.hidden=false;bar.textContent='日程暂未同步，异步评审仍可使用。';
+      model=null;minutesSchedule();bar.hidden=false;bar.textContent='日程暂未同步，异步评审仍可使用。';
       button(bar,'重试',refresh);settings.hidden=true
     }
   }
-  window.SparkCalendar={refresh,selected:()=>model?week:undefined};
+  window.SparkCalendar={refresh,minutesSchedule,selected:()=>model?week:undefined};
   document.querySelectorAll('[data-view="settings"],[data-view="meetings"],[data-view="meeting-items"]').forEach(e=>e.addEventListener('click',refresh));
   window.addEventListener('focus',refresh);
   setInterval(()=>{if(!document.hidden)refresh()},60000);

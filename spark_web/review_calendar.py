@@ -49,7 +49,7 @@ def event(conn, week, rule=None):
     return dict(week=week, end=str(date.fromisoformat(week)+timedelta(days=6)),
                 planned=when, status=data.get("status", "scheduled"),
                 changed=bool(data.get("override")), started_at=data.get("started_at", ""),
-                finished_at=data.get("finished_at", ""), revision=checksum([week, rule, data]))
+                finished_at=data.get("finished_at", ""), window=data.get("window"), revision=checksum([week, rule, data]))
 
 
 def rollover_due(conn, week):
@@ -107,9 +107,13 @@ def session_summary(data):
         title = "会议调整至 " + data["override"].replace("T", " ")
     else:
         return ""
+    if data.get("window"):
+        window = data["window"]
+        title += " · 补评 " + window["start"].replace("T", " ") + " 至 " + window["end"].replace("T", " ")
     if end:
         title += " · " + ("会议结束于 " if start else "本期结束于 ") + local(end)
-    return title + ("（北京时间）" if start or end or data.get("override") and not data.get("cancelled_at") else "")
+    dated = start or end or data.get("window") or (data.get("override") and not data.get("cancelled_at"))
+    return title + ("（北京时间）" if dated else "")
 
 
 def finish(conn, week, at, keep):
@@ -155,7 +159,7 @@ def change(conn, week, data, at, *, keep=()):
         row.setdefault("scheduled", selected["planned"])
         row.update(status="cancelled", cancelled_at=at)
     elif action == "restore":
-        for key in ("status", "scheduled", "override", "cancelled_at"):
+        for key in ("status", "scheduled", "override", "cancelled_at", "window", "window_actor"):
             row.pop(key, None)
     else:
         raise ValueError("未知会议安排")
@@ -278,6 +282,9 @@ def capture(conn, week, agenda, *, cached_only=False):
                     or next(agenda_rounds.decision_drafts(conn, week, topic), None)):
                 updated[topic] = dict(separate=True, from_week=source, reason="两期已有记录，请核对，未合并")
                 continue
+            if event_data.get("window") and (source != previous or not prior.get("week")):
+                # Custom windows require full evidence checks, even for apparently identical cards.
+                continue
             updated[topic] = dict(week=source, number=before["number"], signature=material(before),
                                   observed=material(obj), cached_only=stale,
                                   optional=bool(card.get("review_optional") and topic not in event_data.get("due", ())))
@@ -310,9 +317,14 @@ def routes(conn, week):
     return apply_routes(conn,week,result)
 
 
-def attach(conn, agenda):
+def input_routes(conn, week, now=None):
+    from . import review_window, storage
+    return review_window.submission_routes(conn, week, routes(conn, week), now or storage.utcnow())
+
+
+def attach(conn, agenda, now=None):
     week = agenda["week"]
-    links = routes(conn, week)
+    links = input_routes(conn, week, now)
     for group in agenda["items"].values():
         for card in group:
             key = str(card["post_id"])
@@ -327,9 +339,11 @@ def attach(conn, agenda):
     return agenda
 
 
-def validate_target(conn, topic, current, requested, data):
+def validate_target(conn, topic, current, requested, data, now=None):
     """A stale UI must never write through to a different round or end a later one."""
-    link = routes(conn, current).get(topic, {})
+    from . import review_window, storage
+    now = now or storage.utcnow()
+    link = input_routes(conn, current, now).get(topic, {})
     owner = link.get("week", current)
     if (requested != current and requested < current and owner == current
             and not data.get("number") and not data.get("material")
@@ -347,6 +361,8 @@ def validate_target(conn, topic, current, requested, data):
         raise ReviewConflict("原期评审轮次已变化，请刷新")
     if agenda_rounds.prior_publication(conn, topic, requested):
         raise ReviewConflict("申请已公开回复，请刷新后核对")
+    if requested == current:
+        review_window.begin_independent(conn, current, topic, now)
 
 
 def start(conn, week, now):
