@@ -587,17 +587,18 @@ class Store:
             RETURNING last_number""", (topic_id, week)).fetchone()[0]
 
     def draft_generation_choices(self, topic_id: str, week: str, actor: str, *,
-                                 completion_history: bool = False) -> list[dict]:
-        """The completion picker also links published documents in earlier review weeks."""
-        from .meeting_drafts import resolution_fingerprint
+                                 completion_history: bool = False, standalone: bool = False,
+                                 manual_destination: bool = False) -> list[dict]:
+        """Manual destinations span weeks. Only the completion history includes published posts."""
+        from .meeting_drafts import protected_source, resolution_fingerprint
 
         conn = self._connect()
         try:
             conn.execute("BEGIN")
             choices = []
             for row in conn.execute("""SELECT id,basis_json FROM review_drafts WHERE topic_id=?
-                    AND (? OR (reply_week=? AND published_post_id IS NULL))
-                    ORDER BY reply_week DESC,reply_number""", (topic_id, completion_history, week)):
+                    AND (? OR ((? OR reply_week=?) AND published_post_id IS NULL))
+                    ORDER BY reply_week DESC,reply_number""", (topic_id, completion_history, manual_destination, week)):
                 if completion_history:
                     raw = json.loads(row["basis_json"] or "{}")
                     if raw.get("notice_format") not in ("short", "report") or not settlement.applicable(raw.get("resolution")):
@@ -605,6 +606,15 @@ class Store:
                 value = self._review_document(conn, row["id"], actor)
                 choice = {key: value[key] for key in ("id", "reply_number", "created_at", "revision", "status")}
                 basis = value.get("basis") or {}
+                if manual_destination:
+                    choice.update(week=value["reply_week"], template=value["template"],
+                                  meeting_id=basis.get("meeting_id"), notice_format=basis.get("notice_format"),
+                                  standalone=notice_scope.standalone(basis), round_token=value["round_token"],
+                                  decision=(basis.get("resolution") or {}).get("decision"))
+                elif (standalone and protected_source(basis)) or (not standalone and notice_scope.standalone(basis)):
+                    continue
+                elif standalone:
+                    choice["round_token"] = value["round_token"]
                 if notice_scope.first_notice(basis, value["draft_content"]):
                     choice["first_notice"] = True
                 context = basis.get("draft_context") or {}
@@ -656,7 +666,7 @@ class Store:
                           content: str, analysis: str = "", basis: dict | None = None,
                           replace_untouched: bool = True, *, reply_week: str = "",
                           target_id: int | None = None, target_revision: str = "", target_round_token: str = "",
-                          minutes_guard=None) -> int:
+                          minutes_guard=None, manual_new=False) -> int:
         """AI regeneration may replace untouched drafts; manual saves can always insert."""
         content = _visible_draft(content)
         if not content.strip():
@@ -676,7 +686,7 @@ class Store:
         receipts = payment_edits.receipt_keys(basis, content)
         uses_round = weekly or basis.get("supplement_week") or opinions or (minutes_batch and not basis.get("meeting_id"))
         with self.transaction() as conn:
-            if not notice_scope.first_notice(basis_json, content):
+            if not notice_scope.outside_round(basis, content):
                 from . import review_reconcile
                 review_reconcile.guard(conn,topic_id,reply_week,resolution=True)
             payment_edits.validate(conn, topic_id, basis, content)
@@ -693,7 +703,8 @@ class Store:
                 # Only an explicit, independent request can add the other format
                 # for exactly the same decision. A weekly batch never adds a second draft.
                 existing = [raw for _, raw in agenda_rounds.decision_drafts(conn, reply_week, topic_id)]
-                if existing and not (completion and not minutes_batch and len(existing) == 1
+                intentional = (manual_new and not minutes_batch and not agenda_rounds.publications(conn, topic_id, reply_week))
+                if existing and not intentional and not (completion and not minutes_batch and len(existing) == 1
                                      and _other_completion_format(json.loads(existing[0] or "{}"), basis)):
                     raise ReviewConflict("该项目本周已有草稿，请在审阅队列中核对")
                 if live_meeting.pending(conn, topic_id, reply_week):
@@ -743,6 +754,10 @@ class Store:
                     raise ReviewConflict("所选草稿已变更或已发布，请重新选择")
                 if target_round_token and self._review_document(conn, target_id)["round_token"] != target_round_token:
                     raise ReviewConflict("起草期间审阅或批注发生变化，请刷新后再核对")
+                if basis.get("standalone"):
+                    from .meeting_drafts import protected_source
+                    if protected_source(json.loads(row["basis_json"] or "{}")):
+                        raise ReviewConflict("该草稿已有评审或决议依据，请新建不关联的单帖")
                 if (bool(receipts) != bool(payment_edits.receipt_keys(row["basis_json"], row["draft_content"]))
                         or bool(notice_scope.first_notice(basis, content)) != bool(
                             notice_scope.first_notice(row["basis_json"], row["draft_content"]))):
@@ -967,22 +982,29 @@ class Store:
 
     def edit_review_draft(self, draft_id: int, revision: str, content: str,
                           actor: str = "local-admin", *, offer_manual=False,
-                          manual_guard=None, round_token=None) -> dict:
+                          manual_guard=None, round_token=None, replace_guard=None) -> dict:
         content = _visible_draft(content)
         if not content.strip() or len(content) > 100_000:
             raise ValueError("草稿正文须为 1–100,000 字符")
         with self.transaction() as conn:
             document = self._review_document(conn, draft_id, actor)
-            self._check_review_version(document, revision)
-            if manual_guard is not None:
-                if not revision or document["published_post_id"] or round_token != document["round_token"]:
+            if replace_guard is None:
+                self._check_review_version(document, revision)
+            if manual_guard is not None or replace_guard is not None:
+                if (not revision or revision != document["revision"] or document["published_post_id"]
+                        or round_token != document["round_token"]):
                     raise ReviewConflict("草稿、审阅或批注已变化。请先保留编辑内容，再重新打开核对。")
-                manual_guard(conn, document)
+                (replace_guard or manual_guard)(conn, document)
             before = document["draft_content"]
             if content == before:
                 return document
             saved = document.get("basis") or {}
             ctx = saved.get("draft_context") or {}
+            if replace_guard is not None:
+                # Archive the exact old round, including its original basis. A failed
+                # validation rolls this back along with the rest of this transaction.
+                original = conn.execute("SELECT * FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
+                self._archive_round(conn, original, utcnow())
             if (saved.get("resolution") or {}).get("review_scene") or ctx.get("fixed_decision") or ctx.get("fixed_funding"):
                 from .decision_guard import validate_edit
                 try:
@@ -991,7 +1013,7 @@ class Store:
                     if not offer_manual and manual_guard is None:
                         raise
                     from . import manual_text
-                    prompt = manual_text.confirmation(document, content)
+                    prompt = manual_text.confirmation(document, content, replace=replace_guard is not None)
                     if not prompt:
                         raise
                     if manual_guard is None:
@@ -1003,8 +1025,20 @@ class Store:
                     conn.execute("UPDATE review_drafts SET basis_json=? WHERE id=?",
                                  (json.dumps(basis, ensure_ascii=False, sort_keys=True), draft_id))
                 else:
-                    if revised:
+                    if revised and replace_guard is None:
                         self._save_review_decision(conn, draft_id, revised)
+            if replace_guard is not None:
+                now = utcnow()
+                # Replacing prose cannot change a transfer, even when a regular
+                # payment edit would allow a newly corroborated receipt.
+                if payment_edits.validate(conn, document["topic_id"], saved, content,
+                                          before=before, actor=actor, now=now):
+                    raise ValueError("替换正文不能变更原稿的付款凭据，请核对后重试")
+                conn.execute("""UPDATE review_drafts SET draft_content=?, edited_at=?, round_base=NULL,
+                             decision_ack=NULL, status='pending', reviewed_by=NULL, reviewed_at=NULL,
+                             review_started_at=?, publication_candidates=NULL, ignored_publication_id=NULL
+                             WHERE id=?""", (content, now, now, draft_id))
+                return self._review_document(conn, draft_id, actor)
             prefix = suffix = 0
             limit = min(len(before), len(content))
             while prefix < limit and before[prefix] == content[prefix]:

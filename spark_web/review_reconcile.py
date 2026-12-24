@@ -118,7 +118,7 @@ def _drafts(conn, topic, week):
     result = []
     for row in conn.execute("SELECT * FROM review_drafts WHERE topic_id=? AND reply_week=? ORDER BY id",
                             (topic, week)):
-        if notice_scope.first_notice(row["basis_json"], row["draft_content"]):
+        if notice_scope.outside_round(row["basis_json"], row["draft_content"]):
             continue
         comments = [tuple(r) for r in conn.execute(
             "SELECT * FROM review_draft_comments WHERE draft_id=? ORDER BY id", (row["id"],))]

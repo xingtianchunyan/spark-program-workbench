@@ -91,7 +91,7 @@ def _check_money(text, facts):
             raise ValueError("请区分此前已付和本次批准。尾款已支付时，请先核对付款凭据。")
 
 
-def confirmation(document, content):
+def confirmation(document, content, *, replace=False):
     """Offer a separate save only when a protected wording check rejected a human edit."""
     basis = document["basis"]
     context = basis.get("draft_context") or {}
@@ -119,6 +119,8 @@ def confirmation(document, content):
         if row.get("budget"):
             lines.append(f"原决议金额或比例　{row['budget']}")
     lines.append("请核对全文与原决议一致。只保存正文，不更改决议、付款记录或发布状态。")
-    if any(not c.get("deleted_at") for c in document.get("comments", [])):
+    if replace:
+        lines.append("旧稿及批注将归档，新正文进入待审阅。")
+    elif any(not c.get("deleted_at") for c in document.get("comments", [])):
         lines.append("批注会保留，无法匹配的原句将取消定位。")
     return "\n".join(lines)

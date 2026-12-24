@@ -32,7 +32,7 @@ from . import agenda_rounds, review_suggestions, live_meeting, weekly_minutes, v
 from . import execution_decisions, minute_suggestion, minutes_brief, minutes_edit, minutes_view, topic_titles, weekly_roster
 from .storage import PRE_REVIEW_META_PREFIX, PhraseConflict, ReviewConflict, Store, checksum, utcnow
 from .workflows import NotionAutomation, WorkflowInputError, payload_from_json, REQUIRED_NEW_PROJECT
-from . import publication_work, review_calendar, review_reconcile, review_window, manual_text
+from . import publication_work, review_calendar, review_reconcile, review_window, manual_text, notice_scope
 
 
 REQUIRED_WEEKLY = ("topic_id", "project_name", "update_key", "date", "progress")
@@ -292,7 +292,7 @@ def _render_draft(plan):
 
 
 def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: str = "", target: dict | None = None,
-                        minutes_guard=None) -> int | None:
+                        minutes_guard=None, manual_new=False) -> int | None:
     """生成成功后保存草稿，保留已有的人工修改和审阅记录。"""
     topic_id = str(plan.get("topic_id") or "")
     content = (content or "").strip()
@@ -305,7 +305,7 @@ def _cache_review_draft(plan: dict, content: str, analysis: str = "", *, week: s
                                    reply_week=week, target_id=target["id"] if target else None,
                                    target_revision=target["revision"] if target else "",
                                    target_round_token=target["round_token"] if target else "",
-                                   minutes_guard=minutes_guard)
+                                   minutes_guard=minutes_guard, manual_new=manual_new)
 
 
 def _cached_review_topic_tags(drafts: list[dict], board: dict) -> dict[str, list[str]]:
@@ -427,6 +427,9 @@ def _check_legacy_invitation(plan, week):
 
 def _draft_opinions(payload: dict) -> tuple[dict | None, str, dict | None]:
     topic_id = legacy.topic_id_from_url(str(payload.get("topic_url") or payload.get("topic_id") or ""))
+    if meeting_drafts.standalone_request(payload):
+        # The queue still needs a Beijing week, even when the draft has no review source.
+        return None, _meeting_week(None), None
     meeting_id = str(payload.get("meeting_id") or "")
     meeting = None
     if meeting_id:
@@ -506,6 +509,19 @@ def _completion_sources(topic_id, actor):
     return sorted(sources.values(), key=lambda item: item["week"], reverse=True)
 
 
+def _manual_destination(data):
+    """The single-topic editor selects a destination independently of the writing source."""
+    manual = data.get("manual_destination", False)
+    replace = data.get("replace_body_only", False)
+    if type(manual) is not bool or type(replace) is not bool:
+        raise ValueError("请重新选择草稿保存方式")
+    if manual and any(k in data for k in ("minutes_batch", "minutes_selection", "opinion_batch")):
+        raise ValueError("批量起草不能选择单帖保存位置")
+    if replace != (manual and "target_id" in data):
+        raise ValueError("请明确选择新建或覆盖目标草稿")
+    return manual
+
+
 def _draft_target(data, topic_id):
     """Bind a rewrite to the stored document before looking up the review week."""
     if "target_id" not in data:
@@ -515,7 +531,16 @@ def _draft_target(data, topic_id):
     target = STORE.draft_generation_target(topic_id, None, data["target_id"], data["target_revision"])
     if data.get("target_round_token", target["round_token"]) != target["round_token"]:
         raise ReviewConflict("草稿的批注或审阅已更新，请查看原稿后重新选择")
+    if data.get("replace_body_only"):
+        if not data.get("target_round_token"):
+            raise ReviewConflict("请重新选择要覆盖的草稿")
+        # Never inject this destination's meeting, opinions or terms into the prompt.
+        return target
     previous = target.get("basis") or {}
+    if data.get("standalone") and meeting_drafts.protected_source(previous):
+        raise ReviewConflict("该草稿已有评审或决议依据，请从原来源重新生成，或新建不关联的单帖")
+    if not data.get("standalone") and notice_scope.standalone(previous):
+        raise ReviewConflict("该草稿为独立单帖，请选择不关联重新生成，或为决议新建草稿")
     resolution = previous.get("resolution") or {}
     kind = previous.get("notice_format")
     if not kind or resolution.get("review_scene") != "final":
@@ -3040,9 +3065,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/drafts/choices":
                 data = self.body_json()
+                manual = _manual_destination(data)
                 topic_id = legacy.topic_id_from_url(str(data.get("topic_url") or data.get("topic_id") or ""))
                 _, week, _ = _draft_opinions(data)
-                drafts = STORE.draft_generation_choices(topic_id, week, session["username"])
+                drafts = STORE.draft_generation_choices(topic_id, week, session["username"],
+                                                         standalone=data.get("standalone", False),
+                                                         manual_destination=manual)
                 self.json(200, {"week": week, "drafts": drafts})
                 return
             if path == "/api/ai/drafts/template-guard":
@@ -3066,6 +3094,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/draft":
                 data = self.body_json()
+                manual_destination = _manual_destination(data)
+                standalone = meeting_drafts.standalone_request(data)
                 data.pop("minutes_batch", None)
                 data.pop("minutes_phase", None)
                 forum_username = session.get("forum_username")
@@ -3076,7 +3106,24 @@ class Handler(BaseHTTPRequestHandler):
                     # Batch minutes only create new drafts. Do not look up an
                     # existing document before validating the selected rows.
                     target = None if "minutes_selection" in data else _draft_target(data, topic_id)
+                    replacement = None
+                    if data.get("replace_body_only"):
+                        if session["role"] not in {"operator", "approver", "administrator"}:
+                            raise PermissionError("需要草稿管理权限才能覆盖草稿并开启新一轮审阅")
+                        original = _review_context(target)
+                        basis = original.get("basis") or {}
+                        replacement = {key: original[key] for key in (
+                            "id", "revision", "round_token", "decision_stamp", "reply_number", "template")}
+                        replacement.update(week=original["reply_week"], meeting_id=basis.get("meeting_id"),
+                                           notice_format=basis.get("notice_format"),
+                                           standalone=notice_scope.standalone(basis),
+                                           first_notice=bool(notice_scope.first_notice(basis, original["draft_content"])),
+                                           decision=(basis.get("resolution") or {}).get("decision"))
+                        target = None
                     opinions, week, meeting = _draft_opinions(data)
+                    if standalone and target and notice_scope.standalone(target.get("basis")):
+                        # Queue regeneration keeps the document in its original week.
+                        week = target["reply_week"]
                     if target and week != target["reply_week"]:
                         raise ReviewConflict("该草稿不属于此评审周，请重新选择")
                     if data.get("notice_format") and "resolution_fingerprint" in data:
@@ -3102,7 +3149,7 @@ class Handler(BaseHTTPRequestHandler):
                     plan = legacy.ai_draft_plan(
                         data, forum_weekly=_current_forum_weekly() if data.get("use_weekly_report") is True else None,
                         forum_username=forum_username, committee_opinions=opinions, target=target,
-                        initial_candidate=topic_id in _pre_topics(week),
+                        initial_candidate=not standalone and topic_id in _pre_topics(week),
                         weekly_meeting=meeting if meeting and meeting.get("automatic") else None)
                     if (target and plan["draft_basis"].get("notice_format")
                             and not (target.get("basis") or {}).get("notice_format")):
@@ -3136,7 +3183,14 @@ class Handler(BaseHTTPRequestHandler):
 
                         def guard(conn):
                             _minutes_selection(session, data, topic_id=topic_id, connection=conn)
-                    draft_id = _cache_review_draft(plan, content, week=week, target=target, minutes_guard=guard)
+                    if replacement:
+                        # A preview has no side effects on either draft. The user reviews the actual
+                        # text before the existing guarded edit endpoint archives the destination.
+                        self.json(200, {"content": content, "prompt": prompt, "replacement": replacement,
+                                        "topic_id": topic_id, "draft_context": plan["draft_context"]})
+                        return
+                    draft_id = _cache_review_draft(plan, content, week=week, target=target,
+                                                   minutes_guard=guard, manual_new=manual_destination)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")
                     STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
@@ -3318,7 +3372,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not topic_id or not content:
                     raise ValueError("缺少帖子链接或草稿内容")
                 if "source" in data:
-                    from . import notice_scope
                     if notice_scope.first_notice({}, content):
                         raise ValueError("首款通知应选择独立草稿，不占用评审决议")
                 source = _manual_source(topic_id, data["source"]) if "source" in data else {}
@@ -3402,11 +3455,16 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(content, str):
                         raise ValueError("草稿正文必须为文本")
                     manual = data.get("manual_full_text") is True
+                    replace = data.get("replace_body_only") is True
                     can_manage = session["role"] in {"operator", "approver", "administrator"}
+                    if replace and not can_manage:
+                        raise PermissionError("需要草稿管理权限才能覆盖草稿并开启新一轮审阅")
                     if manual and not can_manage:
                         raise PermissionError("需要草稿管理权限才能确认人工全文稿")
 
                     def check_decision(conn, doc):
+                        if replace and str(data.get("topic_id") or "") != doc["topic_id"]:
+                            raise ReviewConflict("所选草稿与项目不一致，请重新选择")
                         current = _review_context(doc, connection=conn)
                         if "decision_stamp" not in data or current["decision_stamp"] != data["decision_stamp"]:
                             raise ReviewConflict("决议有更新。请先保留编辑内容，再重新打开核对。")
@@ -3414,11 +3472,15 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         result = STORE.edit_review_draft(
                             draft_id, revision, content, actor=session["username"], offer_manual=can_manage,
-                            manual_guard=check_decision if manual else None, round_token=data.get("round_token"))
+                            manual_guard=check_decision if manual else None, round_token=data.get("round_token"),
+                            replace_guard=check_decision if replace else None)
                     except manual_text.ConfirmationRequired as exc:
                         self.json(400, {"error": str(exc), "manual_save": exc.prompt})
                         return
                     action = "review_draft_full_text_saved" if manual else "review_draft_edited"
+                    if replace:
+                        action = "review_draft_body_replaced"
+                        details["manual_full_text"] = manual
                 elif path == "/api/drafts/comment":
                     start, end, body = data.get("start"), data.get("end"), data.get("body")
                     if type(start) is not int or type(end) is not int or not isinstance(body, str):

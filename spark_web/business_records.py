@@ -123,7 +123,8 @@ def decision_fields(res):
 
 def decision_drafts(record):
     """Keep the complete audit history but scope decision gates to this round."""
-    return [d for d in record.get("drafts", ()) if not d.get("first_notice") and not d.get("prior_round")]
+    return [d for d in record.get("drafts", ())
+            if not d.get("first_notice") and not d.get("standalone") and not d.get("prior_round")]
 
 
 def liaison_followup(record, *, closed=False):
@@ -360,6 +361,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 basis = {}
             first = notice_scope.first_notice(draft["basis_json"], draft["draft_content"],
                                               topic=topic, floor=draft["published_floor"])
+            standalone = not first and notice_scope.standalone(basis)
             handled = previous[topic].get(week, {}).get("handled_posts", ())
             prior_round = draft["published_post_id"] in handled
             # A standalone receipt may have been composed while opinions existed.
@@ -402,9 +404,10 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             if not first and not floor and draft["publication_anchor"]:
                 material_week, material = recent_materials.get(topic, ("", ""))
                 material = material if material_week >= week else ""
-                fingerprint = latest.get((week, topic), "")
+                # An independent reply still needs to surface a changed applicant post.
+                fingerprint = "" if standalone else latest.get((week, topic), "")
                 notices.extend(publication_work.changes(draft["publication_anchor"], fingerprint, material,
-                                                        already_compared=bool(op)))
+                                                        already_compared=standalone or bool(op)))
                 stamp += ":" + hashlib.sha256(json.dumps([fingerprint, material]).encode()).hexdigest()
             if draft["decision_ack"] and not first:
                 # Once published, later applicant updates belong to subsequent reviews.
@@ -413,8 +416,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 if ack == stamp:
                     notices = []
             # A previous draft acknowledgement cannot discharge a separate
-            # cross-week decision review. First-payment receipts are independent.
-            if not first and not floor and row.get("reconcile_required"):
+            # cross-week decision review. Unrelated replies do not use that decision.
+            if not first and not standalone and not floor and row.get("reconcile_required"):
                 reasons.append(RECONCILE_WARNING)
             if not floor and (draft["template"] == "立项 · 因超时关停" or
                               (basis.get("resolution") or {}).get("decision") == "因超时关停"):
@@ -436,6 +439,8 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 entry["notice_format"] = basis["notice_format"]
             if first:
                 entry["first_notice"] = first
+            elif standalone:
+                entry["standalone"] = True
             elif prior_round:
                 entry["prior_round"] = True
             receipt = basis.get("resolution") or {}
@@ -445,13 +450,15 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                          published=bool(floor), number=draft["reply_number"]))
             row["drafts"].append(entry)
             if floor:
-                if not first and not prior_round and (row["formal"] or row.get("weekly_resolution")):
+                if not first and not standalone and not prior_round and (row["formal"] or row.get("weekly_resolution")):
                     coverage[week, topic].append(publication_coverage.evidence(
                         floor, draft["draft_content"], basis, linked))
                 actual = date_week(draft["published_at"]) or week
                 pub = dict(floor=floor, date=draft["published_at"], reply_week=week)
                 if first:
                     pub["first_notice"] = True
+                elif standalone:
+                    pub["standalone"] = True
                 elif prior_round:
                     pub["prior_round"] = True
                 row["publications"].append(pub)
