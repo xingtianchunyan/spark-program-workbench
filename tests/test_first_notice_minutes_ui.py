@@ -1,4 +1,4 @@
-"""Offline weekly minutes checks for first-payment notifications."""
+"""Offline weekly minutes checks for first-payment notices and independent replies."""
 import unittest
 
 import test_draft_signing
@@ -79,6 +79,24 @@ class FirstNoticeMinutesUI(unittest.TestCase):
         self.row.locator(".wm-history summary").click()
         self.assertIn("首款通知 #1 · 已发布", self.row.inner_text())
         self.assertIn("回复 #2 · 已发布", self.row.inner_text())
+
+    def test_independent_reply_is_visible_in_history_and_leaves_the_decision_editable(self):
+        self.page.evaluate("""() => {
+          Object.assign(week.rows[0], {decision:'提醒更新', status:'可起草', selectable:true});
+          const record = {week:week.week, topic_id:'11446', drafts:[
+            {number:1, floor:5, first_notice:week.rows[0].first_notices[0]},
+            {number:2, floor:9, standalone:true}
+          ],publications:[{floor:9, standalone:true}]};
+          MinutesTable.render(document.getElementById('weeklyTable'), week, [record], opts);
+        }""")
+        self.assertEqual(self.row.locator(".wm-state").inner_text(), "可起草")
+        self.assertTrue(self.row.locator(".wm-edit").is_enabled())
+        self.assertTrue(self.row.locator(".wm-select").is_enabled())
+        self.row.locator(".wm-toggle").click()
+        self.row.locator(".wm-history summary").click()
+        self.assertIn("独立回复 #2 · 已发布", self.row.inner_text())
+        link = self.row.get_by_text("独立回复 · 查看第 9 楼")
+        self.assertEqual(link.get_attribute("href"), "https://talk.nervos.org/t/11446/9")
 
     def test_agenda_badge_and_manual_generation_do_not_consume_first_notice(self):
         fixture = test_draft_signing.RewriteFrontend()

@@ -1,5 +1,5 @@
 let state=null,csrf="",currentTemplate="",currentKnowledge="",currentMeeting="",boardBucket="pre_review";
-const CLIENT_BUILD="2.39.1";
+const CLIENT_BUILD="2.39.2";
 let selectedTasks=new Set(),wlSelected=new Set(),miData=null,kbChunks=[],lastMeetingItems=null;
 let meetingDraftPlan=null,meetingDraftBusy=false,meetingDraftProgressText="";
 let currentAgendaWeek='',weeklyAgendaWeek='',boardImportBusy=false,boardImportResult=null;
@@ -1395,7 +1395,6 @@ const templateScenes={
   '结项报告模板':['通过并结项','部分通过并结项'],
   '关闭 · 简短通知':['关停项目','关停并部分拨款','关停且不再拨款']
 };
-const minutesOnlyTemplates=new Set(['进展 · 日常回应','关闭 · 简短通知','结项 · 确认完成']);
 function retiredPreReviewTemplate(name,item=state.templates?.[name]){
   return name==='预审反馈'||item?.role_template?.matter==='pre_review'||item?.structure?.kind==='pre_review';
 }
@@ -1706,11 +1705,11 @@ function renderDraftOptions(){
 function updateDraftAction(){
   const button=$('#generateDraft'),hint=$('#draftTemplateHint'),value=$('#draftTemplate').value;
   const item=state.templates?.[value];
-  hint.textContent=value===AUTO_ROLE_TEMPLATE?'根据项目阶段、本次诉求和已确认的决议匹配模板。':
+  hint.textContent=value===AUTO_ROLE_TEMPLATE?
+    ($('#draftMeeting').value?'根据项目阶段、本次诉求和已确认的决议匹配模板。':'根据项目阶段和本次诉求匹配模板，可在下方补充起草要求。'):
     value==='打款通知'||value==='首次打款通知'?
       '在补充内容填写本次已打款的期次、金额、币种和交易哈希或 Nervos 交易链接。首款还需比例和项目主网多签地址。可分行填写，简写「首次打款」会提示核对。':
-    [item?.category,minutesOnlyTemplates.has(value)&&!$('#draftMeeting').value?'请先关联相应周纪要':'',
-      item?.hints||item?.desc].filter(Boolean).join(' · ');
+    [item?.category,item?.hints||item?.desc].filter(Boolean).join(' · ');
   hint.hidden=!hint.textContent;
   if(button.dataset.running)return;
   button.textContent='生成单帖草稿';
@@ -1721,25 +1720,17 @@ function meetingDraftStatus(row){
     failed:'生成失败',skipped:'无需回复',blocked:'需人工处理',needs_review:'待确认'}[row.status]||'待生成';
 }
 let draftOpinionSourceWeek='';
-// The meeting selector also drives batch generation. Only release associations
-// made by this picker, never an operator's explicit selection.
-let completionRequest=0,completionMeeting='',completionSources=[],completionLoading=false;
+// Completion cards carry their own source. Only the operator selects a meeting.
+let completionRequest=0,completionSources=[];
 const completionKinds={'结项报告模板':'report','结项 · 确认完成':'short','结项 · 部分验收':'short'};
-function releaseCompletionMeeting(){
-  const select=$('#draftMeeting');
-  if(completionMeeting&&select.value===completionMeeting)select.value='';
-  completionMeeting='';
-}
 async function loadDraftCompletions(skip=false){
   const ticket=++completionRequest,panel=$('#draftCompletion'),type=$('#draftTemplate').value;
   if(!panel)return;
-  releaseCompletionMeeting();
-  completionSources=[];completionLoading=false;
-  panel.hidden=true;panel.replaceChildren();$('#generateDraft').hidden=false;
+  completionSources=[];
+  panel.hidden=true;panel.replaceChildren();
   if(skip||!draftTopic||type!==AUTO_ROLE_TEMPLATE&&!completionKinds[type])return;
   let topic;
   try{topic=normalizeManualTopic($('#draftUrl').value).split('/').pop()}catch{return}
-  completionLoading=true;
   panel.textContent='正在核对结项决议和已有文稿…';panel.hidden=false;
   try{
     const result=await api('/api/ai/drafts/completions',{method:'POST',body:JSON.stringify({topic_id:topic})});
@@ -1748,30 +1739,27 @@ async function loadDraftCompletions(skip=false){
     completionSources=result.sources||[];
     renderDraftCompletions();
   }catch(e){
-    if(ticket===completionRequest)panel.textContent='未能核对结项文稿，请刷新本页后重试。'+e.message;
-  }finally{if(ticket===completionRequest)completionLoading=false}
+    if(ticket===completionRequest)panel.textContent='未能核对纪要中的结项文稿。仍可直接生成单帖草稿。'+e.message;
+  }
 }
 function renderDraftCompletions(){
   const panel=$('#draftCompletion'),select=$('#draftMeeting'),template=$('#draftTemplate').value;
   const matching=completionSources.filter(s=>select.value?s.meeting_id===select.value:
     !draftOpinionSourceWeek||s.week===draftOpinionSourceWeek);
   panel.replaceChildren();panel.hidden=!matching.length;
-  $('#generateDraft').hidden=!!matching.length;
   if(!matching.length)return;
-  if(!select.value&&matching.length===1&&!matching[0].blocked){
-    const source=matching[0];
-    if(![...select.options].some(option=>option.value===source.meeting_id)){
-      select.add(new Option(source.meeting_title||reviewWeekLabel(source.week),source.meeting_id));
-    }
-    select.value=completionMeeting=source.meeting_id;
-    updateDraftAction();
-  }
+  const help=document.createElement('p');help.className='muted';
+  help.textContent='卡片内的操作沿用原结项决议。点击下方「生成单帖草稿」可新建回复，或手选一份已有草稿替换正文。';
+  panel.append(help);
   function button(row,text,action,primary=false){
     const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=action;
     if(primary)b.className='primary';
     row.append(b);
   }
   for(const source of matching){
+    if(!source.blocked&&source.meeting_id&&![...select.options].some(option=>option.value===source.meeting_id)){
+      select.add(new Option(source.meeting_title||reviewWeekLabel(source.week),source.meeting_id));
+    }
     const card=document.createElement('article'),heading=document.createElement('strong'),detail=document.createElement('p');
     heading.textContent=source.decision+' · '+reviewWeekLabel(source.week);
     detail.className='muted';
@@ -1921,7 +1909,7 @@ async function loadMeetingDraftPlan(){
   if(selected!==AUTO_ROLE_TEMPLATE&&!templateSelectable(state.templates?.[selected],true)){
     return toast('此模板仅适用于单帖起草。批量起草请改用自动匹配或其他模板。',true);
   }
-  if(!meeting_id){$('#resolutionPreview').textContent='';return toast('请先选择关联会议',true)}
+  if(!meeting_id){$('#resolutionPreview').textContent='';return toast('批量匹配需要选择会议。单帖请直接点击「生成单帖草稿」。',true)}
   const button=$('#loadResolution');meetingDraftBusy=true;button.textContent='正在读取并匹配…';renderMeetingDraftPlan();$('#resolutionPreview').textContent='正在读取主帖与当前标签…';
   try{
     const result=await api('/api/ai/meeting-drafts/plan',{method:'POST',body:JSON.stringify({meeting_id,template:$('#draftTemplate').value})});
@@ -1952,6 +1940,62 @@ function rewriteConfirmation(number,original,character,fallback=''){
   return '重新生成回复 #'+number+' 将替换当前正文，归档本轮批注和审阅记录，开始新一轮审阅。\n'+
     signature+'。'+voice+'。继续吗？';
 }
+function separateReplyLabel(draft){
+  return draft.first_notice?'首款通知':draft.standalone?'独立回复':'';
+}
+function draftDestinationKind(draft){
+  const labels=window.MinutesTable?.completionLabels||{short:'结项短回复',report:'正式结项报告'};
+  return separateReplyLabel(draft)||labels[draft.notice_format]||(draft.meeting_id?'决议回复':'回复');
+}
+function confirmDraftReplacement(target,content){
+  return new Promise(resolve=>{
+    const box=document.createElement('dialog');
+    box.className='comment-dialog';
+    box.setAttribute('aria-labelledby','draftReplacementTitle');
+    box.innerHTML='<h3 id="draftReplacementTitle">核对要覆盖的草稿</h3><strong></strong><p class="comment-hint"></p>'+
+      '<label>新正文预览<textarea readonly rows="12"></textarea></label>'+
+      '<p role="status">请核对新正文中的决议、金额和署名。确认后仅替换正文，保留原稿的周次、来源、决议和资金记录。旧正文、批注和审阅记录将归档，需重新审阅，不会自动发帖。</p>'+
+      '<div class="actions"><button type="button" data-cancel>仅保留预览</button><button type="button" class="primary">确认覆盖正文</button></div>';
+    box.querySelector('strong').textContent=reviewWeekLabel(target.week)+' · '+draftDestinationKind(target)+' #'+target.reply_number;
+    box.querySelector('.comment-hint').textContent=[target.decision&&'原决议 · '+target.decision,
+      target.template&&'原模板 · '+templateLabel(target.template)].filter(Boolean).join('　');
+    box.querySelector('textarea').value=content;
+    function finish(accepted){box.close();box.remove();resolve(accepted)}
+    box.querySelector('.primary').onclick=()=>finish(true);
+    box.querySelector('[data-cancel]').onclick=()=>finish(false);
+    box.oncancel=event=>{event.preventDefault();finish(false)};
+    document.body.append(box);box.showModal();
+    box.querySelector('[data-cancel]').focus();
+  });
+}
+async function saveDraftReplacement(result,choice,isCurrent){
+  const {replacement:target,content,topic_id}=result;
+  if(!target||target.id!==choice.target_id||target.revision!==choice.target_revision||
+      !target.round_token||target.round_token!==choice.target_round_token||
+      !content?.trim()||String(topic_id)!==normalizeManualTopic($('#draftUrl').value).split('/').pop()){
+    throw new Error('无法核对目标稿件，请重新选择。');
+  }
+  const checkPreview=()=>{
+    if(!isCurrent()||$('#draftOutput').value!==content.replace(/\r\n?/g,'\n'))throw new Error('预览内容已变化，请重新核对。');
+  };
+  $('#draftStatus').textContent='已生成预览，请核对后确认覆盖。';
+  if(!await confirmDraftReplacement(target,content))return false;
+  checkPreview();
+  const {id,revision,round_token,decision_stamp}=target;
+  const edit={id,revision,round_token,decision_stamp,topic_id,content,replace_body_only:true};
+  const save=body=>api('/api/drafts/edit',{method:'POST',body:JSON.stringify(body)});
+  let updated;
+  try{
+    updated=await save(edit);
+  }catch(error){
+    if(!error.manualSave||error.status!==400)throw error;
+    checkPreview();
+    if(!confirm('按人工全文保存？\n\n'+error.manualSave+'\n\n确认后将原样保存预览中的全文。'))return false;
+    updated=await save({...edit,manual_full_text:true});
+  }
+  if(updated?.id!==id)throw new Error('未收到目标草稿的保存结果，请到审阅队列核对。');
+  return true;
+}
 async function chooseDraftGeneration(payload, title='',isCurrent=()=>true){
   const result=await api('/api/ai/drafts/choices',{method:'POST',body:JSON.stringify(payload)});
   if(!isCurrent())return null;
@@ -1961,41 +2005,59 @@ async function chooseDraftGeneration(payload, title='',isCurrent=()=>true){
     box.innerHTML='<h2>选择起草操作</h2><p></p><form><label>已有草稿 <select required></select></label><div class="actions"><button type="button" data-new>新建一份回复</button><button type="submit" class="primary">重新生成所选草稿</button><button type="button" data-cancel>取消</button></div></form>';
     box.querySelector('p').textContent=(title?title+' · ':'')+reviewWeekLabel(result.week);
     const select=box.querySelector('select');
+    const manual=payload.manual_destination===true;
+    const mayReplace=['operator','administrator','approver'].includes(state?.session?.role);
     const labels=window.MinutesTable?.completionLabels||{};
     const requested=payload.notice_format||completionKinds[payload.template];
     const paymentTemplate=['打款通知','首次打款通知'].includes(payload.template);
     const canReplace=draft=>{
+      if(manual)return mayReplace&&draft.status!=='published'&&!draft.floor&&!draft.published_post_id;
+      if(draft.standalone)return false;
       if(draft.first_notice)return paymentTemplate&&!payload.meeting_id;
       if(!draft.notice_format)return !requested;
       if(!requested&&payload.template!==AUTO_ROLE_TEMPLATE||requested&&draft.notice_format!==requested)return false;
       return !draft.meeting_id||draft.meeting_id===payload.meeting_id&&
         (!payload.resolution_fingerprint||draft.resolution_fingerprint===payload.resolution_fingerprint);
     };
-    select.add(new Option('请选择要重新生成的草稿',''));
+    select.add(new Option(manual?'请选择要覆盖的草稿':'请选择要重新生成的草稿',''));
     for(const draft of result.drafts){
       const label=draft.status==='reviewed'?'已审阅':'待审阅';
-      const kind=draft.first_notice?'首款通知':labels[draft.notice_format]||'回复';
+      const kind=draftDestinationKind(draft);
       const signed=draft.signer?' · 署名 '+(draft.signer.name||draft.signer.account):'';
-      const option=new Option(`${kind} #${draft.reply_number}${signed} · ${label} · ${fmtDate(draft.created_at)}`,String(draft.id));
+      const week=manual?(draft.week||result.week)+' 起 · ':'';
+      const created=draft.created_at?' · '+fmtDate(draft.created_at):'';
+      const option=new Option(`${week}${kind} #${draft.reply_number}${signed} · ${label}${created}`,String(draft.id));
       option.disabled=!canReplace(draft);
       select.add(option);
     }
-    if(labels[requested]&&result.drafts.some(d=>d.notice_format)){
+    const submit=box.querySelector('[type=submit]');
+    if(manual){
+      box.className='comment-dialog';
+      box.querySelector('p').textContent='新建回复归入 '+reviewWeekLabel(result.week)+'。也可手选同帖任一周的未发布草稿，先预览新正文，确认后再覆盖。';
+      submit.textContent='生成覆盖预览';
+      select.onchange=()=>{
+        submit.disabled=!select.value;
+        submit.classList.toggle('primary',!!select.value);
+        box.querySelector('[data-new]').classList.toggle('primary',!select.value);
+      };
+      select.onchange();
+    }else if(labels[requested]&&result.drafts.some(d=>d.notice_format)){
       box.querySelector('[data-new]').textContent='新建'+labels[requested];
     }
     if(!result.drafts.some(canReplace)){
-      select.options[0].textContent='已有其他类型的草稿，将保留原稿';
-      box.querySelector('[type=submit]').disabled=true;
+      select.options[0].textContent=manual?'没有可覆盖的草稿，可新建回复':'已有其他类型的草稿，将保留原稿';
+      submit.disabled=true;
     }
-    if(result.drafts.length===1&&!result.drafts[0].first_notice&&canReplace(result.drafts[0]))select.value=String(result.drafts[0].id);
+    if(!manual&&result.drafts.length===1&&!result.drafts[0].first_notice&&canReplace(result.drafts[0]))select.value=String(result.drafts[0].id);
     function finish(value){box.close();box.remove();resolve(value)}
     box.querySelector('form').onsubmit=event=>{
       event.preventDefault();
       const draft=result.drafts.find(row=>String(row.id)===select.value);
       if(!draft||!canReplace(draft))return;
-      if((draft.round_token||draft.signer?.account&&draft.signer.account!==state.session?.draft_identity?.account)&&
+      if(!manual&&(draft.round_token||draft.signer?.account&&draft.signer.account!==state.session?.draft_identity?.account)&&
           !confirm(rewriteConfirmation(draft.reply_number,draft.signer,payload.character)))return;
       finish({target_id:draft.id,target_revision:draft.revision,
+        ...(manual?{replace_body_only:true}:{}),
         ...(draft.round_token?{target_round_token:draft.round_token}:{})});
     };
     box.querySelector('[data-new]').onclick=()=>finish({});
@@ -2368,42 +2430,39 @@ function confirmCommitteeReview(confirmation){
     document.body.append(box);box.showModal();select.focus();
   });
 }
-async function generateDraft(completion=null){
+async function generateDraft({source,kind,draft,preReview=false}={}){
   const button=$('#generateDraft'),template=$('#draftTemplate').value;
   if(meetingDraftBusy||button.dataset.running)return;
   // Also catch autofill or a programmatic URL change without a change event.
   if(setDraftTopic($('#draftUrl').value))return;
-  if(completionLoading)return toast('正在核对结项文稿，请稍候');
-  if(completion&&!completionSources.includes(completion.source))return toast('起草依据已变化，请重新核对',true);
-  if(!completion&&button.hidden)return toast('请在结项决议下选择文稿类型');
-  if(!completion&&minutesOnlyTemplates.has(template)&&!$('#draftMeeting').value){
-    $('#draftMeeting').focus();
-    return toast('请先关联相应周纪要，或在会议纪要中勾选该项起草。',true);
-  }
-  const revision=draftTopicRevision,url=$('#draftUrl').value,supplement=$('#draftSupplement').value;
   const meeting=$('#draftMeeting').value;
+  if(source&&!completionSources.includes(source))return toast('起草依据已变化，请重新核对',true);
+  const revision=draftTopicRevision,url=$('#draftUrl').value,supplement=$('#draftSupplement').value;
   const isCurrent=()=>revision===draftTopicRevision&&url===$('#draftUrl').value&&meeting===$('#draftMeeting').value&&
     supplement===$('#draftSupplement').value&&template===$('#draftTemplate').value;
   try{
     button.dataset.running='true';button.disabled=true;button.textContent='正在读取帖子并生成…';
     const payload={
       ...draftGenerationOptions(),template,topic_url:url,
-      meeting_id:$('#draftMeeting').value,
+      meeting_id:meeting,
       supplement,
       draft_matter:$('#draftMatter').value,
-      draft_outcome:$('#draftOutcome').value,
-      opinion_week:draftOpinionSourceWeek
+      draft_outcome:$('#draftOutcome').value
     };
     let choice;
-    if(completion){
-      const {source,kind,draft}=completion;
+    if(source){
       Object.assign(payload,{template:kind==='report'?'结项报告模板':AUTO_ROLE_TEMPLATE,
         meeting_id:source.meeting_id,resolution_index:source.resolution_index,
         resolution_fingerprint:source.resolution_fingerprint,opinion_week:source.week,
         opinion_fingerprint:source.opinion_fingerprint,notice_format:kind,draft_matter:'',draft_outcome:''});
       if(draft&&!confirm(rewriteConfirmation(draft.reply_number,draft.signer,payload.character)))return;
       choice=draft?{target_id:draft.id,target_revision:draft.revision,target_round_token:draft.round_token}:{};
-    }else choice=await chooseDraftGeneration(payload,'',isCurrent);
+    }else{
+      if(!preReview)payload.manual_destination=true;
+      if(meeting||preReview)payload.opinion_week=draftOpinionSourceWeek;
+      else payload.standalone=true;
+      choice=await chooseDraftGeneration(payload,'',isCurrent);
+    }
     if(!choice||!isCurrent())return;
     $('#draftStatus').textContent='生成中';
     const submit=confirmed=>requestReplyDraft({...payload,...choice,...confirmed},isCurrent);
@@ -2434,13 +2493,27 @@ async function generateDraft(completion=null){
     original.hidden=!result.topic_id;
     if(result.topic_id)original.href='https://talk.nervos.org/t/'+result.topic_id;
     showDraftContext(result.draft_context);
-    const notices=['生成完成，已进入待审队列'];
+    if(choice.replace_body_only){
+      try{
+        const saved=await saveDraftReplacement(result,choice,isCurrent);
+        if(!isCurrent())return;
+        if(!saved){$('#draftStatus').textContent='未覆盖原稿，生成的正文仅保留在本页。';return}
+      }catch(error){
+        if(isCurrent()){
+          $('#draftStatus').textContent=error.message+' 生成的正文仍保留在本页。';
+          toast(error.message,true);
+        }
+        return;
+      }
+    }
+    const notices=[choice.replace_body_only?'已替换所选草稿正文，已进入待审队列':'生成完成，已进入待审队列'];
     if(result.draft_context?.supplement_redacted)notices.push('已排除内部补充');
     if(result.draft_context?.writing?.warnings?.length)notices.push('请核对起草依据中的提示');
     $('#draftStatus').textContent=notices.join('。');
-    if(result.draft_id){
+    if(result.draft_id||choice.replace_body_only){
       await loadReviewBadge();
-      if(completion&&isCurrent())await loadDraftCompletions();
+      if(source&&isCurrent())await loadDraftCompletions();
+      else if(choice.replace_body_only&&isCurrent())loadDraftCompletions();
     }
   }catch(e){if(isCurrent()){toast(e.message,true);$('#draftStatus').textContent=e.message}}
   finally{
@@ -2515,13 +2588,15 @@ async function refreshRecords(view){
 function draftProgress(d){
   return d.modified||d.unresolved||d.reasons.length?'待复核':d.count===3?'全员已审阅':d.count?'审阅中':'待审阅';
 }
+function currentDecisionReply(d){
+  return !d.first_notice&&!d.standalone&&!d.prior_round;
+}
 function recordStatus(r){
   if(!r)return ['待评审'];
   const tags=[];
   if(r.alerts.length||r.warning)tags.push('待复核');
   if(r.new_floors?.length)tags.push('申请人新回复');
-  const current=d=>!d.first_notice&&!d.prior_round;
-  const drafts=r.drafts.filter(current),published=r.publications.some(current)||r.prior_publication;
+  const drafts=r.drafts.filter(currentDecisionReply),published=r.publications.some(currentDecisionReply)||r.prior_publication;
   if(published)tags.push('已发布');
   if(r.drafts.some(d=>d.first_notice&&!d.floor))tags.push('首款通知已起草');
   for(const d of drafts)if(!d.floor&&!tags.includes(draftProgress(d)))tags.push(draftProgress(d));
@@ -2554,11 +2629,11 @@ function recordBadges(r,tags=agendaTags(null,r)){
   const result=!r?'':r.formal.length?r.formal.map(f=>f.outcome).filter(Boolean).join(' / '):r.requires_discussion?'':r.outcome||r.carried_outcome;
   const link=(n,label)=>'<a class="record-link" href="https://talk.nervos.org/t/'+esc(r.topic_id)+'/'+Number(n)+'" target="_blank" rel="noreferrer">'+label+' · '+Number(n)+' 楼 ↗</a>';
   return (result?'<span class="tag">'+esc(result)+'</span> ':'')+
-    (r?.publications||[]).map(p=>link(p.floor,p.first_notice?'首款通知':p.prior_round?'此前回复':'已发布')).join(' ')+
+    (r?.publications||[]).map(p=>link(p.floor,separateReplyLabel(p)||(p.prior_round?'此前回复':'已发布'))).join(' ')+
     (r?.pending_timeout?.request_floor?link(r.pending_timeout.request_floor,'补充要求'):'')+
     (r?.new_floors||[]).map(n=>link(n,'申请人回复')).join(' ')+
     tags.filter(t=>!['已发布','申请人新回复'].includes(t)).map(t=>{
-      const n=(r?.drafts||[]).filter(d=>!d.first_notice&&!d.floor&&draftProgress(d)===t).length;
+      const n=(r?.drafts||[]).filter(d=>currentDecisionReply(d)&&!d.floor&&draftProgress(d)===t).length;
       return ' <span class="tag'+(t==='立项跟进'||t.includes('两个月无回复')||t.startsWith('超时 ·')?' mi-onboarding':'')+'">'+esc(t)+(n>1?' '+n:'')+'</span>';
     }).join('');
 }
@@ -2582,7 +2657,7 @@ function historyText(r){
       ...entry.opinions.map(v=>v.username+' · '+voteLabel(v)+'　'+(v.note||''))
     ].filter(Boolean).join('\n')),
     ...r.formal.map(f=>[f.date,'会议决议',f.outcome,f.note,f.budget].filter(Boolean).join(' · ')),
-    ...r.drafts.map(d=>(d.first_notice?'首款通知 #':'回复 #')+d.number+' · '+(d.floor?'第 '+d.floor+' 楼':draftProgress(d)+' '+d.count+'/3')),
+    ...r.drafts.map(d=>(separateReplyLabel(d)||'回复')+' #'+d.number+' · '+(d.floor?'第 '+d.floor+' 楼':draftProgress(d)+' '+d.count+'/3')),
     ...r.publications.map(p=>'发布于 '+fmtDate(p.date)+' https://talk.nervos.org/t/'+r.topic_id+'/'+p.floor)
   ].filter(Boolean).join('\n\n');
 }
@@ -3834,7 +3909,7 @@ function showMiDetail(item,label,weekly){
         // A one-click draft must not reuse another member's manually selected writing style.
         $('#draftCharacter').value='';
         updateDraftAction();
-        generateDraft();
+        generateDraft({preReview:true});
       }
     };
     actions.append(button);
@@ -3987,7 +4062,7 @@ function requirePasswordTransport(){
 }
 $("#draftProject").onchange=e=>setDraftTopic(e.target.value);
 $("#draftUrl").onchange=e=>setDraftTopic(e.target.value);
-$("#draftMeeting").onchange=()=>{if(meetingDraftBusy)return;completionMeeting='';loadDraftCompletions();updateDraftAction();meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';renderMeetingDraftPlan()};
+$("#draftMeeting").onchange=()=>{if(meetingDraftBusy)return;loadDraftCompletions();updateDraftAction();meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';renderMeetingDraftPlan()};
 $("#loadResolution").onclick=loadMeetingDraftPlan;
 $('#loadOpinionDraftPlan').onclick=loadOpinionDraftPlan;
 $('#opinionDraftWeek').onchange=()=>{
@@ -4946,18 +5021,19 @@ async function regenerateReviewDraft(value,run,mode,base){
   const previous=manual?c.style_character:'';
   const character=previous&&state.characters?.some(p=>p.enabled&&p.id===previous)?previous:'';
   if(!confirm(rewriteConfirmation(d.reply_number,c.signer,character,character?'':previous)))return;
-  const payload={topic_id:d.topic_id,template:d.template,opinion_week:d.reply_week,
-    character,opinion_fingerprint:b.committee_opinions?.fingerprint||'',target_id:d.id,target_revision:d.revision,
+  const payload={topic_id:d.topic_id,template:d.template,
+    ...(b.standalone?{standalone:true}:{opinion_week:d.reply_week,opinion_fingerprint:b.committee_opinions?.fingerprint||''}),
+    character,target_id:d.id,target_revision:d.revision,
     supplement:c.materials?.supplement||'',knowledge_mode:c.knowledge_mode,use_weekly_report:!!c.materials?.forum_weekly};
   if(!c.approval)Object.assign(payload,{writing_mode:mode.value,writing_base:mode.value==='edit'?base.value:''});
-  else if(!b.meeting_id&&!b.committee_opinions&&c.draft_situation){
+  if((c.approval||b.standalone)&&!b.meeting_id&&!b.committee_opinions&&c.draft_situation){
     const {request,conclusion}=c.draft_situation;
-    if(request.source==='委员指定')payload.draft_matter=request.ids[0];
-    if(conclusion.source==='委员指定')payload.draft_outcome=conclusion.id;
+    if(request?.source==='委员指定')payload.draft_matter=request.ids[0];
+    if(conclusion?.source==='委员指定')payload.draft_outcome=conclusion.id;
   }
   if(b.meeting_id)Object.assign(payload,{meeting_id:b.meeting_id,resolution_index:b.resolution_index,
     resolution_fingerprint:c.writing?.resolution_fingerprint});
-  else if(c.committee_opinions?.formal_review&&!b.committee_opinions?.confirmed_majority){
+  else if(!b.standalone&&c.committee_opinions?.formal_review&&!b.committee_opinions?.confirmed_majority){
     payload.confirm_formal_review=true;payload.draft_outcome=c.draft_situation.conclusion.id;
   }
   reviewBusy=true;run.disabled=true;reviewControls();reviewStatus('正在重新起草…');
