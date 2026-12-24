@@ -16,6 +16,32 @@ from .forum import TALK_TOPIC_PATH
 
 
 SIMPLE_TEMPLATE = "简洁决议通知"
+
+
+def standalone_request(data: dict) -> bool:
+    """Only the single-topic form opts out. A blank meeting is also used by committee cards."""
+    if type(data.get("standalone", False)) is not bool:
+        raise ValueError("单帖起草方式无效，请刷新后重试")
+    if not data.get("standalone"):
+        return False
+    if (data.get("meeting_id") or data.get("opinion_week") or any(field in data for field in (
+            "minutes_batch", "minutes_phase", "minutes_selection", "resolution_index",
+            "resolution_fingerprint", "notice_format", "opinion_batch", "opinion_fingerprint",
+            "confirm_formal_review"))):
+        raise ValueError("不关联的单帖不能同时指定会议、决议或评审意见，请重新选择起草方式")
+    return True
+
+
+def protected_source(basis: dict) -> bool:
+    """A free-form rewrite cannot discard the original review or decision."""
+    context = basis.get("draft_context") or {}
+    return (basis.get("resolution_index") is not None
+            or any(basis.get(k) for k in ("meeting_id", "resolution", "minutes_batch",
+                                          "notice_format", "committee_opinions", "pre_review_decision"))
+            or any(context.get(k) for k in ("committee_opinions", "notice_format", "fixed_decision",
+                                            "settlement_receipt", "approval")))
+
+
 DECISION_TEMPLATES = {
     "通过": "Approved (通过通知)",
     "待定": "Pending (打回待完善)",

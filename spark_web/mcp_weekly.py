@@ -132,7 +132,7 @@ def _item(week, row, record, *, full=False):
                   requires_grant_confirmation=bool(template and row["decision"] in ("通过", "有条件通过")),
                   followups=[t for t in tasks if row["selectable"] or not t.startswith("起草")][:12],
                   draft_count=len(drafts),
-                  drafts=[mcp_tools.pick(d, "id number floor count modified unresolved reasons notices notice_format prior_round first_notice publish_on published_at")
+                  drafts=[mcp_tools.pick(d, "id number floor count modified unresolved reasons notices notice_format prior_round first_notice standalone publish_on published_at")
                           for d in drafts[-(20 if full else 3):]])
     # Retain the old async 'outcome' lookup, but never promote a ballot tally.
     result["outcome"] = result["decision"]

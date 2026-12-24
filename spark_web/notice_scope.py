@@ -1,4 +1,4 @@
-"""Read-only classification of first transfers that do not answer a review."""
+"""Classify replies that do not answer the weekly review, without rewriting history."""
 import json
 import re
 from decimal import Decimal
@@ -45,15 +45,43 @@ def _standard(text):
     return payment if payment and text == _plain(first_payment.BODY.format(**payment)) else None
 
 
-def _classify(basis, body):
-    if not isinstance(body, str) or "ckb" not in body.lower() or "```" in body:
-        return None
+def _basis(basis):
     if isinstance(basis, str):
         try:
             basis = json.loads(basis)
         except (ValueError, RecursionError):
             return None
-    if not isinstance(basis, dict) or any(basis.get(k) for k in (
+    return basis if isinstance(basis, dict) else None
+
+
+def standalone(basis) -> bool:
+    """Only explicitly marked, unbound drafts may leave a decision slot open."""
+    basis = _basis(basis)
+    if not basis or basis.get("standalone") is not True:
+        return False
+    from .meeting_drafts import protected_source
+    context = basis.get("draft_context", {})
+    if (not isinstance(context, dict) or context.get("kind", "reply") not in ("reply", "report")
+            or protected_source(basis) or basis.get("resolution_fingerprint") or basis.get("supplement_week")
+            or context.get("proposal_outcome")):
+        return False
+    materials = context.get("materials", {})
+    situation = context.get("draft_situation", {})
+    return (isinstance(materials, dict) and "payment" not in materials
+            and isinstance(situation, dict) and not situation.get("recorded_decision"))
+
+
+def outside_round(basis, body) -> bool:
+    """Keep both kinds of independent replies in the audit trail and review queue."""
+    data = _basis(basis)
+    return standalone(data) or bool(first_notice(data, body))
+
+
+def _classify(basis, body):
+    if not isinstance(body, str) or "ckb" not in body.lower() or "```" in body:
+        return None
+    basis = _basis(basis)
+    if basis is None or any(basis.get(k) for k in (
             "meeting_id", "resolution", "notice_format", "pre_review_decision", "minutes_batch")):
         return None
     context = basis.get("draft_context", {})

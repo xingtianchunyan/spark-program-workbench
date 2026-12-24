@@ -30,7 +30,7 @@ def publication_index(conn, topic=None):
         sql += " AND topic_id=?"
     result = {}
     for row in conn.execute(sql + " ORDER BY reply_week DESC,id DESC", (topic,) if topic is not None else ()):
-        if not notice_scope.first_notice(row["basis_json"], row["draft_content"]):
+        if not notice_scope.outside_round(row["basis_json"], row["draft_content"]):
             result.setdefault(row["topic_id"], []).append(
                 dict(reply_week=row["reply_week"], floor=row["floor"], post_id=row["post_id"]))
     return result
@@ -256,7 +256,7 @@ def publications(conn, topic, week):
     return [post for post, basis, body in conn.execute(
         """SELECT published_post_id,basis_json,draft_content FROM review_drafts
            WHERE topic_id=? AND reply_week=? AND published_post_id IS NOT NULL ORDER BY id""",
-        (topic, week)) if not notice_scope.first_notice(basis, body)]
+        (topic, week)) if not notice_scope.outside_round(basis, body)]
 
 
 def decision_drafts(conn, week, topic=None):
@@ -271,7 +271,7 @@ def decision_drafts(conn, week, topic=None):
     for key, post, basis, body in conn.execute(sql + " ORDER BY id", params):
         if post is not None and key not in handled:
             handled[key] = read(conn, key, week).get("handled_posts", ())
-        if post not in handled.get(key, ()) and not notice_scope.first_notice(basis, body):
+        if post not in handled.get(key, ()) and not notice_scope.outside_round(basis, body):
             yield key, basis
 
 

@@ -278,8 +278,9 @@ def _rows(week, meetings, records):
                     dict(right, round=number)):
                 duplicates.add(key)
     for topic, record in records.items():
-        if any(record.get(k) for k in ("roster", "prior_publication", "history", "opinions", "past_rounds",
-                                       "since", "warning", "live_pending", "drafts", "continuation_week", "reconciled_week")):
+        if (any(record.get(k) for k in ("roster", "prior_publication", "history", "opinions", "past_rounds",
+                                        "since", "warning", "live_pending", "continuation_week", "reconciled_week"))
+                or any(not draft.get("standalone") for draft in record.get("drafts", ()))):
             sources.setdefault((topic, current[topic], None), None)
         for past in record.get("past_rounds", []):
             sources.setdefault((topic, str(past["number"]), None), None)
