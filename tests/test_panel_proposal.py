@@ -79,6 +79,16 @@ class ProposalPanelTest(unittest.TestCase):
             if (body && body.action!=='heartbeat') writes.push(body);
             if (path==='review-panel') return json(profile);
             if (path==='live-meeting') return json(room);
+            if (path==='meeting-items/scene') {
+              window.sceneRequest={method:options.method,csrf:options.headers['X-CSRF-Token']};
+              if (window.stale) return json({error:'评审事项已变化，请刷新。'},409);
+              alpha.number++;
+              alpha.execution={scene:body.review_scene,manual:true,suggested_scene:'milestone',
+                choices:['部分通过并结项','通过并结项']};
+              alpha.scene_edit={token:'second'};
+              if (window.loseProject) profile.projects=[beta];
+              return json({...alpha,username:profile.member,items:[],votes:{},can_vote:false});
+            }
             if (path==='meeting-items/opinions') return json({...p,username:profile.member,items:[],votes:{},
               can_vote:profile.can_vote,ballot_rules:{primary:['通过','待定','拒绝'],
                 counted_as:{'待定 · 偏拒绝':'拒绝'},options:{'待定':{choice:'待定 · 偏拒绝',label:'偏拒绝'}}}});
@@ -104,6 +114,98 @@ class ProposalPanelTest(unittest.TestCase):
 
     def tearDown(self):
         self.assertFalse(self.errors)
+
+    def open_scene(self):
+        self.page.evaluate("""async()=>{
+          await asLiaison();
+          setProposal({review_week:'2026-12-09',scene_edit:{token:'original',has_opinions:true}});
+          await refresh();
+        }""")
+        return self.page.get_by_label("调整评审事项")
+
+    def test_async_liaison_scene_confirmation_new_round_and_preview_only(self):
+        p=self.page
+        self.assertEqual(p.locator("main .execution select").count(),0)
+        select=self.open_scene()
+        button=p.get_by_role("button",name="切换事项")
+        self.assertEqual(select.input_value(),"milestone")
+        self.assertTrue(button.is_disabled())
+        self.assertTrue(p.locator("main").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        p.locator("#proposalTab").click()
+        p.locator("#proposalBody .execution").wait_for()
+        self.assertFalse(p.locator("#proposalBody select").count())
+        p.locator("#reviewTab").click()
+        preview=p.locator("main .practice")
+        preview.get_by_text("通过评审",exact=True).click()
+        amount=preview.locator("[name=preview_budget]")
+        amount.fill("30%")
+        select.select_option("final")
+        button.click()
+        info=p.locator("#info").inner_text()
+        for token in ("#101","2026-12-09","最终交付评审","所有委员","归档","模拟选择"):
+            self.assertIn(token,info)
+        p.locator("#confirm button[value=cancel]").click()
+        self.assertFalse(p.evaluate("writes"))
+        self.assertEqual(amount.input_value(),"30%")
+        button.click()
+        p.locator("#confirm button[value=yes]").click()
+        p.locator("#notice").filter(has_text="已切换到").wait_for()
+        self.assertEqual(p.evaluate("writes"),[dict(topic_id="101",week="2026-12-09",number=1,
+                                                   review_scene="final",token="original")])
+        self.assertEqual(p.evaluate("sceneRequest"),dict(method="POST",csrf="synthetic"))
+        self.assertIn("meeting-items/opinions",p.evaluate("requests.slice(requests.indexOf('meeting-items/scene'))"))
+        self.assertEqual(select.input_value(),"final")
+        self.assertTrue(button.is_disabled())
+        self.assertEqual(p.evaluate("state.editor.number"),2)
+        self.assertFalse(p.evaluate("state.dirty || state.editor.choice()"))
+        self.assertEqual(amount.input_value(),"")
+        self.assertFalse(preview.get_by_text("通过评审",exact=True).count())
+        preview.get_by_text("部分通过并结项",exact=True).click()
+        amount.fill("50%")
+        preview.get_by_text("模拟提交评审").click()
+        self.assertIn("未发送，不计票",preview.inner_text())
+        self.assertEqual(len(p.evaluate("writes")),1)
+        self.assertTrue(p.get_by_text("提交留言",exact=True).is_disabled())
+
+    def test_async_scene_protects_unsent_notes_voice_and_conflicts(self):
+        p=self.page
+        select=self.open_scene()
+        select.select_option("final")
+        button=p.get_by_role("button",name="切换事项")
+        note=p.locator("main>textarea")
+        note.fill("保留未提交的留言")
+        button.click()
+        p.locator("#notice").filter(has_text="正在编辑").wait_for()
+        self.assertEqual(note.input_value(),"保留未提交的留言")
+        note.fill("")
+        p.evaluate("PanelVoice.listening=()=>true")
+        button.click()
+        p.locator("#notice").filter(has_text="语音输入").wait_for()
+        self.assertFalse(p.evaluate("writes"))
+        p.evaluate("PanelVoice.listening=()=>false; window.stale=true")
+        button.click()
+        p.locator("#confirm button[value=yes]").click()
+        p.locator("#notice").filter(has_text="评审事项已变化").wait_for()
+        self.assertEqual(p.evaluate("state.editor.number"),1)
+        self.assertTrue(p.locator(".practice").get_by_text("通过评审",exact=True).is_visible())
+        p.evaluate("window.stale=false; window.loseProject=true")
+        button.click()
+        p.locator("#confirm button[value=yes]").click()
+        p.locator("#notice").filter(has_text="切换已保存").wait_for()
+        self.assertFalse(p.locator(".practice,main>textarea,footer button").count())
+
+    def test_async_scene_only_for_granted_and_active_reviews(self):
+        p=self.page
+        p.evaluate("asLiaison()")
+        p.evaluate("refresh()")
+        self.assertFalse(p.locator("main .execution select").count())
+        p.evaluate("setProposal({scene_edit:{blocked:'已有决议，请核对原纪要'}});refresh()")
+        p.locator("main .execution").filter(has_text="已有决议").wait_for()
+        self.assertFalse(p.locator("main .execution select").count())
+        for field in ("closed","archived"):
+            p.evaluate("field=>{setProposal({scene_edit:{token:'inactive'},closed:false,[field]:true});return refresh()}",field)
+            self.assertFalse(p.locator("main .execution select").count())
+        self.assertFalse(p.evaluate("writes"))
 
     def test_review_focus_does_not_reorder_requests_or_reopen_history(self):
         p=self.page
