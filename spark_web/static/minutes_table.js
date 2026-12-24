@@ -298,7 +298,7 @@
     }
     for (const d of record.drafts || []) {
       const state = d.floor ? '已发布' : typeof draftProgress === 'function' ? draftProgress(d) : '待审阅';
-      const label = d.first_notice ? '首款通知' : completionLabels[d.notice_format] || '回复';
+      const label = d.first_notice ? '首款通知' : d.standalone ? '独立回复' : completionLabels[d.notice_format] || '回复';
       const plan=d.publish_on?' · 计划 '+d.publish_on:'';
       history.append(el('div', '', label + ' #' + d.number + ' · ' + state + (d.floor ? '' : ' ' + d.count + '/3')+plan));
     }
@@ -306,7 +306,7 @@
       if (/^\d+$/.test(row.topic_id) && /^\d+$/.test(pub.floor)) {
         const when=pub.date&&typeof fmtDate==='function'?fmtDate(pub.date):pub.date;
         if(when)history.append(el('span','wm-meta','实际发帖 '+when+(pub.reply_week?' · 所属评审期 '+pub.reply_week+' 起 ':' ')));
-        history.append(link(row.topic_id, '查看第 ' + pub.floor + ' 楼', pub.floor));
+        history.append(link(row.topic_id, (pub.standalone && !pub.first_notice ? '独立回复 · ' : '') + '查看第 ' + pub.floor + ' 楼', pub.floor));
       }
     }
     if (history.childElementCount > 1) box.append(history);
