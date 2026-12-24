@@ -27,10 +27,6 @@
 .mi-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,380px);gap:18px;flex:1;min-height:260px}
 .mi-layout[data-focus]:not([data-focus="all"]){grid-template-columns:minmax(0,1fr)}
 .mi-layout :is(.mi-lists,.mi-col,.mi-detail-slot)[hidden]{display:none}
-.forum-weekly-panel .panel-head{gap:12px;flex-wrap:wrap}
-.forum-weekly-tools{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin:8px 0}
-.forum-weekly-tools p{margin:0}
-#forumWeeklySearch{width:min(100%,330px);margin-left:auto}
 .mi-lists{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;min-height:0}
 .mi-layout:not([data-focus="all"]) .mi-lists{grid-template-columns:minmax(0,1fr)}
 .mi-col{display:flex;flex-direction:column;min-width:0;min-height:0}

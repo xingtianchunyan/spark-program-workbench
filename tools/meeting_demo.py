@@ -279,7 +279,7 @@ CSS = """
 #demo-bar b{color:#bdf767}#demo-role{width:auto}
 .topbar{height:auto;min-height:70px;flex-wrap:wrap}
 .nav-item:not([data-view=meeting-items],[data-view=meetings],[data-view=review],[data-view=templates]),
-#liaisonCorpusSync,#taskFromTemplate,#draftFromTemplate,.top-actions,#reviewFloat,[data-live-action=float],#miFollowControl,#miDetailFloat,#miRefresh,.forum-weekly-panel,
+#liaisonCorpusSync,#taskFromTemplate,#draftFromTemplate,.top-actions,#reviewFloat,[data-live-action=float],#miFollowControl,#miDetailFloat,#miRefresh,
 .live-opt:has(#liveAuto),.live-opt:has(#liveLink),a[href^="https://"],.spark-voice,#newMeeting,#importMeetingText,#importMeetings{display:none!important}
 #demo-help{margin:0 0 1rem;line-height:1.7}
 """

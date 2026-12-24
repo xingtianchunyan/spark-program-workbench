@@ -63,7 +63,7 @@ def primary_request(context):
     return fields
 
 
-def set_scene(conn, topic, week, info, scene, actor, now):
+def set_scene(conn, topic, week, info, scene, actor, now, *, asynchronous=False):
     from . import review_reconcile
     review_reconcile.guard(conn, topic, week, resolution=True)
     if info.get("bucket") != "in_progress" or not isinstance(scene, str) or scene not in execution_scenes.SCENES:
@@ -71,7 +71,8 @@ def set_scene(conn, topic, week, info, scene, actor, now):
     old = describe(conn, topic, week)
     if old["scene"] != scene or old.get("legacy"):
         review_reconcile.guard(conn, topic, week, archive=True)
-        reason = "主持人调整评审事项：" + {"progress": "日常跟进", "milestone": "阶段评审", "final": "最终评审"}[scene]
+        role = "联络员" if asynchronous else "主持人"
+        reason = role + "调整评审事项：" + {"progress": "日常跟进", "milestone": "阶段评审", "final": "最终评审"}[scene]
         agenda_rounds.archive(conn, topic, week, info, now, reason)
     info.update(execution_override=scene, execution_scene=scene, execution_host=actor)
     agenda_rounds.write(conn, topic, week, info)

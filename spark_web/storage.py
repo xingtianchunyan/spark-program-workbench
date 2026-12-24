@@ -491,12 +491,15 @@ class Store:
         with self.read_snapshot() as conn:
             return agenda_rounds.effective(conn,topic_id,week)
 
-    def agenda_context(self,topic,week):
-        with self.read_snapshot() as conn:
-            info = agenda_rounds.read(conn,topic,week)
-            current, rows, prior = agenda_rounds.context(conn, topic, week, info)
-            return {**current,"prior_publication":prior,"closed":agenda_rounds.closed(conn,topic,week,info),
-                    "token":checksum([info,rows,agenda_rounds.publications(conn,topic,week)]),"items":rows}
+    def agenda_context(self, topic, week, *, connection=None):
+        if connection is None:
+            with self.read_snapshot() as conn:
+                return self.agenda_context(topic, week, connection=conn)
+        info = agenda_rounds.read(connection, topic, week)
+        current, rows, prior = agenda_rounds.context(connection, topic, week, info)
+        posts = agenda_rounds.publications(connection, topic, week)
+        return {**current, "prior_publication": prior, "closed": agenda_rounds.closes_round(posts, info),
+                "token": checksum([info, rows, posts]), "items": rows}
 
     def restart_agenda(self, topic, week, token, actor):
         from . import review_reconcile
