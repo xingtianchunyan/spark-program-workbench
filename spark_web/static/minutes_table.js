@@ -458,7 +458,7 @@
     const primary=items.find(r=>r.floor && r.floor===TalkBrief.number(info.request_floor) && r.status!=='handled');
     const line = el('div', 'wm-line');
     line.append(el('strong', '', sceneNames[info.scene] || '执行中项目'));
-    if (info.manual) line.append(el('span','wm-meta','主持人已指定'));
+    if (info.manual) line.append(el('span','wm-meta',globalThis.SparkMeeting?.locked()?'主持人已指定':'已手动指定'));
     if (!primary && info.reason) line.append(el('span','wm-meta',info.reason));
     if (onSettings) line.append(button('execution-settings', '跟进规则', onSettings));
     panel.append(line);

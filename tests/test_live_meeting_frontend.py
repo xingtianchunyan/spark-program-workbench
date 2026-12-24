@@ -531,6 +531,34 @@ class MeetingUI(unittest.TestCase):
         p.keyboard.press("Escape")
         self.assertEqual(p.evaluate("reviewCloseCalls"), 1)
 
+    def test_agenda_removes_import_panel_and_still_shows_saved_weekly_evidence(self):
+        self.show()
+        p = self.page
+        view = p.locator("#view-meeting-items")
+        self.assertEqual(view.locator(
+            ".forum-weekly-panel,#forumWeeklyUpload,#forumWeeklyFile,#forumWeeklyStatus,#forumWeeklySearch"
+        ).count(), 0)
+        self.assertNotIn("论坛巡查周报", view.inner_text())
+        self.assertTrue(view.locator("#miRefresh").is_visible())
+        report = dict(report=dict(agenda_week=WEEK),
+                      agenda=[dict(bucket="pending", topic_id="11", title="CellCat",
+                                   entries=[dict(summary="本周已完成部署")])])
+        methods = []
+
+        def weekly(route):
+            methods.append(route.request.method)
+            route.fulfill(json=report)
+
+        p.route("**/api/forum-weekly", weekly)
+        p.evaluate("""async () => {
+          state.agenda = null;
+          lastMeetingItems = {items:{pending:[{post_id:'11', title:'CellCat'}]}};
+          await loadForumWeekly();
+        }""")
+        self.assertEqual(methods, ["GET"])
+        view.locator('#mi-pending .mi-item[data-topic="11"]').click()
+        self.assertIn("本周已完成部署", view.locator(".mi-weekly-line").inner_text())
+
     def test_mixed_weeks_show_one_current_card_per_topic_and_keep_formal_review(self):
         page = self.page
 
@@ -806,7 +834,13 @@ class MeetingUI(unittest.TestCase):
     def test_host_approval_requires_fresh_confirmation_and_named_exceptions(self):
         self.show()
         p = self.page
-        p.locator("#forumWeeklySearch").fill("CellCat")
+        p.evaluate("""() => {
+          state.agenda.items.pending[0].agenda_label='需回复';
+          renderMeetingItems();
+        }""")
+        p.get_by_role("button", name="需回复 1", exact=True).click()
+        self.assertEqual(p.locator(".mi-item").count(), 1)
+        self.assertIn("CellCat", p.locator(".mi-item").inner_text())
         p.locator("#liveAuto").check()
         p.locator("#liveEnter").click()
         p.locator('.mi-item[data-topic="32"][aria-current=step]').wait_for(state="attached")

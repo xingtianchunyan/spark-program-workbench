@@ -263,8 +263,8 @@
   const busyChanged=()=>{if(joinedHere()&&lastBusy!==busy())schedule(0)};
   function startOrder(){
     // This index contains the full, deduplicated agenda before personal filters.
-    if(agendaFilter||$('#forumWeeklySearch').value){
-      agendaFilter='';$('#forumWeeklySearch').value='';
+    if(agendaFilter){
+      agendaFilter='';
       renderMeetingItems();
     }
     return [...miDetailsByTopic.keys()].filter(topicURL);

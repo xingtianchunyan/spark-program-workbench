@@ -53,7 +53,7 @@
   .live-entry{width:100%}
 }
 /* Reserve the board for the live agenda, even if the browser refuses PiP. */
-#view-meeting-items.live-running > :is(.forum-weekly-panel,.toolbar,#recordProgress,#miPreArchive,.mi-view-controls){display:none}
+#view-meeting-items.live-running > :is(.toolbar,#recordProgress,#miPreArchive,.mi-view-controls){display:none}
 .live-schedule{padding-left:24px}
 .live-schedule li{padding:6px 2px;color:#bec9db}
 .live-schedule li[aria-current=step]{color:var(--green);font-weight:600}
