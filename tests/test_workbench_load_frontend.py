@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -67,6 +69,121 @@ eval(source.slice(start, end));
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
             )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class WorkbenchSessionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise unittest.SkipTest("Playwright required")
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        path = os.environ.get("SPARK_TEST_CHROMIUM", pw.chromium.executable_path)
+        if not Path(path).is_file():
+            raise unittest.SkipTest("Chromium required")
+        cls.browser = pw.chromium.launch(executable_path=path, headless=True)
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        static = Path(__file__).resolve().parents[1] / "spark_web" / "static"
+        p = self.p = self.browser.new_page(offline=True)
+        self.addCleanup(p.close)
+        p.set_default_timeout(3000)
+        html = (static / "index.html").read_text("utf-8")
+        p.route("**/*", lambda route: route.fulfill(json={}))
+        p.route("https://workbench.invalid/", lambda route: route.fulfill(
+            body=re.sub(r"<script.*?</script>", "", html), content_type="text/html"))
+        p.goto("https://workbench.invalid/")
+        p.add_script_tag(path=static / "talk_brief.js")
+        js = (static / "app.js").read_text("utf-8")
+        p.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
+        p.evaluate("""() => {
+          render=loadForumSettings=loadReviewBadge=()=>{};
+          state={config:{team_mode:true},session:{username:'alice',forum_username:'member-a'}};
+          csrf='old';
+        }""")
+
+    def test_local_mode_can_change_the_bound_talk_name(self):
+        p = self.p
+        p.route("**/api/workbench", lambda route: route.fulfill(json={
+            "config": {"team_mode": False}, "session": {"username": "local-admin", "forum_username": "member-b"}}))
+        p.evaluate("""() => {
+          state.config.team_mode=false;
+          state.session.username='local-admin';
+          $('#settingTalkUsername').value='member-b';
+          return $('#saveForumSettings').onclick();
+        }""")
+        self.assertEqual(p.evaluate("state.session.forum_username"), "member-b")
+
+    def test_account_switch_shows_an_error_and_keeps_unsaved_edits(self):
+        p = self.p
+        p.route("**/api/workbench", lambda route: route.fulfill(json={
+            "config": {"team_mode": True}, "session": {"username": "bob", "csrf_token": "new"}}))
+        p.evaluate("""() => {
+          currentMeeting='1'; window.confirm=()=>true;
+          $('#toneContent').value='Unsaved text';
+          $('#resolutionPreview').textContent='Draft preview';
+        }""")
+        for button, path in [("saveTone", "/api/tone"), ("saveCharacters", "/api/legacy/section"),
+                             ("deleteMeeting", "/api/meetings/1"), ("refreshDraftPage", None)]:
+            with self.subTest(button=button):
+                if path:
+                    p.route("**" + path, lambda route: route.fulfill(status=403, json={"error": "CSRF"}))
+                p.evaluate("id => { $('#toast').hidden=true; return $('#'+id).onclick() }", button)
+                self.assertTrue(p.locator("#toast").is_visible())
+                self.assertIn("身份", p.locator("#toast").inner_text())
+                self.assertEqual(p.evaluate("[state.session.username,csrf]"), ["alice", "old"])
+                self.assertEqual(p.locator("#toneContent").input_value(), "Unsaved text")
+                self.assertEqual(p.locator("#resolutionPreview").text_content(), "Draft preview")
+
+    def test_pending_refresh_does_not_clear_a_draft_batch_started_in_the_meantime(self):
+        self.assertTrue(self.p.evaluate("""async () => {
+          meetingDraftPlan={items:[]};
+          let finish;
+          load=()=>new Promise(resolve=>finish=resolve);
+          const refresh=$('#refreshDraftPage').onclick();
+          meetingDraftBusy=true;
+          finish();
+          await refresh;
+          return Boolean(meetingDraftPlan);
+        }"""))
+
+    def test_saved_toggle_survives_a_failed_refresh(self):
+        p = self.p
+        p.route("**/api/tasks/1/toggle", lambda route: route.fulfill(json={"ok": True}))
+        p.route("**/api/workbench", lambda route: route.fulfill(status=503, json={"error": "busy"}))
+        result = p.evaluate("""async () => {
+          state.tasks=[{id:1,done:false}];
+          const box={dataset:{id:'1'},checked:true};
+          await toggleTask(box);
+          return [box.checked,state.tasks[0].done];
+        }""")
+        self.assertEqual(result, [True, True])
+        self.assertIn("busy", p.locator("#toast").inner_text())
+
+    def test_refresh_recovers_a_missing_initial_session_before_syncing(self):
+        p, tokens = self.p, []
+
+        def sync(route):
+            tokens.append(route.request.headers.get("x-csrf-token"))
+            if not tokens[-1]:
+                return route.fulfill(status=403, json={"error": "CSRF"})
+            return route.fulfill(json={"ok": True})
+
+        p.route("**/api/refresh", sync)
+        for role in ("operator", "viewer", "guest"):
+            with self.subTest(role=role):
+                tokens.clear()
+                session = {"username": "alice", "role": role, "csrf_token": "new"}
+                p.route("**/api/workbench", lambda route: route.fulfill(json={
+                    "config": {"team_mode": True}, "session": session}))
+                p.evaluate("() => { state=null; csrf=''; return $('#refresh').onclick() }")
+                self.assertEqual(p.evaluate("state.session.role"), role)
+                self.assertEqual(tokens, ["new"] if role == "operator" else [])
+                if role == "operator":
+                    self.assertIn("刷新完成", p.locator("#toast").inner_text())
 
 
 if __name__ == "__main__":

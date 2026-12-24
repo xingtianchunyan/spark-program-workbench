@@ -724,6 +724,48 @@ class MeetingUI(unittest.TestCase):
         body = posted.value.post_data_json
         self.assertEqual((body["decision"], body["budget"], body["review_scene"]), ("通过评审", "40%", "milestone"))
 
+    def test_account_switch_keeps_the_warning_during_meeting_sync(self):
+        self.show()
+        p = self.page
+        p.locator("#liveEnter").click()
+        p.locator(".live-main [data-live-action=next]").wait_for()
+        p.route("**/api/live-meeting", lambda route: route.fulfill(
+            status=403, json={"error": "CSRF"}) if route.request.method == "POST" else route.fallback())
+        p.route("**/api/workbench", lambda route: route.fulfill(json={
+            "session": {"username": "other", "csrf_token": "new"}}))
+        p.evaluate("window.dispatchEvent(new Event('pageshow'))")
+        p.locator(".live-main .live-warning").filter(has_text="身份").wait_for()
+        self.assertEqual(p.evaluate("state.session.username"), LIAISON)
+
+    def test_account_switch_does_not_replay_or_discard_a_ballot(self):
+        writes = self.open_ballot(member="member-a", can_vote=True)
+        p = self.page
+        p.evaluate("state.config={team_mode:true}; csrf='original'")
+        p.route("**/api/meeting-items/opinions", lambda route: route.fulfill(
+            status=403, json={"error": "CSRF 校验失败"}))
+        p.route("**/api/workbench", lambda route: route.fulfill(json={
+            "config": {"team_mode": True},
+            "session": {"username": "member-b", "forum_username": "member-b", "csrf_token": "other"}}))
+        p.locator(".mi-opinion-buttons button").filter(has_text="待定").click()
+        editor = p.locator(".mi-own-opinion")
+        editor.fill("Please clarify the scope.")
+        p.locator(".mi-save-opinion").click()
+        p.locator(".mi-opinion-status").filter(has_text="身份").wait_for()
+        self.assertEqual(writes, ["/api/meeting-items/opinions"])
+        # Task toggles also refresh the workbench after a rejected write.
+        p.route("**/api/tasks/1/toggle", lambda route: route.fulfill(status=403, json={"error": "CSRF"}))
+        checked = p.evaluate("""async () => {
+          state.tasks=[{id:1,done:false}];
+          const task={dataset:{id:'1'},checked:true};
+          await toggleTask(task);
+          return task.checked;
+        }""")
+        self.assertFalse(checked)
+        self.assertEqual(writes, ["/api/meeting-items/opinions", "/api/tasks/1/toggle"])
+        self.assertEqual(p.evaluate("[state.session.username, csrf]"), ["member-a", "original"])
+        self.assertEqual(editor.input_value(), "Please clarify the scope.")
+        self.assertEqual(p.locator(".mi-opinion-buttons [aria-pressed=true]").inner_text(), "待定")
+
     def test_preview_is_restricted_to_the_liaison_in_a_writable_session(self):
         for role, member in (("viewer", LIAISON), ("operator", "another-account")):
             with self.subTest(role=role):

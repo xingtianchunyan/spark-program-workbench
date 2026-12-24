@@ -251,7 +251,8 @@
       unbound=error.status===403;
       warned=unbound?'会议模式需要绑定委员会账号。个人语音录入仍可在项目详情中使用。':error.message;
       if(unbound&&active){detach();return}
-      if(active){
+      // A fallback read would replace the warning with another member's room.
+      if(active&&!error.sessionChanged){
         try{
           const latest=await api(endpoint);
           if(id===epoch){warned='';accept(latest)}
