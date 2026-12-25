@@ -1126,13 +1126,15 @@ def _meeting_opinion_payload(topic_id: str, week: str, session: dict) -> dict:
                 execution = card["execution"]
             extra["execution"] = execution
     items = meeting_agenda.opinion_items(info["items"])
-    return {**extra, "material": review_calendar.material(info), "items": items, "number": info.get("number", 1),
+    member = _meeting_opinion_identity(session)
+    return {**extra, "material": review_calendar.opinion_material(topic_id, week, info, member, items),
+            "items": items, "number": info.get("number", 1),
             "ballot_rules": meeting_agenda.ballot_rules(), **meeting_agenda.ballot_summary(items),
             "floor":info.get("floor"),"change":info.get("change",""),"bucket":info.get("bucket"),
             "token":info["token"],"warning":info.get("warning",""),"closed":info["closed"],
             "can_restart":bool(info.get("bucket") and week==_meeting_week(None)
                                and session["role"] in ("operator","administrator","approver")),
-            "username": _meeting_opinion_identity(session), "can_vote": _meeting_opinion_can_vote(session)}
+            "username": member, "can_vote": _meeting_opinion_can_vote(session)}
 
 
 def _review_panel(session):
@@ -2784,7 +2786,8 @@ class Handler(BaseHTTPRequestHandler):
                         live_meeting.guard_opinion(conn, _live_member(session), week, topic_id,
                                                    data.get("number"), data["meeting"])
                     else:
-                        review_calendar.validate_target(conn, topic_id, _meeting_week(None), week, data, utcnow())
+                        review_calendar.validate_target(conn, topic_id, _meeting_week(None), week, data, utcnow(),
+                                                        member=username)
                     if decision in meeting_agenda.LEGACY_BALLOTS and not any(
                             v["username"] == username and v["decision"] == decision
                             for v in agenda_rounds.effective(conn, topic_id, week)):

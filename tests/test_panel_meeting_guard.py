@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import test_meeting_draft_api as fixture
-from spark_web import live_meeting, server
+from spark_web import agenda_rounds, live_meeting, server
 
 
 class PanelMeetingTests(unittest.TestCase):
@@ -140,6 +140,65 @@ class PanelMeetingTests(unittest.TestCase):
         self.assertEqual(next(i for i in winner['items'] if i['username'] == 'hanssen')['note'],
                          self.store.agenda_context('900', self.week)['items'][0]['note'])
         self.assertEqual(len(self.store.query("SELECT * FROM audit_events WHERE action='meeting_opinion_saved'")), 2)
+
+    def test_async_note_from_an_old_tab_cannot_clear_a_new_vote(self):
+        path = '/api/meeting-items/opinions'
+        address = dict(week=self.week, topic_id='500', number=1)
+        status, opened = self.app.call(path + '?topic_id=500&week=' + self.week, token=self.token)
+        self.assertEqual(status, 200)
+        form = dict(address, material=opened['material'])
+        status, saved = self.app.call(path, dict(form, decision='拒绝', note='新意见'), token=self.token)
+        self.assertEqual(status, 200, saved)
+        for stale in (form, address, dict(address, material=server.review_calendar.material({}))):
+            with self.subTest(stale=stale):
+                status, error = self.app.call(path, dict(stale, note='旧页面留言'), token=self.token)
+                self.assertEqual(status, 409, error)
+                self.assertIn('意见', error['error'])
+        self.assertEqual(self.store.meeting_opinions('500', self.week), saved['items'])
+        self.assertEqual(len(self.store.query("SELECT * FROM audit_events WHERE action='meeting_opinion_saved'")), 1)
+        # With the latest version, deliberately switching to a note is still allowed.
+        status, result = self.app.call(path, dict(address, material=saved['material'], note='仅留言'), token=self.token)
+        self.assertEqual((status, result['votes'], result['items'][0]['note']), (200, {}, '仅留言'))
+
+    def test_changed_material_blocks_current_and_legacy_versions_in_the_same_round(self):
+        path = '/api/meeting-items/opinions'
+        with self.store.transaction() as conn:
+            agenda_rounds.sync(conn, self.week, {'500': dict(title='Example', bucket='pending',
+                               latest_op_floor=2, latest_hash='a')}, [], server.utcnow())
+        _, opened = self.app.call(path + '?topic_id=500&week=' + self.week, token=self.token)
+        plain = server.review_calendar.material(self.store.agenda_context('500', self.week))
+        with self.store.transaction() as conn:
+            info = agenda_rounds.read(conn, '500', self.week)
+            agenda_rounds.write(conn, '500', self.week, dict(info, latest_hash='b'))
+        for version in (opened['material'], plain):
+            with self.subTest(version=version):
+                form = dict(week=self.week, topic_id='500', number=opened['number'], material=version, note='旧意见')
+                self.assertEqual(self.app.call(path, form, token=self.token)[0], 409)
+        self.assertFalse(self.store.meeting_opinions('500', self.week))
+
+    def test_unversioned_sidebar_can_submit_once_then_gets_upgrade_instructions(self):
+        path = '/api/meeting-items/opinions'
+        form = dict(week=self.week, topic_id='500', number=1)
+        self.assertEqual(self.app.call(path, dict(form, note='首次提交'), token=self.token)[0], 200)
+        status, error = self.app.call(path, dict(form, note='再次修改'), token=self.token)
+        self.assertEqual(status, 409)
+        self.assertIn('更新侧栏', error['error'])
+        self.assertEqual(self.store.meeting_opinions('500', self.week)[0]['note'], '首次提交')
+
+    def test_async_edits_only_conflict_with_the_same_members_writes(self):
+        path = '/api/meeting-items/opinions'
+        self.store.save_meeting_opinion('500', self.week, 'hanssen', '通过', '初稿')
+        _, opened = self.app.call(path + '?topic_id=500&week=' + self.week, token=self.token)
+        form = dict(week=self.week, topic_id='500', number=1, material=opened['material'], decision='通过')
+        self.store.save_meeting_opinion('500', self.week, 'zz_tovarishch', '待定', '同事意见')
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda note: self.app.call(path, dict(form, note=note), token=self.token),
+                                    ['窗口一', '窗口二']))
+        self.assertEqual(sorted(code for code, _ in results), [200, 409])
+        winner = next(data for code, data in results if code == 200)
+        self.assertEqual(winner['votes'], {'通过': 1, '待定': 1})
+        self.assertEqual(self.store.meeting_opinions('500', self.week), winner['items'])
+        self.assertEqual(len(self.store.query("SELECT * FROM audit_events WHERE action='meeting_opinion_saved'")), 1)
 
     def test_panel_data_is_still_wallet_only_after_store_migration(self):
         path = '/api/review-panel'
