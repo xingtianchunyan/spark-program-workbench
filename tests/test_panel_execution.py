@@ -22,11 +22,16 @@ class ExecutionPanelTest(unittest.TestCase):
     def test_manual_skip_without_votes_or_resolution(self):
         self.run_panel(skip=True)
 
+    @unittest.skipUnless(hasattr(server.live_meeting, "queued_topics") and
+                         hasattr(server.weekly_minutes, "preserve_skipped_ballot"), "Requires v2.35 workbench")
+    def test_held_skip_is_cancelled_if_another_tab_advances(self):
+        self.run_panel(skip=True, hold_skip=True)
+
     @unittest.skipUnless(hasattr(server, "review_calendar"), "Requires the review calendar workbench")
     def test_wednesday_continuation_displays_reads_and_votes_in_original_week(self):
         self.run_panel(carry=True)
 
-    def run_panel(self, skip=False, carry=False):
+    def run_panel(self, skip=False, carry=False, hold_skip=False):
         from playwright.sync_api import sync_playwright
         app = fixture.MeetingDraftApiTests()
         app.setUp()
@@ -161,6 +166,35 @@ class ExecutionPanelTest(unittest.TestCase):
                 self.assertIn("每周日 05:00", p.locator("main .update-agreement").inner_text())
             if skip:
                 self.assertEqual(next(b["topics"] for b in calls if b.get("action")=="start"),["590","591"])
+                if hold_skip:
+                    # Release over the same live control after the other host tab skips A.
+                    target=p.evaluate("""() => {
+                        const {session_id,revision,token}=PanelMeeting.current();
+                        return {action:'skip',session_id,revision,token,force:false};
+                    }""")
+                    rect=p.locator('#skip').bounding_box()
+                    xy=(rect["x"]+rect["width"]/2,rect["y"]+rect["height"]*.84)
+                    p.mouse.move(*xy)
+                    p.mouse.down()
+                    code,other=app.call('/api/live-meeting',target,token=token)
+                    self.assertEqual(code,200)
+                    self.assertEqual(other["current"]["topic_id"],"591")
+                    p.evaluate("PanelMeeting.refresh()")
+                    p.locator("main h1").filter(has_text="Pending quiet").wait_for()
+                    self.assertTrue(p.evaluate("([x,y])=>!!document.elementFromPoint(x,y)?.closest('#skip')",xy))
+                    p.mouse.up()
+                    p.locator("#notice").filter(has_text="会议进度已变化").wait_for()
+                    self.assertFalse([b for b in calls if b.get("action")=="skip"])
+                    code,room=app.call('/api/live-meeting',token=token)
+                    self.assertEqual(code,200)
+                    self.assertEqual(room["current"]["topic_id"],"591")
+                    self.assertEqual([c["topic_id"] for c in room["completed"] if c.get("skipped")],["590"])
+                    self.assertFalse(app.store.query("SELECT * FROM meeting_opinions"))
+                    with app.store.read_snapshot() as conn:
+                        self.assertFalse(server.weekly_minutes.resolutions(conn,week))
+                    # Heartbeats under A's stale revision may return 409 before the next read.
+                    self.assertTrue(all(isinstance(e,tuple) and e[0]==409 for e in errors),errors)
+                    return
                 click("跳过")
                 p.locator("main h1").filter(has_text="Pending quiet").wait_for()
                 self.assertFalse(p.locator("main .update-agreement").count())

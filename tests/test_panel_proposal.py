@@ -665,10 +665,10 @@ class ProposalPanelTest(unittest.TestCase):
             query:async q=>q.active?[]:[...tabs.values()].filter(t=>!q.windowType || q.windowType===(t.type||'normal')),
             get:async id=>{if(!tabs.has(id)) throw Error('closed'); return {...tabs.get(id)}},
             sendMessage:async(id,msg,frame)=>{
-              checked.push([id,msg.type,frame.frameId]);
+              checked.push([id,msg.type,frame.frameId,msg.draftId]);
               if(window.beforeReply) beforeReply(id);
               if(!tabs.has(id)||tabs.get(id).legacy)throw Error('no receiver');
-              return {blocked:!!tabs.get(id).blocked};
+              return {blocked:!!tabs.get(id).blocked,accepted:!tabs.get(id).blocked};
             },
             update:async(id,info)=>{
               if(tabs.get(id).dragging) throw Error('dragging');
@@ -702,14 +702,15 @@ class ProposalPanelTest(unittest.TestCase):
         p.locator('.card').filter(has_text="Draft two").click()
         p.wait_for_function("!state.busy")
         self.assertEqual(p.evaluate("opened"),[])
-        self.assertEqual(p.evaluate("checked"),[[2,"check-draft-navigation",0]])
-        self.assertEqual(p.evaluate("moves"),[[2,True,p.evaluate("BASE+'/?panel=review#review-draft-10'")]])
+        self.assertEqual(p.evaluate("checked"),[[2,"open-pending-draft",0,10],[1,"open-pending-draft",0,10]])
+        self.assertEqual(p.evaluate("moves"),[[1,True,None]])
         p.get_by_text("全部项目",exact=True).click()
         p.locator('.card').filter(has_text="Alpha").click()
         p.get_by_role("button",name="审阅 2026-12-16 · 回复 #1 →").click()
         p.wait_for_function("!state.busy")
-        self.assertEqual(p.evaluate("moves.at(-1)"),[2,True,p.evaluate("BASE+'/#review-draft-9'")])
-        self.assertEqual(p.evaluate("[opened,focused,writes]"),[[],[],[]])
+        self.assertEqual(p.evaluate("moves.at(-1)"),[1,True,None])
+        self.assertEqual(p.evaluate("[opened,focused,writes]"),[[],[[8,True],[8,True]],[]])
+        self.assertEqual(p.evaluate("checked.at(-1)[3]"),9)
 
     def test_draft_other_window_and_busy_or_disappearing_tabs(self):
         p=self.page
@@ -731,7 +732,7 @@ class ProposalPanelTest(unittest.TestCase):
         }""")
         card.click()
         p.wait_for_function("!state.busy")
-        self.assertEqual(p.evaluate("moves.at(-1)"),[1,True,p.evaluate("BASE+'/?panel=review#review-draft-9'")])
+        self.assertEqual(p.evaluate("moves.at(-1)"),[1,True,None])
         self.assertEqual(p.evaluate("focused.at(-1)"),[8,True])
         self.assertEqual(p.evaluate("[opened,writes]"),[[],[]])
 
@@ -746,7 +747,7 @@ class ProposalPanelTest(unittest.TestCase):
         }""")
         p.locator(".card").filter(has_text="Draft one").click()
         p.wait_for_function("!state.busy")
-        self.assertEqual(p.evaluate("moves"),[[4,True,p.evaluate("BASE+'/#review-draft-9'")]])
+        self.assertEqual(p.evaluate("moves"),[[4,True,None]])
         self.assertEqual(p.evaluate("[focused,opened,writes]"),[[[8,True]],[],[]])
 
     def test_draft_guard_is_private_to_the_panel_and_only_returns_a_flag(self):
@@ -778,6 +779,48 @@ class ProposalPanelTest(unittest.TestCase):
             control.evaluate("(el,key)=>el[key]=!el[key]",field)
             self.assertEqual(work.evaluate("check()"),{"blocked":False})
 
+        work.evaluate("document.documentElement.dataset.sparkUnsaved='1'")
+        self.assertEqual(work.evaluate("check()"),{"blocked":True})
+        work.evaluate("""() => {
+          window.requests=[];
+          window.navigate=()=>new Promise(resolve=>receive({type:'open-pending-draft',draftId:9},
+            {id:'ext',url:chrome.runtime.getURL('panel.html')},resolve));
+          window.addEventListener('message',ev=>{
+            if(ev.data?.type!=='open-pending-draft')return;
+            requests.push(ev.data.draftId);
+            window.postMessage({source:'spark-workbench',type:'draft-handoff',requestId:ev.data.requestId,accepted:true},location.origin);
+          });
+        }""")
+        self.assertEqual(work.evaluate("navigate()"),{"blocked":True})
+        self.assertEqual(work.evaluate("requests"),[])
+        work.evaluate("delete document.documentElement.dataset.sparkUnsaved")
+        self.assertEqual(work.evaluate("navigate()"),{"blocked":False,"accepted":True})
+        self.assertEqual(work.evaluate("requests"),[9])
+
+    def test_nonresponsive_workbench_is_focused_but_never_reloaded(self):
+        p=self.page
+        self.draft_tabs()
+        p.evaluate("put(2,'/',{legacy:true})")
+        p.locator(".card").filter(has_text="Draft one").click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("[moves,opened,writes]"),[[[2,True,None]],[],[]])
+        self.assertIn("保留原页面",p.locator("#notice").inner_text())
+
+    def test_reload_shows_snapshot_and_keeps_pending_editor(self):
+        p=self.page
+        p.evaluate("""() => {fixture.profile.refresh_status={last_status:'partial',last_success_at:'2026-12-24T02:15:00Z'};}""")
+        p.locator('#reload').click()
+        p.wait_for_function("!state.busy")
+        self.assertIn("10:15",p.locator("#scanTime").inner_text())
+        self.assertIn("部分失败",p.locator("#scanTime").inner_text())
+        note=p.locator("main>textarea")
+        note.fill("保留在当前项目")
+        p.locator("#reload").click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(note.input_value(),"保留在当前项目")
+        self.assertEqual(p.evaluate("writes"),[])
+        self.assertIn("已保留",p.locator("#notice").inner_text())
+
     def test_first_draft_opens_once_then_reuses_the_loading_tab(self):
         p=self.page
         self.draft_tabs()
@@ -786,7 +829,8 @@ class ProposalPanelTest(unittest.TestCase):
             p.wait_for_function("!state.busy")
         self.assertEqual(p.evaluate("opened"),[p.evaluate("BASE+'/#review-draft-9'")])
         self.assertEqual(p.evaluate("moves.at(-1)[0]"),81)
-        self.assertTrue(p.evaluate("moves.at(-1)[2].endsWith('#review-draft-10')"))
+        self.assertTrue(p.evaluate("moves.every(m=>m[2]===undefined)"))
+        self.assertIn("保留原页面",p.locator("#notice").inner_text())
         self.assertEqual(p.evaluate("writes"),[])
 
     def test_liaison_todo_counts_followups_and_draft_ids_without_votes(self):
@@ -915,6 +959,94 @@ class ProposalPanelTest(unittest.TestCase):
         p.locator("main h1").filter(has_text="Beta").wait_for()
         self.assertFalse(p.evaluate("writes"))
 
+    def test_host_press_cannot_follow_a_revision_change_or_a_new_round(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          const {room}=fixture;
+          Object.assign(room,{host:room.member,can_skip:true,token:'first'});
+          await refresh(false);
+        }""")
+        p.locator("#meet").click()
+        skip=p.locator("#skip")
+        skip.wait_for()
+        def bump():
+            p.evaluate("""async()=>{
+              status();
+              fixture.room.revision++;
+              await PanelMeeting.refresh();
+            }""")
+        changed=p.locator("#notice").filter(has_text="会议进度已变化")
+        skip.focus()
+        p.keyboard.down("Space")
+        bump()
+        p.keyboard.up("Space")
+        changed.wait_for()
+        self.assertFalse(p.evaluate("writes"))
+
+        touch=p.context.new_cdp_session(p)
+        touch.send("Emulation.setTouchEmulationEnabled",dict(enabled=True))
+        rect=skip.bounding_box()
+        location=dict(x=rect["x"]+rect["width"]/2,y=rect["y"]+rect["height"]/2)
+        touch.send("Input.dispatchTouchEvent",dict(type="touchStart",touchPoints=[location]))
+        bump()
+        touch.send("Input.dispatchTouchEvent",dict(type="touchEnd",touchPoints=[]))
+        changed.wait_for()
+        self.assertFalse(p.evaluate("writes"))
+        touch.send("Emulation.setTouchEmulationEnabled",dict(enabled=False))
+        touch.detach()
+
+        p.locator("#advance").hover()
+        p.mouse.down()
+        p.evaluate("""async()=>{
+          status();
+          fixture.alpha.number++;
+          await PanelMeeting.refresh();
+        }""")
+        p.mouse.up()
+        changed.wait_for()
+        self.assertFalse(p.evaluate("PanelHost.open() || writes.length"))
+        skip.press("Enter")
+        p.wait_for_function("writes.length===1")
+        self.assertEqual(p.evaluate("writes.map(w=>[w.action,w.revision])"),[["skip",3]])
+
+    def test_comment_preserves_vote_until_explicit_withdrawal_and_blocks_new_identity(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          const original=window.fetch;
+          window.fetch=async(address,options)=>{
+            const response=await original(address,options);
+            if (new URL(address).pathname!=='/api/meeting-items/opinions' || options.body) return response;
+            const d=await response.json();
+            d.items=[{username:'hanssen',decision:'通过评审',review_scene:'milestone',budget:'25%',note:'先前意见'}];
+            return new Response(JSON.stringify(d));
+          };
+          await refresh();
+        }""")
+        note=p.locator('main>textarea')
+        save=p.locator('#actions .primary')
+        note.fill("补充意见")
+        save.click()
+        p.wait_for_function("writes.length===1 && !state.busy")
+        self.assertEqual(p.evaluate("writes.map(w=>[w.decision,w.budget,w.note])"),[["通过评审","25%","补充意见"]])
+        p.evaluate("refresh()")
+        p.get_by_role("button",name="通过评审",exact=True).click()
+        note.fill("只留文字")
+        save.click()
+        p.locator('#confirm button[value=cancel]').click()
+        p.wait_for_function("!state.busy")
+        self.assertEqual(p.evaluate("writes.length"),1)
+        save.click()
+        p.locator('#confirm button[value=yes]').click()
+        p.wait_for_function("writes.length===2 && !state.busy")
+        self.assertEqual(p.evaluate("[writes[1].decision,writes[1].budget,writes[1].note]"),["","","只留文字"])
+        p.evaluate("refresh()")
+        note.fill("登录切换前的意见")
+        p.evaluate("Object.assign(fixture.profile,{member:'zz_tovarishch',csrf_token:'other'})")
+        save.click()
+        p.locator("#notice").filter(has_text="身份已变化").wait_for()
+        self.assertEqual(p.evaluate("writes.length"),2)
+        self.assertFalse(p.evaluate("state.user"))
+
     def test_unsynced_project_not_published_or_editable(self):
         p=self.page
         p.evaluate("""async()=>{
@@ -930,7 +1062,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertNotIn("已发布",row.inner_text())
         p.evaluate("requests.length=0")
         row.click()
-        p.get_by_text("刷新上会项目",exact=True).wait_for()
+        p.get_by_text("更新已知项目的跟帖",exact=True).wait_for()
         self.assertFalse(p.locator("main textarea").count())
         self.assertFalse(p.evaluate("requests"))
 
@@ -1170,4 +1302,139 @@ class ProposalPanelTest(unittest.TestCase):
         }""")
         self.assertIn("历史记录",p.locator("main").inner_text())
         self.assertFalse(p.locator("main .update-agreement").count())
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_async_conflict_keeps_original_revision_and_text_until_reviewer_loads_latest(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          const original=window.fetch;
+          window.fetch=async(address,options)=>{
+            if (new URL(address).pathname!=='/api/meeting-items/opinions') return original(address,options);
+            if (options.body) {
+              writes.push(JSON.parse(options.body));
+              return new Response(JSON.stringify({error:'本人意见已变化'}),{status:409});
+            }
+            const fresh=await (await original(address,options)).json();
+            fresh.material=writes.length?'second':'first';
+            if(writes.length) fresh.items=[{username:'hanssen',decision:'待补充说明',review_scene:'milestone',note:'另一端已改'}];
+            return new Response(JSON.stringify(fresh));
+          };
+          await refresh();
+        }""")
+        p.get_by_role("button",name="通过评审",exact=True).click()
+        p.locator("[name=suggested_budget]").fill("30%")
+        p.locator("main>textarea").fill("我还没发的意见")
+        p.locator("#actions .primary").click()
+        p.locator("#notice").filter(has_text="本人意见已变化").wait_for()
+        self.assertEqual(p.evaluate("writes[0].material"),"first")
+        self.assertEqual(p.locator("main>textarea").input_value(),"我还没发的意见")
+        self.assertTrue(p.locator("#actions .primary").is_disabled())
+        p.get_by_role("button",name="保留输入并载入新版").click()
+        p.locator("#notice").filter(has_text="已载入新版").wait_for()
+        self.assertEqual(p.locator("main>textarea").input_value(),"另一端已改")
+        p.locator("#saved summary").click()
+        for expected in ("#101","通过评审","30%","我还没发的意见"):
+            self.assertIn(expected,p.locator("#previous").inner_text())
+        self.assertEqual(p.evaluate("writes.length"),1)
+        p.evaluate("login()")
+        self.assertFalse(p.locator("#previous").text_content())
+
+    def test_personal_tasks_and_pending_handoff_share_one_snapshot(self):
+        p=self.page
+        self.draft_tabs()
+        p.evaluate("""async()=>{
+          put(2);
+          const {profile,alpha,beta,room}=fixture;
+          profile.member=room.member='hanssen'; profile.can_vote=true;
+          alpha.own_status='仅留言';
+          Object.assign(beta,{voted:true,own_status:'已投票'});
+          const vote={kind:'vote',topic_id:'101',title:'Alpha',number:1,status:'仅留言',
+            next:'核对材料并表决',missing:['private-name']};
+          const draft={kind:'review',topic_id:'101',title:'Draft one',draft_id:9,week:profile.week,number:1,
+            status:'待审阅 · 同意措辞',next:'核对措辞并完成审阅'};
+          profile.tasks={vote:[vote,vote],followup:[],review:[draft,draft,
+            {...draft,draft_id:10,title:'Draft two',number:2,status:'待审阅'}],
+            waiting:[{...vote,topic_id:'202',title:'Beta',status:'已投票',next:'等待其他委员表决'},
+              {...draft,title:'Another draft',draft_id:11,status:'已审阅 · 同意措辞',next:'等待其他委员核稿'}],
+            reviewed:[{...draft,draft_id:12,title:'Last draft',status:'超期自动已阅',next:'查看审阅记录'}]};
+          requests.length=0;
+          await refresh(false);
+        }""")
+        p.get_by_text("待办 3",exact=True).wait_for()
+        self.assertEqual(p.locator('main .task-card').count(),3)
+        for text in ("待我表决 · 1","仅留言","待我核稿 · 2","待审阅 · 同意措辞"):
+            self.assertIn(text,p.locator("main").inner_text())
+        self.assertNotIn("private-name",p.locator("main").inner_text())
+        self.assertNotIn("drafts",p.evaluate("requests"))
+        p.locator('.card button').filter(has_text='Draft two').click()
+        p.wait_for_function('!state.busy')
+        self.assertEqual(p.evaluate("checked"),[[2,"open-pending-draft",0,10]])
+        self.assertEqual(p.evaluate('opened'),[])
+        p.locator('nav').get_by_text('等待他人 2',exact=True).click()
+        self.assertEqual(p.locator('.task-card button').count(),1)
+        self.assertIn("已投票",p.locator("main").inner_text())
+        self.assertIn("已审阅 · 同意措辞",p.locator("main").inner_text())
+        p.locator('nav').get_by_text('已处理',exact=True).click()
+        self.assertIn("超期自动已阅",p.locator("main").inner_text())
+        self.assertNotIn('同意措辞',p.locator("main").inner_text())
+        self.assertNotIn('Beta',p.locator("main").inner_text())
+        p.locator('nav').get_by_text('全部项目',exact=True).click()
+        self.assertIn("仅留言",p.locator("main").inner_text())
+        self.assertIn("已投票",p.locator("main").inner_text())
+        p.locator('.card').filter(has_text='Alpha').click()
+        p.get_by_role("button",name="审阅 2026-12-16 · 回复 #1 →").click()
+        p.wait_for_function('!state.busy')
+        self.assertEqual(p.evaluate("checked.at(-1)[3]"),9)
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_liaison_tasks_retain_followup_links_and_distinguish_automatic(self):
+        p=self.page
+        p.evaluate("""async()=>{
+          const {profile,alpha}=fixture;
+          Object.assign(alpha,{floor:21,followup_required:true,followup_floor:19,followup_deferred:true});
+          const vote={kind:'vote',topic_id:'101',title:'Alpha',number:1,status:'仅留言',
+            next:'已暂缓，仅跟进',missing:['hanssen']};
+          const draft={kind:'review',topic_id:'101',title:'Draft',number:3,draft_id:41,week:profile.week,
+            next:'核对措辞并完成审阅',status:'待审阅',missing:['zz_tovarishch'],automatic:['yixiu.ckbfans.bit']};
+          profile.tasks={vote:[],followup:[vote],review:[draft],waiting:[],reviewed:[]};
+          await asLiaison();
+        }""")
+        p.get_by_text("待办 2",exact=True).wait_for()
+        for text in ('缺票人 · hanssen','未审人 · zz_tovarishch','超期自动已阅 · yixiu.ckbfans.bit','已暂缓，仅跟进'):
+            self.assertIn(text,p.locator("main").inner_text())
+        self.assertNotIn('待我表决',p.locator("main").inner_text())
+        self.assertTrue(p.locator("main").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        anchor=p.locator('[data-group=followup] a')
+        self.assertEqual(anchor.get_attribute("href"),"https://talk.nervos.org/t/101/19")
+        anchor.click()
+        p.wait_for_function('opened.length===1')
+        self.assertEqual(p.evaluate('opened'),['https://talk.nervos.org/t/101/19'])
+        p.locator('nav').get_by_text('等待他人 0').click()
+        p.evaluate("""async()=>{delete fixture.profile.tasks; await refresh(false)}""")
+        self.assertNotIn('等待他人',p.locator("nav").inner_text())
+        self.assertIn('申请人跟进',p.locator("main").inner_text())
+        self.assertFalse(p.evaluate("writes"))
+
+    def test_detail_focus_for_each_scene_preserves_editor_and_does_not_guess_funds(self):
+        p=self.page
+        note=p.locator("main>textarea")
+        note.fill("切换详情不能改动草稿")
+        for i,scene in enumerate(("新案","补件","在研","验收")):
+            p.evaluate("""scene=>setProposal({focus:{scene,
+              items:[{label:'来源',value:'<i>材料</i>',floor:2},{label:'说明',value:'原文',floor:-1}],
+              funds:[{label:'已批未付',value:'0 CKB'},{label:'本次申请',value:'待核对'},
+                {label:'付款凭证',value:'0x'+'d'.repeat(64),floor:17}],
+              warning:'请核对申请楼层'}})""",scene)
+            p.locator('#refreshProposal' if i else '#proposalTab').click()
+            box=p.locator('.proposal-focus')
+            box.get_by_text('本轮重点 · '+scene,exact=True).wait_for()
+            self.assertEqual(box.locator("a").evaluate_all("a=>a.map(x=>x.href)"),
+                             ["https://talk.nervos.org/t/101/2","https://talk.nervos.org/t/101/17"])
+            self.assertEqual(box.locator('i').count(),0)
+            for text in ("请核对申请楼层","<i>材料</i>","0 CKB","待核对","0x"+"d"*64):
+                self.assertIn(text,box.inner_text())
+            self.assertTrue(p.locator('#proposalBody').evaluate("el=>el.scrollWidth<=el.clientWidth"))
+        p.locator('#reviewTab').click()
+        self.assertEqual(note.input_value(),"切换详情不能改动草稿")
+        self.assertEqual(p.evaluate("state.editor.topic"),"101")
         self.assertFalse(p.evaluate("writes"))

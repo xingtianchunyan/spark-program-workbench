@@ -79,11 +79,14 @@ assert.equal(ctx.parseTalkLocation("https://example.org/t/101/8"),null);
             browser = pw.chromium.launch(executable_path=path, headless=True)
             context = browser.new_context(offline=True, service_workers="block", viewport={"width":355,"height":760})
             writes = []
+            # Paired workbenches no longer distribute the extension ZIP.
+            # Always serve browser assets from the extension checkout under test.
+            panel_assets = {p.name for p in PANEL.iterdir() if p.is_file() and p.suffix != ".md"}
 
             def serve(route):
                 req = route.request
                 url = urlsplit(req.url)
-                if url.hostname == "panel.invalid" and url.path[1:] in server.REVIEW_PANEL_FILES:
+                if url.hostname == "panel.invalid" and url.path[1:] in panel_assets:
                     return route.fulfill(path=PANEL / url.path[1:])
                 if not req.url.startswith(BASE + "/api/"):
                     return route.abort()
@@ -189,7 +192,7 @@ window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+
         server = fixture.server
         host = "xingtianchunyan"
         room = server.live_meeting.action(store, host, week, dict(action="start", topics=["101","202"]))
-        click("刷新")
+        click("重载")
         click("加入会议")
         see("退出跟随")
         page.wait_for_function("createdTabs.length===1")
@@ -204,7 +207,7 @@ window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+
         self.assertFalse(page.evaluate("state.dirty"))
         self.assertEqual(store.meeting_opinions("101",week)[0]["decision"],"通过")
         page.locator("main>textarea").fill("留在 101，不能给 202")
-        click("刷新")
+        click("重载")
         page.get_by_text("录入中",exact=False).first.wait_for()
         # Host intentionally overrides the outstanding input alert.
         def advance():
@@ -220,14 +223,14 @@ window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+
         page.wait_for_function("reusedTabs.length===1")
         self.assertEqual(page.evaluate("reusedTabs"),["https://talk.nervos.org/t/202"])
         advance()
-        click("刷新")
+        click("重载")
         see("决议阶段已完成")
         self.assertEqual(len(page.evaluate("createdTabs")),1)
         click("到工作台审阅草稿 ↗")
         self.assertEqual(page.evaluate("createdTabs.at(-1)"),BASE+"/#meeting-review")
         server.live_meeting.action(store,host,week,dict(action="end",
               session_id=room["session_id"], revision=3))
-        click("刷新")
+        click("重载")
         see("举手主持")
         click("举手主持")
         click("确认")
@@ -238,7 +241,7 @@ window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+
         page.get_by_role("heading", name="Block Notes",exact=True).wait_for()
         with store.transaction() as db:
             db.execute("DELETE FROM sessions")
-        click("刷新")
+        click("重载")
         see("打开钱包登录")
         self.assertEqual(page.locator("#previous").inner_text(),"")
         self.assertFalse(page.locator("#room").is_visible())
