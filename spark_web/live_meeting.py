@@ -61,23 +61,13 @@ def guard_opinion(conn, member, week, topic, number, meeting):
             or agenda_rounds.closed(conn, topic, week, info)
             or agenda_rounds.prior_publication(conn, topic, week)):
         raise ReviewConflict("当前项目或评审轮次已变化，请同步后重试")
-    if "expected_own" in meeting:
-        # Only another edit by this member conflicts. Colleagues can vote concurrently.
-        items = meeting_agenda.opinion_items(agenda_rounds.effective(conn, topic, week))
-        own = next((item for item in items if item["username"] == member), None)
-        snapshot = ({key: own.get(key) or "" for key in ("decision", "note", "origin_week", "updated_at")}
-                    if own else None)
-        if own and own.get("review_scene"):
-            snapshot.update(review_scene=own["review_scene"], budget=own.get("budget", ""))
-            if own.get("budget_basis"):
-                snapshot["budget_basis"] = own["budget_basis"]
-            expected = meeting["expected_own"]
-            if isinstance(expected, dict) and expected.get("review_scene"):
-                expected = dict(expected, budget=expected.get("budget", ""))
-        else:
-            expected = meeting["expected_own"]
-        if expected != snapshot:
-            raise ReviewConflict("你在另一处修改过本轮意见，请刷新核对后再提交")
+    # Old clients without a snapshot can still make a first submission.
+    items = meeting_agenda.opinion_items(agenda_rounds.effective(conn, topic, week))
+    expected = meeting.get("expected_own")
+    if isinstance(expected, dict) and expected.get("review_scene"):
+        expected = dict(expected, budget=expected.get("budget", ""))
+    if expected != meeting_agenda.own_opinion(items, member):
+        raise ReviewConflict("你在另一处修改过本轮意见，请刷新核对后再提交")
 
 
 def queued_topics(conn, week):

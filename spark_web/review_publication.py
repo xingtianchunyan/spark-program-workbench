@@ -1,5 +1,6 @@
 """Link reviewed drafts to public Nervos Talk replies without using an AI model."""
 
+import html
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -80,6 +81,26 @@ def _post_tokens(post):
     return _tokens(clean_html(cooked))
 
 
+def _evidence_text(post):
+    """Keep amounts, signs, punctuation, quotes, case and actual link targets.
+
+    Only undo unambiguous presentation markup. A quote, strikethrough, image
+    or other markup we cannot faithfully round-trip needs a human check.
+    The fuzzy token stream is for discovery only.
+    """
+    raw, cooked = post.get("raw"), post.get("cooked")
+    if not cooked:
+        return raw or ""
+    linked = re.sub(r"""(?is)<a\s+href=(["'])([^"'<>]+)\1\s*>([^<>]*)</a>""", r"[\3](\2)", cooked)
+    text = re.sub(r"(?i)</?p>|<br\s*/?>", "\n", linked)
+    if "<" in text:
+        return ""
+    text = html.unescape(text)
+    if raw and raw.split() != text.split():
+        return ""
+    return raw or text
+
+
 def _similarity(draft, reply):
     length = max(len(draft), len(reply))
     if not length:
@@ -108,35 +129,49 @@ def scan_publications(store, topic_loader, authors):
             if str(topic.get("id")) != topic_id or topic.get("_fetch_incomplete") or topic.get("_fetch_error"):
                 raise ValueError("论坛主题读取不完整")
             posts = []
+            history = Counter()
             for post in topic.get("post_stream", {}).get("posts", []):
                 if (not post.get("id") or post.get("post_number", 0) < 2 or post.get("deleted_at")
-                        or post["id"] in used_ids or (post.get("username") or "").casefold() not in authors
-                        or not post.get("created_at")):
+                        or (post.get("username") or "").casefold() not in authors):
                     continue
-                posts.append((_post_metadata(post, topic_id), _post_tokens(post), week_start(post["created_at"])))
+                # Count repeated wording before removing earlier weeks and
+                # already-linked replies. A repeated template alone is ambiguous.
+                tokens = _post_tokens(post)
+                history[tuple(tokens)] += 1
+                if post["id"] in used_ids or not post.get("created_at"):
+                    continue
+                posts.append((_post_metadata(post, topic_id), tokens, week_start(post["created_at"]),
+                              _evidence_text(post)))
         except (OSError, ValueError, RuntimeError, KeyError):
             stats["failed_topics"] += 1
             continue
         candidates = defaultdict(list)
         post_matches = Counter()
+        exact = set()
+        versions = {draft["id"]: _review_revision(draft) for draft in drafts}
         for draft in drafts:
             tokens = _tokens(draft["draft_content"])
-            for post, reply, post_week in posts:
+            for post, reply, post_week, evidence in posts:
                 if post_week < draft["reply_week"] or post["id"] == draft["ignored_publication_id"]:
                     continue
                 score = _similarity(tokens, reply)
                 if score >= MATCH_THRESHOLD:
                     candidates[draft["id"]].append({**post, "similarity": round(score, 3)})
                     post_matches[post["id"]] += 1
+                    if (len(tokens) >= 8 and history[tuple(reply)] == 1
+                            and draft["draft_content"].split() == evidence.split()):
+                        exact.add((draft["id"], post["id"]))
         for draft in drafts:
             matches = sorted(candidates[draft["id"]], key=lambda post: -post["similarity"])
-            revision = _review_revision(draft)
-            if draft["explicitly_reviewed"] and len(matches) == 1 and post_matches[matches[0]["id"]] == 1:
+            revision = versions[draft["id"]]
+            if (draft["explicitly_reviewed"] and len(matches) == 1 and post_matches[matches[0]["id"]] == 1
+                    and (draft["id"], matches[0]["id"]) in exact):
                 try:
-                    store.set_draft_publication(draft["id"], revision, "scheduler", matches[0], automatic=True)
+                    store.set_draft_publication(draft["id"], revision, "scheduler", matches[0],
+                                                automatic=True, scan_versions=versions)
                     stats["matched"] += 1
                     continue
-                except ReviewConflict:
+                except (KeyError, ReviewConflict):  # Archived or changed while Talk was being fetched.
                     pass
             # Only ordinary public metadata belongs in the candidate snapshot.
             for match in matches:

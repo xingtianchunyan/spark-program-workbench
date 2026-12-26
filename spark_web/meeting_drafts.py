@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import re
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Callable
 
@@ -102,6 +103,75 @@ def _voting_notes(opinions, decision):
             for row in (opinions or {}).get("items", [])
             if row["username"] in meeting_agenda.VOTING_MEMBERS
             and meeting_agenda.OPINION_GROUP.get(row["decision"]) == decision]
+
+
+@dataclass
+class OpinionSource:
+    number: str = ""
+    blocked: bool = False
+    skipped: str = ""
+    deferred: str = ""
+    records: list[tuple[dict, int]] = field(default_factory=list)
+
+    def version(self):
+        rows = [resolution_fingerprint(meeting["id"], index, meeting["resolutions"][index])
+                for meeting, index in self.records]
+        return self.number, self.blocked, self.skipped, self.deferred, rows
+
+
+def opinion_records(week, meetings, rounds=None):
+    """Index explicit topic links only, keeping the original row index for validation."""
+    from .business_records import date_week, round_number
+
+    result = {}
+    for topic, info in (rounds or {}).items():
+        skipped = info.get("skipped_ballot") or []
+        result[topic] = OpinionSource(
+            number=round_number(info.get("number")), blocked=bool(info.get("warning") or info.get("pending_host")),
+            skipped=skipped[1] if len(skipped) == 2 and skipped[0] == info.get("number") else "",
+            deferred=info.get("deferred_fingerprint", ""))
+    for meeting in meetings:
+        if not meeting.get("id") or date_week(meeting.get("date")) != week:
+            continue
+        for index, row in enumerate(meeting.get("resolutions") or []):
+            topic = _topic_id(row.get("main_post_url"))
+            if not topic or not row.get("decision") or row["decision"] in ("预审", "反馈"):
+                continue
+            source = result.setdefault(topic, OpinionSource())
+            recorded = round_number(row.get("round"))
+            if source.number and recorded and source.number != recorded:
+                continue
+            source.records.append((meeting, index))
+    return result
+
+
+def opinion_record(opinions, source, *, outcome="", confirm=False):
+    """Both preview and generation must agree on the source of a formal decision."""
+    decision = opinions.get("decision")
+    if confirm and not opinions.get("confirmed_majority"):
+        decision = next((d for d in meeting_agenda.PRIMARY_OPINIONS
+                         if draft_situations.MEETING_OUTCOMES[d] == outcome), "")
+    elif not opinions.get("confirmed_majority"):
+        return None
+    if not source:
+        return None
+    if source.blocked or opinions["fingerprint"] in (source.skipped, source.deferred):
+        raise DraftNeedsConfirmation("本项待主持人确认、已跳过或材料有变化，请在周纪要核对后再起草")
+    records = source.records
+    if not records:
+        return None
+    if len(records) != 1:
+        raise DraftNeedsConfirmation("同周同帖存在多条正式纪要，请从会议决议清单核对后起草")
+    meeting, index = records[0]
+    row = meeting["resolutions"][index]
+    # Older in-progress ballots used the generic choice even for milestone acceptance.
+    legacy_pass = (row.get("weekly_phase") == "in_progress" and row["decision"] == "通过评审"
+                   and decision == "通过" and not row.get("review_scene"))
+    if not legacy_pass and row["decision"] != decision and (row["decision"], decision) != ("有条件通过", "通过"):
+        raise DraftNeedsConfirmation("同周同帖的正式纪要与表态冲突，请从会议决议清单核对后起草")
+    if decision in ("待定", "拒绝") and not committee_writing.public_text(str(row.get("note") or "")):
+        raise DraftNeedsConfirmation("正式纪要缺少可公开的理由，请在周纪要核对后起草")
+    return meeting, index
 
 
 def _revised_offer(note, budget):
@@ -529,6 +599,8 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             warnings.append("本项没有确认实际打款，已重新匹配模板")
             preferred = None
             automatic = True
+    if not resolution and opinions and any(vote in execution_decisions.BALLOTS for vote in opinions["votes"]):
+        raise DraftNeedsConfirmation("在研项目表态尚无对应的正式执行决议，请先在周纪要核对评审事项和拨款范围。")
     subjects = basis["request"]["ids"]
     execution_review = ((opinions or {}).get("confirmed_majority") and opinions["decision"] == "通过" and
                         any(key in subjects for key in ("milestone", "payment", "funding", "completion", "closure"))
@@ -542,12 +614,15 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             raise DraftNeedsConfirmation("手选结论与委员会立项评审多数意见不一致，请核对。")
         selected = next((value for value, key in outcomes.items() if key == outcome), "")
         if not confirmed:
-            if batch or not selected or not (confirm_formal_review or selected == opinions["decision"]):
+            if batch or not selected or not confirm_formal_review:
                 raise CommitteeReviewConfirmation(opinions)
             confirmed = selected
 
         agreed = outcomes[confirmed]
         votes = _voting_notes(opinions, confirmed)
+        if not (any(row["note"].strip() for row in votes)
+                or confirm_formal_review and committee_writing.public_text(supplement).strip()):
+            raise DraftNeedsConfirmation("本轮结论缺少可公开的理由，请补充同方向委员的具体意见或在周纪要中确认。")
         # The new leaning options affect the tally only. Old instructions belong to old votes.
         wording = ""
         if confirmed == "拒绝" and sum(row["decision"] == "拒绝 · 可重提" for row in votes) >= 2:
@@ -629,7 +704,7 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
             reason = "按立项决议和已记录的资助范围匹配「" + name + "」"
     if name not in templates:
         raise ValueError("所需模板及简洁决议通知模板均不可用")
-    needs_review = ((opinions or {}).get("conflict") and not resolution
+    needs_review = (opinions and opinions["votes"] and not opinions["confirmed_majority"] and not resolution
                     or basis["conclusion"]["id"] == "itemized"
                     or basis["conclusion"]["id"] == "unknown" and (opinions or resolution))
     if needs_review:
@@ -812,7 +887,7 @@ def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
                         topic_loader: Callable[[str], dict], draft_guard: Callable[[str, str], dict],
                         role_author: str = "", committee_members: set[str] | None = None,
                         requested_template: str = role_reply_templates.AUTO_TEMPLATE,
-                        pre_review_topics=()) -> dict:
+                        pre_review_topics=(), records_by_topic=None) -> dict:
     items = []
     for topic_id, opinions in opinions_by_topic.items():
         item = _new_item({}, 0, {"project": f"#{topic_id}", "main_post_url": f"https://talk.nervos.org/t/{topic_id}"})
@@ -827,23 +902,30 @@ def plan_opinion_drafts(week: str, opinions_by_topic: dict, *, templates: dict,
         except Exception as exc:
             item["error"] = f"无法读取主帖：{type(exc).__name__}"
             continue
-        item["title"] = str(topic.get("title") or item["project"])
-        item["current_tags"] = topic_tags(topic)
-        notes = [row["note"] for row in opinions["items"] if row["note"]]
-        if notes and not (opinions["decision"] or opinions["conflict"]) and all(NO_REPLY.search(note) for note in notes):
-            item.update(action="skip", status="skipped", match_reason="已登记的具体意见均说明本轮无需回复")
-            continue
-        history = reply_history(topic, committee_members or set())
         try:
+            item["title"] = str(topic.get("title") or item["project"])
+            item["current_tags"] = topic_tags(topic)
+            notes = [row["note"] for row in opinions["items"] if row["note"]]
+            if (opinions["decision"] == "暂无沟通" and opinions["confirmed_majority"] or
+                    notes and not (opinions["decision"] or opinions["conflict"]) and all(NO_REPLY.search(n) for n in notes)):
+                item.update(action="skip", status="skipped", match_reason="已登记的具体意见均说明本轮无需回复")
+                continue
+            history = reply_history(topic, committee_members or set())
+            record = opinion_record(opinions, (records_by_topic or {}).get(topic_id))
+            resolution = record[0]["resolutions"][record[1]] if record else None
             choice = resolve_draft_inputs(
                 templates, topic, history, requested=requested_template, role_author=role_author,
-                opinions=opinions, batch=True, initial_review=initial_review_topic(topic, topic_id in pre_review_topics))
-        except (first_payment.FirstPaymentError, DraftNeedsConfirmation) as exc:
+                opinions=committee_writing.public_opinions(opinions), resolution=resolution,
+                batch=True, initial_review=initial_review_topic(topic, topic_id in pre_review_topics))
+            template = choice["template"]
+            guard = draft_guard(topic_id, template)
+        except ValueError as exc:
             item["error"] = str(exc)
             item["status"] = "needs_review"
             continue
-        template = choice["template"]
-        guard = draft_guard(topic_id, template)
+        except (KeyError, TypeError, AttributeError, IndexError) as exc:
+            item.update(status="needs_review", error=f"本项评审材料或模板不完整，请单独核对（{type(exc).__name__}）")
+            continue
         item.update(action="generate", status="pending", template=template, draft_situation=choice["draft_situation"],
                     match_reason=choice["reason"] or "按已保存的会前意见起草，等候人工审阅",
                     selected=guard["selected"] and not choice.get("needs_review", False),

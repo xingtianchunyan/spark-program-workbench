@@ -170,13 +170,53 @@ def change(conn, week, data, at, *, keep=()):
 def material(info):
     # A newly opened pre-review can represent an empty hash as either absent or "".
     return checksum([info.get("bucket"), info.get("floor") or 0, info.get("body") or "",
-                     info.get("latest_hash") or "", info.get("execution_materials") or {}])
+                     info.get("latest_hash") or "", info.get("execution_materials") or info.get("applicant_materials") or {}])
 
 
-def opinion_material(topic, week, info, member, items):
-    """The workbench and sidebar both echo this opaque value when submitting a ballot."""
-    own = next((item for item in items if item["username"] == member), None)
-    return checksum([topic, week, info.get("number", 1), material(info), member, own])
+def same_evidence(first, second):
+    """A courtesy changes the displayed floor, not the question under review.
+
+    Never relax the exact version checks for writes. Allow continuity only
+    with two complete applicant histories, including the opening post.
+    """
+    if material(first) == material(second):
+        return True
+    if first.get("bucket") != second.get("bucket") or first.get("body") != second.get("body"):
+        return False
+    key = "execution_materials" if first.get("bucket") == "in_progress" else "applicant_materials"
+    evidence = first.get(key) or {}
+    if key == "applicant_materials" and not evidence and second.get(key):
+        # A pre-upgrade pending/pre-review round has only the main and latest
+        # hashes. Recording a richer history on the same floors is not a new post.
+        return bool(first.get("body") and first.get("latest_hash")
+                    and first.get("floor") == second.get("floor")
+                    and first.get("latest_hash") == second.get("latest_hash"))
+    return bool(evidence.get("1") and evidence == second.get(key))
+
+
+def opinion_material(info, topic, week, member, items):
+    """Existing web and panel clients echo this opaque value when submitting an opinion.
+
+    Keep the shared agenda fingerprint separate from the member-specific revision.
+    Another member's ballot must not invalidate this editor.
+    """
+    own = meeting_agenda.own_opinion(items, member)
+    return material(info) + "." + checksum([topic, week, info.get("number", 1), member, own])
+
+
+def _check_opinion_material(conn, topic, week, member, info, submitted):
+    items = meeting_agenda.opinion_items(agenda_rounds.effective(conn, topic, week))
+    if submitted == opinion_material(info, topic, week, member, items):
+        return
+    # A page already open during upgrade may have only the old material hash.
+    # It must never replace an existing ballot or a carried opinion.
+    if submitted in (None, "", material(info)) and not meeting_agenda.own_opinion(items, member):
+        return
+    if submitted and (not isinstance(submitted, str) or submitted.partition(".")[0] != material(info)):
+        raise ReviewConflict("评审材料已更新，请核对后再提交")
+    if submitted is None or submitted == "":
+        raise ReviewConflict("缺少意见版本，不能覆盖已保存的意见。请保留输入，更新侧栏或到网页工作台刷新意见后核对。")
+    raise ReviewConflict("本人意见或评审版本已变化，本次未提交。请保留输入，刷新意见后核对。")
 
 
 def eligible(conn, topic, week, info):
@@ -212,11 +252,11 @@ def comparisons(conn, week):
     for topic, by_week in groups.items():
         if len(by_week) != 2:
             continue
-        periods, signatures = [], []
+        periods, histories = [], []
         for w in (prior, week):
             info = agenda_rounds.read(conn, topic, w)
-            signatures.append(material(info) if info and (info.get("body") or info.get("latest_hash")
-                              or info.get("execution_materials")) else None)
+            histories.append(info if info and (info.get("body") or info.get("latest_hash")
+                             or info.get("execution_materials")) else None)
             votes = []
             for item in by_week[w]:
                 if item["updated_at"] < info.get("since", ""):
@@ -227,7 +267,7 @@ def comparisons(conn, week):
             if votes:
                 periods.append(dict(week=w, number=info.get("number"), floor=info.get("floor"), votes=votes))
         if len(periods) == 2:
-            same = bool(all(signatures) and signatures[0] == signatures[1])
+            same = bool(all(histories) and same_evidence(*histories))
             result.append(dict(topic=topic, title=info.get("title", ""), periods=periods, same_material=same))
     return result
 
@@ -279,7 +319,7 @@ def capture(conn, week, agenda, *, cached_only=False):
             # Just after midnight the new roster may be present without any new
             # evidence. Point at the known original, without populating the new week.
             stale = cached_only and not any(obj.get(k) for k in ("body","floor","latest_hash","execution_materials"))
-            if (not stale and material(obj) != material(before)) or obj.get("since") or (
+            if (not stale and not same_evidence(before, obj)) or obj.get("since") or (
                     prior.get("number") and prior["number"] != before["number"]):
                 updated[topic] = dict(separate=True, from_week=source, reason="材料或轮次变化，请复核原期意见")
                 continue
@@ -351,30 +391,25 @@ def validate_target(conn, topic, current, requested, data, now=None, *, member=N
     now = now or storage.utcnow()
     link = input_routes(conn, current, now).get(topic, {})
     owner = link.get("week", current)
-    if (requested != current and requested < current and owner == current
-            and not data.get("number") and not data.get("material")
-            and not agenda_rounds.read(conn, topic, requested)
-            and not agenda_rounds.read(conn, topic, current)
-            and conn.execute("SELECT 1 FROM meeting_opinions WHERE week=? AND topic_id=?",
-                             (requested, topic)).fetchone()):
-        return  # Pre-round notes may still be edited at their original address.
-    if requested != owner:
-        raise ReviewConflict("评审归属或材料已变化，请保留输入并重新核对原期")
     info = agenda_rounds.read(conn, topic, requested)
+    # Historical pre-round notes have no seat but still require the member's revision.
+    pre_round = (requested < current and owner == current and not data.get("number")
+                 and (member is not None or not data.get("material")) and not info
+                 and not agenda_rounds.read(conn, topic, current)
+                 and conn.execute("SELECT 1 FROM meeting_opinions WHERE week=? AND topic_id=?",
+                                  (requested, topic)).fetchone())
+    if requested != owner and not pre_round:
+        raise ReviewConflict("评审归属或材料已变化，请保留输入并重新核对原期")
+    if member is not None:
+        _check_opinion_material(conn, topic, requested, member, info, data.get("material"))
+    elif data.get("material") and data["material"] != material(info):
+        raise ReviewConflict("评审材料已更新，请核对后再提交")
+    if pre_round:
+        return
     if requested != current and (data.get("number") != info.get("number") or not info):
         raise ReviewConflict("原期评审轮次已变化，请刷新")
-    effective, rows, prior = agenda_rounds.context(conn, topic, requested, info)
-    if prior:
+    if agenda_rounds.prior_publication(conn, topic, requested):
         raise ReviewConflict("申请已公开回复，请刷新后核对")
-    submitted = data.get("material")
-    if member is not None:
-        items = meeting_agenda.opinion_items(rows)
-        # Older clients may create a first opinion, but cannot overwrite one they never read.
-        legacy_first = submitted in (None, material(info)) and not any(item["username"] == member for item in items)
-        if not legacy_first and submitted != opinion_material(topic, requested, effective, member, items):
-            if submitted is None:
-                raise ReviewConflict("缺少意见版本，不能覆盖已提交的意见。请更新侧栏，或到网页工作台修改。")
-            raise ReviewConflict("你的本轮意见或评审材料已更新。请保留输入，刷新意见后核对。")
     if requested == current:
         review_window.begin_independent(conn, current, topic, now)
 

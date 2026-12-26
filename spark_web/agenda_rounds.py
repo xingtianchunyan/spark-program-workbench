@@ -172,6 +172,8 @@ def sync(conn, week, cards, pre, now):
                 info.update(number=old.get("number",1),pre_week=old.get("pre_week",""),
                             latest_hash=old.get("latest_hash",""),
                             warning=old.get("warning",""),floor=old.get("floor",0),body=old.get("body",""))
+                if "applicant_materials" in old:
+                    info["applicant_materials"] = old["applicant_materials"]
                 rows = effective(conn,topic,prior)
                 info["inherited"] = [{**r,"origin_week":r.get("origin_week",prior)} for r in rows]
                 info.update(parent=prior,handled_posts=handled)
@@ -182,6 +184,7 @@ def sync(conn, week, cards, pre, now):
         elif info["bucket"] != bucket:
             archive(conn,topic,week,info,now,"阶段变更")
             info.pop("execution_materials", None)
+            info.pop("applicant_materials", None)
             info.update(bucket=bucket,body="",latest_hash="",floor=0,handled_posts=publications(conn,topic,week))
         elif bucket == "in_progress" and info.get("inherited"):
             # Upgrade an already opened week. Retain all actual submissions.
@@ -201,14 +204,17 @@ def sync(conn, week, cards, pre, now):
             reason = "申请人修改主帖"
         elif floor and floor == info.get("floor") and latest and info.get("latest_hash") and latest != info["latest_hash"]:
             reason = f"申请人修订第 {floor} 楼"
-        materials = card.get("execution_materials")
-        if bucket == "in_progress" and materials is not None:
+        material_key = "execution_materials" if bucket == "in_progress" else "applicant_materials"
+        materials = card.get(material_key)
+        if materials is not None:
             # Compare the application and all substantive updates, even when the
             # last floor is only a thank-you. A published terminal notice ends it.
-            earlier = info.get("execution_materials")
+            earlier = info.get(material_key)
             if earlier is not None:
                 changed = sorted(int(n) for n in earlier.keys() | materials.keys() if earlier.get(n) != materials.get(n))
-                if not changed:
+                if body and info.get("body") and body != info["body"]:
+                    reason = "申请人修改主帖"
+                elif not changed:
                     reason = ""
                 elif 1 in changed:
                     reason = "申请人修改主帖"
@@ -216,9 +222,9 @@ def sync(conn, week, cards, pre, now):
                     reason = f"申请人修订第 {changed[-1]} 楼"
                 else:
                     reason = f"申请人新增第 {changed[-1]} 楼"
-            if card.get("execution_terminal"):
+            if bucket == "in_progress" and card.get("execution_terminal"):
                 reason = ""
-            info["execution_materials"] = materials
+            info[material_key] = materials
         linked = associations.get((week, topic), {})
         if reason and (bucket in ("pending","in_progress") or linked.get("later") == week):
             archive(conn,topic,week,info,now,reason)

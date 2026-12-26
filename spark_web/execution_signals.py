@@ -81,9 +81,18 @@ _FINAL = re.compile(r"结项|尾款|最终验收|最终评审|剩余(?:全部)?(
                     r"\b(?:final (?:review|acceptance|delivery|deliverables?|payment|payout|installment|disbursement|funds?|tranche)|"
                     r"project (?:completion|closure|closeout)|(?:remaining|outstanding) (?:grant|funds?|funding|balance|payment)|request(?:ing)? (?:the )?balance)\b", re.I)
 _REVIEW = re.compile(r"评审|审查|验收|审核|复核|\breview\b|\bacceptance\b|\bapproval\b", re.I)
-_PAY = re.compile(r"拨款|拨付|发放|放款|打款|资金|付款|支付|款项|尾款|\b(?:payment|payout|funds?|funding|"
+_PAY = re.compile(r"请款|拨款|拨付|发放|放款|打款|资金|付款|支付|款项|尾款|中期款|\b(?:payment|payout|funds?|funding|"
                   r"disburs(?:e|ement)|instal{1,2}ment|tranche|(?:remaining|outstanding) (?:grant|balance))\b|"
                   r"\brelease\s+(?:(?:the|next|remaining|final|another)\s+){0,2}\d+(?:\.\d+)?\s*[%％]", re.I)
+_PAY_REFERENCE = re.compile(r"(?:不|未|无需|暂缓|计划|准备|下周|将|已经?|此前|之前|上次|上周)(?:再|会)?请款|"
+                            r"请款(?:已|记录|历史|流程|地址)")
+_CHANGE = re.compile(r"延期|延长.{0,8}(?:期限|周期|日期|工期|时间)|(?:推迟|延后).{0,8}(?:交付|截止|验收)|"
+                     r"(?:调整|变更|缩减|修改).{0,8}(?:范围|交付物|里程碑|预算|工期|截止日期)|"
+                     r"(?:范围|交付物|里程碑|预算|工期).{0,6}(?:调整|变更)|"
+                     r"\b(?:(?:time|deadline|project|week|day|month|an) extension|extension (?:to|of|for|request)|"
+                     r"(?:extend|postpone|move|push back).{0,35}(?:deadline|timeline|delivery|milestone)|"
+                     r"(?:adjust|change|reduce|revise|modify).{0,35}(?:scope|deliverables?|milestones?|budget)|"
+                     r"(?:scope|budget|milestone) (?:change|adjustment|revision|reduction))\b", re.I)
 _QUESTION = re.compile(r"能否|如何|请问|是否可以|[?？]|\b(?:could you|can the committee|please (?:confirm|advise))\b", re.I)
 _QUERY = re.compile(r"\?[a-z_][\w.%-]*(?:\[\])?=[^\s)）？?]*", re.I)
 _OFFER = re.compile(
@@ -99,7 +108,9 @@ _FOLLOW_UP = re.compile(
 _FEEDBACK = re.compile(r"\b(?:feedback|input|advice|suggestions?) (?:on|about|regarding)\b|"
                        r"征求.{0,15}(?:意见|建议)|(?:流程|安排|方案).{0,10}(?:意见|建议)", re.I)
 _MATERIAL = re.compile(r"补充(?:材料|说明|证据)|逐项(?:回复|说明)|整改措施|"
-                       r"\b(?:point by point|remedial measures|as requested|additional evidence|in response to your)\b", re.I)
+                       r"(?:已(?:经)?|按要求|依要求)(?:按要求|重新|已)?(?:补件|补交|补充|上传(?:了)?附件)|"
+                       r"\b(?:point by point|remedial measures|as requested|additional evidence|in response to your|"
+                       r"(?:attached|uploaded|provided|submitted) (?:the )?(?:requested|additional) (?:files?|materials?|documents?|attachments?))\b", re.I)
 _ANSWER = re.compile(r"(?:答复如下|回复如下|计算方式如下|经核对.{0,16}(?:金额|计算)|"
                      r"\b(?:in answer to your question|the calculation is as follows)\b)", re.I)
 _INTERIM = re.compile(r"稍后|尚未|待讨论|待确认|下周再|将.{0,12}回复|"
@@ -109,10 +120,12 @@ _EVIDENCE = re.compile(r"交付|阶段目标|验收|里程碑|补充|演示|测�
                        r"repository|report|recording|walkthrough|release notes|proof|logs?|clarification|results?)\b", re.I)
 _RECEIPT = re.compile(r"收款地址|钱包地址|已收(?:款|到)|确认收到|确认收款|(?:payment|funds?) received|"
                       r"received (?:the |your )?(?:payment|funds?|transfer)|wallet address|ckb1[a-z0-9]{20,}", re.I)
-_COURTESY = re.compile(r"(?:thanks?|thank you|great|got it|noted|ok(?:ay)?|谢谢|感谢|好的|收到|明白|了解)"
-                       r"(?: (?:so much|very much|again|all|everyone|team|for (?:the |your )?(?:update|reply|feedback|support))|"
-                       r"(?:大家|各位|委员会)?(?:支持|回复|了|明白了|知道了)?)?", re.I)
-_ASK_INFO = re.compile(r"补充(?:说明|材料|证据)|请.{0,16}(?:澄清|提供|说明)|"
+_COURTESY = re.compile(r"(?:(?:收到|好的|了解|明白)(?:了)?\s*)?(?:非常|十分)?(?:谢谢|感谢)"
+                       r"(?:大家|各位委员|各位|委员会|您|你)?(?:的?(?:支持|回复|反馈|帮助|解答)|了)?|"
+                       r"(?:thanks?|thank you|great|got it|noted|ok(?:ay)?|好的|收到|明白|了解)"
+                       r"(?: (?:so much|very much|again|all|everyone|team|for (?:the |your )?(?:update|reply|feedback|support|clarification))|"
+                       r"了|明白了|知道了)?", re.I)
+_ASK_INFO = re.compile(r"补充(?:说明|材料|证据)|请.{0,16}(?:澄清|提供|说明|补件|补交)|"
                        r"\b(?:please|could you|need you to).{0,32}(?:clarify|provide|share|explain|submit)\b", re.I)
 _REMIND = re.compile(r"提醒.{0,20}更新|催更|请.{0,18}(?:更新|汇报进度)|"
                      r"\b(?:(?:update|progress report) reminder|(?:reminder|overdue|please|could you).{0,50}(?:update|progress report))\b", re.I)
@@ -122,6 +135,16 @@ _TRANSFER_DATE = re.compile(rf"(?:{first_payment._PAID.pattern})\s*(?:on|于|日
 _PAID_ON = re.compile(r"已于\s*(20\d\d-\d\d-\d\d)\s*(?:发放|支付|转账|拨付|打款)")
 _SCOPE = re.compile(r"同意.{0,12}(?:调整|变更|缩减|新增)|确认.{0,10}交付范围|"
                     r"(?:approv(?:e|ed)|agreed?).{0,24}(?:adjustment|change|revised scope|reduction)", re.I)
+
+
+def is_courtesy(text, post=None):
+    """A whole acknowledgement only. Rich material may have been stripped by applicant_text."""
+    raw = (post or {}).get("cooked") or (post or {}).get("raw") or ""
+    if (re.search(r"<(?:pre|code|img|video|audio|a)\b|upload://|`", raw, re.I)
+            or re.search(r"[/`<>\[\]#?？]|https?:|upload:", text, re.I)):
+        return False
+    plain = " ".join(re.sub(r"@[\w.-]+|[\W_]+", " ", text).split())
+    return bool(_COURTESY.fullmatch(plain))
 
 
 def _intent(text, *, payment_parts=None):
@@ -139,10 +162,12 @@ def _intent(text, *, payment_parts=None):
         follow_up = _FOLLOW_UP.search(clause)
         offer = _OFFER.search(clause)
         if not (follow_up or offer or _FEEDBACK.search(clause)) and (_ASK.search(clause) or re.search(
-                r"\b(?:review|payout|payment|disbursement) request\b", clause, re.I)):
+                r"\b(?:review|payout|payment|disbursement|extension|scope change) request\b", clause, re.I)):
+            if _CHANGE.search(clause):
+                flags.add("change")
             if _FINAL.search(clause):
                 flags.add("final")
-            if _PAY.search(clause):
+            if _PAY.search(clause) and not _PAY_REFERENCE.search(clause):
                 flags.add("payment")
                 if payment_parts is not None:
                     payment_parts.append(review_requests.requested_part(clause, post=prose))
@@ -220,7 +245,6 @@ def observe(posts, author, project, *, incomplete=False):
         if floor != 1 and user == author:
             parts = []
             flags, excerpt = _intent(text, payment_parts=parts)
-            plain = " ".join(re.sub(r"@[.\w-]+|[\W_]+", " ", text).split())
             material = [line for line in re.split(r"[\n。]|(?<=\.)\s+", text)
                         if (_EVIDENCE.search(line) or _MATERIAL.search(line)
                             or "https://" in line and not _RECEIPT.search(line))
@@ -233,7 +257,7 @@ def observe(posts, author, project, *, incomplete=False):
                 event["posted_at"] = str(post.get("created_at") or "")
             supplement = event["report_kind"] not in ("reference", "receipt", "promise") and bool(material)
             event.update(flags=flags, intent_version=1, updated=post.get("updated_at") or post.get("created_at") or "",
-                         courtesy=bool(not flags and not progress and _COURTESY.fullmatch(plain)),
+                         courtesy=not flags and not progress and is_courtesy(text, post=post),
                          summary=excerpt or " ".join(text.split())[:230], supplement=supplement,
                          explicit_material=explicit)
             if "payment" in flags:
@@ -437,7 +461,7 @@ def _history(conn, topic, week):
         target = str(row.get("request_floor") or "")
         if target and (not re.fullmatch(r"[1-9][0-9]{0,8}", target) or int(target) >= floor):
             continue
-        fields = {k: row[k] for k in ("decision", "request_hash", "review_scene", "request_summary",
+        fields = {k: row[k] for k in ("decision", "funding_action", "reply_matter", "request_hash", "review_scene", "request_summary",
                                       "follow_up", "reminder_level") if isinstance(row.get(k), str)}
         if row.get("decision") == "待补充说明":
             from .committee_writing import public_text
@@ -492,7 +516,7 @@ def capture(conn, week, refreshed, *, cards=None):
         return
     meetings = legacy.load_data().get("meetings") or []
     active = []
-    summaries = {str(r.get("post_id")): r.get("ai_summary") for r in refreshed["items"].get("in_progress", [])}
+    visible = {str(r.get("post_id")): r for r in refreshed["items"].get("in_progress", [])}
     for topic, (card, observation) in observations.items():
         key = "execution_history:" + topic
         previous = _read(conn, key)
@@ -522,7 +546,12 @@ def capture(conn, week, refreshed, *, cards=None):
         if summary != _read(conn, summary_key):
             _save(conn, summary_key, summary)
         if not summary.get("terminal"):
-            active.append(dict(card, execution=summary, ai_summary=summaries.get(topic) or "",
-                               overdue_7d=summary["recommendation"] == "提醒更新"))
+            # legacy retained a verified card only for the same week and stage.
+            # Keep that display copy separate from the incomplete observation.
+            saved = visible.get(topic) or {}
+            if source["incomplete"]:
+                card = dict(saved if saved.get("stale") else card, stale=True)
+            active.append(dict(card, execution=summary, ai_summary=saved.get("ai_summary") or "",
+                               overdue_7d=not source["incomplete"] and summary["recommendation"] == "提醒更新"))
     active.sort(key=lambda x: x.get("last_op_time") or "")
     refreshed["items"]["in_progress"] = active

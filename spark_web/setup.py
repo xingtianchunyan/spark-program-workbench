@@ -107,7 +107,7 @@ def main(token: str | None = None) -> None:
                 raise SystemExit(f"{name}.{property_name} 缺少选项: {option}")
     values = load_env()
     values["NOTION_TOKEN"] = token
-    values.setdefault("SPARK_NOTION_AUTO_EXECUTE", "1")
+    values["SPARK_NOTION_AUTO_EXECUTE"] = "0"
     values.setdefault("SPARK_WEB_PORT", "8765")
     values.setdefault("SPARK_TEAM_MODE", "0")
     write_env(values)

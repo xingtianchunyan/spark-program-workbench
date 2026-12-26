@@ -5,8 +5,11 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import threading
 import urllib.parse
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -23,22 +26,142 @@ _SECRET_FIELDS = {"kimi_api_key", "ai_api_key", "nervos_username", "nervos_passw
 _EDITABLE_SECTIONS = {"templates", "meetings", "characters", "board_whitelist"}
 
 
+class DataFileError(ValueError):
+    """An existing data file could not be read or safely updated."""
+
+
+_RECOVERY_HINT = "请保留原数据目录，使用已校验的备份恢复到新目录。"
+
+
 def _atomic_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    with temp.open("w", encoding="utf-8") as handle:
-        json.dump(value, handle, ensure_ascii=False, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, path)
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, prefix="." + path.name + ".",
+                                         suffix=".tmp", mode="w", encoding="utf-8", delete=False)
+    temp = Path(handle.name)
+    try:
+        with handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def meeting_journal_path(path: Path) -> Path:
+    return path.with_name("." + path.name + ".meeting-pending")
+
+
+def read_task_data(path: Path, *, recovering=False) -> dict:
+    """Only a missing file on first use is empty. Never silently repair damaged input."""
+    if not recovering and meeting_journal_path(path).exists():
+        raise DataFileError("纪要保存尚未恢复，请重启工作台。若仍提示此错误，" + _RECOVERY_HINT)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise DataFileError("任务与会议数据无法读取，已停止写入。" + _RECOVERY_HINT) from exc
+
+    def records(value):
+        return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+    if (not isinstance(data, dict) or not records(data.get("tasks", []))
+            or not records(data.get("meetings", []))
+            or any(not records(m.get("resolutions", [])) for m in data.get("meetings", []))):
+        raise DataFileError("任务与会议数据格式异常，已停止写入。" + _RECOVERY_HINT)
+    jobs = data.get("notion_sync_jobs", {})
+    if (not isinstance(jobs, dict) or not isinstance(data.get("notion_tasks_created", []), list)
+            or any(not isinstance(job, dict) or not isinstance(job.get("steps", {}), dict)
+                   or any(not isinstance(step, dict) for step in job.get("steps", {}).values())
+                   for job in jobs.values())):
+        raise DataFileError("任务同步记录格式异常，已停止写入。" + _RECOVERY_HINT)
+    return data
+
+
+# The file remains the source of manual minutes in this release. Do not expose
+# tentative edits to readers. The journal contains only the prior meetings,
+# never the other fields of the task file (which can include credentials).
+_MEETING_PENDING = ContextVar("meeting_pending", default=None)
+_COMMIT_KEY = "manual_meetings_commit_v1"
+
+
+def _sync_directory(directory: Path) -> None:
+    if os.name == "posix":
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def recover_meeting_journal(store) -> None:
+    """At startup, keep a committed edit or undo a replace interrupted before SQL commit."""
+    from .storage import checksum
+    with store._lock, _LOCK:
+        path = meeting_journal_path(DATA_PATH)
+        if not path.exists():
+            return
+        error = "纪要恢复记录与现有文件不一致，已停止写入。" + _RECOVERY_HINT
+        try:
+            journal = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise DataFileError(error) from exc
+        if (not isinstance(journal, dict) or not journal.get("id")
+                or not isinstance(journal.get("meetings"), list)
+                or not journal.get("after") or checksum(journal["meetings"]) != journal.get("before")):
+            raise DataFileError(error)
+        data = read_task_data(DATA_PATH, recovering=True)
+        current = checksum(data.get("meetings", []))
+        if store.get_meta(_COMMIT_KEY) == journal["id"]:
+            if current != journal["after"]:
+                raise DataFileError(error)
+        elif current != journal["before"]:
+            if current != journal["after"]:
+                raise DataFileError(error)
+            data["meetings"] = journal["meetings"]
+            _atomic_json(DATA_PATH, data)
+            _sync_directory(DATA_PATH.parent)
+        path.unlink()
+
+
+@contextmanager
+def meeting_transaction(store):
+    """Serialize with the SQLite writer and all other task-file writers in that order."""
+    from .storage import checksum
+    with store._lock, _LOCK:
+        recover_meeting_journal(store)
+        pending = []
+        try:
+            with store.transaction() as conn:
+                token = _MEETING_PENDING.set(pending)
+                try:
+                    yield conn
+                finally:
+                    _MEETING_PENDING.reset(token)
+                if pending:
+                    # Metadata, validation and audit must all have succeeded before replacing JSON.
+                    original, proposed = pending[0]
+                    previous = original.get("meetings", [])
+                    updated = proposed["meetings"]
+                    if previous != updated:
+                        marker = os.urandom(16).hex()
+                        conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (_COMMIT_KEY, marker))
+                        _atomic_json(meeting_journal_path(DATA_PATH), dict(
+                            id=marker, meetings=previous, before=checksum(previous), after=checksum(updated)))
+                        _sync_directory(DATA_PATH.parent)
+                        # Change only the meetings section, preserving every other field verbatim.
+                        _atomic_json(DATA_PATH, dict(original, meetings=updated))
+                        _sync_directory(DATA_PATH.parent)
+        finally:
+            # Covers failed COMMIT as well as a successful commit. A killed process
+            # leaves this job to startup under the same locks.
+            recover_meeting_journal(store)
 
 
 def load_data() -> dict:
     with _LOCK:
-        try:
-            data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
+        data = read_task_data(DATA_PATH)
         for field in _SECRET_FIELDS:
             data.pop(field, None)
         data.setdefault("templates", {})
@@ -54,10 +177,13 @@ def save_data(data: dict) -> None:
     for field in _SECRET_FIELDS:
         clean.pop(field, None)
     with _LOCK:
-        try:
-            raw = json.loads(DATA_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raw = {}
+        raw = read_task_data(DATA_PATH)
+        pending = _MEETING_PENDING.get()
+        if pending is not None:
+            if pending or "meetings" not in clean:
+                raise RuntimeError("每次会议操作只允许一次纪要写入")
+            pending.append((raw, clean))
+            return
         # 密文字段不回填进对外数据，但必须从磁盘原样保留，
         # 否则任何一次 load→save 往返都会把 Talk 绑定 / AI Key 永久抹掉
         for field in _SECRET_FIELDS:
@@ -71,10 +197,7 @@ def save_data(data: dict) -> None:
 def forum_binding() -> str | None:
     """Read nervos_username from the raw data file without stripping secret fields."""
     with _LOCK:
-        try:
-            data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
+        data = read_task_data(DATA_PATH)
     value = data.get("nervos_username")
     return str(value).strip() if value else None
 
@@ -85,10 +208,7 @@ def set_forum_binding(username: str) -> str:
     if not username:
         raise ValueError("Nervos Talk 用户名不能为空")
     with _LOCK:
-        try:
-            data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
+        data = read_task_data(DATA_PATH)
         data["nervos_username"] = username
         _atomic_json(DATA_PATH, data)
     return username
@@ -97,10 +217,7 @@ def set_forum_binding(username: str) -> str:
 def forum_password() -> str | None:
     """Read nervos_password from the raw data file without stripping secret fields."""
     with _LOCK:
-        try:
-            data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
+        data = read_task_data(DATA_PATH)
     value = data.get("nervos_password")
     return str(value) if value else None
 
@@ -109,10 +226,7 @@ def set_forum_password(password: str) -> None:
     """Set nervos_password in the raw data file, preserving every other field."""
     password = str(password or "")
     with _LOCK:
-        try:
-            data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
+        data = read_task_data(DATA_PATH)
         if password:
             data["nervos_password"] = password
         else:
@@ -139,19 +253,21 @@ def replace_section(name: str, value: Any) -> dict:
 
 
 def save_tone(value: str) -> dict:
-    data = load_data()
-    data["reply_tone_knowledge"] = str(value)
-    save_data(data)
+    with _LOCK:
+        data = load_data()
+        data["reply_tone_knowledge"] = str(value)
+        save_data(data)
     return {"ok": True}
 
 
 def save_ai_preferences(provider: str, model: str) -> dict:
     if provider not in {"kimi", "siliconflow"}:
         raise ValueError("不支持的 AI 服务商")
-    data = load_data()
-    data["ai_provider"] = provider
-    data["ai_model"] = str(model)
-    save_data(data)
+    with _LOCK:
+        data = load_data()
+        data["ai_provider"] = provider
+        data["ai_model"] = str(model)
+        save_data(data)
     return {"ok": True}
 
 
@@ -167,6 +283,37 @@ def load_cache() -> dict:
 def save_cache(value: dict) -> None:
     with _LOCK:
         _atomic_json(CACHE_PATH, value)
+
+
+def publish_board(board: dict) -> dict:
+    """Publish one validated scan without losing edits made during network I/O."""
+    if (board.get("errors") or board.get("_fetch_incomplete") or board.get("_fetch_error")
+            or not isinstance(board.get("classified"), dict) or not board["classified"]):
+        raise ValueError("论坛扫描不完整，已保留原缓存")
+    classified = board["classified"]
+    groups = [v for key, v in classified.items() if key != "spark_program"]
+    groups.extend(classified.get("spark_program", {}).values())
+    groups.extend(board.get("all_posts", {}).values())
+    if any(not isinstance(group, list) or any(
+            not isinstance(post, dict) or not re.fullmatch(r"[1-9][0-9]*", str(post.get("id")))
+            for post in group) for group in groups):
+        raise ValueError("论坛帖子列表格式异常，已保留原缓存")
+    with _LOCK:
+        previous = load_cache()
+        # Reapply local choices at publication time, after all slow lookups.
+        whitelist = load_data().get("board_whitelist", {})
+        scanned = {str(p["id"]) for p in timeline(board)}
+        manual = [p for p in (previous.get("all_posts") or {}).get("manual", [])
+                  if str(p.get("id")) not in scanned]
+        if manual:
+            board.setdefault("all_posts", {})["manual"] = manual
+        if not scanned and any(p.get("id") for p in timeline(previous) if p not in manual):
+            raise ValueError("论坛返回了空列表，已保留原缓存")
+        apply_whitelist(board, whitelist)
+        board["snapshot_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        board["last_update"] = board["snapshot_at"]
+        save_cache(board)
+        return board
 
 
 def apply_whitelist(board: dict, whitelist: dict) -> dict:
@@ -626,7 +773,7 @@ def _completion_project(topic_id, resolution, post):
 def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                   initial_candidate: bool = False, forum_username: str | None = None,
                   committee_opinions: dict | None = None, target: dict | None = None,
-                  weekly_meeting: dict | None = None) -> dict:
+                  weekly_meeting: dict | None = None, opinion_source=None) -> dict:
     """Build the draft from one Talk topic and, when supplied, one verified decision."""
     standalone = meeting_drafts.standalone_request(payload)
     if standalone:
@@ -681,30 +828,16 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     # A committee-card request has no meeting selector. Use only an unambiguous,
     # explicitly linked decision for this Topic and Beijing review week.
     initial = not standalone and meeting_drafts.initial_review_topic(topic_full, initial_candidate)
-    if (not meeting_id and committee_opinions and (committee_opinions.get("confirmed_majority") or payload.get("confirm_formal_review"))
-            and (committee_opinions.get("decision") == "通过"
-            or payload.get("draft_outcome") == "approved") and (initial or
-            draft_situations.stage_tags(meeting_drafts.topic_tags(topic_full)) & {"pending", "submitted"})
-            and (automatic or template_name == meeting_drafts.SIMPLE_TEMPLATE
-                 or payload.get("draft_matter") == "application"
-                 or approval_notice.is_approval_template(template_name, templates[template_name]))):
-        matches = []
-        for m in data.get("meetings", []):
-            if not m.get("date") or not m.get("id"):
-                continue
-            try:
-                if meeting_agenda.week_start(str(m["date"])) != committee_opinions["week"]:
-                    continue
-            except ValueError:
-                continue
-            for r in m.get("resolutions", []):
-                if (meeting_drafts._topic_id(r.get("main_post_url")) == str(topic_id)
-                        and r.get("decision") not in ("预审", "反馈", "")):
-                    matches.append((m,r))
-        if len(matches)>1 or (matches and matches[0][1].get("decision") not in ("通过", "有条件通过")):
-            raise ValueError("同周同帖的正式纪要有多项或与表态冲突，请从会议决议清单核对后起草")
-        if matches:
-            meeting = matches[0][0]
+    opinion_match = None
+    confirm_review = payload.get("confirm_formal_review") is True and not payload.get("opinion_batch")
+    if not meeting_id and committee_opinions:
+        if opinion_source is None:
+            opinion_source = meeting_drafts.opinion_records(
+                committee_opinions["week"], data.get("meetings", [])).get(str(topic_id))
+        opinion_match = meeting_drafts.opinion_record(
+            committee_opinions, opinion_source, outcome=payload.get("draft_outcome"), confirm=confirm_review)
+        if opinion_match:
+            meeting, _ = opinion_match
             meeting_id = str(meeting["id"])
     resolution = None
     resolution_index = None
@@ -712,6 +845,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     if meeting:
         batch_fields = ("resolution_index", "resolution_fingerprint")
         if any(key in payload for key in batch_fields):
+            if opinion_match:
+                raise ValueError("会前意见不能指定其他决议，请从本周决议清单起草")
             if not all(key in payload for key in batch_fields):
                 raise ValueError("批量起草必须同时提供决议索引和指纹")
             try:
@@ -730,6 +865,10 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
                 if matched_id != topic_id:
                     raise ValueError("决议关联主帖与当前帖子不一致")
             match_reason = str(payload.get("match_reason") or "会议匹配清单确认")[:1000]
+        elif opinion_match:
+            resolution_index = opinion_match[1]
+            resolution = meeting["resolutions"][resolution_index]
+            match_reason = "按本周当前轮次的正式决议核对会前表态"
         else:
             resolution_index, resolution = meeting_drafts.unique_resolution_for_topic(meeting, topic_id)
             match_reason = "单帖按 Topic 唯一匹配会议决议"
@@ -793,7 +932,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         minutes_batch=payload.get("minutes_batch", False), minutes_phase=payload.get("minutes_phase", ""),
         matter=str(payload.get("draft_matter") or ""), outcome=str(payload.get("draft_outcome") or ""),
         initial_review=initial, manual_payment=manual_payment,
-        confirm_formal_review=payload.get("confirm_formal_review") is True)
+        confirm_formal_review=confirm_review)
     template_name = choice["template"]
     template = templates[template_name]
     if template_catalog.retired_review(template_name, template):
@@ -1320,14 +1459,19 @@ def topic_text(value: str) -> dict:
     topic_id = topic_id_from_url(value)
     topic = fetch_topic(topic_id)
     posts = topic.get("post_stream", {}).get("posts", [])
+    if (str(topic.get("id", topic_id)) != topic_id
+            or any(str(p.get("topic_id", topic_id)) != topic_id for p in posts)):
+        raise ValueError("论坛返回了其他主题，已停止读取")
     normalized = [{
         "post_number": p.get("post_number"),
         "username": p.get("username", ""),
         "created_at": p.get("created_at", ""),
         "text": clean_html(p.get("cooked", "")),
-    } for p in posts]
+    } for p in posts if p.get("post_type", 1) == 1 and not (
+        p.get("hidden") or p.get("deleted_at") or p.get("user_deleted"))]
     return {
         "id": topic_id,
+        "incomplete": bool(topic.get("_fetch_incomplete") or topic.get("_fetch_error")),
         "title": topic.get("title", ""),
         "url": f"https://talk.nervos.org/t/{topic.get('slug','')}/{topic_id}",
         "posts": normalized,
@@ -1345,19 +1489,20 @@ def add_manual_project(value: str, bucket: str) -> dict:
         "author": first.get("username", ""), "created_at": first.get("created_at", ""),
         "posts_count": len(topic.get("posts") or []), "tags": [],
     }
-    data = load_data()
-    whitelist = dict(data.get("board_whitelist") or {})
-    whitelist[str(topic["id"])] = bucket
-    data["board_whitelist"] = whitelist
-    save_data(data)
-    board = load_cache()
-    classified = board.setdefault("classified", {})
-    for name in allowed:
-        classified[name] = [p for p in classified.get(name, []) if str(p.get("id")) != topic["id"]]
-    classified.setdefault(bucket, []).append(post)
-    board.setdefault("all_posts", {}).setdefault("manual", []).append(post)
-    board["last_update"] = dt.datetime.now(dt.timezone.utc).isoformat()
-    save_cache(board)
+    with _LOCK:
+        data = load_data()
+        whitelist = dict(data.get("board_whitelist") or {})
+        whitelist[str(topic["id"])] = bucket
+        data["board_whitelist"] = whitelist
+        save_data(data)
+        board = load_cache()
+        classified = board.setdefault("classified", {})
+        for name in allowed:
+            classified[name] = [p for p in classified.get(name, []) if str(p.get("id")) != topic["id"]]
+        classified.setdefault(bucket, []).append(post)
+        board.setdefault("all_posts", {}).setdefault("manual", []).append(post)
+        board["last_update"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        save_cache(board)
     return post
 
 
@@ -1815,24 +1960,17 @@ def find_post_by_project_name(project_name: str) -> str:
     return scored[0][1].get("url", "")
 
 
-def refresh_resolution_posts(meeting_id: str) -> dict:
-    """重新从看板数据匹配所有决议的主帖 URL。"""
-    data = load_data()
-    for m in data.get("meetings", []):
-        if str(m.get("id")) == str(meeting_id):
-            resolutions = m.get("resolutions", [])
-            matched = 0
-            for r in resolutions:
-                proj_name = r.get("project", "")
-                if not proj_name:
-                    continue
-                matched_url = find_post_by_project_name(proj_name)
-                if matched_url:
-                    r["main_post_url"] = matched_url
-                    matched += 1
-            save_data(data)
-            return {"matched": matched, "total": len(resolutions)}
-    raise KeyError("会议不存在")
+def refresh_resolution_posts(meeting: dict) -> dict:
+    """Populate the caller's checked copy. Persist only after validation."""
+    resolutions = meeting.get("resolutions", [])
+    matched = 0
+    for row in resolutions:
+        name = row.get("project", "")
+        url = find_post_by_project_name(name) if name else ""
+        if url:
+            row["main_post_url"] = url
+            matched += 1
+    return {"matched": matched, "total": len(resolutions)}
 
 
 def _talk_content_from_url(url: str, limit: int = 1500) -> str:
@@ -1850,8 +1988,8 @@ def _talk_content_from_url(url: str, limit: int = 1500) -> str:
     return clean_html(posts[0].get("cooked", ""))[:limit]
 
 
-def link_talk(meeting_id: str, index: int, url: str) -> dict:
-    """获取 Talk 帖子内容并保存到本地，关联到指定决议项。"""
+def fetch_talk_attachment(url: str):
+    """Fetch before acquiring the meeting writer. Recheck the revision after the request."""
     url = (url or "").strip()
     m = re.search(TALK_TOPIC_PATH + r"(?=[/?#]|$)", url, re.IGNORECASE)
     if not m:
@@ -1864,26 +2002,38 @@ def link_talk(meeting_id: str, index: int, url: str) -> dict:
         raise ValueError("未获取到帖子内容")
     text = clean_html(posts[0].get("cooked", ""))
     title = json_topic.get("title", "")
+    return url, slug, post_id, text, title
 
-    data = load_data()
-    for meeting in data.get("meetings", []):
-        if str(meeting.get("id")) == str(meeting_id):
-            resolutions = meeting.get("resolutions", [])
-            if not (0 <= int(index) < len(resolutions)):
-                raise KeyError("决议项不存在")
-            date = meeting.get("date", "unknown")
-            safe_date = re.sub(r'[\\/:*?"<>|]', '_', date)
-            dir_path = DATA_DIR / "meetings" / safe_date
-            dir_path.mkdir(parents=True, exist_ok=True)
-            filepath = dir_path / f"{slug}_{post_id}.md"
-            filepath.write_text(
-                f"# {title}\n\nURL: {url}\n\nDate: {date}\n\n{text}",
-                encoding="utf-8")
-            resolutions[int(index)]["talk_url"] = url
-            resolutions[int(index)]["talk_file"] = str(filepath)
-            save_data(data)
-            return {"file": str(filepath), "title": title}
-    raise KeyError("会议不存在")
+
+def link_talk(meeting_id: str, index: int, url: str) -> dict:
+    attachment = fetch_talk_attachment(url)
+    with _LOCK:
+        data = load_data()
+        for meeting in data.get("meetings", []):
+            if str(meeting.get("id")) == str(meeting_id):
+                result = attach_talk(meeting, index, attachment)
+                save_data(data)
+                return result
+        raise KeyError("会议不存在")
+
+
+def attach_talk(meeting, index, attachment):
+    url, slug, post_id, text, title = attachment
+    resolutions = meeting.get("resolutions", [])
+    if not 0 <= index < len(resolutions):
+        raise KeyError("决议项不存在")
+    date = str(meeting.get("date") or "unknown")
+    safe_date = re.sub(r'[^0-9-]', '_', date)
+    dir_path = DATA_DIR / "meetings" / safe_date
+    dir_path.mkdir(parents=True, exist_ok=True)
+    # A failed transaction must not overwrite a file used by the prior revision.
+    body = f"# {title}\n\nURL: {url}\n\nDate: {date}\n\n{text}"
+    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
+    filepath = dir_path / f"{slug}_{post_id}_{digest}.md"
+    filepath.write_text(body, encoding="utf-8")
+    resolutions[index]["talk_url"] = url
+    resolutions[index]["talk_file"] = str(filepath)
+    return {"file": str(filepath), "title": title}
 
 
 # ---------------------------------------------------------------------------
@@ -1994,6 +2144,7 @@ def _parse_talk_time(value: str) -> dt.datetime | None:
 
 _APPLICANT_SNAPSHOT = {}
 _EXECUTION_SNAPSHOT = (None, {})
+_TOPIC_SNAPSHOT = (None, {})
 
 
 def execution_snapshot(refreshed):
@@ -2007,10 +2158,29 @@ def applicant_snapshot():
     return _APPLICANT_SNAPSHOT
 
 
-def meeting_items_refresh() -> dict:
+def topic_snapshot(refreshed):
+    """Bind public history to this exact refresh. Never serialize it in the agenda."""
+    updates, history = _TOPIC_SNAPSHOT
+    return history if updates is not None and updates is refreshed.get("applicant_updates") else {}
+
+
+def meeting_items_refresh(*, on_ready=None) -> dict:
+    from . import forum_refresh
+    if not forum_refresh.claim("meeting_items"):
+        return dict(_MEETING_ITEMS, status="busy", message="已有论坛任务正在运行，未重复抓取。")
+    try:
+        result = _refresh_known_posts()
+        if on_ready:
+            on_ready(result)
+        return result
+    finally:
+        forum_refresh.release()
+
+
+def _refresh_known_posts() -> dict:
     """获取完整的进行中和 Pending 名单，单独判断每个项目是否需要沟通。"""
-    from . import committee_agenda, execution_signals
-    global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT
+    from . import committee_agenda, execution_signals, mcp_access
+    global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT, _TOPIC_SNAPSHOT, _MEETING_ITEMS
     cache = load_cache()
     classified = (cache or {}).get("classified") or {}
     stages = committee_agenda.stages(classified)
@@ -2028,6 +2198,7 @@ def meeting_items_refresh() -> dict:
 
     applicant_updates = {}
     snapshots = {}
+    history = {}
     author_floors = {}
     observations = {}
     pending_observations = {}
@@ -2035,6 +2206,10 @@ def meeting_items_refresh() -> dict:
                 if isinstance(item, dict)}
     meeting_items: dict[str, list] = {key: [] for key in _MEETING_BUCKETS}
 
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    from . import weekly_roster
+    previous = weekly_roster.current_agenda(meeting_agenda.week_start(now), _MEETING_ITEMS)
+    failed_topics = {}
     seen = set()
     for cat_key, post in all_posts:
         post_id = post.get("id")
@@ -2042,6 +2217,7 @@ def meeting_items_refresh() -> dict:
         if not post_id or not url or str(post_id) in seen:
             continue
         seen.add(str(post_id))
+        failed_topics[str(post_id)] = cat_key
         if cat_key == "pending":
             pending_observations[str(post_id)] = pending_timeout.observe([], COMMITTEE_MEMBERS, incomplete=True)
         if cat_key == "in_progress":
@@ -2057,11 +2233,17 @@ def meeting_items_refresh() -> dict:
             continue
 
         incomplete = getattr(posts_list, "incomplete", False)
+        if (incomplete or str(getattr(posts_list, "topic_id", None) or post_id) != str(post_id)
+                or any(str(p.get("topic_id", post_id)) != str(post_id) for p in posts_list)):
+            continue
+        posts_list = [p for p in posts_list if not (p.get("hidden") or p.get("deleted_at") or p.get("user_deleted"))
+                      and p.get("post_type", 1) == 1]
+        if (any(type(p.get("post_number")) is not int or p["post_number"] <= 0 for p in posts_list)
+                or len({p["post_number"] for p in posts_list}) != len(posts_list)):
+            continue
         if cat_key == "pending":
             pending_observations[str(post_id)] = pending_timeout.observe(
                 posts_list, COMMITTEE_MEMBERS, incomplete=incomplete)
-        posts_list = [p for p in posts_list if isinstance(p.get("post_number"), int)
-                      and not p.get("deleted_at") and p.get("post_type",1)==1]
         main = next((p for p in posts_list if p["post_number"]==1),None)
         if not main:
             continue
@@ -2072,6 +2254,7 @@ def meeting_items_refresh() -> dict:
         if not op_posts:
             continue
 
+        failed_topics.pop(str(post_id))
         author_floors[str(post_id)] = sorted({p["post_number"] for p in op_posts})
         last_op_post = max(op_posts, key=lambda p: p.get("post_number", 0))
         last_op_post_number = last_op_post.get("post_number", 0)
@@ -2083,7 +2266,20 @@ def meeting_items_refresh() -> dict:
 
         signal = dict(bucket=cat_key,title=post.get("title",""),latest_op_floor=last_op_post_number,
                       body_hash=digest(main),latest_hash=digest(last_op_post))
+        review_floor = last_op_post_number
+        if cat_key in ("pending", "pre_review"):
+            # Display the actual latest floor, but only reopen on substantive changes.
+            materials = {}
+            for entry in op_posts:
+                text = execution_signals.applicant_text(entry)
+                if entry is main or not execution_signals.is_courtesy(text, entry):
+                    materials[str(entry["post_number"])] = execution_signals.request_digest(text)
+            signal["applicant_materials"] = materials
+            review_floor = max(map(int, materials))
         applicant_updates[str(post_id)] = signal
+        if mcp_access.enabled():
+            from . import mcp_history
+            history[str(post_id)] = mcp_history.capture(posts_list, op_username)
         snapshots[str(post_id)] = [
             dict(floor=p["post_number"], at=p.get("created_at"),
                  text=clean_html(p.get("cooked") or p.get("raw") or "")[:24000])
@@ -2094,7 +2290,7 @@ def meeting_items_refresh() -> dict:
         # projects it affects the status label only, never attendance.
         needs_meeting = False
         if cat_key != "in_progress":
-            committee_after_op = any(p["post_number"] > last_op_post_number and
+            committee_after_op = any(p["post_number"] > review_floor and
                                      (p.get("username") or "").lower() in COMMITTEE_MEMBERS for p in posts_list)
             last_topic_post = max(posts_list, key=lambda p: p["post_number"])
             last_topic_time = _parse_talk_time(last_topic_post.get("created_at", ""))
@@ -2121,7 +2317,7 @@ def meeting_items_refresh() -> dict:
             card = {
                 "post_id": post_id,
                 "title": post.get("title", ""),
-                "author": post.get("original_poster_username") or post.get("author", ""),
+                "author": main["username"],
                 "url": url,
                 "latest_op_content": latest_op_content[:300] if latest_op_content else "",
                 "latest_op_floor": last_op_post_number,
@@ -2143,16 +2339,34 @@ def meeting_items_refresh() -> dict:
                 card["quiet"] = not needs_meeting
             meeting_items[cat_key].append(card)
 
+    # Keep old material only for the same week and stage. A missed fetch is not
+    # new evidence, nor permission to notify an applicant or close a project.
+    for topic, key in failed_topics.items():
+        old = next((r for r in (previous.get("items") or {}).get(key, [])
+                    if str(r.get("post_id")) == topic), None)
+        if old:
+            meeting_items[key].append(dict(old, stale=True, overdue_7d=False))
+        if topic in (previous.get("applicant_updates") or {}):
+            old_signal = previous["applicant_updates"][topic]
+            if old_signal.get("bucket") == key:
+                applicant_updates[topic] = old_signal
+                if topic in _APPLICANT_SNAPSHOT:
+                    snapshots[topic] = _APPLICANT_SNAPSHOT[topic]
     for key in meeting_items:
         meeting_items[key].sort(key=lambda x: x.get("last_op_time", ""), reverse=False)
 
     _APPLICANT_SNAPSHOT = snapshots
     _EXECUTION_SNAPSHOT = (applicant_updates, observations)
-    _MEETING_ITEMS["applicant_updates"] = applicant_updates
-    _MEETING_ITEMS["pending_observations"] = pending_observations
-    _MEETING_ITEMS["author_floors"] = author_floors
-    _MEETING_ITEMS["items"] = meeting_items
-    _MEETING_ITEMS["updated_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    _TOPIC_SNAPSHOT = (applicant_updates, history)
+    status = ("failed" if len(failed_topics) == len(seen) else "partial") if failed_topics else "ok"
+    message = ""
+    if failed_topics:
+        sample = "、".join("#"+topic for topic in list(failed_topics)[:6])
+        message = f"{len(failed_topics)} 个项目跟帖未完整获取（{sample}），已有材料保留，请稍后重试。"
+    _MEETING_ITEMS = dict(applicant_updates=applicant_updates, pending_observations=pending_observations,
+                          author_floors=author_floors, items=meeting_items, updated_at=now, status=status,
+                          failed_topics=list(failed_topics), message=message,
+                          last_success_at=previous.get("last_success_at", "") if failed_topics else now)
     return dict(_MEETING_ITEMS)
 
 
@@ -2179,7 +2393,7 @@ def meeting_items_summarize() -> dict:
         for item in items.get(cat_key, []):
             # Showing a quiet project must not send previously excluded
             # applicant confirmations to the model or incur a new call.
-            if item.get("ai_summary") or item.get("quiet") or (item.get("execution") or {}).get("quiet"):
+            if item.get("stale") or item.get("ai_summary") or item.get("quiet") or (item.get("execution") or {}).get("quiet"):
                 continue
             content = item.get("latest_op_content", "")
             if not content:
@@ -2196,8 +2410,10 @@ def meeting_items_summarize() -> dict:
                     summarized += 1
             except Exception:
                 continue
-    _MEETING_ITEMS["items"] = items
-    return {"summarized": summarized, "items": dict(_MEETING_ITEMS["items"]), "updated_at": _MEETING_ITEMS["updated_at"]}
+    # A newer scan can finish while the model is still summarizing old posts.
+    current = _MEETING_ITEMS
+    return {"summarized": summarized if current.get("items") is items else 0,
+            "items": dict(current.get("items") or {}), "updated_at": current.get("updated_at", "")}
 
 
 # ---------------------------------------------------------------------------
@@ -2258,19 +2474,20 @@ def add_whitelist(ids: list, target: str) -> dict:
     spark_targets = {"pre_review", "non_proposal", "official"}
     if target not in destinations | spark_targets:
         raise ValueError("不支持的白名单目标分组")
-    data = load_data()
-    whitelist = data.setdefault("board_whitelist", {})
-    added = []
-    for raw_id in ids:
-        topic_id = str(raw_id)
-        if whitelist.get(topic_id) != target:
-            whitelist[topic_id] = target
-            added.append(topic_id)
-    save_data(data)
-    board = load_cache()
-    if board:
-        apply_whitelist(board, whitelist)
-        save_cache(board)
+    with _LOCK:
+        data = load_data()
+        whitelist = data.setdefault("board_whitelist", {})
+        added = []
+        for raw_id in ids:
+            topic_id = str(raw_id)
+            if whitelist.get(topic_id) != target:
+                whitelist[topic_id] = target
+                added.append(topic_id)
+        save_data(data)
+        board = load_cache()
+        if board:
+            apply_whitelist(board, whitelist)
+            save_cache(board)
     return {"ok": True, "added": added, "whitelist": whitelist}
 
 
@@ -2306,7 +2523,8 @@ def reset_characters() -> dict:
     defaults = getattr(tracker, "DEFAULT_CHARACTERS", None)
     if not defaults:
         raise RuntimeError("无法加载默认人物角色")
-    data = load_data()
-    data["characters"] = [dict(c) for c in defaults]
-    save_data(data)
+    with _LOCK:
+        data = load_data()
+        data["characters"] = [dict(c) for c in defaults]
+        save_data(data)
     return {"ok": True, "characters": data["characters"]}

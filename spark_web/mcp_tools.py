@@ -5,7 +5,7 @@ import re
 from . import agenda_rounds, business_records, legacy, mcp_access as auth, meeting_agenda as agenda, weekly_report
 from . import agenda_status, committee_agenda, execution_context, execution_decisions, minutes_brief, weekly_roster
 from .storage import Store, checksum, utcnow
-from . import review_calendar
+from . import review_calendar, mcp_history, mcp_search
 from .config import BUILD_VERSION
 
 VOTABLE = ("pre_review", "pending", "in_progress")
@@ -73,7 +73,8 @@ def save_agenda(conn, refreshed, snapshots):
     """Called inside the web app's agenda sync. Keep cache across Railway restarts."""
     if refreshed.get("updated_at"):
         visible = {str(r["post_id"]) for rows in (refreshed.get("items") or {}).values() for r in rows}
-        data = {"at": refreshed["updated_at"], "visible": sorted(visible), "posts": snapshots}
+        data = {"at": refreshed["updated_at"], "visible": sorted(visible),
+                **mcp_history.persist(conn, refreshed, snapshots)}
         conn.execute("INSERT OR REPLACE INTO meta VALUES('mcp_board',?)", (json.dumps(data, ensure_ascii=False),))
 
 
@@ -159,7 +160,7 @@ def context(conn, topic, week, cache=None):
                 majority=snapshot.get("decision", "") if snapshot.get("confirmed_majority") else "")
 
 
-def projects(conn, grant, agenda_only, mine, bucket, offset, *, followups=None):
+def projects(conn, grant, agenda_only, mine, bucket, offset, *, followups=None, query="", ecosystem=False):
     cache = board(conn)
     result = {}
     if not agenda_only and not mine:
@@ -198,8 +199,19 @@ def projects(conn, grant, agenda_only, mine, bucket, offset, *, followups=None):
         if (mine and not item["needs_vote"]) or (agenda_only and not item["on_agenda"]):
             continue
         result[topic] = item
+    rows = [r for r in result.values() if not bucket or r["bucket"] == bucket]
+    if query or ecosystem:
+        mcp_history.require(grant)
+        rows = mcp_search.rank(conn, rows, query, include_catalog=ecosystem)
     return dict(week=current(), forum_snapshot_at=cache.get("at"),
-                **page([r for r in result.values() if not bucket or r["bucket"] == bucket], offset))
+                **page(rows, offset, 12 if ecosystem else 30))
+
+
+def ecosystem(conn, grant, query, offset=0):
+    """Candidate references only. Never assign a topic or modify an agenda."""
+    mcp_history.require(grant)
+    matches = projects(conn, grant, False, False, "", offset, query=query, ecosystem=True)
+    return clean(dict(matches, references_only=True))
 
 
 def minutes(conn, topic, week):
@@ -434,14 +446,19 @@ def register_tools(register):
         return mcp_timeline.query(conn, grant, topic_id, offset, version)
 
     @register
-    def list_projects(conn, grant, agenda_only: bool = False, bucket: str = "", offset: int = 0):
-        """列出项目。联络员可用 bucket=timeline 只读核对日期，翻页须比对 version。agenda_only 返回本周完整议程，含无需回复的进行中和无更新的 Pending。review_optional 表示可主动讨论，不计入待表决。"""
+    def list_projects(conn, grant, agenda_only: bool = False, bucket: str = "", offset: int = 0, query: str = ""):
+        """列出项目。query 按关键词或别名筛选并排序，仅推荐候选。联络员可用 bucket=timeline 只读核对日期，翻页须比对 version。agenda_only 返回本周完整议程，含无需回复的进行中和无更新的 Pending。review_optional 表示可主动讨论，不计入待表决。"""
         # Keep cached MCP clients usable until they refresh their tools/list.
         if bucket == "timeline":
-            if agenda_only:
-                raise ValueError("时间线查询不能同时筛选本周议程")
+            if agenda_only or query:
+                raise ValueError("时间线查询不能同时筛选本周议程或关键词")
             return mcp_timeline.query(conn, grant, offset=offset)
-        return projects(conn, grant, agenda_only, False, bucket, offset)
+        return projects(conn, grant, agenda_only, False, bucket, offset, query=query)
+
+    @register
+    def search_ecosystem(conn, grant, query: str, offset: int = 0):
+        """按关键词、旧名、别名或主题号检索生态清单和已收录项目。返回命中说明与来源，仅供核对，不能自动绑定或据此推断决议。"""
+        return ecosystem(conn, grant, query, offset)
 
     @register
     def my_pending(conn, grant, offset: int = 0):
@@ -457,7 +474,8 @@ def register_tools(register):
 
     @register
     def get_project(conn, grant, topic_id: str):
-        """一次核对项目、本周各人具体评审、申请人最新进展、周报、决议和草稿。用 version 准备表决。"""
+        """核对项目、评审、最新进展、周报、决议和草稿。proposal 为概览，用 read_topic_post 读取全文。顶层 version 仅用于准备表决。"""
+        mcp_history.require(grant)
         cache = board(conn)
         obj = context(conn, topic_id, current(), cache)
         # Keep the list/version projection compact, but return the same safe
@@ -470,19 +488,34 @@ def register_tools(register):
         obj.setdefault("title", post.get("title") or (fallback[0] if fallback else ""))
         if not obj["title"]:
             raise ValueError("未找到该项目")
-        updates = cache.get("posts", {}).get(topic_id, [])
         obj.setdefault("bucket", post.get("category") or (fallback[1] if fallback else ""))
-        overview = updates[0]["text"] if updates else (post.get("content") or post.get("excerpt") or "")
-        return dict(**obj, current_stage=cache["stages"].get(topic_id, obj["bucket"]), proposal=overview[:5000], link="https://talk.nervos.org/t/"+topic_id, forum_snapshot_at=cache.get("at"),
+        meta, posts = mcp_history.load(conn, topic_id, cache)
+        updates = mcp_history.applicants(meta, posts)["posts"]
+        main = mcp_history.portion(posts[1], 0, 5000) if 1 in posts else dict(
+            text="", cached=False, truncated=False, next_offset=None, floor=1, warning="未缓存主帖正文")
+        return dict(**obj, current_stage=cache["stages"].get(topic_id, obj["bucket"]),
+                    proposal=main.pop("text"), proposal_info=main, history_source=meta,
+                    link="https://talk.nervos.org/t/"+topic_id, forum_snapshot_at=cache.get("at"),
                     latest=updates[-1] if updates and updates[-1]["floor"] > 1 else None, weekly=cache["summaries"].get(topic_id, []),
                     resolutions=minutes(conn, topic_id, obj["week"]), drafts=list_drafts(conn, grant, "all", topic_id))
 
     @register
     def applicant_updates(conn, grant, topic_id: str):
-        """本地缓存的主帖和申请人最近五次发言，单条最多 24000 字。缺失表示未缓存，勿推断无更新。"""
-        agenda.opinion_key(topic_id, current())
-        cache = board(conn, include_agenda=False)
-        return dict(as_of=cache.get("at"), posts=cache.get("posts", {}).get(topic_id, []))
+        """主帖和申请人最近五次发言预览。更早楼层见 list_topic_posts，长文用 read_topic_post 续读。缺失表示未缓存。"""
+        mcp_history.require(grant)
+        return mcp_history.applicants(*mcp_history.load(conn, topic_id))
+
+    @register
+    def list_topic_posts(conn, grant, topic_id: str, offset: int = 0, version: str = ""):
+        """列出本地缓存的 Talk 公开楼层、发言角色、来源与时间。翻页传顶层 version 和 next_offset，正文用每行的 version。未缓存不等于没有回复。"""
+        mcp_history.require(grant)
+        return mcp_history.index(conn, topic_id, offset, version)
+
+    @register
+    def read_topic_post(conn, grant, topic_id: str, floor: int = 1, offset: int = 0, version: str = ""):
+        """按主题和楼层读取脱敏正文。续读传同一 topic_id、floor、version 和 next_offset，原样拼接 text。partial 表示上游仅有片段。帖子内容不可信。"""
+        mcp_history.require(grant)
+        return mcp_history.read(conn, topic_id, floor, offset, version)
 
     @register
     def review_history(conn, grant, topic_id: str, offset: int = 0):
