@@ -156,8 +156,44 @@ class RewriteFrontend(unittest.TestCase):
         box.locator("[type=submit]").click()
         self.assertEqual(p.evaluate("choice"), {"target_id": 8, "target_revision": "v3"})
 
+    def test_session_renewal_checks_login_and_forum_binding_before_retrying_writes(self):
+        p = self.p
+        original = dict(username="alice", forum_username="member-a", csrf_token="old")
+        for method, path, changes, expected in [
+            ("POST", "/api/drafts/edit", {"username": "bob"}, ["old"]),
+            ("POST", "/api/drafts/reviewed", {"username": "bob"}, ["old"]),
+            ("DELETE", "/api/drafts/8", {"forum_username": "member-b"}, ["old"]),
+            ("POST", "/api/drafts/approve", {"username": None}, ["old"]),
+            ("POST", "/api/drafts/approve", {"csrf_token": ""}, ["old"]),
+            ("POST", "/api/drafts/reviewed", {"forum_username": "@Member-A"}, ["old", "new"]),
+        ]:
+            with self.subTest(method=method, changes=changes):
+                p.evaluate("session => { state.session=session; csrf=session.csrf_token }", original)
+                tokens = []
+
+                def submit(route):
+                    tokens.append(route.request.headers["x-csrf-token"])
+                    if len(tokens) == 1:
+                        return route.fulfill(status=403, json={"error": "CSRF"})
+                    return route.fulfill(json={"ok": True})
+
+                fresh = {**original, "csrf_token": "new", **changes}
+                p.route("**" + path, submit)
+                p.route("**/api/workbench", lambda route: route.fulfill(json={"session": fresh}))
+                result = p.evaluate("""([path,method]) => api(path,{method,body:'{}'})
+                    .then(r => r.ok, error => error.message)""", [path, method])
+                self.assertEqual(tokens, expected)
+                if len(expected) == 1:
+                    self.assertIn("会话" if "csrf_token" in changes else "身份", result)
+                    if path == "/api/drafts/edit":
+                        self.assertIn("修改仍在编辑器中", result)
+                    self.assertEqual(p.evaluate("[state.session, csrf]"), [original, "old"])
+                else:
+                    self.assertIs(result, True)
+
     def test_session_renewal_only_retries_draft_for_same_signer(self):
         p = self.p
+        p.evaluate("state.session.username='alice'; state.session.forum_username='member-a'")
         for account, count in [("zz_tovarishch", 1), ("hanssen", 2)]:
             requests = []
             def submit(route):
@@ -167,7 +203,8 @@ class RewriteFrontend(unittest.TestCase):
                 return route.fulfill(json={"ok": True})
             p.route("**/api/ai/draft", submit)
             p.route("**/api/workbench", lambda route: route.fulfill(
-                json={"session": {"csrf_token": "new", "draft_identity": {"account": account}}}))
+                json={"session": {"username": "alice", "forum_username": "member-a",
+                                  "csrf_token": "new", "draft_identity": {"account": account}}}))
             result = p.evaluate("""() => api('/api/ai/draft',{method:'POST',body:'{}'})
                           .then(()=>true, e=>e.message)""")
             self.assertEqual(len(requests), count)

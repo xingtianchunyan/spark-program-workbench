@@ -15,8 +15,18 @@ function clientSignal(action){return fetch(`/api/client/${action}`,{method:'POST
 window.addEventListener('pageshow',()=>clientSignal('open'));
 window.addEventListener('pagehide',()=>{const body=new Blob([JSON.stringify({client_id:pageClientId})],{type:'application/json'});if(!navigator.sendBeacon('/api/client/close',body))clientSignal('close')});
 setInterval(()=>clientSignal('heartbeat'),15000);
+// Reviews, ballots and signed drafts use different parts of the session.
+function checkSessionIdentity(previous,next,path){
+  const member=session=>(session.forum_username||'').trim().replace(/^@/,'').toLowerCase();
+  if(!previous?.username||previous.username!==next?.username||member(previous)!==member(next)||
+     previous.draft_identity?.account!==next.draft_identity?.account){
+    const message=path==='/api/drafts/edit'?'登录身份已变化，修改仍在编辑器中。请先保留正文，再重新登录。':
+      '登录身份已变化，已停止操作。请先复制未提交的内容，再刷新页面核对账号。';
+    throw Object.assign(new Error(message),{sessionChanged:true});
+  }
+}
 async function api(path,options={},csrfRetry=true){
-  const signer=state?.session?.draft_identity?.account;
+  const session=state?.session;
   const request={...options,headers:{"Content-Type":"application/json",...(options.headers||{})},cache:"no-store"};
   if(request.method&&request.method!=="GET")request.headers["X-CSRF-Token"]=csrf;
   const r=await fetch(path,request);
@@ -26,14 +36,9 @@ async function api(path,options={},csrfRetry=true){
     const freshResponse=await fetch('/api/workbench',{cache:'no-store'});
     if(freshResponse.ok){
       const fresh=await freshResponse.json();
-      if(path==='/api/drafts/edit'&&state?.session?.username!==fresh.session?.username){
-        throw new Error('登录身份已变化，修改仍在编辑器中。请先保留正文，再重新登录。');
-      }
-      // A retry must not sign a confirmed draft under another tab's new session.
-      if((path==='/api/ai/draft'||path==='/api/ai/drafts/choices')&&signer!==fresh.session?.draft_identity?.account){
-        throw new Error('登录身份已变化，已停止起草。请刷新页面并核对署名。');
-      }
-      csrf=fresh.session?.csrf_token||'';
+      checkSessionIdentity(session,fresh.session,path);
+      if(!fresh.session.csrf_token)throw new Error('登录会话已失效，请刷新页面后重试。');
+      csrf=fresh.session.csrf_token;
       state=fresh;
       return api(path,options,false)
     }
@@ -148,14 +153,18 @@ let pendingAIRequest=new URLSearchParams(window.location.hash.slice(1)).get("ai_
 function takeAccessCodeFromUrl(){const params=new URLSearchParams(window.location.hash.replace(/^#/,''));const code=(params.get('access_code')||'').trim();if(window.location.hash){history.replaceState(null,'',window.location.pathname+window.location.search)}return code}
 async function load(){
   let autoCode=takeAccessCodeFromUrl();
-  try{state=await api('/api/workbench')}
+  let fresh;
+  try{fresh=await api('/api/workbench')}
   catch(error){
     if(error.status!==401)throw error;
     if(error.walletOnly&&!error.walletNetworks?.length)throw new Error('钱包登录暂不可用');
     if(error.walletOnly)autoCode='';
     await teamLogin({autoCode,walletNetworks:error.walletNetworks,walletOnly:error.walletOnly});
-    state=await api('/api/workbench');
+    fresh=await api('/api/workbench');
   }
+  // Keep open editors bound to the original user across in-page refreshes.
+  if(state?.config?.team_mode)checkSessionIdentity(state.session,fresh.session);
+  state=fresh;
   csrf=state.session.csrf_token;
   render();
   window.SparkCalendar?.refresh();
@@ -304,7 +313,16 @@ function showTaskDetail(id){const t=(state.tasks||[]).find(x=>x.id===id);if(!t)r
 async function openTaskLink(id){try{const v=await api('/api/tasks/open-link',{method:'POST',body:JSON.stringify({id})});if(v.mode==='private')toast('已在无痕窗口打开（请手动登录论坛）')}catch(e){toast(e.message,true)}}
 async function batchTasks(action){if(selectedTasks.size===0)return toast('请先勾选任务',true);if(action==='delete'&&!confirm(`确定删除选中的 ${selectedTasks.size} 个任务？`))return;try{const v=await api('/api/tasks/batch',{method:'POST',body:JSON.stringify({ids:[...selectedTasks],action})});selectedTasks.clear();await load();const parts=[];if(v.completed)parts.push(`完成 ${v.completed.length}`);if(v.deleted)parts.push(`删除 ${v.deleted.length}`);if(v.skipped)parts.push(`跳过 ${v.skipped.length}（已归档、不可用或需 Notion 核验）`);toast('批量操作：'+parts.join('，'))}catch(e){toast(e.message,true)}}
 function exportTasksMd(){const rows=(state.tasks||[]).filter(taskMatches);const lines=['# 任务清单','',`| 状态 | 任务 | 类型 | 项目 | 截止 |`,'| --- | --- | --- | --- | --- |',...rows.map(t=>`| ${t.done?'✅':'⬜'} | ${t.title.replace(/\|/g,'/')} | ${t.type||''} | ${(t.project||'').replace(/\|/g,'/')} | ${t.deadline||''} |`)].join('\n');const blob=new Blob([lines],{type:'text/markdown'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='spark-tasks.md';a.click();URL.revokeObjectURL(a.href)}
-async function toggleTask(el){try{await api(`/api/tasks/${el.dataset.id}/toggle`,{method:'POST',body:'{}'});await load()}catch(e){toast(e.message,true);await load()}}
+async function toggleTask(el){
+  const checked=el.checked;
+  try{
+    await api(`/api/tasks/${el.dataset.id}/toggle`,{method:'POST',body:'{}'});
+    // Keep the saved value on screen even if the following reload fails.
+    const task=state.tasks?.find(t=>String(t.id)===el.dataset.id);
+    if(task)task.done=checked;
+  }catch(e){el.checked=!checked;toast(e.message,true)}
+  try{await load()}catch(e){toast(e.message,true)}
+}
 function openTask(t={}){$("#taskDialogTitle").textContent=t.id?'编辑任务':'新增任务';for(const [id,key] of [['taskId','id'],['taskTitle','title'],['taskType','type'],['taskProject','project'],['taskDeadline','deadline'],['taskLink','link'],['taskNote','note']])$(`#${id}`).value=t[key]||'';$("#taskDialog").showModal()}
 async function saveTask(){const id=$("#taskId").value,payload={title:$("#taskTitle").value,type:$("#taskType").value,project:$("#taskProject").value,deadline:$("#taskDeadline").value,link:$("#taskLink").value,note:$("#taskNote").value};if(!payload.title)return toast('请输入任务名称',true);await api(id?`/api/tasks/${id}/update`:'/api/tasks',{method:'POST',body:JSON.stringify(payload)});$("#taskDialog").close();await load()}
 
@@ -3996,8 +4014,21 @@ function renderForumSettings(){const v=state.forum_settings||{},team=state.confi
 async function loadAudit(){try{const v=await api('/api/audit');$("#auditRows").innerHTML=(v.events||[]).map(x=>`<tr><td>${esc(fmtDate(x.created_at))}</td><td>${esc(x.actor)}</td><td>${esc(x.action)}</td><td>${esc(x.target)}</td><td><small>${esc(x.details_json)}</small></td></tr>`).join('')||`<tr><td colspan="5">${empty('暂无审计记录')}</td></tr>`}catch(e){toast(e.message,true)}}
 
 /* ============================== 事件绑定 ============================== */
+const withErrorToast=action=>()=>action().catch(error=>toast(error.message,true));
 $$('.nav-item').forEach(x=>x.onclick=()=>x.dataset.view==='review'?openReviewQueue():switchView(x.dataset.view));$$('[data-jump]').forEach(x=>x.onclick=()=>switchView(x.dataset.jump));
-$("#refresh").onclick=async()=>{const b=$("#refresh");try{b.disabled=true;b.textContent='正在扫描并同步…';const v=await api('/api/refresh',{method:'POST',body:'{}'});toast(`刷新完成\n新项目/补做：${(v.new_projects||[]).join(', ')||'无'}\n周报：${(v.weekly_updates||[]).join(', ')||'无'}\n状态迁移：${(v.transitions||[]).join(', ')||'无'}${v.ai_classified?`\nAI 分类：提案 ${v.ai_classify_counts?.pre_review??0} / 非提案 ${v.ai_classify_counts?.non_proposal??0}`:''}${v.auto_tasks?`\n自动建任务 ${v.auto_tasks.length} 条`:''}\n扫描帖子：${v.scanned??'—'} 条${v.notion_configured?(v.auto_notion?'\nNotion：已配置 Token，自动写入已按开关执行':'\nNotion：已配置 Token，但自动写入开关关闭（可在设置页开启，或到 Notion 同步页手动执行）'):'\nNotion：未配置 Token，本轮仅完成论坛刷新与本地分类，未写入 Notion（可在设置页配置）'}\n错误：${(v.errors||[]).join('\n')||'无'}`,(v.errors||[]).length>0);await load()}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='刷新并自动同步'}};
+$("#refresh").onclick=async()=>{
+  const b=$("#refresh");
+  try{
+    // Initial loading may have failed before this page knew who was signed in.
+    if(!state){b.disabled=true;await load()}
+    if(isGuest()||state.session.role==='viewer')return;
+    b.disabled=true;b.textContent='正在扫描并同步…';
+    const v=await api('/api/refresh',{method:'POST',body:'{}'});
+    toast(`刷新完成\n新项目/补做：${(v.new_projects||[]).join(', ')||'无'}\n周报：${(v.weekly_updates||[]).join(', ')||'无'}\n状态迁移：${(v.transitions||[]).join(', ')||'无'}${v.ai_classified?`\nAI 分类：提案 ${v.ai_classify_counts?.pre_review??0} / 非提案 ${v.ai_classify_counts?.non_proposal??0}`:''}${v.auto_tasks?`\n自动建任务 ${v.auto_tasks.length} 条`:''}\n扫描帖子：${v.scanned??'—'} 条${v.notion_configured?(v.auto_notion?'\nNotion：已配置 Token，自动写入已按开关执行':'\nNotion：已配置 Token，但自动写入开关关闭（可在设置页开启，或到 Notion 同步页手动执行）'):'\nNotion：未配置 Token，本轮仅完成论坛刷新与本地分类，未写入 Notion（可在设置页配置）'}\n错误：${(v.errors||[]).join('\n')||'无'}`,(v.errors||[]).length>0);
+    await load();
+  }catch(e){toast(e.message,true)}
+  finally{b.disabled=state?.session?.role==='viewer';b.textContent='刷新并自动同步'}
+};
 $("#taskSearch").oninput=renderTasks;$("#taskFilter").onchange=renderTasks;$("#addTask").onclick=()=>openTask();$("#saveTask").onclick=()=>saveTask().catch(e=>toast(e.message,true));
 $("#selectAllTasks").onchange=e=>{const rows=$$("#taskRows .row-check");rows.forEach(x=>{x.checked=e.target.checked;if(e.target.checked)selectedTasks.add(Number(x.dataset.id));else selectedTasks.delete(Number(x.dataset.id))});updateTaskSelectionUI()};
 $("#batchComplete").onclick=()=>batchTasks('complete');$("#batchDelete").onclick=()=>batchTasks('delete');$("#exportTasksMd").onclick=exportTasksMd;
@@ -4071,14 +4102,30 @@ $('#opinionDraftWeek').onchange=()=>{
 };
 $("#generateMeetingDrafts").onclick=generateSelectedMeetingDrafts;
 $('#openMeetingReview')&&($('#openMeetingReview').onclick=openReviewQueue);
-$("#refreshDraftPage").onclick=async()=>{if(meetingDraftBusy)return;meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';renderMeetingDraftPlan();await load();toast('起草页已刷新')};
+$("#refreshDraftPage").onclick=withErrorToast(async()=>{
+  if(meetingDraftBusy)return;
+  const plan=meetingDraftPlan;
+  await load();
+  if(meetingDraftBusy||meetingDraftPlan!==plan)return;
+  meetingDraftPlan=null;meetingDraftProgressText='';$('#resolutionPreview').textContent='';
+  renderMeetingDraftPlan();toast('起草页已刷新');
+});
 $$('[data-kbtab]').forEach(x=>x.onclick=()=>{$$('[data-kbtab]').forEach(y=>y.classList.toggle('active',x===y));$$('.kb-pane').forEach(y=>y.classList.toggle('active',y.id===`kb-${x.dataset.kbtab}`));if(x.dataset.kbtab==='chunks')ensureKbChunks()});
 $("#kbTagFilter").onchange=renderKbChunks;
 $("#saveKnowledge").onclick=async()=>{if(!currentKnowledge)return toast('请先选择知识文件',true);try{await api('/api/knowledge',{method:'POST',body:JSON.stringify({path:currentKnowledge,content:$("#knowledgeContent").value})});kbChunks=[];await ensureKbChunks();toast('知识文件已保存')}catch(e){toast(e.message,true)}};
 $("#rebuildIndex").onclick=rebuildIndex;
-$("#saveTone").onclick=async()=>{await api('/api/tone',{method:'POST',body:JSON.stringify({value:$("#toneContent").value})});await load();toast('措辞知识已保存')};
+$("#saveTone").onclick=withErrorToast(async()=>{
+  await api('/api/tone',{method:'POST',body:JSON.stringify({value:$("#toneContent").value})});
+  await load();toast('措辞知识已保存');
+});
 $("#generateTone").onclick=async()=>{const b=$("#generateTone");try{b.disabled=true;b.textContent='AI 分析中…';const v=await api('/api/tone/generate',{method:'POST',body:'{}'});$("#toneContent").value=v.content;await load();toast('措辞知识库已更新（已综合分析主帖与关联帖）')}catch(e){toast(e.message,true)}finally{b.disabled=false;b.textContent='🤖 AI 分析生成'}};
-$("#saveCharacters").onclick=async()=>{const v=structuredClone(state.characters||[]);$$('.character-enabled').forEach(x=>v[x.dataset.i].enabled=x.checked);$$('.character-content').forEach(x=>v[x.dataset.i].content=x.value);await api('/api/legacy/section',{method:'POST',body:JSON.stringify({section:'characters',value:v})});await load();toast('人物角色已保存')};
+$("#saveCharacters").onclick=withErrorToast(async()=>{
+  const v=structuredClone(state.characters||[]);
+  $$('.character-enabled').forEach(x=>v[x.dataset.i].enabled=x.checked);
+  $$('.character-content').forEach(x=>v[x.dataset.i].content=x.value);
+  await api('/api/legacy/section',{method:'POST',body:JSON.stringify({section:'characters',value:v})});
+  await load();toast('人物角色已保存');
+});
 $("#resetCharacters").onclick=async()=>{if(!confirm('确定重置人物角色为默认？当前修改将丢失。'))return;try{await api('/api/characters/reset',{method:'POST',body:'{}'});await load();toast('人物角色已重置为默认')}catch(e){toast(e.message,true)}};
 $("#newMeeting").onclick=()=>openMeetingDialog(true);
 $("#saveMeeting").onclick=async()=>{
@@ -4095,7 +4142,11 @@ $("#saveMeeting").onclick=async()=>{
   }catch(e){toast(e.message,true)}
   finally{button.disabled=false}
 };
-$("#deleteMeeting").onclick=async()=>{if(!currentMeeting||!confirm('确定删除这次会议？'))return;await api(`/api/meetings/${currentMeeting}`,{method:'DELETE'});currentMeeting='';await load()};
+$("#deleteMeeting").onclick=withErrorToast(async()=>{
+  if(!currentMeeting||!confirm('确定删除这次会议？'))return;
+  await api(`/api/meetings/${currentMeeting}`,{method:'DELETE'});
+  currentMeeting='';await load();
+});
 $("#addResolution").onclick=addResolutionRow;
 $("#importMeetings").onclick=()=>$("#meetingFile").click();$("#meetingFile").onchange=async e=>{try{const value=JSON.parse(await e.target.files[0].text());if(!Array.isArray(value))throw new Error('JSON 顶层必须是会议数组');await api('/api/legacy/section',{method:'POST',body:JSON.stringify({section:'meetings',value})});await load();toast(`已导入 ${value.length} 场会议`)}catch(err){toast(err.message,true)}finally{e.target.value=''}};
 $("#exportMeetings").onclick=()=>{const blob=new Blob([JSON.stringify(state.meetings||[],null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='spark-meetings.json';a.click();URL.revokeObjectURL(a.href)};
