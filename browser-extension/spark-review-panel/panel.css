@@ -169,3 +169,25 @@ textarea::placeholder,input::placeholder{color:#a4b5c8}
 .update-agreement summary {line-height:1.7}
 .schedule-evidence {padding-top:6px;margin-top:7px;border-top:1px solid var(--line)}
 .schedule-evidence .meta {margin-inline-start:6px}
+
+#scanTime{margin-top:4px;overflow-wrap:anywhere;line-height:1.5}
+#scanTime.warn{color:var(--warn)}
+
+.task-tabs{justify-content:space-between;gap:4px;flex-wrap:wrap}
+.task-tabs button.flat{font-size:13px}
+.task-section h2{margin:12px 0 6px}
+.task-card{padding:0;overflow-wrap:anywhere}
+.task-card>:is(button,div){display:block;width:100%;text-align:left;padding:9px 11px}
+.task-card button{background:none;border-color:transparent;overflow-wrap:anywhere}
+.task-card button:hover{border-color:var(--blue)}
+.task-card>.talk-floor{font-size:13px;margin:0 12px 8px}
+.task-status,.task-next{display:block;font-size:13px;font-weight:500}
+.task-status{color:var(--blue);margin-top:5px}
+.task-card strong{font-size:14px;line-height:1.45}
+.proposal-focus{padding:10px 11px;font-size:13px;line-height:1.55}
+.proposal-focus :is(h2,h3){font-size:14px;margin:0 0 6px}
+.proposal-focus h3{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+.proposal-focus dl{display:grid;grid-template-columns:minmax(4em,30%) minmax(0,1fr);gap:6px 9px;margin:0}
+.proposal-focus dt{color:var(--sub)}
+.proposal-focus dd{margin:0;white-space:pre-line;font-variant-numeric:tabular-nums}
+.proposal-focus .talk-floor{margin-inline-start:6px}

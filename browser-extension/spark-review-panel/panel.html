@@ -29,12 +29,13 @@
     <button type="button" class="tour-launch" data-spark-tour="panel" aria-haspopup="dialog" hidden>新手教程</button>
     <span class="space"></span>
     <button id="follow" class="flat" aria-pressed="true">跟随 Talk</button>
-    <button id="reload" class="flat">刷新</button>
+    <button id="reload" class="flat" title="重载工作台数据，不扫描论坛">重载</button>
   </div>
   <div class="row meta" id="member" hidden>
     <span id="who"></span><span class="space" id="place"></span>
     <button id="logout" class="flat">退出</button>
   </div>
+  <div id="scanTime" class="meta" role="status" hidden></div>
   <section id="room" hidden aria-label="委员会会议">
     <div class="row">
       <button id="meet" class="primary">会议模式</button>

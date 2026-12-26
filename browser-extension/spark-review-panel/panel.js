@@ -87,10 +87,25 @@ async function api(path, body, csrf) {
   }
   return data;
 }
+function scanTime(info) {
+  const el=$('scanTime');
+  el.hidden=!info;
+  if (!info) {el.textContent=''; return}
+  const last=new Date(info.last_success_at||'');
+  const stamp=Number.isFinite(last.valueOf())?'论坛快照 '+last.toLocaleString('zh-CN',{
+    timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
+  })+' 北京时间':info.has_snapshot?'快照时间未知':'暂无完整论坛快照';
+  const label=info.running?(info.source==='meeting_items'?'更新跟帖中':'扫描中'):
+    ({failed:'上次扫描失败',partial:'上次部分失败'})[info.last_status];
+  el.classList.toggle('warn',!!label&&!info.running);
+  el.textContent=[stamp,label].filter(Boolean).join(' · ');
+  el.title=(!info.running&&label&&info.last_error)||'重载只读取工作台数据，扫描新提案请使用工作台网页。';
+}
 function header() {
   const user = state.user;
   PanelProposal.sync();
   $('member').hidden = !user;
+  scanTime(user?.refresh_status);
   $('home').textContent = !user ? 'Spark 委员会' : state.view === 'list' ? '我的待办' : '‹ 我的待办';
   $('who').textContent = user ? user.member + (user.can_vote ? '' : ' · 联络员') : '';
   const speaking = PanelVoice.listening() || PanelVoice.busy();
@@ -127,12 +142,13 @@ function login() {
   state.user = null;
   state.editor = null;
   state.drafts = [];
+  state.filter = 'todo';
   page('login');
   add(main,'h1','连接委员会工作台');
   add(main,'p','请在工作台窗口中用已绑定的钱包签名。完成后可关闭窗口，直接在论坛旁评审。');
   button(main,'打开钱包登录',async () => {
     await chrome.windows.create({url:BASE+'/', type:'popup', width:660, height:800});
-    status('登录后点击刷新，或返回此侧栏。');
+    status('登录后点击重载，或返回此侧栏。');
   },'primary');
   add(main,'p','侧栏使用当前 Chrome 的登录会话。若已登录仍无法连接，请确认使用同一浏览器配置并允许扩展访问工作台。','meta');
 }
@@ -157,8 +173,17 @@ async function load() {
   // Each agenda topic counts once. Multiple replies for that topic can still
   // require separate reviews, so pending drafts have their own identity.
   user.projects = [...new Map(user.projects.map(p=>[p.topic_id,p])).values()];
+  user.tasks = taskGroups(user);
+  if (!user.tasks && state.filter==='waiting') state.filter='todo';
   state.user = user;
   state.drafts = [];
+  if (user.tasks) {
+    // Same identity and snapshot as the agenda. No need to download the draft bodies.
+    state.drafts=user.tasks.review.map(row=>({
+      id:row.draft_id, topic_id:row.topic_id, title:row.title, reply_week:row.week, reply_number:row.number
+    }));
+    return;
+  }
   if (!PanelMeeting.joined()) {
     // The meeting is usable even when draft retrieval is unavailable.
     try {
@@ -195,6 +220,67 @@ function agendaNote(parent,p) {
     floorLink(note,p.topic_id,p.followup_floor,'核对委员会要求 #'+p.followup_floor);
 }
 const reply = d => '回复 #' + (d.reply_number || d.id);
+
+// The server decides which round is actionable. In particular, leaving a note
+// isn't a vote, and a deadline expiring isn't an approval. Keep historic servers
+// on the previous list rather than inferring either status from a missing field.
+function taskGroups(user) {
+  const t=user.tasks;
+  if (!t || !['vote','review','followup','waiting'].every(k=>Array.isArray(t[k]))) return null;
+  const seen=new Set(), groups={};
+  for (const key of ['vote','review','followup','waiting','reviewed']) {
+    const rows=Array.isArray(t[key]) ? t[key] : [];
+    groups[key]=rows.filter(row=>{
+      if (!row || (key==='vote' && !user.can_vote) ||
+          (key==='followup' && (user.member!=='xingtianchunyan' || user.can_vote!==false))) return false;
+      const draft=row.kind==='review';
+      if (draft ? !Number.isSafeInteger(row.draft_id) || !TalkBrief.number(row.draft_id) :
+          !TalkBrief.number(row.topic_id)) return false;
+      const identity=draft ? 'draft-'+row.draft_id : 'topic-'+row.topic_id;
+      if (seen.has(identity)) return false;
+      seen.add(identity);
+      return true;
+    });
+  }
+  return groups;
+}
+
+function taskSection(group, label, rows) {
+  if (!rows.length) return;
+  const section=add(main,'section','','task-section');
+  section.dataset.group=group;
+  add(section,'h2',label+' · '+rows.length);
+  for (const row of rows) {
+    const topic=String(row.topic_id), p=project(topic);
+    const draft=row.kind==='review', current=topic===state.talk?.topicId;
+    // The existing handoff only accepts drafts pending for this member.
+    // Never steer a "waiting"/"reviewed" row to a different pending draft.
+    const open=draft ? (group==='review' ? ()=>openDraft(row.draft_id) : null) :
+      p && (()=>openProject(p));
+    const box=add(section,'div','','card task-card'+(current?' current':''));
+    const content=open ? button(box,'',open) : add(box,'div');
+    add(content,'strong',row.title || '#'+topic);
+    const number=draft?'回复 #'+(row.number || row.draft_id):row.number && '第 '+row.number+' 轮';
+    const meta=[current && '当前帖子',TalkBrief.number(topic) && row.title!=='#'+topic && '#'+topic,
+      draft ? row.week : labels[p?.bucket],number,
+      !draft && p && (p.review_week ? '续评 · '+p.review_week : p.review_change || agendaLabel(p))];
+    add(content,'small',meta.filter(Boolean).join(' · '));
+    if (row.status) add(content,'span',row.status,'task-status');
+    if (row.next) add(content,'span',(group==='reviewed'?'到工作台':'')+row.next,'task-next');
+    if (!draft && p?.warning) add(content,'small',p.warning,'warn');
+    if (liaison()) {
+      if (Array.isArray(row.missing) && row.missing.length)
+        add(content,'small',(draft?'未审人':'缺票人')+' · '+row.missing.join('、'),'warn');
+      if (Array.isArray(row.automatic) && row.automatic.length)
+        add(content,'small','超期自动已阅 · '+row.automatic.join('、'));
+    }
+    if (group==='followup' && p) {
+      const floor=TalkBrief.number(p.followup_floor || p.floor);
+      if (floor) floorLink(box,topic,floor,'#'+floor+(p.followup_kind==='pending_timeout'?' 补充要求':floor==='1'?' 主帖':' 申请人'));
+    }
+  }
+}
+
 function list() {
   state.editor=null;
   page('list');
@@ -208,19 +294,50 @@ function list() {
       add(main,'p',old.week+' 期会议取消 · 继续异步评审','meta');
   }
   const cards = state.user.projects;
+  const groups=state.user.tasks;
   const due = cards.filter(liaison() ? needsFollowup : needsVote);
+  const total=groups ? groups.vote.length+groups.review.length+groups.followup.length : due.length+state.drafts.length;
   const nav = add(main,'nav');
-  for (const [value,title] of [['todo','待办 '+(due.length+state.drafts.length)],['all','全部项目'],['done','已处理']]) {
+  const tabs=[['todo','待办 '+total],['all','全部项目'],['done','已处理']];
+  if (groups) {
+    nav.className='task-tabs';
+    tabs.splice(1,0,['waiting','等待他人 '+groups.waiting.length]);
+  }
+  for (const [value,title] of tabs) {
     const tab = button(nav,title,()=>{state.filter=value;list()},'flat');
     tab.setAttribute('aria-pressed', String(value===state.filter));
   }
   const optional=cards.filter(p=>p.review_optional===true && !p.closed && !p.archived).length;
-  if (optional && state.filter!=='done') {
+  if (optional && ['todo','all'].includes(state.filter)) {
     add(main,'p','本周上会 '+cards.length+' 项，含 '+optional+' 项可选评审。'+
       (state.filter==='todo'?'点击「全部项目」查看完整名单。':''),'meta');
   }
+  if (groups && state.filter==='todo') {
+    taskSection('vote','待我表决',groups.vote);
+    taskSection('followup','申请人跟进',groups.followup);
+    taskSection('review','待我核稿',groups.review);
+    if (!total) {
+      add(main,'h2','暂时没有待办');
+      add(main,'p',groups.waiting.length?'可切到「等待他人」核对进度。':'从「全部项目」查看本周进展和委员意见。','meta');
+    }
+  } else if (groups && state.filter==='waiting') {
+    taskSection('waiting','等待他人',groups.waiting);
+    if (!groups.waiting.length) add(main,'h2','暂无等待事项');
+  } else {
+    if (groups && state.filter==='done') taskSection('reviewed','核稿记录',groups.reviewed);
+    listProjects(cards,due);
+  }
+  const active = project(state.talk?.topicId);
+  if (active) {
+    actions.hidden=false;
+    button(actions,'继续当前帖子 →',()=>openProject(active),'primary');
+  }
+}
+function listProjects(cards,due) {
+  const waiting=new Set(state.user.tasks?.waiting.filter(row=>row.kind==='vote').map(row=>String(row.topic_id)));
   const items = state.filter==='todo' ? due : state.filter==='all' ? cards :
-    cards.filter(p=>!awaitingRound(p) && (p.closed || (p.voted && !needsVote(p) && !needsFollowup(p))));
+    cards.filter(p=>!awaitingRound(p) && !waiting.has(p.topic_id) &&
+      (p.closed || (p.voted && !needsVote(p) && !needsFollowup(p))));
   function card(topic,title,detail,open) {
     const current = topic===state.talk?.topicId;
     const el = button(main,title,open,'card'+(current?' current':''));
@@ -240,12 +357,13 @@ function list() {
         const box=add(main,'div','','card followup'+(current?' current':''));
         const open=button(box,'',()=>openProject(p));
         add(open,'span',p.title).title=p.title;
-        add(open,'small',[current?'当前帖子':'',parts[0],parts[1],followupLabel(p),p.warning].filter(Boolean).join(' · '));
+        add(open,'small',[current?'当前帖子':'',parts[0],parts[1],followupLabel(p),p.own_status,p.warning].filter(Boolean).join(' · '));
         // A separate link keeps opening the forum distinct from opening the editor.
         const floor=TalkBrief.number(p.followup_floor || p.floor);
         if (floor) floorLink(box,p.topic_id,floor,'#'+floor+(p.followup_kind==='pending_timeout'?' 补充要求':floor==='1'?' 主帖':' 申请人'));
       } else {
-        parts.push(p.closed?'已发布':p.warning||(p.voted?'已表决':p.floor?'申请人 #'+p.floor:''));
+        if (p.own_status) parts.push(p.own_status,p.closed?'已发布':p.warning||(p.floor?'申请人 #'+p.floor:''));
+        else parts.push(p.closed?'已发布':p.warning||(p.voted?'已表决':p.floor?'申请人 #'+p.floor:''));
         card(p.topic_id,p.title,parts.filter(Boolean).join(' · '),()=>openProject(p));
       }
     }
@@ -255,14 +373,10 @@ function list() {
     for (const d of state.drafts) card(String(d.topic_id),d.title,
       [d.reply_week,reply(d),d.my_approval?'已同意，待完成':'待审阅'].join(' · '),()=>openDraft(d.id));
   }
-  if (!items.length && (state.filter!=='todo'||!state.drafts.length)) {
+  if (!items.length && (state.filter!=='todo'||!state.drafts.length) &&
+      !(state.filter==='done' && state.user.tasks?.reviewed.length)) {
     add(main,'h2',state.filter==='todo'?'暂时没有待办':'暂无项目');
     if (state.filter==='todo') add(main,'p','从「全部项目」查看本周进展和委员意见。','meta');
-  }
-  const active = project(state.talk?.topicId);
-  if (active) {
-    actions.hidden=false;
-    button(actions,'继续当前帖子 →',()=>openProject(active),'primary');
   }
 }
 function floorLink(parent,topic,floor,label) {
@@ -519,6 +633,7 @@ function executionSummary(ex, meeting, topic, parent=main, showAgreement=true, e
     };
     if (funds.length || amounts.length) {
       const block=section('funds','资金与批准依据');
+      if (amounts.length && parent===main && state.user.tasks) add(block,'small','本轮决议前的资金口径');
       for (const [label,...values] of amounts) {
         const row=add(block,'div','','fund-row');
         add(row,'span',label,'meta');
@@ -658,11 +773,12 @@ async function openProject(p,meeting=null) {
     page('project',topic,topic);
     title(p,labels[p.bucket]);
     agendaNote(main,p);
-    button(main,'刷新上会项目',async()=>{
+    button(main,'更新已知项目的跟帖',async()=>{
       status('正在同步本周上会项目…');
-      await api('meeting-items/refresh',{});
+      const result=await api('meeting-items/refresh',{});
+      if (result.status==='busy') return status('已有任务运行中，请稍后重载。');
       await refresh();
-      status();
+      status(result.message||'',result.status==='partial'||result.status==='failed');
     });
     return;
   }
@@ -777,7 +893,14 @@ async function openProject(p,meeting=null) {
       }
     }
     if (meeting) body.meeting=await PanelMeeting.beforeVote(meeting,own);
-    const result=await api('meeting-items/opinions',body);
+    let result;
+    try { result=await api('meeting-items/opinions',body); }
+    catch (error) {
+      if (meeting || error.status!==409) throw error;
+      recover=button(actions,'保留输入并载入新版',loadLatest);
+      save.disabled=true;
+      return status(error.message+' 当前输入已保留。',true);
+    }
     if (meeting) {
       state.dirty=false;
       own=result.items.find(item=>item.username===data.username);
@@ -802,10 +925,25 @@ async function openProject(p,meeting=null) {
     }
     status('已提交 · '+p.title+(choice?' · 计入'+countedAs(choice):' · 仅留言'));
   },'primary');
+  // Keep the rejected text in this signed-in sidebar only. Never retry a stale
+  // vote with a freshly fetched revision, even when the user edited only the note.
+  let recover,backup;
+  async function loadLatest() {
+    if (PanelVoice.busy() || PanelVoice.listening()) return status('请先结束语音输入并核对转写。');
+    const funding=globalThis.PartialSettlement?.label({decision:choice,budget:amount(),
+      budget_basis:budget?.partial?.basis()}) || amount();
+    const text=[week+' 起',choice||'仅留言',funding].filter(Boolean).join(' · ')+'\n'+note.value;
+    if (text!==backup) {
+      PanelMeeting.preserve(topic,p.title,data.number,text);
+      backup=text;
+    }
+    await refresh();
+    if (state.user?.member===data.username) status('已载入新版。可展开「已保留未提交意见」对照，核对后再提交。');
+  }
   function update() {
     const savedBasis=own?.decision==='部分通过并结项'&&own?.budget?own.budget_basis||'legacy':'';
     const basisChanged=!!budget?.partial&&budget.partial.basis()!==savedBasis;
-    save.disabled=(!choice&&!note.value.trim()) || (!!meeting && own && !own.origin_week && !basisChanged &&
+    save.disabled=!!recover || (!choice&&!note.value.trim()) || (!!meeting && own && !own.origin_week && !basisChanged &&
       choice===(own.decision||'') && amount()===(own.budget||'') && note.value===(own.note||''));
     save.textContent=save.disabled && meeting && own && !own.origin_week && (choice||note.value.trim()) ?
       '已提交 · 可继续修改' : choice?'提交第 '+data.number+' 轮评审':own?.decision?'改为仅留言':'提交留言';
@@ -833,49 +971,46 @@ function workbenchTab(tab,owner) {
 async function openDraft(id) {
   if (!Number.isSafeInteger(id) || !/^[1-9]\d{0,14}$/.test(id)) throw Error('草稿编号无效');
   const opened=await focusDraftTab('#review-draft-'+id);
-  if (!opened) status('请先完成工作台中的操作或保存修改，再点击待审稿。',true);
+  if (!opened) status('工作台暂不能切换，已保留原页面。请先保存或完成当前操作，再点击待审稿。',true);
   else if (!state.user.build_version) status('旧版工作台请手动进入「审阅队列」。');
 }
 
 async function focusDraftTab(fragment) {
+  if (!/^#review-draft-[1-9]\d{0,14}$/.test(fragment)) throw Error('草稿编号无效');
+  const draftId=Number(fragment.slice('#review-draft-'.length));
   const owner=await chrome.windows.getCurrent();
-  // Exclude wallet popups. Query by window type so uncommitted URLs are included.
-  const tabs=(await chrome.tabs.query({windowType:'normal'})).filter(tab=>workbenchTab(tab,owner));
+  const find=async()=> (await chrome.tabs.query({windowType:'normal'})).filter(t=>workbenchTab(t,owner));
   const rank=tab=>2*Number(tab.windowId===owner.id)+Number(!!tab.active);
+  const tabs=await find();
   tabs.sort((a,b)=>rank(b)-rank(a) || (b.lastAccessed||0)-(a.lastAccessed||0));
+  async function focus(tab){
+    await chrome.tabs.update(tab.id,{active:true});
+    if(tab.windowId!==owner.id) await chrome.windows.update(tab.windowId,{focused:true});
+  }
   let held;
   for (const tab of tabs) {
-    const check=await chrome.tabs.sendMessage(tab.id,{type:'check-draft-navigation'},{frameId:0})
-      .catch(()=>null); // Tabs opened before installing the extension have no bridge.
+    const before=workbenchTab(tab,owner);
+    if(before.authorizing||before.pending||tab.status==='loading'){
+      held??=tab;
+      if(before.pending?.hash===fragment){await focus(tab);return true}
+      continue;
+    }
+    const response=await chrome.tabs.sendMessage(tab.id,{type:'open-pending-draft',draftId},{frameId:0})
+      .catch(()=>null);
     const current=await chrome.tabs.get(tab.id).catch(()=>null);
-    const target=workbenchTab(current,owner);
-    if (!target) continue;
-    const {page,pending,authorizing}=target;
-    if (check?.blocked || authorizing) {
-      held ??= current;
+    const after=workbenchTab(current,owner);
+    if (!after) continue;
+    // No bridge, a legacy page, a timeout or an edit all mean "do not navigate".
+    if(response?.accepted!==true||response.blocked||after.pending||after.authorizing){
+      held??=current;
       continue;
     }
-    const update={active:true};
-    if (pending?.hash!==fragment) {
-      // The workbench reads and clears the fragment at startup only. Vary the
-      // query so Chrome loads the document even on consecutive draft clicks.
-      update.url=BASE+(page.search || page.pathname!=='/' ? '/' : '/?panel=review')+fragment;
-    }
-    try {
-      await chrome.tabs.update(tab.id,update);
-    } catch (error) {
-      if (workbenchTab(await chrome.tabs.get(tab.id).catch(()=>null),owner)) throw error;
-      continue;
-    }
-    if (current.windowId!==owner.id) await chrome.windows.update(current.windowId,{focused:true});
+    await focus(current);
     return true;
   }
-  // If every workbench is busy, bring the first one forward without reloading it.
-  if (held && workbenchTab(await chrome.tabs.get(held.id).catch(()=>null),owner)) {
-    await chrome.tabs.update(held.id,{active:true});
-    if (held.windowId!==owner.id) await chrome.windows.update(held.windowId,{focused:true});
-    return false;
-  }
+  const remaining=await find();
+  const existing=remaining.find(t=>t.id===held?.id)||remaining[0];
+  if(existing){await focus(existing);return false}
   await chrome.tabs.create({windowId:owner.id,url:BASE+'/'+fragment,active:true});
   return true;
 }
@@ -915,6 +1050,8 @@ $('home').onclick=()=>task(async()=>{
 });
 $('reload').onclick=()=>task(async()=>{
   if(PanelMeeting.joined())return PanelMeeting.refresh();
+  if(state.dirty||PanelVoice.listening()||PanelVoice.busy())
+    return status('已保留当前输入，请先完成语音或提交意见再重载。');
   if(await canLeave()) await refresh();
 });
 $('follow').onclick=()=>task(async()=>{

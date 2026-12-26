@@ -15,14 +15,33 @@
       // Web page messages below never forward these commands.
       if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('panel.html') ||
           location.origin !== 'https://spark-workbench-pilot-production.up.railway.app') return false;
-      if (message.type === 'check-draft-navigation') {
-        // A document navigation would interrupt active editing or a joined meeting.
-        // Return only the guard state, never the editor contents.
-        const blocked = !!document.querySelector(
+      if (message.type === 'check-draft-navigation' || message.type === 'open-pending-draft') {
+        const blocked = document.documentElement?.dataset?.sparkUnsaved === '1' || !!document.querySelector(
           'dialog[open], #reviewSave:enabled, #reviewAddManual:disabled, .live-strip:not([hidden])'
         ) || document.querySelector('.mi-opinion-status')?.textContent === '尚未提交';
-        respond({blocked});
-        return false;
+        if (blocked || message.type === 'check-draft-navigation') {
+          respond({blocked});
+          return false;
+        }
+        if (!Number.isSafeInteger(message.draftId) || !/^[1-9]\d{0,14}$/.test(message.draftId)) {
+          respond({blocked:true});
+          return false;
+        }
+        const requestId=crypto.randomUUID();
+        function finish(accepted) {
+          clearTimeout(timer);
+          window.removeEventListener('message',answer);
+          respond({blocked:!accepted,accepted});
+        }
+        function answer(event) {
+          const data=event.data;
+          if (event.source===window && event.origin===location.origin && data?.source==='spark-workbench' &&
+              data.type==='draft-handoff' && data.requestId===requestId) finish(data.accepted===true);
+        }
+        const timer=setTimeout(()=>finish(false),1600);
+        window.addEventListener('message',answer);
+        toPage('open-pending-draft',{requestId,draftId:message.draftId});
+        return true;
       }
       if (message.type === 'check-logout') { respond({ok:true}); return false; }
       if (message.type !== 'wallet-logout' || typeof message.csrf !== 'string' || !message.csrf) return false;
