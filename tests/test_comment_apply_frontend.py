@@ -115,6 +115,34 @@ class CommentApplyFrontend(unittest.TestCase):
         self.assertTrue(page.locator("#publicationPlan").is_hidden())
         self.assertIn("实际发帖", page.locator("#publicationDate").text_content())
 
+    def test_comment_and_reopen_use_the_displayed_round_and_keep_local_input_on_conflict(self):
+        page = self.page
+        self.show(dict(DRAFT, comments=[dict(FIRST, can_adopt=False)]), "hanssen")
+        self.status, self.response = 409, {"error": "审阅记录已变化"}
+        row = page.locator('[data-comment-id="11"]')
+        row.get_by_role("button", name="编辑", exact=True).click()
+        page.locator("#reviewCommentText").fill("未保存的修改")
+        page.locator("#reviewCommentForm [type=submit]").click()
+        page.wait_for_function("!reviewBusy && $('#reviewCommentError').textContent.includes('已变化')")
+        self.assertTrue(page.locator("#reviewCommentDialog").is_visible())
+        self.assertEqual(page.locator("#reviewCommentText").input_value(), "未保存的修改")
+        self.assertEqual(self.calls[-1][0], "/api/drafts/comment/update")
+        self.assertEqual(self.calls[-1][1]["round_token"], "t1")
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#reviewCommentCancel").click()
+        page.locator("#reviewCommentDialog").wait_for(state="hidden")
+        page.once("dialog", lambda dialog: dialog.accept())
+        row.get_by_role("button", name="删除", exact=True).click()
+        page.wait_for_function("!reviewBusy && $('#reviewEditStatus').textContent.includes('已变化')")
+        self.assertEqual(self.calls[-1], ("/api/drafts/comment/delete",
+                                         dict(id=12, revision="r1", comment_id=11, round_token="t1")))
+        self.assertIn("Please share a demo.", row.inner_text())
+        self.show(dict(DRAFT, viewer_status="reviewed", round_token="t2"), "hanssen")
+        page.locator("#reviewMark").click()
+        page.wait_for_function("!reviewBusy")
+        self.assertEqual(self.calls[-1], ("/api/drafts/reopen", dict(id=12, round_token="t2")))
+        self.assertEqual(page.evaluate("reviewDocument.viewer_status"), "reviewed")
+
     def test_wording_selection_and_peer_apply(self):
         page = self.page
         self.show(dict(DRAFT, comments=[]), "hanssen")

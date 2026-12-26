@@ -4,10 +4,23 @@ import json
 import os
 
 from . import approval_notice, business_records, execution_decisions, execution_funds, legacy, meeting_drafts, pending_timeout
-from .storage import ReviewConflict
+from .storage import ReviewConflict, checksum
 
 _FIELDS = ("project", "decision", "round", "budget", "note", "main_post_url", "talk_url")
 _PREFIX = "minute_memo:"
+
+
+def revisions(meetings):
+    """Version the original documents before projecting votes and automatic minutes."""
+    return {"meetings_revision": checksum(meetings), "meeting_revisions": {
+        str(m["id"]): checksum(m) for m in meetings if m.get("id") and not m.get("automatic")}}
+
+
+def checked_meeting(meetings, meeting_id, revision):
+    matches = [m for m in meetings if str(m.get("id")) == meeting_id and not m.get("automatic")]
+    if len(matches) != 1 or not revision or checksum(matches[0]) != revision:
+        raise ReviewConflict("原纪要已更新或缺少版本，未写入。请保留手头修改，再刷新核对最新版。")
+    return matches[0]
 
 
 def memos(conn):

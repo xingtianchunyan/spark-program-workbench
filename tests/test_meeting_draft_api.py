@@ -308,6 +308,159 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertNotRegex(plain, r"(?m)^4\. ")
         return opening, funding
 
+    def test_opinion_plan_keeps_other_topics_when_execution_requires_confirmation(self):
+        from spark_web import agenda_rounds
+
+        week = "2026-12-23"
+        def fetch(topic_id):
+            return dict(id=int(topic_id), title=f"Example {topic_id}",
+                        tags=["In-Progress"] if str(topic_id) == "101" else [])
+        with self.store.transaction() as conn:
+            agenda_rounds.write(conn, "101", week, dict(number=1, bucket="in_progress",
+                                                       execution_override="milestone"))
+        for user in ("hanssen", "zz_tovarishch"):
+            self.store.save_meeting_opinion("202", week, user, "拒绝", "需求缺少独立验证")
+        with patch.object(server.legacy, "fetch_topic", side_effect=fetch):
+            for user in ("hanssen", "zz_tovarishch"):
+                self.store.save_meeting_opinion("101", week, user, "通过评审", "同意", review_scene="milestone")
+                status, plan = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+                self.assertEqual(status, 200, plan)
+                rows = {row["topic_id"]: row for row in plan["items"]}
+                self.assertEqual((plan["ready"], rows["202"]["selected"]), (1, True))
+                row = rows["101"]
+                self.assertEqual((row["status"], row["selected"]), ("needs_review", False))
+                self.assertIn("周纪要", row["error"])
+                status, err = self.call("/api/ai/draft", dict(topic_id="101", opinion_week=week,
+                                        template=role_reply_templates.AUTO_TEMPLATE, opinion_batch=True,
+                                        opinion_fingerprint=row["committee_opinions"]["fingerprint"]))
+                self.assertEqual(status, 400, err)
+        self.assertFalse(self.ai_calls)
+
+    def test_opinion_execution_reuses_the_confirmed_milestone_and_automatic_progress_minutes(self):
+        from spark_web import agenda_rounds, weekly_minutes
+
+        week = "2026-12-23"
+        cases = (("101", "milestone", "通过评审", "M2 的演示与交付物均已核对。"),
+                 ("202", "progress", "提醒更新", "请更新测试进展。"))
+        for topic, scene, decision, note in cases:
+            with self.store.transaction() as conn:
+                agenda_rounds.write(conn, topic, week, dict(number=1, bucket="in_progress",
+                                    title="Project " + topic, execution_override=scene, execution_scene=scene))
+            for user in ("hanssen", "zz_tovarishch"):
+                self.store.save_meeting_opinion(topic, week, user, decision, note, review_scene=scene)
+        with self.store.transaction() as conn:
+            self.assertEqual([r["decision"] for r in weekly_minutes.resolutions(conn, week)], ["提醒更新"])
+            weekly_minutes.confirm(conn, "101", week, "xingtianchunyan",
+                                   dict(decision="通过评审", review_scene="milestone",
+                                        milestone_id="M2", note=cases[0][3]), server.utcnow())
+        with patch.object(server.legacy, "fetch_topic", side_effect=lambda t: dict(
+                id=int(t), title="Project " + str(t), tags=["In-Progress"])):
+            status, plan = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertEqual(status, 200, plan)
+            rows = {row["topic_id"]: row for row in plan["items"]}
+            for topic, scene, decision, _ in cases:
+                row = rows[topic]
+                self.assertTrue(row["selected"], row)
+                self.assertEqual(row["draft_situation"]["recorded_decision"], decision)
+                status, result = self.call("/api/ai/draft", dict(topic_id=topic, opinion_week=week,
+                    opinion_fingerprint=row["committee_opinions"]["fingerprint"],
+                    template=row["template"], opinion_batch=True, knowledge_mode="off"))
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["draft_context"]["draft_situation"], row["draft_situation"])
+                basis = self.store.review_document(result["draft_id"])["basis"]
+                self.assertEqual(basis["meeting_id"], "async-" + week)
+                self.assertEqual(basis["resolution"]["review_scene"], scene)
+                self.assertEqual(basis["resolution"]["funding_action"], "none")
+                self.assertTrue(result["content"].strip())
+                if topic == "101":
+                    self.assertIn("M2", result["content"])
+
+    def test_skipped_or_deferred_ballots_cannot_create_a_formal_draft_without_a_host(self):
+        from spark_web import agenda_rounds, weekly_minutes
+
+        week = "2026-12-23"
+        with self.store.transaction() as conn:
+            for topic in ("101", "202"):
+                agenda_rounds.write(conn, topic, week, dict(number=1, bucket="pre_review", title="Example"))
+        for topic in ("101", "202"):
+            for user in ("hanssen", "zz_tovarishch"):
+                self.store.save_meeting_opinion(topic, week, user, "拒绝", "缺少独立使用场景。")
+        with self.store.transaction() as conn:
+            weekly_minutes.preserve_skipped_ballot(conn, "101", week)
+            weekly_minutes.defer(conn, "202", week)
+        with patch.object(server.legacy, "fetch_topic", side_effect=lambda t: dict(self.pre_review_fixture(), id=int(t))):
+            status, plan = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertEqual(status, 200, plan)
+            self.assertEqual(plan["total"], 2)
+            for row in plan["items"]:
+                self.assertEqual((row["status"], row["selected"]), ("needs_review", False))
+                status, err = self.call("/api/ai/draft", dict(topic_id=row["topic_id"], opinion_week=week,
+                    template=role_reply_templates.AUTO_TEMPLATE))
+                self.assertEqual(status, 400, err)
+                self.assertIn("主持人", err["error"])
+        self.assertFalse(self.ai_calls)
+
+    def test_opinion_plan_and_generation_reject_contrary_minutes_for_the_same_round(self):
+        from spark_web import agenda_rounds
+
+        week = "2026-11-25"
+        row = self.meeting["resolutions"][0]
+        for user in ("hanssen", "zz_tovarishch"):
+            self.store.save_meeting_opinion("101", week, user, "拒绝", "需求缺少独立验证")
+        with patch.object(server.legacy, "fetch_topic", return_value=self.pre_review_fixture()):
+            status, plan = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertEqual(status, 200, plan)
+            current = plan["items"][0]
+            self.assertEqual((current["status"], current["selected"]), ("needs_review", False))
+            self.assertIn("冲突", current["error"])
+            payload = dict(topic_id="101", opinion_week=week, template=role_reply_templates.AUTO_TEMPLATE,
+                           opinion_fingerprint=current["committee_opinions"]["fingerprint"])
+            for batch in (False, True):
+                status, err = self.call("/api/ai/draft", dict(payload, opinion_batch=batch))
+                self.assertEqual(status, 400, err)
+                self.assertIn("冲突", err["error"])
+            self.assertEqual(self.ai_calls, [])
+            self.assertEqual(self.store.review_drafts(), [])
+            with self.store.transaction() as conn:
+                agenda_rounds.write(conn, "101", week, dict(number=2, bucket="pre_review"))
+            self.assertEqual(row["round"], "R1")
+            status, plan = self.call("/api/ai/opinion-drafts/plan", {"week": week})
+            self.assertTrue(plan["items"][0]["selected"], plan)
+            def save_current_minutes(*args, **kwargs):
+                row["round"] = "第 2 轮"
+                return "Do not save this result.", None
+            with patch.object(self.tracker, "call_ai_api", side_effect=save_current_minutes):
+                status, err = self.call("/api/ai/draft", payload)
+            self.assertEqual(status, 409, err)
+            self.assertIn("纪要", err["error"])
+            self.assertEqual(self.store.review_drafts(), [])
+
+    def test_formal_opinion_requires_confirmation_and_a_public_reason_on_the_same_side(self):
+        week = "2026-12-23"
+        path = "/api/ai/opinion-drafts/plan"
+        with patch.object(server.legacy, "fetch_topic", return_value=self.pre_review_fixture()):
+            self.store.save_meeting_opinion("101", week, "hanssen", "拒绝", "只有一票")
+            status, err = self.call("/api/ai/draft", dict(topic_id="101", opinion_week=week,
+                                    template=role_reply_templates.AUTO_TEMPLATE, draft_outcome="rejected"))
+            self.assertEqual(status, 400, err)
+            self.assertIn("review_confirmation", err)
+            for decision in ("拒绝", "待定"):
+                self.store.save_meeting_opinion("101", week, "hanssen", decision, "")
+                self.store.save_meeting_opinion("101", week, "zz_tovarishch", decision, "仅供内部：不要外传")
+                self.store.save_meeting_opinion("101", week, "yixiu.ckbfans.bit", "通过", "已有两个实际客户。")
+                self.store.save_meeting_opinion("101", week, "xingtianchunyan", "", "参考其他产品")
+                row = self.call(path, {"week": week})[1]["items"][0]
+                self.assertEqual((row["status"], row["selected"]), ("needs_review", False), row)
+                self.assertIn("理由", row["error"])
+                payload = dict(topic_id="101", opinion_week=week, template=role_reply_templates.AUTO_TEMPLATE,
+                               opinion_fingerprint=row["committee_opinions"]["fingerprint"])
+                for batch in (False, True):
+                    status, err = self.call("/api/ai/draft", dict(payload, opinion_batch=batch))
+                    self.assertEqual(status, 400, err)
+                    self.assertIn("理由", err["error"])
+            self.assertEqual(self.ai_calls, [])
+            self.assertEqual(self.store.review_drafts(), [])
+
     def test_initial_review_uses_same_formal_template_for_single_and_batch(self):
         topic = self.pre_review_fixture()
         week = "2026-12-09"
@@ -1646,24 +1799,29 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(previous["items"][0]["decision"], "")
         self.assertEqual(self.call(path, {**payload, "decision": "通过", "note": "认可验证方式"})[0], 403)
         self.assertEqual(self.call(path, {**payload, "budget": "40%", "note": "模拟金额"})[0], 403)
-        status, message = self.call(path, {**payload, "note": "认可验证方式"})
+        self.assertEqual(self.call(path, {**payload, "note": "无版本的旧页面"})[0], 409)
+        status, message = self.call(path, {**payload, "note": "认可验证方式", "material": previous["material"]})
         self.assertEqual((status, message["votes"]), (200, {}))
         old = {**payload, "decision": "待定 · 需补证"}
         self.assertEqual(self.call(path, old, token=token)[0], 400)
         self.store.save_meeting_opinion("101", payload["week"], "hanssen", old["decision"], "旧记录")
-        status, kept = self.call(path, {**old, "note": "保留原选择"}, token=token)
+        url = path + "?topic_id=101&week=2026-12-02"
+        fresh = self.call(url, token=token)[1]
+        status, kept = self.call(path, {**old, "note": "保留原选择", "material": fresh["material"]}, token=token)
         self.assertEqual((status, kept["votes"]), (200, {"待定": 1}))
-        status, second = self.call(path, {**payload, "decision": "待定 · 偏拒绝", "counted_as": "通过"}, token=token)
+        status, second = self.call(path, {**payload, "decision": "待定 · 偏拒绝", "counted_as": "通过",
+                                          "material": kept["material"]}, token=token)
         self.assertEqual(second["votes"], {"拒绝": 1})
         self.assertEqual(second["leaning_votes"], {"拒绝": 1})
         self.assertEqual(second["majority"], "")
         self.assertEqual(second["ballot_rules"]["options"]["拒绝"]["choice"], "拒绝 · 偏 Pending")
         self.assertEqual(status, 200, second)
         self.assertTrue(second["can_vote"])
-        self.assertEqual(self.call(path, {**payload, "decision": "待定", "note": "请核对预算",
-                                         "username": "xingtianchunyan"}, token=token)[0], 200)
-        self.assertEqual(self.call(path, {**payload, "decision": "拒绝", "note": "验收不清楚"}, token=token)[0], 200)
-        url = path + "?topic_id=101&week=2026-12-02"
+        status, third = self.call(path, {**payload, "decision": "待定", "note": "请核对预算",
+                                         "material": second["material"], "username": "xingtianchunyan"}, token=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.call(path, {**payload, "decision": "拒绝", "note": "验收不清楚",
+                                         "material": third["material"]}, token=token)[0], 200)
         self.assertEqual(self.call(url, authenticated=False)[0], 401)
         status, data = self.call(url)
         self.assertEqual(status, 200)

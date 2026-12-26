@@ -12,7 +12,7 @@
   const pane=$('#meetingEditor');
   const onEdit=e=>{
     if(e.target.closest('#meetingSource')||dirty)return;
-    dirty=true;
+    dirty=true;window.SparkEdits?.sync();
     if(currentWeek()){
       message.textContent='原纪要有未保存的修改，请先保存或放弃修改。';
       draw();
@@ -169,7 +169,7 @@
     if(busy||checking)return;
     if(week.week===activeWeek)return;
     if(dirty&&!confirm('当前纪要有未保存的修改，仍要切换吗？'))return;
-    dirty=false;currentMeeting=week.meeting_ids[0]||'';
+    dirty=false;window.SparkEdits?.sync();currentMeeting=week.meeting_ids[0]||'';
     activeWeek='';render(false,week.week);
   }
 
@@ -177,6 +177,11 @@
     const weeks=state.weeks;
     const byId=weeks.find(w=>w.meeting_ids.includes(String(currentMeeting)));
     const week=weeks.find(w=>w.week===requested)||byId||currentWeek()||weeks[0];
+    if(dirty&&editorId&&String(currentMeeting)===editorId&&
+        (!byId||byId.week!==activeWeek||!meetingById(editorId))){
+      message.textContent='原纪要已被移除或移动，输入仍保留。请复制修改后再放弃本地编辑。';
+      return;
+    }
     const changed=activeWeek!==week?.week;
     if(changed){
       selected.clear();results.clear();activeWeek=week?.week||'';
@@ -227,7 +232,7 @@
       source.replaceChildren(...raw.map(x=>new Option((x.automatic?'自动汇总':'手动纪要')+' · '+x.date+' · '+x.title,x.id)));
       source.value=currentMeeting;
       $('#meetingSourceLabel').hidden=raw.length<2;
-      renderMeetingEditor(m,!changed&&preserve&&dirty&&editorId===currentMeeting);
+      renderMeetingEditor(m,!changed&&dirty&&editorId===currentMeeting);
       editorId=currentMeeting;
     }else{editorId='';dirty=false}
     draw();
@@ -235,7 +240,7 @@
 
   $('#discardMeeting').onclick=()=>{
     if(!confirm('放弃尚未保存的修改？'))return;
-    dirty=false;message.textContent='';render(false);
+    dirty=false;message.textContent='';render(false);window.SparkEdits?.sync();
   };
   $('#weeklyAll').onclick=()=>{
     const rows=currentWeek().rows.filter(eligible);
@@ -276,7 +281,7 @@
     const week=currentWeek(),options=draftGenerationOptions();
     const rows=week.rows.filter(row=>eligible(row)&&selected.get(row.key)===row.revision);
     if(!rows.length)return;
-    busy=meetingDraftBusy=true;renderMeetingDraftPlan();
+    busy=meetingDraftBusy=true;window.SparkEdits?.sync();renderMeetingDraftPlan();
     let done=0,failed=0,cancelled=0;
     try{
       // Plan each checked source separately. One stale item must not block the remaining week.
@@ -299,7 +304,7 @@
       message.textContent='已进入审阅队列 '+done+' 项 · 失败 '+failed+' 项 · 取消 '+cancelled+' 项';
       if(done)await loadReviewBadge();
     }finally{
-      busy=meetingDraftBusy=false;draw();renderMeetingDraftPlan();
+      busy=meetingDraftBusy=false;window.SparkEdits?.sync();draw();renderMeetingDraftPlan();
     }
   };
 
@@ -459,6 +464,7 @@
       if(busy||checking)return;
       if(!same&&dirty&&!confirm('当前纪要有尚未保存的修改，仍要切换吗？'))return;
       if(!switchView('meetings'))return;
+      if(!same){dirty=false;window.SparkEdits?.sync()}
       Object.assign(state,data);
       render(same,week.week);
       if(action==='drafts'){
@@ -511,7 +517,7 @@
     });
   }
   window.SparkMinutes={open,render,currentWeek,markdown,exportWeek,reviewSuggestion,progress:()=>progress,editing:()=>dirty||checking||busy,
-    loaded:()=>{dirty=false}};
+    hasEdits:()=>dirty||busy,loaded:()=>{dirty=false;window.SparkEdits?.sync()}};
   // Workbench data can arrive before this script has loaded.
   if(state?.weeks&&window.MinutesTable)renderMeetings(true);
 })();

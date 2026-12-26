@@ -30,6 +30,40 @@ def index(result):
 
 
 class Classification(unittest.TestCase):
+    def test_requests_for_an_installment_or_changes_are_actionable(self):
+        for text in ("申请第二笔请款。", "申请二期请款 20%。", "请发放中期款。"):
+            with self.subTest(text=text):
+                row = replay(observe(post(2, text)))
+                self.assertTrue(row["needs_reply"] and row["payment_requested"])
+                self.assertEqual(row["scene"], "milestone")
+        for text in ("申请延期两周。", "申请调整交付范围。", "申请范围调整。",
+                     "I would like to request a two-week extension.", "Extension request",
+                     "We request a change to the scope."):
+            with self.subTest(text=text):
+                row = replay(observe(post(2, text)))
+                self.assertTrue(row["needs_reply"])
+                self.assertFalse(row["payment_requested"])
+                self.assertEqual(row["scene"], "progress")
+                self.assertIn("变更", row["reason"])
+                self.assertEqual(index(row)[2]["matters"], {"change": "open"})
+        for text in ("本周不请款。", "无需申请延期。", "下周再申请调整范围。", "我计划申请延期两周。",
+                     "上次请款已处理。", "We will request an extension later.", "Implemented a browser extension."):
+            with self.subTest(text=text):
+                self.assertFalse(replay(observe(post(2, text)))["requests"])
+
+    def test_only_unqualified_courtesies_are_excluded(self):
+        for text in ("收到，谢谢！", "非常感谢！", "感谢各位委员的支持！", "Thanks, everyone!",
+                     "Thanks for the clarification!", "Thank you for your feedback!"):
+            self.assertTrue(signals.is_courtesy(text), text)
+            self.assertTrue(observe(post(2, text))["events"][0]["courtesy"])
+        for text in ("谢谢，申请延期两周。", "谢谢，已补件。", "Thank you! M1 delivered.",
+                     "谢谢！ https://example.org/demo", "Thanks?"):
+            self.assertFalse(signals.is_courtesy(text), text)
+        for rich in ('<pre>print(1)</pre>', '<img src="image">', '<a href="https://example.org">demo</a>'):
+            p = dict(post(2, "Thanks"), cooked="Thanks!" + rich)
+            self.assertFalse(signals.is_courtesy("Thanks!", p))
+            self.assertFalse(observe(p)["events"][0]["courtesy"])
+
     def test_future_offers_and_url_parameters(self):
         for text in ("Then we check whether the three rules are present in the file:",
                      "and explain how the feedback informs the final milestone.",
@@ -94,6 +128,60 @@ class Classification(unittest.TestCase):
 
 
 class Resolution(unittest.TestCase):
+    def test_review_and_payout_on_one_floor_can_be_answered_in_either_order(self):
+        source = observe(post(2, "请验收 M1 并拨付第二笔资金。"))
+        original = deepcopy(source)
+        initial = replay(source)
+        self.assertEqual(index(initial)[2]["matters"], {"review": "open", "payment": "open"})
+        self.assertIn("验收与请款", initial["reason"])
+        for first, remaining, last in (("通过评审", "payment", "同意拨款"), ("同意拨款", "review", "通过评审")):
+            with self.subTest(first=first):
+                replies = [dict(floor=3, request_floor="2", decision=first)]
+                row = replay(source, publications=replies)
+                self.assertTrue(row["needs_reply"])
+                self.assertEqual(row["payment_requested"], remaining == "payment")
+                self.assertEqual((row["request_floor"], row["request_hash"]), ("2", initial["request_hash"]))
+                item = index(row)[2]
+                self.assertEqual((item["status"], item["kind"]), ("open", remaining))
+                self.assertEqual(item["matters"][remaining], "open")
+                self.assertIn("请款仍待处理" if remaining == "payment" else "验收仍待处理", item["resolution"])
+                self.assertNotIn("payment_floor", item)
+                duplicate = dict(replies[0], floor=4)
+                self.assertTrue(replay(source, publications=replies + [duplicate])["needs_reply"])
+                row = replay(source, publications=replies + [dict(floor=5, request_floor="2", decision=last)])
+                self.assertFalse(row["needs_reply"])
+                item = index(row)[2]
+                self.assertEqual(item["matters"], {"review": "handled", "payment": "handled"})
+                self.assertEqual({item["review_reply_floor"], item["funding_reply_floor"]}, {"3", "5"})
+                self.assertNotIn("payment_floor", item)
+        self.assertEqual(source, original)
+
+    def test_only_explicit_combination_closes_both_and_an_unrelated_choice_closes_neither(self):
+        source = observe(post(2, "请验收 M1 并拨付第二笔资金。"))
+        for decision, action, pending in (("通过评审 + 同意拨款", "", False), ("通过评审", "approve", False),
+                                          ("通过评审", "none", True), ("通过评审", "", True)):
+            pub = dict(floor=3, request_floor="2", decision=decision, budget="20%", funding_action=action)
+            result = replay(source, publications=[pub])
+            self.assertEqual(result["needs_reply"], pending)
+            self.assertNotIn("payment_floor", index(result)[2])
+        for text, other in (("请验收 M2。", "同意拨款"), ("第二笔请款。", "通过评审")):
+            pub = dict(floor=3, request_floor="2", decision=other)
+            self.assertTrue(replay(observe(post(2, text)), publications=[pub])["needs_reply"])
+
+    def test_explicit_supplement_reopens_only_matching_request(self):
+        posts = [post(2, "请验收 M1 并拨付第二笔资金。"), post(3, "请补件。", committee=True, reply=2)]
+        for text in ("已补件，请查收。", "按要求已补交附件。", "已按要求补充，请查收。", "已上传附件，请查收。",
+                     "I have uploaded the requested files."):
+            with self.subTest(text=text):
+                row = replay(observe(*posts, post(4, text, reply=3)))
+                self.assertEqual(row["request_floor"], "4")
+                self.assertEqual(index(row)[4]["origin_floor"], "2")
+                self.assertTrue(row["needs_reply"] and row["payment_requested"])
+                self.assertEqual(index(row)[4]["matters"], {"review": "open", "payment": "open"})
+        for text in ("收到，谢谢！", "下周再补件。", "请问需要补充哪些材料？", "我计划提交补充材料。"):
+            row = replay(observe(*posts, post(4, text, reply=3)))
+            self.assertEqual(index(row)[2]["status"], "waiting")
+
     def test_approval_without_target_and_a_different_milestone_cannot_close_one_request(self):
         result = replay(observe(post(2, "Please review M2."), post(3, "M1已通过验收。", committee=True)))
         self.assertEqual(index(result)[2]["status"], "open")
@@ -236,6 +324,15 @@ class Receipt(unittest.TestCase):
         self.assertEqual(index(mixed)[2]["payment_floor"], "4")
         self.assertEqual(index(mixed)[2]["status"], "open")
         self.assertTrue(mixed["needs_reply"])
+        self.assertFalse(mixed["payment_requested"])
+        self.assertEqual(index(mixed)[2]["kind"], "review")
+        self.assertEqual(index(mixed)[2]["matters"], {"review": "open", "payment": "handled"})
+        completed = replay(observe(post(2, "请验收 M2 并处理第二笔请款。"), notice),
+                           publications=[dict(floor=3, request_floor="2", decision="通过评审")],
+                           receipts={4:"second"})
+        self.assertFalse(completed["needs_reply"])
+        self.assertEqual(index(completed)[2]["payment_floor"], "4")
+        self.assertEqual(index(completed)[2]["review_reply_floor"], "3")
         later = replay(observe(post(2, "I received my second installment. I request the next installment."),
                                notice), receipts={4:"second"})
         self.assertEqual(index(later)[2]["status"], "open")

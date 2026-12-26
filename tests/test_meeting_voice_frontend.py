@@ -243,6 +243,7 @@ class MeetingVoiceTests(unittest.TestCase):
         note = self.saved
         self.assertEqual(text[note["start"]:note["end"]], "Please send a demo.")
         self.assertEqual(note["kind"], "rewrite")
+        p.once("dialog", lambda dialog: dialog.accept())
         p.locator("#reviewCommentCancel").click()
         p.locator("#sv-review").click()
         self.assertEqual(p.locator('#reviewCommentQuote').text_content(),text)

@@ -805,3 +805,9 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #draftCompletion p {margin:6px 0 10px}
 #draftCompletion .actions {display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 #draftCompletion .actions button {white-space:normal}
+
+/* The snapshot time belongs to the whole board, independent of the selected view. */
+#scanState{position:relative;font-size:12px;color:var(--muted);margin-top:4px}
+#scanSummary{cursor:pointer;width:fit-content}
+#scanState[data-warning="true"] #scanSummary{color:#f8c278}
+#scanInfo{position:absolute;top:calc(100% + 8px);left:0;z-index:45;width:min(355px,calc(100vw - 56px));white-space:pre-line;overflow-wrap:anywhere;max-height:52vh;overflow:auto;line-height:1.85;color:var(--text);background:var(--panel);box-shadow:0 12px 36px #0006}

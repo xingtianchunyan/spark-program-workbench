@@ -10,18 +10,24 @@
   <link rel="stylesheet" href="/static/member_tour.css">
   <script src="/static/member_tour.js"></script>
   <script src="/static/partial_settlement.js"></script>
+<link rel="stylesheet" href="/static/committee_tasks.css">
+  <link rel="stylesheet" href="/static/writing_review.css">
 </head>
 <body>
 <aside class="sidebar"><div class="brand"><span class="brand-dot"></span><div><strong>Spark Program</strong><small>Operations Workbench</small></div></div>
 <nav id="nav">
 <button class="nav-item active" data-view="overview"><span>⌂</span>总览</button><button class="nav-item" data-view="tasks"><span>✓</span>任务</button><button class="nav-item" data-view="board"><span>▦</span>项目看板</button><button class="nav-item" data-view="timeline"><span>◷</span>时间线</button><button class="nav-item nav-priority" data-view="meeting-items"><span>♜</span>上会项目</button><button class="nav-item" data-view="meetings"><span>◫</span>会议纪要</button><button class="nav-item" data-view="draft"><span>✦</span>AI 起草</button><button class="nav-item nav-priority nav-review" data-view="review"><span>✉</span>审阅队列<i id="reviewNavBadge" class="nav-badge" hidden></i></button><button class="nav-item" data-view="templates"><span>▤</span>回复模板</button><button class="nav-item" data-view="links"><span>↗</span>常用链接</button><button class="nav-item" data-view="knowledge"><span>◇</span>知识库</button><button class="nav-item" data-view="notion"><span>Ｎ</span>Notion 同步</button><button class="nav-item" data-view="audit"><span>⌁</span>审计记录</button><button class="nav-item" data-view="settings"><span>⚙</span>设置</button>
 </nav><div class="sidebar-foot"><span id="userBadge">local-admin</span><small>仅本机访问</small></div></aside>
-<div class="shell"><header class="topbar"><div><p class="eyebrow" id="sectionEyebrow">WORKBENCH</p><h1 id="sectionTitle">工作台总览</h1></div>
+<div class="shell"><header class="topbar"><div><p class="eyebrow" id="sectionEyebrow">WORKBENCH</p><h1 id="sectionTitle">工作台总览</h1>
+    <details id="scanState" hidden>
+      <summary id="scanSummary" aria-live="polite">论坛扫描记录</summary>
+      <div id="scanInfo" class="panel"></div>
+    </details></div>
   <button type="button" id="memberGuide" data-committee-only hidden data-spark-tour="auto" aria-haspopup="dialog">
     <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>新手教程
   </button>
-  <div class="top-actions"><span id="connection" class="badge">检查中</span><a id="extensionStoreOpen" class="button-link" href="https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca" target="_blank" rel="noopener noreferrer" aria-label="安装/更新扩展（在新标签页打开 Chrome 应用商店）" data-committee-only><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6V4a3 3 0 0 1 6 0v2h5v5h1a2.5 2.5 0 0 1 0 5h-1v5h-6v-1a2.5 2.5 0 0 0-5 0v1H3v-6h1a2.5 2.5 0 0 0 0-5H3V6z"/></svg>安装/更新扩展</a><button id="refresh" class="primary" data-committee-only>刷新并自动同步</button><button type="button" id="aiInbox" hidden>AI 待确认</button><button id="logout" type="button" hidden>退出钱包登录</button></div></header><main>
-<section class="view active" id="view-overview"><div class="metrics"><article data-committee-only><span>待处理任务</span><strong id="mOpen">—</strong></article><article><span>进行中项目</span><strong id="mProgress">—</strong></article><article data-committee-only><span>等待上会</span><strong id="mMeeting">—</strong></article><article data-committee-only><span>Notion 已核验</span><strong id="mVerified">—</strong></article></div><div class="grid-2"><section class="panel" data-committee-only><div class="panel-head"><h2>最近任务</h2><button data-jump="tasks">查看全部</button></div><div id="recentTasks" class="stack"></div></section><section class="panel"><div class="panel-head"><h2>最近项目动态</h2><button data-jump="timeline">打开时间线</button></div><div id="overviewTimeline" class="compact-table"></div></section></div><section class="panel" data-committee-only><div class="panel-head"><h2>同步状态</h2><button data-jump="notion">查看详情</button></div><div id="recentJobs" class="stack"></div></section></section>
+  <div class="top-actions"><span id="connection" class="badge">检查中</span><a id="extensionStoreOpen" class="button-link" href="https://chromewebstore.google.com/detail/fkdbkeddijpafgflnjnmapilkhnagkca" target="_blank" rel="noopener noreferrer" aria-label="安装/更新扩展（在新标签页打开 Chrome 应用商店）" data-committee-only><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6V4a3 3 0 0 1 6 0v2h5v5h1a2.5 2.5 0 0 1 0 5h-1v5h-6v-1a2.5 2.5 0 0 0-5 0v1H3v-6h1a2.5 2.5 0 0 0 0-5H3V6z"/></svg>安装/更新扩展</a><button id="refresh" class="primary" data-committee-only title="扫描论坛并准备本地任务，不向 Notion 写入">扫描新提案和更新</button><button type="button" id="aiInbox" hidden>AI 待确认</button><button id="logout" type="button" hidden>退出钱包登录</button></div></header><main>
+<section class="view active" id="view-overview"><div class="metrics"><article data-committee-only><span>待处理任务</span><strong id="mOpen">—</strong></article><article><span>进行中项目</span><strong id="mProgress">—</strong></article><article data-committee-only><span>等待上会</span><strong id="mMeeting">—</strong></article><article data-committee-only><span>Notion 已核验</span><strong id="mVerified">—</strong></article></div><section id="committeeTasks" class="panel" aria-label="委员待办" hidden></section><div class="grid-2"><section class="panel" data-committee-only><div class="panel-head"><h2>最近任务</h2><button data-jump="tasks">查看全部</button></div><div id="recentTasks" class="stack"></div></section><section class="panel"><div class="panel-head"><h2>最近项目动态</h2><button data-jump="timeline">打开时间线</button></div><div id="overviewTimeline" class="compact-table"></div></section></div><section class="panel" data-committee-only><div class="panel-head"><h2>同步状态</h2><button data-jump="notion">查看详情</button></div><div id="recentJobs" class="stack"></div></section></section>
 <section class="view" id="view-tasks"><details class="panel" id="recordTasks" hidden></details><div class="toolbar"><input id="taskSearch" placeholder="搜索任务、项目或类型"><select id="taskFilter"><option value="open">未完成</option><option value="all">全部</option><option value="done">已完成</option><option value="archive">旧预审归档</option></select><button id="addTask" class="primary">新增任务</button></div>
 <section class="panel" id="archivedTasks" hidden>
 <div class="panel-head"><h2>旧预审任务归档</h2><button id="exportTaskArchive">导出归档 JSON</button></div>
@@ -37,7 +43,7 @@
   <button id="boardPreReviewOpen" type="button" hidden>查看上会项目</button>
   <span id="boardPreReviewStatus" class="muted" role="status"></span>
 </div><div id="boardGrid" class="cards"></div></section>
-<section class="view" id="view-timeline"><div class="subtabs" data-committee-only><button class="active" data-timeline-tab="posts">帖子时间线</button><button data-timeline-tab="tracking">项目跟踪</button></div><div id="timelinePostsPane"><div class="toolbar timeline-toolbar"><input id="timelineSearch" placeholder="搜索项目或标签"><select id="timelineLimit"><option>50</option><option>100</option><option>200</option></select><button id="toggleRejectedTimeline">展开被拒绝帖子</button><button id="refreshTimelinePosts" data-committee-only class="primary">刷新帖子时间线</button><span id="timelineFoldStatus" class="muted"></span></div><section class="panel table-wrap"><table><thead><tr><th>首次发帖</th><th>项目</th><th>作者</th><th>标签</th><th>回复</th></tr></thead><tbody id="timelineRows"></tbody></table></section></div>
+<section class="view" id="view-timeline"><div class="subtabs" data-committee-only><button class="active" data-timeline-tab="posts">帖子时间线</button><button data-timeline-tab="tracking">项目跟踪</button></div><div id="timelinePostsPane"><div class="toolbar timeline-toolbar"><input id="timelineSearch" placeholder="搜索项目或标签"><select id="timelineLimit"><option>50</option><option>100</option><option>200</option></select><button id="toggleRejectedTimeline">展开被拒绝帖子</button><button id="refreshTimelinePosts" data-committee-only class="primary" title="扫描论坛并更新看板和时间线，不执行 Notion 同步">刷新帖子时间线</button><span id="timelineFoldStatus" class="muted"></span></div><section class="panel table-wrap"><table><thead><tr><th>首次发帖</th><th>项目</th><th>作者</th><th>标签</th><th>回复</th></tr></thead><tbody id="timelineRows"></tbody></table></section></div>
 <div id="timelineTrackingPane" hidden>
   <div class="toolbar tracking-actions">
     <button id="previewTracking" class="primary">全量核对（只读）</button>
@@ -159,7 +165,7 @@
       <div class="actions"><button id="loadResolution">📋 读取会议纪要并匹配</button><button id="openAgenda" type="button">查看上会项目</button><span id="resolutionPreview" class="muted"></span></div><label>技术知识<select id="draftKnowledge"><option value="">按所选模板</option><option value="auto">按任务自动</option><option value="off">不检索</option><option value="topic">按提案检索</option></select></label><label class="inline-check"><input id="draftUseWeekly" class="check" type="checkbox" checked> 使用匹配的巡查周报</label><details class="draft-situation-choices"><summary>核对本次诉求与结论</summary><p class="muted">项目阶段取自 Talk 当前标签。</p><div class="form-row"><label>本次诉求<select id="draftMatter"></select></label><label>本次结论<select id="draftOutcome"></select></label></div></details><label>补充内容<textarea id="draftSupplement" class="short" placeholder="仅填写可公开的内容。另起一行写「内部备注」后，其余文字会被排除。"></textarea></label>
       <section id="draftCompletion" aria-label="结项文稿" aria-live="polite" hidden></section>
       <button id="generateDraft" class="primary wide">生成单帖草稿</button><div class="actions"><button id="refreshDraftPage">🔄 刷新本页</button><span id="draftStatus" class="muted"></span></div></section>
-    <section class="panel"><div class="panel-head"><h2>最终回复草稿</h2><div><button id="copyDraft">复制</button><button id="translateDraft">中英互译</button> <a id="draftOpenOriginal" target="_blank" rel="noreferrer" hidden>打开论坛原帖 ↗</a></div></div><textarea id="draftOutput" class="output"></textarea><details id="draftContext" hidden><summary>查看三项起草依据</summary><div id="draftContextContent" class="draft-context"></div></details><details><summary>查看生成 Prompt</summary><textarea id="draftPrompt" class="short" readonly></textarea></details></section>
+    <section class="panel"><div class="panel-head"><h2>最终回复草稿</h2><div><button id="discardDraftInput" hidden>清空本页输入</button><button id="copyDraft">复制</button><button id="translateDraft">中英互译</button> <a id="draftOpenOriginal" target="_blank" rel="noreferrer" hidden>打开论坛原帖 ↗</a></div></div><textarea id="draftOutput" class="output"></textarea><details id="draftContext" hidden><summary>查看起草依据与核对结果</summary><div id="draftContextContent" class="draft-context"></div></details><details><summary>查看生成 Prompt</summary><textarea id="draftPrompt" class="short" readonly></textarea></details></section>
   </div>
   <section class="panel meeting-draft-plan" id="meetingDraftPlan" hidden>
     <div class="panel-head"><h2 id="meetingDraftPlanTitle">会议批量起草清单</h2><span id="meetingDraftSummary" class="muted"></span></div>
@@ -169,7 +175,15 @@
   </section>
 </section>
 <section class="view" id="view-links"><div id="linkGrid" class="link-grid"></div></section>
-<section class="view" id="view-knowledge"><div class="subtabs"><button class="active" data-kbtab="files">知识文件</button><button data-kbtab="chunks">知识块</button><button data-kbtab="characters">人物角色</button><button data-kbtab="tone">措辞知识</button></div><div id="kb-files" class="kb-pane active split"><section class="panel list-pane"><div id="knowledgeList" class="menu-list"></div></section><section class="panel editor-pane"><div class="panel-head"><h2 id="knowledgeTitle">选择文件</h2><div><button id="rebuildIndex">🔧 重建索引</button><select hidden id="knowledgeScope" aria-label="检索使用范围" title="检索范围，资助档位规则独立加载"></select><button id="saveKnowledge" class="primary">保存</button></div></div><textarea id="knowledgeContent" class="output"></textarea></section></div><div id="kb-chunks" class="kb-pane split"><section class="panel list-pane"><select id="kbTagFilter"><option value="">全部标签</option></select><div id="kbChunkList" class="menu-list"></div></section><section class="panel editor-pane"><div class="panel-head"><h2 id="kbChunkTitle">选择知识块</h2><span id="kbChunkMeta" class="muted"></span></div><textarea id="kbChunkContent" class="output" readonly></textarea></section></div><div id="kb-characters" class="kb-pane"><div id="characterGrid" class="cards"></div><div class="actions"><button id="saveCharacters" class="primary">保存人物状态</button><button id="resetCharacters">🔄 重置默认</button></div></div><div id="kb-tone" class="kb-pane"><section class="panel"><div class="panel-head"><h2>回复措辞知识库</h2><button id="generateTone">🤖 AI 分析生成</button></div><textarea id="toneContent" class="output"></textarea><button id="saveTone" class="primary">保存措辞知识</button></section></div></section>
+<section class="view" id="view-knowledge"><div class="subtabs"><button class="active" data-kbtab="files">知识文件</button><button data-kbtab="chunks">知识块</button><button data-kbtab="ecosystem" hidden>生态项目</button><button data-kbtab="characters">人物角色</button><button data-kbtab="tone">措辞知识</button></div><div id="kb-files" class="kb-pane active split"><section class="panel list-pane"><div id="knowledgeList" class="menu-list"></div></section><section class="panel editor-pane"><div class="panel-head"><h2 id="knowledgeTitle">选择文件</h2><div><button id="rebuildIndex">🔧 重建索引</button><select hidden id="knowledgeScope" aria-label="检索使用范围" title="检索范围，资助档位规则独立加载"></select><button id="saveKnowledge" class="primary">保存</button></div></div><textarea id="knowledgeContent" class="output"></textarea></section></div><div id="kb-chunks" class="kb-pane split"><section class="panel list-pane"><select id="kbTagFilter"><option value="">全部标签</option></select><div id="kbChunkList" class="menu-list"></div></section><section class="panel editor-pane"><div class="panel-head"><h2 id="kbChunkTitle">选择知识块</h2><span id="kbChunkMeta" class="muted"></span></div><textarea id="kbChunkContent" class="output" readonly></textarea></section></div><div id="kb-ecosystem" class="kb-pane"><section class="panel">
+  <h2>生态项目检索</h2>
+  <form id="ecoForm" class="actions">
+    <input id="ecoQuery" type="search" maxlength="120" required autocomplete="off" placeholder="项目名称、别名、关键词或主题编号" aria-label="项目检索关键词">
+    <button class="primary" type="submit">检索项目</button>
+  </form>
+  <p id="ecoStatus" class="muted" role="status">结果仅供比对。查看项目不会关联提案或更改起草目标。</p>
+  <div id="ecoResults"></div><button type="button" id="ecoMore" hidden>继续查看</button>
+</section></div><div id="kb-characters" class="kb-pane"><div id="characterGrid" class="cards"></div><div class="actions"><button id="saveCharacters" class="primary">保存人物状态</button><button id="resetCharacters">🔄 重置默认</button></div></div><div id="kb-tone" class="kb-pane"><section class="panel"><div class="panel-head"><h2>回复措辞知识库</h2><button id="generateTone">🤖 AI 分析生成</button></div><textarea id="toneContent" class="output"></textarea><button id="saveTone" class="primary">保存措辞知识</button></section></div></section>
 <section class="view" id="view-meetings">
   <div class="toolbar">
     <button id="newMeeting">＋ 新建手动纪要</button>
@@ -242,7 +256,7 @@
 <section class="view" id="view-meeting-items">
 <section id="cycleBar" hidden aria-label="本期会议安排"></section>
 <div class="toolbar">
-  <button id="miRefresh" class="primary">🔄 刷新上会项目</button>
+  <button id="miRefresh" class="primary">更新已知项目的跟帖</button>
   <span id="miAgendaWeek" class="muted"></span>
   <span id="miStatus" class="muted"></span>
 </div>
@@ -288,7 +302,12 @@
   <div id="miPreArchiveBody" class="stack"></div>
 </details>
 </section>
-<section class="view" id="view-notion"><div class="metrics small"><article><span>待执行</span><strong id="nPending">—</strong></article><article><span>冲突</span><strong id="nConflict">—</strong></article><article><span>已核验</span><strong id="nVerified">—</strong></article></div><div class="split-row"><section class="panel split-main" id="notionPreviewPanel"><div class="panel-head"><h2>Notion 网页预览</h2><span class="flex-spacer"></span><button id="reconcileNotion">重新检索并对账</button></div><div id="previewTabs" class="subtabs"></div><div id="previewFrames"></div></section><section class="panel split-side" id="notionStatusPanel"><div class="panel-head"><h2>Notion 表单现状（对账）</h2></div><p id="notionOverviewStatus" class="muted"></p><div id="notionSources" class="stack"></div></section></div><section class="panel"><div class="panel-head"><h2>链上交易检索</h2><span class="muted">重要交易记录表 ← CKB 主网</span></div><div class="toolbar"><button id="scanChainMain">检索主钱包交易</button><button id="scanChainMultisig">检索多签钱包交易</button><button id="showChainMainCache">显示上次主钱包结果</button><button id="showChainMultisigCache">显示上次多签结果</button><span id="chainScanStatus" class="muted"></span></div><div id="chainPreview" class="chain-preview"></div></section><section class="panel"><div class="panel-head"><h2>同步作业（按项目）</h2></div><div id="projectJobs" class="stack"></div></section><section class="panel manual"><h2>手动修正与执行</h2><div class="form-row"><label>工作流<select id="workflow"><option value="new-project">新项目入库</option><option value="weekly">每周更新</option><option value="completion">结项 / 关停</option></select></label></div><textarea id="payload" class="medium mono" placeholder="粘贴或修正 JSON 对象"></textarea><button id="execute" class="primary">执行并回读验证</button></section></section>
+<section class="view" id="view-notion"><div class="metrics small"><article><span>待核对</span><strong id="nPending">—</strong></article><article><span>冲突</span><strong id="nConflict">—</strong></article><article><span>已核验</span><strong id="nVerified">—</strong></article></div><div class="split-row"><section class="panel split-main" id="notionPreviewPanel"><div class="panel-head"><h2>Notion 网页预览</h2><span class="flex-spacer"></span><button id="inspectNotion">只读检查</button><button id="reconcileNotion">对账并修补字段</button></div>
+<details id="notionDifferences" hidden><summary></summary><div class="muted" style="white-space:pre-line"></div></details><div id="previewTabs" class="subtabs"></div><div id="previewFrames"></div></section><section class="panel split-side" id="notionStatusPanel"><div class="panel-head"><h2>Notion 表单现状（对账）</h2></div><p id="notionOverviewStatus" class="muted"></p><div id="notionSources" class="stack"></div></section></div><section class="panel"><div class="panel-head"><h2>链上交易检索</h2><span class="muted">重要交易记录表 ← CKB 主网</span></div><div class="toolbar"><button id="scanChainMain">检索主钱包交易</button><button id="scanChainMultisig">检索多签钱包交易</button><button id="showChainMainCache">显示上次主钱包结果</button><button id="showChainMultisigCache">显示上次多签结果</button><span id="chainScanStatus" class="muted"></span></div><div id="chainPreview" class="chain-preview"></div></section><section class="panel"><div class="panel-head"><h2>同步作业（按项目）</h2></div><div id="projectJobs" class="stack"></div></section><section class="panel manual"><h2>手动修正与执行</h2><div class="form-row"><label>工作流<select id="workflow"><option value="new-project">新项目入库</option><option value="weekly">每周更新</option><option value="completion">结项 / 关停</option></select></label></div><textarea id="payload" class="medium mono" placeholder="粘贴或修正 JSON 对象"></textarea><div class="actions"><button id="execute" class="primary">预览写入差异</button><button id="clearNotionJob">清空并切换手动输入</button></div>
+<p class="muted" id="notionSelection">扫描只准备本地作业。请先检查原帖，再预览单项差异。</p>
+<section id="notionJobPreview" hidden><h3 id="notionJobTarget"></h3><p id="notionJobScope"></p>
+<pre id="notionJobDiff" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:42vh;overflow:auto"></pre>
+<button id="confirmNotionJob" class="primary">仅确认此项并回读验证</button> <button id="cancelNotionJob">取消预览</button></section></section></section>
 <section class="view" id="view-audit"><section class="panel table-wrap"><table><thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>详情</th></tr></thead><tbody id="auditRows"></tbody></table></section></section>
 <section class="view" id="view-settings">
 <section class="panel settings-panel" id="cycleSettings" hidden></section>
@@ -327,7 +346,10 @@
   <button id="aiCopyPrompt" type="button">复制试用指令</button>
 </div>
 <div class="aiRow aiHeading"><h3>我的授权</h3><button id="aiReload" type="button">刷新授权</button></div>
-<div id="aiGrants"></div></section><section class="panel settings-panel"><h2>AI 服务</h2><label>服务商<select id="settingProvider"><option value="siliconflow">Silicon Flow</option><option value="kimi">Kimi</option></select></label><label>模型<input id="settingModel"></label><label>API Key<input id="settingKey" type="password" placeholder="留空则保留现有 Key"></label><button id="saveSettings" class="primary">保存设置</button><h2>Nervos Talk 发布</h2><label>用户名<input id="settingTalkUsername" placeholder="你的 Nervos Talk 用户名，如 xingtianchunyan"></label><button id="saveForumSettings" class="primary">保存 Talk 绑定</button><p id="forumSettingsHint" class="muted"></p><h2>运行开关</h2><label class="inline-check"><input id="settingAutoNotion" class="check" type="checkbox"> Notion 自动写入（关闭后看板刷新只提取数据，需到 Notion 同步页手动执行）</label><label class="inline-check"><input id="settingTeamMode" class="check" type="checkbox"> 团队模式（多用户登录与权限控制，保存后需重启本地服务生效）</label><button id="saveLocalSettings" class="primary">保存开关</button><p id="localSettingsHint" class="muted"></p><h2>本地服务</h2><div id="systemFacts" class="facts"></div><div id="dataExportPanel" hidden><h2>数据导出</h2><button id="exportAllData" type="button">导出全部数据</button><p id="exportAllDataStatus" class="muted" role="status">下载业务数据 ZIP，不含 API Key、账号凭据或登录会话。</p></div></section></section>
+<div id="aiGrants"></div></section><section class="panel settings-panel"><h2>AI 服务</h2><label>服务商<select id="settingProvider"><option value="siliconflow">Silicon Flow</option><option value="kimi">Kimi</option></select></label><label>模型<input id="settingModel"></label><label>API Key<input id="settingKey" type="password" placeholder="留空则保留现有 Key"></label><button id="saveSettings" class="primary">保存设置</button><h2>Nervos Talk 发布</h2><label>用户名<input id="settingTalkUsername" placeholder="你的 Nervos Talk 用户名，如 xingtianchunyan"></label><button id="saveForumSettings" class="primary">保存 Talk 绑定</button><p id="forumSettingsHint" class="muted"></p><h2>运行开关</h2><p class="muted">论坛扫描仅在本地准备作业。写入 Notion 需在同步页逐项核对并确认。</p><label class="inline-check"><input id="settingTeamMode" class="check" type="checkbox"> 团队模式（多用户登录与权限控制，保存后需重启本地服务生效）</label><button id="saveLocalSettings" class="primary">保存开关</button><p id="localSettingsHint" class="muted"></p><h2>本地服务</h2><div id="systemFacts" class="facts"></div><div id="dataExportPanel" hidden><h2>数据导出</h2><button id="exportAllData" type="button">导出全部数据</button><p id="exportAllDataStatus" class="muted" role="status">下载业务数据 ZIP，不含 API Key、账号凭据或登录会话。请妥善保管含委员讨论和附件的压缩包。</p>
+<label><input id="dailyBackup" type="checkbox"> 每日自动备份业务数据</label>
+<p class="muted">服务运行时按北京时间每天一次，保留最近 7 份。默认保存在数据目录的 .runtime/spark-daily-backups，建议用 SPARK_BACKUP_DIR 指定独立磁盘。</p>
+<p id="dailyBackupStatus" class="muted" role="status"></p></div></section></section>
 <section class="view" id="view-review">
   <details id="publicationWork" hidden>
     <summary id="publicationSummary">全部未办</summary>
@@ -337,6 +359,7 @@
     <button id="reviewPendingTab" data-review-queue="pending" class="active">待审阅（0）</button>
     <button id="reviewReviewedTab" data-review-queue="reviewed">已审阅（0）</button>
     <button id="reviewPublishedTab" data-review-queue="published">已发布（0）</button>
+    <button id="draftTrashOpen" type="button" aria-haspopup="dialog" aria-controls="draftTrash" hidden>草稿回收站</button>
     <span class="muted">每位成员独立审阅；待审满 7 天后自动归入本人的已审阅列表。</span>
   </div>
   <div class="review-week-bar">
@@ -484,6 +507,12 @@
     </footer>
   </form>
 </dialog>
+<dialog id="draftTrash" class="comment-dialog" aria-labelledby="draftTrashTitle">
+  <div class="panel-head"><h2 id="draftTrashTitle">草稿回收站</h2><button id="draftTrashClose" type="button">关闭</button></div>
+  <p class="muted">恢复后，所有成员可按原评审周、回复编号和各自的审阅状态查看。批注、历史版本和发布计划一并恢复。</p>
+  <p id="draftTrashStatus" role="status"></p>
+  <div id="draftTrashList" class="stack"></div>
+</dialog>
 <dialog id="reviewPublicationDialog" aria-labelledby="reviewPublicationTitle">
   <form id="reviewPublicationForm">
     <h2 id="reviewPublicationTitle">标记为已发布</h2>
@@ -510,7 +539,9 @@
   <h2 id="importHeading">导入会议纪要文本</h2>
   <fieldset>
     <div id="importTextFields">
-    <label>粘贴会议纪要<textarea id="importMeetingRaw" class="short" autofocus></textarea></label>
+    <label>粘贴会议纪要<textarea id="importMeetingRaw" class="short" autofocus aria-describedby="importCoverage"></textarea></label>
+    <p id="importCoverage" class="muted" role="status"></p>
+    <label class="inline-check" id="partialImportOption" hidden><input class="check" type="checkbox" id="acceptPartialImport">仅用 AI 解析前 8000 字，其余内容自行补录</label>
     <div class="actions">
       <button type="button" id="parseRegex">正则解析</button>
       <button type="button" id="parseAi">AI 智能解析</button>
@@ -723,7 +754,8 @@
   </div>
   <div id="phraseCards"></div>
 </div>
-<section id="toast" class="toast" hidden></section><dialog id="aiDialog" aria-labelledby="aiTitle"></dialog><script src="/static/committee_ai.js"></script><script src="/static/talk_brief.js"></script><script src="/static/app.js"></script><script src="/static/review_phrases.js"></script>
+<section id="toast" class="toast" hidden></section><dialog id="aiDialog" aria-labelledby="aiTitle"></dialog><script src="/static/committee_ai.js"></script><script src="/static/talk_brief.js"></script><script src="/static/forum_scan.js"></script>
+<script src="/static/writing_review.js"></script><script src="/static/committee_tasks.js"></script><script src="/static/app.js"></script><script src="/static/review_phrases.js"></script>
 <script src="/static/publication_work.js"></script>
 <script src="/static/meeting_voice.js"></script>
 <script src="/static/minutes_table.js"></script>

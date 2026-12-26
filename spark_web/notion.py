@@ -6,6 +6,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -69,6 +71,28 @@ def divider() -> dict:
     return {"object": "block", "type": "divider", "divider": {}}
 
 
+_refresh_policy = ContextVar("spark_refresh_notion_writes", default=None)
+
+
+@contextmanager
+def refresh_policy(allow_write):
+    """A manual request on another thread must not inherit a scanner's policy."""
+    token = _refresh_policy.set(allow_write)
+    try:
+        yield
+    finally:
+        _refresh_policy.reset(token)
+
+
+def _check_access(method, path):
+    allow = _refresh_policy.get()
+    if allow is None or allow():
+        return
+    if method == "GET" or (method == "POST" and re.fullmatch(r"/data_sources/[^/]+/query", path)):
+        return
+    raise NotionError("自动写入已关闭，未发送 Notion 修改请求。请在同步页手动执行。")
+
+
 class NotionClient:
     def __init__(self, token: str, version: str = "2026-03-11", timeout: int = 30):
         if not token:
@@ -83,6 +107,7 @@ class NotionClient:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         url = self.base + path
         for attempt in range(retries):
+            _check_access(method, path)
             req = urllib.request.Request(url, data=data, method=method, headers={
                 "Authorization": f"Bearer {self.token}",
                 "Notion-Version": self.version,

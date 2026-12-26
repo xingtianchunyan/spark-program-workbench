@@ -34,6 +34,7 @@ class MeetingImportDialog(unittest.TestCase):
 
     def test_new_meeting_stages_resolutions_without_creating_empty_records_on_cancel(self):
         p = self.page
+        p.once('dialog', lambda dialog: dialog.accept())
         p.locator('#cancelImportMeeting').click()
         p.locator('#newMeeting').click()
         self.assertTrue(p.locator('#importMeetingRaw').is_hidden())
@@ -62,6 +63,7 @@ class MeetingImportDialog(unittest.TestCase):
         self.edit.last.click()
         self.assertEqual(p.locator(".wm-note").input_value(), "请补充演示\n- 下一次核对")
         p.locator(".wm-note").fill("取消修改")
+        p.once("dialog", lambda dialog: dialog.accept())
         p.locator(".wm-cancel").click()
         self.edit.first.click()
         p.locator(".wm-project-input").fill("Edited")
@@ -102,6 +104,7 @@ class MeetingImportDialog(unittest.TestCase):
         self.assertEqual(self.edit.count(), 0)
         p.locator("#parseRegex").click()
         p.locator("#importPreview").wait_for()
+        p.once("dialog", lambda dialog: dialog.accept())
         p.locator("#cancelImportMeeting").click()
         p.locator("#importMeetingText").click()
         self.assertEqual(p.locator("#importMeetingRaw").input_value(), "")

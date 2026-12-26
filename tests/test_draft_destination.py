@@ -1,4 +1,5 @@
 """End-to-end single-topic generation with an independently selected destination."""
+import json
 import unittest
 from unittest.mock import patch
 
@@ -65,8 +66,17 @@ class ManualDestination(unittest.TestCase):
         self.assertEqual(updated["draft_content"], edit["content"])
         self.assertEqual(updated["reply_week"], short["week"])
         self.assertEqual(updated["reply_number"], short["reply_number"])
-        for field in ("meeting_id", "resolution", "notice_format", "draft_context"):
+        for field in ("meeting_id", "resolution", "notice_format"):
             self.assertEqual(updated["basis"][field], self.short["basis"][field])
+        # Retain the archived facts, but never present checks of the old text as current.
+        original = self.short["basis"]["draft_context"]
+        stored = json.loads(self.store.review_draft(short["id"])["basis_json"])
+        self.assertEqual(stored["draft_context"], original)
+        view = updated["basis"]["draft_context"].copy()
+        review = view.pop("evidence_review")
+        self.assertTrue(review["stale"] and review["needs_review"])
+        self.assertNotIn("body_digest", review)
+        self.assertEqual(view, {k: v for k, v in original.items() if k != "evidence_review"})
         self.assertEqual(updated["history"][0]["comments"][0]["body"], "核对 H3")
         self.assertEqual(updated["history"][0]["final"], self.short["draft_content"])
         self.assertEqual(updated["comments"], [])
@@ -178,7 +188,10 @@ class ManualDestinationBrowser(unittest.TestCase):
             self.assertEqual(fixture.store.review_document(original["id"])["history"], [])
             preview.get_by_text("确认覆盖正文").click()
             page.locator("#draftStatus").filter(has_text="已替换所选草稿正文").wait_for()
-        self.assertIn("192 USD", page.evaluate("confirms[0]"))
+        # The unsaved-input warning precedes the separate amount confirmation.
+        prompts = page.evaluate("confirms")
+        self.assertIn("清空这些内容", prompts[0])
+        self.assertEqual(sum("192 USD" in text for text in prompts[1:]), 1, prompts)
         self.assertEqual(calls, [("/api/ai/drafts/choices", 200), ("/api/ai/draft", 200),
                                  ("/api/drafts/edit", 400), ("/api/drafts/edit", 200)])
         current = fixture.store.review_document(original["id"])

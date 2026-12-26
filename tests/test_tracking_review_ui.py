@@ -139,6 +139,14 @@ class TrackingReviewUI(TrackingBrowserCase):
             topic_id="11", field="actual_completion", action="undo",
             version="v2", history_id="h1", reason=""))
 
+    def discard_manual_edit(self):
+        self.p.once("dialog", lambda dialog: dialog.accept())
+        with self.p.expect_event("dialog") as discard:
+            self.p.locator("#trackingCancel").click()
+        self.assertEqual((discard.value.type, discard.value.message),
+                         ("confirm", "窗口中有未保存的修改。放弃修改并关闭？"))
+        self.p.locator("#trackingConfirm").wait_for(state="hidden")
+
     def test_changed_version_or_session_does_not_replay_a_decision(self):
         self.load()
         p = self.p
@@ -151,7 +159,7 @@ class TrackingReviewUI(TrackingBrowserCase):
             p.locator("#trackingSubmit").click()
             p.locator("#trackingConfirmError").wait_for()
             self.assertTrue(p.locator("#trackingSubmit").is_disabled())
-            p.locator("#trackingCancel").click()
+            self.discard_manual_edit()
             self.assertEqual(p.evaluate("state.project_tracking"), self.data)
         self.assertEqual(len(self.requests), 2)
         self.assertEqual(self.requests[-1][2], dict(
@@ -167,7 +175,7 @@ class TrackingReviewUI(TrackingBrowserCase):
         p.fill("#trackingReason", "未来不应确认")
         p.locator("#trackingSubmit").click()
         self.assertTrue(p.locator("#trackingConfirm").is_visible())
-        p.locator("#trackingCancel").click()
+        self.discard_manual_edit()
         detail.locator('[data-action="manual"][data-field="actual_completion"]').click()
         self.assertFalse(p.locator("#trackingManualDate").is_visible())
         p.fill("#trackingReason", "仍在进行")

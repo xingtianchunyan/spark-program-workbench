@@ -120,6 +120,23 @@ class AsyncScene(TestCase):
         self.assertIn("主持人", self.get()["scene_edit"]["blocked"])
         self.call(PATH, body, code=409)
 
+    def test_async_ballot_protects_amount_and_basis_even_at_the_same_timestamp(self):
+        self.call(PATH, self.request("final"))
+        with self.store.transaction() as conn:
+            conn.execute("UPDATE users SET forum_username='hanssen' WHERE username='operator'")
+        opened = self.get()
+        form = dict(topic_id=TOPIC, week=A, number=opened["number"], review_scene="final",
+                    decision="部分通过并结项", note="核对金额", budget="20", budget_basis="add")
+        first = self.call(VOTES, dict(form, material=opened["material"]))
+        for change in (dict(budget="30"), dict(budget_basis="cut")):
+            old = dict(form, material=first["material"])
+            form.update(change)
+            latest = self.call(VOTES, dict(form, material=first["material"]))
+            self.assertEqual(first["items"][0]["updated_at"], latest["items"][0]["updated_at"])
+            self.call(VOTES, old, code=409)
+            self.assertEqual(self.get()["items"], latest["items"])
+            first = latest
+
     def test_changed_stage_and_material_never_use_the_old_round(self):
         body = self.request()
         with patch.object(legacy, "load_cache", return_value={"classified":{"completion":[{"id":11041}]}}):

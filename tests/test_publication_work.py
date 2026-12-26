@@ -38,7 +38,7 @@ class PublicationWork(unittest.TestCase):
         self.assertEqual(linked["publish_on"], "2026-12-15")
         with self.assertRaises(ReviewConflict):
             self.store.plan_draft_publication(did, "operator", doc["revision"], "2026-12-15", "")
-        unlinked = self.store.set_draft_publication(did, doc["revision"], "operator", None)
+        unlinked = self.store.set_draft_publication(did, linked["revision"], "operator", None)
         self.assertFalse(unlinked["publication_linked_at"])
         self.assertEqual(unlinked["publish_on"], "2026-12-15")
 

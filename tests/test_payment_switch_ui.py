@@ -58,6 +58,9 @@ class PaymentSwitchUI(unittest.TestCase):
         p.locator("#draftTemplate").select_option(label="实际拨款通知")
         self.project.select_option(value=OLD)
         self.extra.fill(NOTE)
+        # Existing switch cases exercise an explicitly confirmed discard.
+        self.accept = lambda dialog: dialog.accept()
+        p.on("dialog", self.accept)
 
     def test_switch_clears_prior_receipt_and_result_before_generation(self):
         p = self.page

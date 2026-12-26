@@ -144,8 +144,11 @@ class AgreementPreview(TestCase):
         source["events"].append(dict(floor=4, date="2026-12-18", decision="待补充说明"))
         self.assertPaused(simulate(BEIJING, source, {}), "补充")
         source["events"].append(dict(floor=5, date="2026-12-19", decision="通过评审"))
+        # The milestone decision alone leaves the payment request pending.
+        self.assertPaused(simulate(BEIJING, source, {}))
+        source["events"].append(dict(floor=6, date="2026-12-20", decision="同意拨款"))
         self.assertEqual(simulate(BEIJING, source, {})["due"], "2026-12-22")
-        source["events"].append(dict(floor=6, date="2026-12-20", decision="通过并结项"))
+        source["events"].append(dict(floor=7, date="2026-12-21", decision="通过并结项"))
         self.assertPaused(simulate(BEIJING, source, {}), "结项")
         for data in (dict(period_conflict=True), dict(period_end="bad"), dict(date="2026-12-23")):
             report = dict(source["events"][0], **data)

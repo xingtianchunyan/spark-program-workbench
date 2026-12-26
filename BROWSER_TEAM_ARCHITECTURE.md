@@ -10,8 +10,8 @@ A local-first workbench opened in a browser, with a clean path to a private team
 2. **Local API** — Python standard-library HTTP service bound to `127.0.0.1`; no package installation required and never exposed to the LAN.
 3. **SQLite store** — projects, tasks, Notion jobs, step attempts, external record IDs, users and audit events.
 4. **Nervos Talk adapter** — read-only polling first; later per-user scoped Discourse API authorization for posting.
-5. **Notion adapter** — official REST API token for unattended work plus hosted MCP configuration for interactive use; every write follows query → create/update → fetch → verify.
-6. **Worker** — durable jobs with retry/backoff; uncertain network results return to query, never directly repeat create.
+5. **Notion adapter** — REST API for previewed and explicitly confirmed operations; every write follows query → create/update → fetch → verify.
+6. **Worker** — durable local plans with per-operation confirmation; uncertain network results return to query, never directly repeat create.
 
 ## Core tables
 

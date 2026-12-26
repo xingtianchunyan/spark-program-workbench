@@ -218,7 +218,8 @@ class ReplyOptionsApi(unittest.TestCase):
         raw["resolutions"][0]["funding_action"] = "defer"
         raw["resolutions"].append(dict(decision="历史结论", extra="保留"))
         imported = dict(raw, minutes_batch=True, minutes_phases="in_progress", only_indices=[1])
-        self.assertEqual(self.f.call("/api/legacy/section", dict(section="meetings", value=[imported]))[0], 200)
+        payload = dict(section="meetings", value=[imported], revision=self.f.get()["meetings_revision"])
+        self.assertEqual(self.f.call("/api/legacy/section", payload)[0], 200)
         self.assertEqual(self.f.app.data["meetings"], [raw])
 
     def test_model_cannot_select_a_final_notice_or_manufacture_payment_options(self):

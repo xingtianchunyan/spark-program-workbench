@@ -279,7 +279,11 @@ def build(tags, *, resolution=None, supplement="", kind="reply", matter="", outc
             raise ValueError("本次结论与已关联的会议决议不一致")
     elif opinions:
         if opinion_result and len(subjects) == 1:
-            conclusion = _field(MEETING_OUTCOMES[opinion_result], OUTCOMES, "会前快速表态（拟议）", opinion_result)
+            # Execution votes use their own vocabulary. They are not grant approvals.
+            result = MEETING_OUTCOMES.get(opinion_result, "unknown")
+            if opinion_result in execution_decisions.BALLOTS:
+                result = execution_replies.review_outcome(opinion_result)
+            conclusion = _field(result, OUTCOMES, "会前快速表态（拟议）", opinion_result)
         else:
             reason = "委员快速表态有分歧" if opinions["conflict"] else "会前意见尚不能确定单项结论"
             conclusion = _field("unknown", OUTCOMES, reason)

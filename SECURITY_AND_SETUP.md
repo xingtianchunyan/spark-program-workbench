@@ -22,7 +22,7 @@ The browser workbench does not use the old local WebBridge. Translation sends th
 
 ## Notion access
 
-The automation target is the copied Dashboard in the user's own workspace. Interactive work may still use hosted Notion MCP, but unattended local automation uses the official Notion REST API because hosted MCP currently requires an interactive OAuth flow and does not yet support unattended authorization.
+The workbench targets the copied Dashboard in the configured workspace. Forum scans do not write to Notion. Review each proposed operation in the Notion view and explicitly confirm it. The setup wizard is a separate administrative action that can create schema fields.
 
 Create a Notion Personal Access Token, then select the Notion setup option in `spark_launcher.pyw` or run `py -3 -m spark_web.setup`. The setup program verifies access to all four data sources before saving the token to `.env`. Never put the token in source code or `spark_task_data.json`.
 

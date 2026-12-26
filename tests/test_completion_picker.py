@@ -158,7 +158,15 @@ class CompletionPickerUI(unittest.TestCase):
             }
             return base(path,request);
           };
-          window.confirm=msg=>{window.confirmation=msg;return window.accepted};
+          window.confirm=msg=>{
+            window.confirmation=msg;
+            // Replacing the local preview does not authorize saving over a draft.
+            if(msg==='重新生成会替换本页的回复预览。确认继续？'){
+              window.previewConfirmed=true;
+              return true;
+            }
+            return window.accepted;
+          };
         }""")
         p.locator("#draftTemplate").select_option(value=AUTO)
         self.panel = p.locator("#draftCompletion")
@@ -196,6 +204,12 @@ class CompletionPickerUI(unittest.TestCase):
         self.assertTrue(p.locator("#generateDraft").is_visible())
         self.assertEqual(p.locator("#draftMeeting").input_value(), "")
 
+    def generate(self):
+        has_preview = bool(self.output.input_value())
+        self.p.evaluate("window.previewConfirmed=false")
+        self.p.locator("#generateDraft").click()
+        self.assertEqual(self.p.evaluate("window.previewConfirmed"), has_preview)
+
     def test_single_post_works_for_all_templates_without_using_prior_minutes_or_votes(self):
         p = self.p
         p.evaluate("""()=>{
@@ -212,7 +226,7 @@ class CompletionPickerUI(unittest.TestCase):
                 p.locator("#draftTemplate").select_option(value=template)
                 self.assertNotIn("请先关联", p.locator("#draftTemplateHint").text_content())
                 self.assertEqual(p.locator("#draftMeeting").input_value(), "")
-                p.locator("#generateDraft").click()
+                self.generate()
                 choice, sent = p.evaluate("[choiceRequests.at(-1),sent.at(-1)]")
                 self.assertEqual(sent, dict(choice, approval_preview=True))
                 self.assertTrue(sent["standalone"])
@@ -235,7 +249,7 @@ class CompletionPickerUI(unittest.TestCase):
         self.assertTrue(button.is_visible())
         self.assertTrue(self.panel.is_visible())
         p.locator("#draftTemplate").select_option(value="进展 · 日常回应")
-        button.click()
+        self.generate()
         for payload in p.evaluate("[choiceRequests[0],sent[0]]"):
             self.assertEqual(payload["meeting_id"], "async-2026-12-16")
             self.assertEqual(payload["opinion_week"], "2026-12-16")
@@ -245,7 +259,7 @@ class CompletionPickerUI(unittest.TestCase):
         self.assertTrue(button.is_visible())
         meeting.select_option("")
         self.assertTrue(self.panel.is_visible())
-        button.click()
+        self.generate()
         for payload in p.evaluate("[choiceRequests[1],sent[1]]"):
             self.assertTrue(payload["standalone"])
             self.assertEqual(payload["meeting_id"], "")
@@ -260,16 +274,16 @@ class CompletionPickerUI(unittest.TestCase):
         }""")
         p.locator("#draftTemplate").select_option(value="结项 · 确认完成")
         self.assertIn("正在核对", self.panel.inner_text())
-        p.locator("#generateDraft").click()
+        self.generate()
         self.assertEqual(p.evaluate("sent.length"), 1)
         p.evaluate("failLookup()")
         self.assertIn("仍可直接生成单帖草稿", self.panel.inner_text())
-        p.locator("#generateDraft").click()
+        self.generate()
         self.assertEqual(p.evaluate("sent.map(d=>d.standalone)"), [True, True])
 
     def preview(self, draft_id):
         p = self.p
-        p.locator("#generateDraft").click()
+        self.generate()
         box = p.locator("dialog[open]").filter(has_text="选择起草操作")
         self.assertEqual(box.locator("select").input_value(), "")
         self.assertTrue(box.locator("[type=submit]").is_disabled())

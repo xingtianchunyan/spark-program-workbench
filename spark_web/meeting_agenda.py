@@ -131,6 +131,19 @@ def opinion_items(rows) -> list[dict]:
     return [row for row in items if row["decision"] or row["note"]]
 
 
+def own_opinion(items, member):
+    """One member's effective ballot on screen, including inherited and execution terms."""
+    own = next((item for item in items if item["username"] == member), None)
+    if not own:
+        return None
+    snapshot = {key: own.get(key) or "" for key in ("decision", "note", "origin_week", "updated_at")}
+    if own.get("review_scene"):
+        snapshot.update(review_scene=own["review_scene"], budget=own.get("budget", ""))
+        if own.get("budget_basis"):
+            snapshot["budget_basis"] = own["budget_basis"]
+    return snapshot
+
+
 def opinion_snapshot(week: str, rows) -> dict | None:
     items = opinion_items(rows)
     if not items:

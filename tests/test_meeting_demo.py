@@ -80,8 +80,12 @@ class MeetingRehearsal(unittest.TestCase):
         self.assertEqual(panel["csrf_token"], session["csrf_token"])
         self.assertCountEqual([item["execution"]["scene"] for item in panel["projects"]],
                               ["progress", "milestone", "final", "final"])
+        self.assertEqual(request("committee-tasks")["tasks"], panel["tasks"])
+        focus = request("committee-tasks/detail?topic_id=" + str(panel["projects"][0]["topic_id"]))["focus"]
+        self.assertTrue(focus["items"])
         self.assertEqual(len(request("drafts?status=pending")["drafts"]), 0)
         for route, data, extra in (
+            ("committee-tasks", None, extension),
             ("workbench", None, {"Origin": "https://example.invalid"}),
             ("workbench", None, {"Host": "localhost:18765"}),
             ("review-panel", None, {"Origin": extension["Origin"]}),

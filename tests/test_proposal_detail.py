@@ -1,4 +1,6 @@
 """Wallet-only, read-only proposal browsing is independent of the live queue."""
+from datetime import datetime
+from functools import partial
 import json
 import unittest
 from unittest.mock import patch
@@ -82,6 +84,10 @@ class ProposalDetails(unittest.TestCase):
         self.assertNotIn("Newest", str(self.detail("900")[1]))
 
     def test_quiet_directory_does_not_expand_voting_queue(self):
+        # next_eligible_at advances with the clock, including on read-only requests.
+        refresh = server.forum_refresh
+        self.enterContext(patch.object(refresh, "schedule", partial(
+            refresh.schedule, now=datetime(2026, 12, 25, 10, tzinfo=refresh.BEIJING))))
         with self.store.transaction() as conn:
             server.agenda_rounds.sync(conn, self.week,
                 {"707": dict(bucket="in_progress", title="Quiet"),

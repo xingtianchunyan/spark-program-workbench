@@ -5,9 +5,10 @@ import re
 from . import funding_evidence, funding_notices, payment_guard
 
 _TERMINAL = {"通过并结项", "部分通过并结项", "关停项目", "关停并部分拨款", "关停且不再拨款", "完成", "关闭"}
-_DECISIONS = {"待补充说明", "通过评审", "同意拨款", "通过评审 + 同意拨款", "回应问题", "待定论"}
+_DECISIONS = {"待补充说明", "通过评审", "未通过评审", "同意拨款", "通过评审 + 同意拨款", "回应问题", "待定论"}
 _PRIORITY = {"final": 0, "milestone": 1, "progress": 2}
-_PUBLIC = ("floor", "summary", "scene", "kind", "status", "reply_floor", "payment_floor", "origin_floor", "resolution")
+_PUBLIC = ("floor", "summary", "scene", "kind", "status", "reply_floor", "payment_floor", "origin_floor", "resolution",
+           "matters", "review_reply_floor", "funding_reply_floor")
 _INSTALLMENTS = {"second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "midterm"}
 _AMOUNT = re.compile(r"\d\s*(?:%|％|CKB|USD|美元)|(?:USD|CKB|\$)\s*\d", re.I)
 
@@ -19,7 +20,7 @@ def requested_part(text, *, post=""):
     if len(matches) != 1 or _AMOUNT.search(post or text):
         return ""
     match = matches[0]
-    if match["cn"] and not re.match(r"(?:中期款|尾款|第.[期笔次]\s*(?:的)?(?:资金|款|付款|拨款|支付|发放|资助))",
+    if match["cn"] and not re.match(r"(?:中期款|尾款|第.[期笔次]\s*(?:的)?(?:资金|款|付款|拨款|请款|支付|发放|资助))",
                                     text[match.start():]):
         return ""
     return funding_notices.installment_name(match)
@@ -61,8 +62,38 @@ def _predates(item, event):
         return False
 
 
+def _pending(item):
+    return {k for k, state in item["matters"].items() if state != "handled"}
+
+
+def _settle(item, active, resolved, resolution, *, reply_floor=""):
+    """Keep one transcript entry per floor, but close only explicitly addressed matters."""
+    matched = _pending(item) & resolved
+    if not matched:
+        return
+    for matter in matched:
+        item["matters"][matter] = "handled"
+    if reply_floor:
+        item["reply_floor"] = reply_floor
+        if "review" in matched:
+            item["review_reply_floor"] = reply_floor
+        if "payment" in matched:
+            item["funding_reply_floor"] = reply_floor
+    remaining = _pending(item)
+    item.update(resolution=resolution, payment_requested="payment" in remaining)
+    if not remaining:
+        item["status"] = "handled"
+        active.pop(int(item["floor"]), None)
+    elif "payment" in remaining:
+        item.update(kind="payment", resolution=resolution + "，请款仍待处理")
+    elif "review" in remaining:
+        item.update(kind="review", resolution=resolution + "，验收仍待处理")
+    else:
+        item.update(kind="question", scene="progress", resolution=resolution + "，变更申请仍待处理")
+
+
 def _payment(event, part, items, active):
-    candidates = [r for r in items.values() if r.get("part") == part and r.get("payment_requested")]
+    candidates = [r for r in items.values() if r.get("part") == part and "payment" in r.get("matters", {})]
     if len(candidates) != 1:
         return
     item = candidates[0]
@@ -70,11 +101,10 @@ def _payment(event, part, items, active):
     if (target and str(target) != item["floor"] or item.get("revised") or not _predates(item, event)):
         return
     item["payment_floor"] = str(event["floor"])
-    # A receipt answers a pure installment request. It cannot stand in for
-    # a deliverable review, an outstanding question or a request for materials.
-    if item["status"] in ("open", "acknowledged") and item.get("payment_only"):
-        item.update(status="handled", resolution="已核实本期收款")
-        active.pop(int(item["floor"]), None)
+    # A receipt answers only its installment. It cannot stand in for a
+    # deliverable review, an outstanding question or a request for materials.
+    if item["status"] in ("open", "acknowledged") and item.get("receipt_eligible"):
+        _settle(item, active, {"payment"}, "已核实本期收款")
 
 
 def _supplements(event, active, scene):
@@ -105,18 +135,21 @@ def _applicant(event, items, active):
             kind = "progress" if event.get("progress") and not event.get("explicit_material") else "supplement"
             items[floor] = dict(floor=str(floor), summary=summary, scene="progress", kind=kind, status="reference")
         return
+    matters = flags & {"review", "payment", "change"}
+    if not matters and flags:
+        matters.add("review" if scene == "final" else "question")
     kind = "payment" if "payment" in flags else "review" if scene != "progress" else "question"
     item = dict(floor=str(floor), summary=summary, scene=scene, kind=kind, status="open",
-                digest=event.get("digest", ""), updated=event.get("updated", ""),
-                payment_requested="payment" in flags, follow_up="")
+                digest=event.get("digest", ""), updated=event.get("updated", ""), follow_up="")
     if "payment" in flags:
-        item.update(part=event.get("part", ""), payment_only=flags == {"payment"})
+        item.update(part=event.get("part", ""), receipt_eligible="question" not in flags)
     if prior:
-        active.pop(int(prior["floor"]))
-        prior.update(status="handled", resolution="已收到补充材料")
+        carried = _pending(prior)
+        matters.update(carried)
+        _settle(prior, active, carried, "已收到补充材料")
         item.update(kind="supplement", scene=prior["scene"], origin_floor=prior["floor"],
-                    follow_up=prior.get("follow_up", ""), reply_floor=prior["reply_floor"],
-                    payment_requested=prior["payment_requested"] or item["payment_requested"])
+                    follow_up=prior.get("follow_up", ""), reply_floor=prior["reply_floor"])
+    item.update(matters=dict.fromkeys(sorted(matters), "open"), payment_requested="payment" in matters)
     active[floor] = items[floor] = item
 
 
@@ -130,7 +163,8 @@ def _decision(event, items, active, result):
     if not prior and choice == "待补充说明" and event.get("review_scene") and target and target not in items:
         prior = active[target] = items[target] = dict(
             floor=str(target), scene=event["review_scene"], kind="review", status="open",
-            summary=event.get("request_summary", ""), digest="", updated="", payment_requested=False)
+            summary=event.get("request_summary", ""), digest="", updated="", payment_requested=False,
+            matters={"review": "open"})
     if not prior:
         return
     if event.get("request_hash") and prior["digest"] and prior["digest"] != event["request_hash"]:
@@ -139,21 +173,34 @@ def _decision(event, items, active, result):
         return
     if choice == "回应问题" and prior["scene"] != "progress":
         return
-    if choice in ("通过评审", "同意拨款", "通过评审 + 同意拨款") and prior["scene"] == "progress":
+    if choice in ("通过评审", "未通过评审", "同意拨款", "通过评审 + 同意拨款") and prior["scene"] == "progress":
         return
     if (not event.get("request_hash") and prior.get("updated")
             and (event.get("posted_at") or event.get("published_at")) and not _predates(prior, event)):
         prior["revised"] = True
         result["warning"] = f"申请人修订了第 {target} 楼，请重新核对"
         return
-    prior.update(reply_floor=str(event["floor"]), resolution=choice)
-    if choice == "待补充说明":
-        prior.update(status="waiting", follow_up=event.get("follow_up") or event.get("public_note", ""))
-    elif choice == "待定论":
-        prior["status"] = "acknowledged"
+    if choice in ("待补充说明", "待定论"):
+        status = "waiting" if choice == "待补充说明" else "acknowledged"
+        prior.update(reply_floor=str(event["floor"]), resolution=choice, status=status)
+        if status == "waiting":
+            prior["follow_up"] = event.get("follow_up") or event.get("public_note", "")
+        for matter in _pending(prior):
+            prior["matters"][matter] = status
+        return
+    if choice == "回应问题":
+        resolved = {"question", "change"}
+    elif choice == "同意拨款":
+        resolved = {"payment"}
+    elif choice == "通过评审 + 同意拨款" or (choice == "通过评审" and event.get("funding_action") == "approve"):
+        resolved = {"review", "payment"}
+        choice = "通过评审 + 同意拨款"
     else:
-        prior["status"] = "handled"
-        active.pop(target)
+        resolved = set() if event.get("reply_matter") == "funding" else {"review"}
+        if event.get("funding_action") == "decline":
+            resolved.add("payment")
+            choice = "本期不批准拨款" if "review" not in resolved else choice + "，本期不批准拨款"
+    _settle(prior, active, resolved, choice, reply_floor=str(event["floor"]))
 
 
 def _reason(req):
@@ -161,8 +208,18 @@ def _reason(req):
         return "等待申请人补充材料"
     if req["status"] == "acknowledged":
         return "已发送阶段性回复，待正式评审"
+    pending = _pending(req)
+    if {"review", "payment"} <= pending:
+        return "验收与请款均待处理，请分别核对"
+    if {"review", "payment"} <= req["matters"].keys():
+        if "payment" in pending:
+            return "验收已有回复，请款仍待处理"
+        if "review" in pending:
+            return "请款已有处理记录，验收仍待处理"
     if req.get("origin_floor"):
         return "收到补充材料，请复核"
+    if "change" in pending:
+        return "申请人请求延期或调整项目约定，请核对变更内容"
     if req["scene"] == "final":
         return "申请最终验收或尾款"
     if req["kind"] == "payment":
@@ -185,9 +242,8 @@ def project(events, result, receipts):
         choice = event.get("decision")
         if choice in _TERMINAL:
             finished = choice
-            for item in active.values():
-                item.update(status="handled", reply_floor=str(event["floor"]), resolution=choice)
-            active.clear()
+            for item in list(active.values()):
+                _settle(item, active, _pending(item), choice, reply_floor=str(event["floor"]))
         elif choice in _DECISIONS:
             _decision(event, items, active, result)
         if event["floor"] in receipts:

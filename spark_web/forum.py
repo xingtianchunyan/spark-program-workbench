@@ -138,6 +138,7 @@ class TopicPosts(list):
     """List-compatible result retaining the completeness of a multi-window fetch."""
     def __init__(self, topic):
         super().__init__(topic.get("post_stream", {}).get("posts", []))
+        self.topic_id = topic.get("id")
         self.incomplete = bool(topic.get("_fetch_incomplete"))
 
 
@@ -251,11 +252,15 @@ def extract_weekly_update(topic: dict, after_post_number: int) -> dict | None:
     if not posts:
         return None
     last = max(int(post["post_number"]) for post in posts)
-    prompt = f"""将以下项目新回复整理为一次 Notion 周报。忽略纯寒暄和委员会催更；不得猜测。
-返回 JSON：date, fund_usage, progress, adjustments。progress 必须有内容；没有资金或调整信息时用空字符串。
+    prompt = f"""判断以下项目回复是否包含实质项目进展、资金使用或调整。不得猜测。
+纯寒暄、委员催更、无实质更新时仅返回 {{"has_update":false}}，不要编造进度。
+有实质更新时返回 JSON：has_update=true, date, fund_usage, progress, adjustments。
+progress 简述实质更新；没有资金或调整信息时用空字符串。
 保留关键链接、交易哈希、数字和明确日期。输出可直接阅读的中英原文摘要，不要输出 Markdown 标题。
 帖子：{json.dumps(posts, ensure_ascii=False)[:45000]}"""
     value = ai_json(prompt)
+    if value.get("has_update") is not True or not str(value.get("progress") or "").strip():
+        return None
     value.update({"update_key": f"posts-{after_post_number + 1}-{last}", "post_number": last,
                   "source_url": posts[-1]["url"]})
     return value

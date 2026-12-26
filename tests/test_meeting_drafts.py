@@ -42,6 +42,34 @@ def plan_one(resolution, **kwargs):
 
 
 class MeetingDraftPlanningTests(unittest.TestCase):
+    def test_execution_votes_are_not_formal_decisions_and_do_not_break_other_items(self):
+        from spark_web import draft_situations, execution_scenes, meeting_agenda, meeting_drafts
+
+        week = "2026-12-23"
+        votes = {}
+        for scene, decisions in execution_scenes.SCENES.items():
+            for decision in decisions:
+                for count in (1, 2):
+                    members = ("hanssen", "zz_tovarishch")[:count]
+                    snapshot = meeting_agenda.opinion_snapshot(week, [
+                        dict(username=user, decision=decision, note="核对本次交付", review_scene=scene)
+                        for user in members])
+                    votes[str(len(votes) + 1)] = snapshot
+                    with self.subTest(scene=scene, decision=decision, count=count):
+                        basis = draft_situations.build(["In-Progress"], opinions=snapshot)
+                        self.assertNotIn("recorded_decision", basis)
+                        self.assertNotEqual(basis["request"]["ids"], ["application"])
+        votes["101"] = meeting_agenda.opinion_snapshot(week, [
+            dict(username=user, decision="拒绝", note="缺乏实际使用场景") for user in ("hanssen", "zz_tovarishch")])
+        plan = meeting_drafts.plan_opinion_drafts(
+            week, votes, templates={**TEMPLATES, APPLICATION_TEMPLATES["rejected"]: {"template": "reply"}},
+            topic_loader=lambda t: {"id": t, "tags": [] if t == "101" else ["In-Progress"]},
+            draft_guard=lambda *_: dict(selected=True, requires_confirmation=False, warnings=[]))
+        self.assertEqual(plan["total"], len(votes))
+        self.assertEqual([row["topic_id"] for row in plan["items"] if row["selected"]], ["101"])
+        self.assertEqual(plan["skipped"], 1)  # Two votes explicitly request no reply.
+        self.assertEqual(plan["blocked"], len(votes) - 2)
+
     def test_pending_topic_can_receive_approval_and_tags_are_normalized(self):
         row = plan_one(linked_resolution(), topic_loader=lambda _: {
             "id": 101, "title": "Alpha 主帖",

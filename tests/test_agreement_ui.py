@@ -150,7 +150,11 @@ class AgreementUI(TrackingBrowserCase):
         p.locator("#agreementSave").click()
         p.locator("#agreementError").wait_for()
         self.assertTrue(p.locator("#agreementSave").is_enabled())
-        p.locator("#agreementCancel").click()
+        p.once("dialog", lambda dialog: dialog.accept())
+        with p.expect_event("dialog") as discard:
+            p.locator("#agreementCancel").click()
+        self.assertEqual((discard.value.type, discard.value.message),
+                         ("confirm", "窗口中有未保存的修改。放弃修改并关闭？"))
         self.assertEqual(editor.locator('[name="timezone"]').input_value(), "Not/AZone")
         self.status = 403
         editor.locator('[name="timezone"]').fill("WAT")

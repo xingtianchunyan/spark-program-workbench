@@ -167,6 +167,17 @@ class Calendar(TestCase):
         result = server._proposal_detail(dict(forum_username='xingtianchunyan'), '11041')
         self.assertEqual((result['week'],result['material_week'],len(result['opinions'])),(A,B,1))
 
+    def test_continued_note_checks_the_original_period_and_only_its_author(self):
+        path = '/api/meeting-items/opinions'
+        initial = self.call(path + '?topic_id=11041&week=' + A)
+        form = dict(week=A, topic_id='11041', number=initial['number'], material=initial['material'])
+        self.app.store.save_meeting_opinion('11041', A, 'zz_tovarishch', '通过', '周二')
+        self.when = WED
+        saved = self.call(path, dict(form, note='原期补充'))
+        self.call(path, dict(form, note='过时留言'), code=409)
+        self.assertEqual(self.app.store.meeting_opinions('11041', A), saved['items'])
+        self.assertFalse(self.app.store.meeting_opinions('11041', B))
+
     def test_postponed_meeting_keeps_quiet_seats_without_creating_a_required_ballot(self):
         self.snapshot['items']['pending'] = [dict(post_id='11501', title='Quiet', quiet=True)]
         self.sync()

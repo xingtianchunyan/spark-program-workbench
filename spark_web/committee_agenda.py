@@ -162,7 +162,7 @@ class Agenda:
                 if signal:
                     card["execution"] = signal
                     if signal.get("has_evidence"):
-                        card["overdue_7d"] = signal.get("recommendation") == "提醒更新"
+                        card["overdue_7d"] = not card.get("stale") and signal.get("recommendation") == "提醒更新"
             elif bucket == "pending":
                 # The independent MCP process has no in-memory forum cards.
                 # A weekly report must not override a later observed answer.
@@ -177,6 +177,10 @@ class Agenda:
                                                    pending_quiet=card.get("quiet"), meetings=meetings))
                 if bucket == "pending" and not card["review_optional"]:
                     card["quiet"] = False
+            if card.get("stale"):
+                hint = ("本次跟帖不完整，展示上次完整内容，请核对原帖。" if card.get("latest_op_floor")
+                        else "本次跟帖不完整，尚无可用的完整内容，请核对原帖。")
+                card.update(agenda_label="跟帖待核对", agenda_hint=hint, overdue_7d=False)
             if report:
                 card["weekly"] = report
             groups[bucket].append(card)

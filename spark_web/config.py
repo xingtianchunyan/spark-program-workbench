@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-BUILD_VERSION = "2.39.2"
+BUILD_VERSION = "2.44.1"
 _RAILWAY_VOLUME = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH")
 DATA_DIR = Path(os.environ.get("SPARK_DATA_DIR") or (Path(_RAILWAY_VOLUME) / "state" if _RAILWAY_VOLUME else ROOT))
 ENV_PATH = DATA_DIR / ".env"
@@ -105,7 +105,8 @@ HOST = setting("SPARK_HOST", "127.0.0.1") or "127.0.0.1"
 DISPLAY_HOST = "127.0.0.1" if HOST in {"0.0.0.0", "::", ""} else HOST
 PORT = int(setting("SPARK_WEB_PORT", "8765"))
 TEAM_MODE = setting_bool("SPARK_TEAM_MODE", False)
-AUTO_NOTION = setting_bool("SPARK_NOTION_AUTO_EXECUTE", True)
+# Legacy configuration is accepted but can no longer authorize external writes.
+AUTO_NOTION = False
 NOTION_TOKEN = setting("NOTION_TOKEN")
 SESSION_SECRET = setting("SPARK_SESSION_SECRET") or secrets.token_hex(32)
 CSRF_SECRET = setting("SPARK_CSRF_SECRET") or secrets.token_hex(32)

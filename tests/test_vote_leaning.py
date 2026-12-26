@@ -37,7 +37,11 @@ class VoteLeaningTests(unittest.TestCase):
                 self.assertEqual(agenda.ballot_summary(snapshot["items"])["majority"], expected)
                 self.assertEqual(snapshot["confirmed_majority"], bool(expected))
                 if expected:
-                    plan = resolve(snapshot)
+                    with self.assertRaisesRegex(drafts.DraftNeedsConfirmation, "缺少可公开的理由"):
+                        resolve(snapshot)
+                    supporter = next(row for row in rows if VOTES.get(row["decision"]) == expected)
+                    supporter["note"] = "本次提交的里程碑验证材料与预算需要对照核验。"
+                    plan = resolve(agenda.opinion_snapshot(WEEK, rows))
                     self.assertEqual(plan["formal_decision"], expected)
                     self.assertFalse(plan["formal_wording"])
                 else:

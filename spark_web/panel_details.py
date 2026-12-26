@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import agenda_rounds, execution_context, legacy, live_meeting, meeting_agenda, topic_titles
+from . import agenda_rounds, execution_context, execution_funds, legacy, live_meeting, meeting_agenda, project_focus, topic_titles
 
 _TOPIC = re.compile(r"[1-9][0-9]{0,14}")
 _BUCKETS = live_meeting.BUCKETS
@@ -205,6 +205,12 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
                   **meeting_agenda.ballot_summary(opinions))
     if is_current and when != week:
         result["material_week"] = week
+    ledger = None
     if bucket == "in_progress" and is_current:
-        result["execution"] = execution_context.describe(conn, topic, when, meetings=meetings)
+        ledger = execution_funds.overview(conn, topic, week=when, round_number=result["number"], meetings=meetings)
+        result["execution"] = execution_context.describe(conn, topic, when, meetings=meetings, overview=ledger)
+    result["focus"] = project_focus.build(conn, result, ledger, stale=card.get("stale"))
     return result
+
+
+with_agreement = project_focus.with_agreement

@@ -1,0 +1,128 @@
+"""One in-process forum scan shared by the board, timeline and timer.
+
+Only completion metadata survives a restart. The timestamp of a successful
+snapshot is stored with the snapshot itself, not inferred from a sync job.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import threading
+
+BEIJING = dt.timezone(dt.timedelta(hours=8))
+INTERVAL_SECONDS = 60
+GAP_MINUTES = 120
+START_HOUR, END_HOUR = 8, 20
+_HISTORY = "forum_refresh_v1"
+_LOCK = threading.Lock()
+_active: dict = {}
+
+
+def timestamp() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _instant(value):
+    try:
+        instant = dt.datetime.fromisoformat(value)
+        return instant if instant.tzinfo is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def schedule(last_full_at, online, running, *, now=None):
+    """Compute the same eligibility shown to the user and checked by the timer."""
+    now = (now or dt.datetime.now(BEIJING)).astimezone(BEIJING)
+    last = _instant(last_full_at)
+    due = max(now, last.astimezone(BEIJING) + dt.timedelta(minutes=GAP_MINUTES)) if last else now
+    if due.hour >= END_HOUR:
+        due = (due + dt.timedelta(days=1)).replace(hour=0)
+    if due.hour < START_HOUR:
+        due = due.replace(hour=START_HOUR, minute=0, second=0, microsecond=0)
+    if running:
+        reason = "busy"
+    elif not online:
+        reason = "no_client"
+    elif not START_HOUR <= now.hour < END_HOUR:
+        reason = "outside_hours"
+    elif due > now:
+        reason = "cooldown"
+    else:
+        reason = "ready"
+    return dict(timezone="Asia/Shanghai", start_hour=START_HOUR, end_hour=END_HOUR,
+                min_gap_minutes=GAP_MINUTES, check_interval_seconds=INTERVAL_SECONDS,
+                requires_client=True, client_online=online, eligible=reason == "ready",
+                next_eligible_at="" if running else due.isoformat(timespec="seconds"), reason=reason)
+
+
+def history(store):
+    try:
+        saved = json.loads(store.get_meta(_HISTORY) or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def claim(source):
+    with _LOCK:
+        if _active:
+            return False
+        _active.update(source=source, started_at=timestamp())
+        return True
+
+
+def running():
+    with _LOCK:
+        return bool(_active)
+
+
+def release():
+    with _LOCK:
+        _active.clear()
+
+
+def status(store, board, online, *, finished=False):
+    with _LOCK:
+        active = {} if finished else _active.copy()
+    saved = history(store)
+    has_snapshot = bool(board.get("classified")) and not board.get("errors")
+    success = board.get("snapshot_at") or board.get("last_update")
+    success = success if has_snapshot and _instant(success) else ""
+    return dict(running=bool(active), source=active.get("source", saved.get("source", "")),
+                started_at=active.get("started_at", saved.get("started_at", "")),
+                last_status=saved.get("last_status", "ok" if success else "never"),
+                last_success_at=success, last_failure_at=saved.get("last_failure_at", ""),
+                last_error=saved.get("last_error", ""), has_snapshot=has_snapshot,
+                schedule=schedule(saved.get("last_full_at"), online, bool(active)))
+
+
+def record(store, result):
+    saved = history(store)
+    with _LOCK:
+        saved.update(_active)
+    finished = timestamp()
+    saved["last_status"] = result["status"]
+    if saved["source"] != "timeline":
+        saved["last_full_at"] = finished
+    if result["status"] != "ok":
+        saved.update(last_failure_at=finished, last_error=result["message"])
+    store.set_meta(_HISTORY, json.dumps(saved, ensure_ascii=False))
+
+
+def scan_error(errors):
+    """Keep raw exceptions, paths and third-party responses off the review panel."""
+    text = " ".join(str(error) for error in errors)
+    if "分页上限" in text:
+        detail = "达到分页上限"
+    elif "分页" in text:
+        detail = "分页异常"
+    elif re.search("timeout|timed out|超时", text, re.I):
+        detail = "请求超时"
+    elif "分区" in text or "category" in text:
+        detail = "分区读取失败"
+    elif "HTML" in text:
+        detail = "收到网页而非帖子数据"
+    else:
+        detail = "来源异常"
+    return f"论坛扫描不完整（{detail}），本次未替换快照，未触发同步。"

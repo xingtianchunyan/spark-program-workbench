@@ -279,6 +279,7 @@ class TrackingFundingUI(TrackingBrowserCase):
         self.assertEqual(self.requests, [("POST", "funding", dict(
             topic_id=11, version="private-revision",
             changes=dict(approved=dict(value="450.50", unit="USD"), paid=dict(value="20.25", unit="%"))))])
+        self.p.once("dialog", lambda d: d.accept())
         self.p.keyboard.press("Escape")
         self.assertIn("129,032 CKB", self.money().inner_text())
         self.assertEqual(self.dialog.locator("input").count(), 0)
@@ -290,7 +291,13 @@ class TrackingFundingUI(TrackingBrowserCase):
         detail.locator(".funding-open").click()
         approved = self.dialog.locator('[name="approved"]')
         approved.fill("800")
+        self.p.once("dialog", lambda d: d.dismiss())
         self.p.keyboard.press("Escape")
+        self.assertEqual(approved.input_value(), "800")
+        self.assertTrue(self.p.evaluate("SparkEdits.hasUnsaved()"))
+        self.p.once("dialog", lambda d: d.accept())
+        self.p.keyboard.press("Escape")
+        self.assertFalse(self.p.evaluate("SparkEdits.hasUnsaved()"))
         detail.locator(".funding-open").click()
         self.assertEqual(approved.input_value(), "400")
         self.assertEqual(self.requests, [])
@@ -319,5 +326,10 @@ class TrackingFundingUI(TrackingBrowserCase):
             self.dialog.locator('[name="approved"]').fill("150")
             self.p.evaluate(qualifier)
             self.save.click()
+            if "version" in qualifier:
+                self.assertTrue(self.save.is_disabled())
+                self.assertEqual(self.dialog.locator('[name="approved"]').input_value(), "150")
+                self.p.once("dialog", lambda d: d.accept())
+                self.p.keyboard.press("Escape")
             self.assertFalse(self.dialog.is_visible())
         self.assertEqual(self.requests, [])

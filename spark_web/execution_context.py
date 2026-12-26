@@ -15,15 +15,22 @@ def _target_warning(info, signal):
     return ""
 
 
-def describe(conn, topic, week, *, meetings=None):
+def describe(conn, topic, week, *, meetings=None, overview=None):
     from . import execution_signals, execution_funds
     info = agenda_rounds.read(conn, topic, week)
     signal = execution_signals.describe(conn, topic, week, meetings=meetings) or {}
     suggested = signal.get("scene") or "progress"
     manual = info.get("execution_override")
     scene = manual or info.get("execution_scene") or suggested
-    funds = execution_funds.snapshot(conn, topic, week=week, round_number=str(info.get("number", 1)),
-                                     meetings=meetings)
+    if overview is None:
+        funds = execution_funds.snapshot(conn, topic, week=week, round_number=str(info.get("number", 1)),
+                                          meetings=meetings)
+    else:
+        # Read-only proposal details include this round. Editors still use the pre-round snapshot.
+        funds = {k: overview[k] for k in ("grant_usd", "grant_ckb", "grant_source", "paid_ckb",
+                                          "reserved_ckb", "funding_evidence", "warning")}
+        if overview["incomplete"]:
+            funds.update(paid_ckb="", reserved_ckb="")
     notices = funds.pop("funding_evidence", "")
     result = dict(reason="", request_floor="", request_summary="", recommendation="", reminder_level="gentle",
                   needs_reply=False, waiting=False, checklist="", follow_up="")

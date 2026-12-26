@@ -164,6 +164,7 @@ class PaymentEdits(unittest.TestCase):
         self.assertEqual(self.store.review_document(doc["id"], "liaison"), doc)
 
     def test_publication_verifies_actual_forum_fields_and_keeps_only_metadata(self):
+        self.enterContext(patch.object(storage, "utcnow", return_value="2026-12-17T00:00:00+00:00"))
         draft = self.draft(PAID, TOPIC)
         doc = self.store.mark_review_draft(draft["id"], "liaison")
         post = dict(id=601, post_number=9, username="liaison", created_at="2026-12-18T00:00:00Z")
@@ -194,6 +195,16 @@ class PaymentEdits(unittest.TestCase):
         post["cooked"] = post["cooked"].replace(TX, tx)
         self.assertEqual(scan(), 1)
         self.assertEqual(self.store.review_document(doc["id"])["published_floor"], 9)
+
+    def test_restore_refuses_duplicate_payment_and_keeps_both_records(self):
+        first = self.draft()
+        self.store.delete_review_draft(first["id"], first["round_token"])
+        second = self.draft()
+        archived, = self.store.archived_review_drafts()
+        with self.assertRaises(storage.ReviewConflict):
+            self.store.restore_review_draft(first["id"], archived["archive_id"], "operator")
+        self.assertEqual(self.store.archived_review_drafts(), [archived])
+        self.assertEqual(self.store.review_document(second["id"]), second)
 
     def test_unpublished_legacy_conflict_cannot_be_linked_even_via_metadata_only(self):
         draft = self.draft(PAID, TOPIC)

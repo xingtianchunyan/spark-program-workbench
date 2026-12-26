@@ -6,12 +6,13 @@ import unicodedata
 from typing import Any
 
 from .notion import (
-    NotionClient, NotionConflict, assert_properties, block_signatures, bullet,
+    NotionClient, NotionConflict, NotionError, assert_properties, block_signatures, bullet,
     cloneable_block, divider, heading, paragraph, prop_date, prop_select, prop_text, prop_title,
-    property_value, values_match,
+    property_value, rich_text, values_match,
 )
 from .forum import _simplify_project_name
-from .storage import Store, checksum, utcnow
+from .review_publication import reply_coordinates, reply_url
+from .storage import Store, checksum, utcnow, weekly_span
 import re
 
 
@@ -23,6 +24,59 @@ REQUIRED_NEW_PROJECT = (
 
 class WorkflowInputError(ValueError):
     pass
+
+
+def weekly_payload(payload: dict) -> dict:
+    """A missing legacy link is reconstructible. A contradictory one is not."""
+    require_fields(payload, ("topic_id", "project_name", "update_key", "date", "progress"))
+    topic_id = str(payload["topic_id"])
+    _, floor = weekly_span(payload["update_key"])
+    source = payload.get("source_url") or reply_url(topic_id, floor)
+    if (str(payload.get("post_number", floor)) != str(floor)
+            or reply_coordinates(source) != (topic_id, floor)):
+        raise WorkflowInputError("周报来源与项目或楼层不符")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(payload["date"])):
+        raise WorkflowInputError("周报日期须为 YYYY-MM-DD")
+    dt.date.fromisoformat(payload["date"])
+    if not isinstance(payload["progress"], str) or not payload["progress"].strip():
+        raise WorkflowInputError("周报进度不能为空")
+    return dict(payload, topic_id=topic_id, post_number=floor, source_url=source)
+
+
+def _weekly_blocks(payload: dict) -> list[dict]:
+    blocks = [heading(3, f"周报 Weekly Update · {payload['date']}")]
+    for field, name in (("fund_usage", "资金使用情况 / Fund Usage"),
+                        ("progress", "进度更新 / Progress Update"),
+                        ("adjustments", "项目调整 / Project Adjustments")):
+        if value := payload.get(field):
+            if not isinstance(value, str) or len(value) > 45000:
+                raise WorkflowInputError("周报字段应为不超过 45000 字的文本")
+            # One paragraph per field, with each rich-text run under Notion's limit.
+            block = paragraph("")
+            block["paragraph"]["rich_text"] = [
+                rich_text(value[i:i+1800])[0] for i in range(0, len(value), 1800)]
+            blocks += [heading(3, name), block]
+    source = payload["source_url"]
+    return [*blocks, paragraph("来源 / Source: " + source, link=source)]
+
+
+def _weekly_source(blocks: list[dict]) -> tuple[str, int]:
+    """Validate both the visible permalink and the actual hyperlink destination."""
+    prefix = "来源 / Source: "
+    try:
+        runs = blocks[-1]["paragraph"]["rich_text"]
+        label = block_signatures([blocks[-1]])[0]["text"]
+        if not label.startswith(prefix):
+            raise ValueError
+        source = reply_coordinates(label[len(prefix):])
+        for run in runs:
+            target = (run.get("text", {}).get("link") or {}).get("url")
+            if (not (target or run.get("href")) or
+                    any(reply_coordinates(link) != source for link in (target, run.get("href")) if link)):
+                raise ValueError
+        return source
+    except (ValueError, IndexError, KeyError, TypeError, AttributeError) as exc:
+        raise NotionConflict("周报来源缺失或链接不一致，请核对 Notion 同日页面") from exc
 
 
 def require_fields(payload: dict, names: tuple[str, ...]) -> None:
@@ -126,6 +180,15 @@ class NotionAutomation:
         normalized["project_name"] = _simplify_project_name(payload.get("project_name") or "")
         return normalized
 
+    def missing_identity_columns(self) -> dict[str, list[str]]:
+        missing = {}
+        for key in ("fund_allocations", "ongoing_projects", "completed_projects"):
+            existing = self.notion.retrieve_data_source(self.ds[key]).get("properties") or {}
+            names = [self.props[key].get(field) for field in ("topic_id", "proposal_url")]
+            if fields := [name for name in names if name and name not in existing]:
+                missing[key] = fields
+        return missing
+
     def ensure_identity_schema(self) -> None:
         """Ensure durable topic identity columns exist in the three project tables."""
         if self._identity_schema_ready:
@@ -137,17 +200,9 @@ class NotionAutomation:
         if not hasattr(self.notion, "retrieve_data_source"):
             self._identity_schema_ready = True
             return
-        for source_key in ("fund_allocations", "ongoing_projects", "completed_projects"):
-            configured = self.props[source_key]
-            wanted = [configured[key] for key in ("topic_id", "proposal_url") if key in configured]
-            if not wanted:
-                continue
-            source = self.notion.retrieve_data_source(self.ds[source_key])
-            existing = source.get("properties") or {}
-            missing = [name for name in wanted if name not in existing]
-            if missing:
-                self.notion.update_data_source(
-                    self.ds[source_key], {name: {"rich_text": {}} for name in missing})
+        for source_key, missing in self.missing_identity_columns().items():
+            self.notion.update_data_source(
+                self.ds[source_key], {name: {"rich_text": {}} for name in missing})
         self.store.set_meta("notion_identity_schema_v1", utcnow())
         self._identity_schema_ready = True
 
@@ -296,14 +351,19 @@ class NotionAutomation:
         props = self.props[source_key]
         return all(props.get(key) and property_value(row, props[key]) not in (None, "") for key in keys)
 
-    def reconcile_notion(self, actor: str = "system") -> dict:
+    def reconcile_notion(self, actor: str = "system", *, inspect_only: bool = False) -> dict:
         """Import manual rows, recover durable mappings, and verify each workflow step.
 
         A title hit alone is never sufficient to settle a job.  Project and fund
         steps are independently verified only after their required remote fields
         (and expected transaction hashes) can be read back.
         """
-        self.ensure_identity_schema()
+        missing_columns = {}
+        missing_values = []
+        if inspect_only:
+            missing_columns = self.missing_identity_columns()
+        else:
+            self.ensure_identity_schema()
         sources: dict[str, list[dict]] = {}
         raw_sources: dict[str, list[dict]] = {}
         for name in ("fund_allocations", "transactions", "ongoing_projects", "completed_projects"):
@@ -349,6 +409,17 @@ class NotionAutomation:
                 if len(rows) > 1:
                     conflicts.append({"topic_id": topic_id, "source": source_key,
                                       "page_ids": [row["id"] for row in rows]})
+                if inspect_only and len(rows) == 1:
+                    row = rows[0]
+                    for name, expected in self._identity_values(source_key, payload).items():
+                        value = str(property_value(row, name) or "").strip()
+                        info = {"topic_id":topic_id, "source":source_key, "field":name, "page_ids":[row["id"]]}
+                        if not value:
+                            missing_values.append(dict(info, expected=expected))
+                        elif value.rstrip("/") != expected.rstrip("/"):
+                            conflicts.append(info)
+            if inspect_only:
+                continue
             if len(ongoing) == 1:
                 ongoing[0] = self._backfill_identity("ongoing_projects", ongoing[0], payload)
                 if project.get("notion_page_id") != ongoing[0]["id"]:
@@ -413,12 +484,15 @@ class NotionAutomation:
                                 for name, rows in sources.items()},
                     "matched_projects": sorted(set(matched)), "verified_jobs": verified_jobs,
                     "conflicts": conflicts}
+        if inspect_only:
+            return dict(overview, inspect_only=True, missing_columns=missing_columns, missing_values=missing_values)
         self.store.set_meta("notion_overview", json.dumps(overview, ensure_ascii=False))
         return overview
 
-    def read_ongoing_base(self, topic_id: str) -> dict:
-        """Recover migration fields from the authoritative ongoing Notion row."""
-        self.ensure_identity_schema()
+    def read_ongoing_base(self, topic_id: str, *, repair_identity: bool = False) -> dict:
+        """Fetching source values alone must never create properties or repair a page."""
+        if repair_identity:
+            self.ensure_identity_schema()
         projects = self.store.query("SELECT * FROM projects WHERE topic_id=?", (str(topic_id),))
         if not projects:
             return {}
@@ -427,7 +501,12 @@ class NotionAutomation:
         matches = self._find_rows_by_identity("ongoing_projects", payload)
         if len(matches) > 1:
             raise NotionConflict("进行中项目表存在多个候选页面，无法安全回读")
-        if matches:
+        if matches and not repair_identity:
+            page = matches[0]
+            topic_key = self.props["ongoing_projects"].get("topic_id")
+            if topic_key and str(property_value(page, topic_key) or "").strip() not in ("", str(topic_id)):
+                raise NotionConflict("Notion 项目编号冲突，未引用该页")
+        elif matches:
             page = self._backfill_identity("ongoing_projects", matches[0], payload)
             self.store.set_project_notion(str(topic_id), page["id"])
             known = self.store.get_external("notion", "ongoing_project", f"topic:{topic_id}")
@@ -450,11 +529,11 @@ class NotionAutomation:
             "proposal_url": property_value(page, op["proposal_url"]) if op.get("proposal_url") else "",
         }
 
-    def _merge_completion_payload(self, payload: dict) -> dict:
+    def _merge_completion_payload(self, payload: dict, *, repair_identity=True) -> dict:
         merged = self._normalize_payload_name(payload)
         topic_id = str(merged.get("topic_id") or "")
         if topic_id:
-            base = self.read_ongoing_base(topic_id)
+            base = self.read_ongoing_base(topic_id, repair_identity=repair_identity)
             # Manual Notion values are authoritative; completion-only fields remain in payload.
             for key, value in base.items():
                 if value not in (None, ""):
@@ -1083,54 +1162,136 @@ class NotionAutomation:
         head, middle, tail = self._initial_project_segments(payload)
         return head + middle + tail
 
+    def _find_weekly_child(self, page_id, payload, title, wanted, pinned):
+        """Date-only legacy pages are candidates, never receipts."""
+        legacy_title = f"Update {payload['date']}"
+        source = (payload["topic_id"], payload["post_number"])
+        matches = []
+        for child in self.notion.list_children(page_id, recursive=False):
+            if child.get("type") != "child_page":
+                continue
+            name = child["child_page"]["title"]
+            if name not in (title, legacy_title):
+                if name.startswith("Update ") and name.endswith(f" · #{source[1]}"):
+                    raise NotionConflict("该楼层已有不同日期的周报，请核对")
+                continue
+            remote = self.notion.list_children(child["id"], recursive=False)
+            actual = _weekly_source(remote)
+            if name == legacy_title and actual[0] == source[0] and actual != source:
+                continue  # A proven different floor on the same date.
+            if actual != source or block_signatures(remote[:-1]) != block_signatures(wanted[:-1]):
+                raise NotionConflict("Notion 周报来源或正文版本不符，已停止写入")
+            for block in remote[:-1]:
+                for run in block.get(block["type"], {}).get("rich_text", []):
+                    if run.get("href") or (run.get("text") or {}).get("link"):
+                        raise NotionConflict("Notion 周报中有额外超链接，请核对正文")
+            matches.append(child["id"])
+        if len(matches) > 1 or (pinned and set(matches) != pinned):
+            raise NotionConflict("周报页面重复、丢失或与原回执不符，请人工核对")
+        return matches[0] if matches else None
+
+    def _weekly_post(self, job, page_id, send, *, child_id=None):
+        stage = "adjusting" if child_id else "creating"
+        self.store.weekly_step(job, page_id, stage, child_id=child_id)
+        try:
+            return send()
+        except NotionError as exc:
+            # Only a definite rejection of this POST permits another POST.
+            # A 404 on a later read is not proof that creation failed.
+            if re.match(r"Notion API (?:400|401|403|404|409|413|429):|自动写入已关闭", str(exc)):
+                job["step_status"] = "failed"
+            raise
+
+    def _weekly_adjustment(self, job, page_id, child_id, payload):
+        summary = (payload.get("adjustments") or "").strip()
+        if summary.casefold() in ("", "none", "无", "n/a"):
+            return
+        sources = [b["id"] for b in self.notion.list_children(page_id, recursive=False)
+                   if b.get("type") == "child_database"
+                   and b["child_database"].get("title") == self.ADJUST_DB_TITLE]
+        if not sources and job["step_status"] != "adjusting":
+            return  # Optional on older project templates.
+        if len(sources) != 1 or not (source := self.notion.database_data_source_id(sources[0])):
+            raise NotionConflict("无法确认项目调整库，请核对后重试")
+        date, url = payload["date"], payload["source_url"]
+
+        def recorded():
+            matches = []
+            for row in self.notion.query(source):
+                reason = property_value(row, self.ADJUST_COL_REASON) or ""
+                try:
+                    if reply_coordinates(reason) == (payload["topic_id"], payload["post_number"]):
+                        matches.append((property_value(row, self.ADJUST_COL_DATE),
+                                        property_value(row, self.ADJUST_COL_SUMMARY)))
+                except ValueError:
+                    continue
+            if matches and matches != [(date, summary)]:
+                raise NotionConflict("同一楼层的调整内容冲突或重复，请核对")
+            return bool(matches)
+
+        if recorded():
+            return
+        if job["step_status"] in {"adjusting", "verified"}:
+            raise NotionConflict("尚未查到已提交的调整，请核对，未重复写入")
+        self._weekly_post(job, page_id, lambda: self.notion.create_page(source, {
+            self.ADJUST_COL_DATE: prop_date(date), self.ADJUST_COL_SUMMARY: prop_text(summary),
+            self.ADJUST_COL_REASON: prop_text(url),
+        }), child_id=child_id)
+        if not recorded():
+            raise NotionConflict("周报调整写入后回读失败，请稍后重试")
+
     def execute_weekly_update(self, payload: dict, actor: str = "system") -> dict:
-        require_fields(payload, ("topic_id", "project_name", "update_key", "date", "progress"))
-        topic_id = str(payload["topic_id"])
-        natural_key = f"topic:{topic_id}:{payload['update_key']}"
-        existing = self.store.get_external("notion", "weekly_update", natural_key)
-        if existing:
-            return {"status": "verified", "page_id": existing["remote_id"], "duplicate": True}
-        project = self.store.query("SELECT * FROM projects WHERE topic_id=?", (topic_id,))
-        if not project or not project[0].get("notion_page_id"):
+        payload = weekly_payload(payload)
+        topic_id = payload["topic_id"]
+        blocks = _weekly_blocks(payload)
+        project = self.store.query("SELECT notion_page_id FROM projects WHERE topic_id=?", (topic_id,))
+        if not project or not project[0]["notion_page_id"]:
             raise WorkflowInputError("未找到项目对应的 Notion 进行中项目页")
         page_id = project[0]["notion_page_id"]
-        key = self.store.queue_job(topic_id, "weekly", payload)
-        # 对齐模板：每条周报一个「Update YYYY-MM-DD」子页面
-        blocks = [heading(3, f"周报 Weekly Update · {payload['date']}")]
-        if payload.get("fund_usage"):
-            blocks += [heading(3, "资金使用情况 / Fund Usage"), paragraph(payload["fund_usage"])]
-        blocks += [heading(3, "进度更新 / Progress Update"), paragraph(payload["progress"])]
-        if payload.get("adjustments"):
-            blocks += [heading(3, "项目调整 / Project Adjustments"), paragraph(payload["adjustments"])]
-        if payload.get("source_url"):
-            blocks.append(paragraph("来源 / Source: " + payload["source_url"], link=payload["source_url"]))
+        first, last = weekly_span(payload["update_key"])
+        key = f"nervos:{topic_id}:weekly:{payload['update_key']}:v1"
+        if first != last and not self.store.query("SELECT 1 FROM sync_jobs WHERE idempotency_key=?", (key,)):
+            raise WorkflowInputError("新增周报须逐楼提交，不能合并多个楼层")
+        self.store.queue_job(topic_id, "weekly", payload)
+        job = next(j for j in self.store.weekly_jobs(topic_id) if j["idempotency_key"] == key)
+        original = json.loads(job["payload_json"])
+        if (job["status"] == "needs_input" and not original.get("progress")
+                and original.get("source_revision") == payload.get("source_revision")
+                and original.get("source_url") == payload.get("source_url")):
+            self.store.complete_weekly_draft(job, payload)
+            original = payload
+        if (job["status"] == "ignored" or _weekly_blocks(weekly_payload(original)) != blocks
+                or str(original.get("topic_id")) != topic_id or original.get("update_key") != payload["update_key"]
+                or original.get("source_revision") != payload.get("source_revision")):
+            raise NotionConflict("该周报已忽略或内容与原作业不同，请核对原作业")
+        existing = self.store.get_external("notion", "weekly_update", f"topic:{topic_id}:{payload['update_key']}")
+        pinned = set(json.loads(job["remote_ids_json"]))
+        if existing:
+            pinned.add(existing["remote_id"])
+        title = f"Update {payload['date']} · #{last}"
+        original_attempt = job["attempt_count"]
         try:
-            title = f"Update {payload['date']}"
-            remote_id = None
-            for block in self.notion.list_children(page_id, recursive=False):
-                if block.get("type") == "child_page" and (block.get("child_page") or {}).get("title") == title:
-                    remote_id = block["id"]  # 远程已有同名周报子页：本地记录丢失时防重
-                    break
-            if remote_id is None:
-                child = self.notion.create_child_page(page_id, title, children=blocks)
-                remote_id = child["id"]
-                if not self.notion.list_children(remote_id, recursive=False):
-                    raise RuntimeError("周报子页面创建后回读为空")
-            self.store.record_external("notion", "weekly_update", natural_key, remote_id, checksum(payload))
-            self.store.set_step(key, "weekly_update", "verified", [remote_id], value_checksum=checksum(payload))
-            adjustments_text = (payload.get("adjustments") or "").strip()
-            if adjustments_text and adjustments_text not in ("None", "none", "无", "N/A", "n/a"):
-                # 周报里报告的调整同步登记到页内「项目调整」内联库；库不存在时跳过不报错
-                self._fill_adjustments(page_id, [{
-                    "date": payload["date"], "summary": adjustments_text,
-                    "post_url": payload.get("source_url") or "",
-                }])
-            if payload.get("post_number"):
-                self.store.advance_forum_cursor(topic_id, int(payload["post_number"]))
-            self.store.audit(actor, "notion_weekly_update_verified", key, {"page_id": page_id, "child_page_id": remote_id})
-            return {"status": "verified", "page_id": page_id, "child_page_id": remote_id}
+            child_id = self._find_weekly_child(page_id, payload, title, blocks, pinned)
+            duplicate = bool(child_id)
+            if not child_id:
+                if job["step_status"] in {"creating", "adjusting", "verified"}:
+                    raise NotionConflict("上次周报创建结果尚未确认，请核对页面，未重复写入")
+                created = self._weekly_post(job, page_id, lambda: self.notion.create_child_page(
+                    page_id, title, children=blocks))
+                child_id = self._find_weekly_child(page_id, payload, title, blocks, {created["id"]})
+            self._weekly_adjustment(job, page_id, child_id, payload)
+            self.store.weekly_step(job, page_id, "verified", child_id=child_id, actor=actor)
+            return {"status": "verified", "page_id": page_id, "child_page_id": child_id, "duplicate": duplicate}
         except Exception as exc:
-            self.store.set_step(key, "weekly_update", "failed", [], str(exc))
+            # Keep the durable POST intent after a timeout, including a later failed read.
+            stage = job["step_status"]
+            if stage in {"creating", "adjusting"} and job["attempt_count"] == original_attempt:
+                # A concurrent observer must not invalidate the writer's in-flight receipt.
+                raise
+            if stage not in {"creating", "adjusting"}:
+                stage = "failed"
+            conflict = isinstance(exc, NotionConflict)
+            self.store.weekly_step(job, page_id, stage, error=str(exc), conflict=conflict)
             raise
 
     def execute_completion(self, payload: dict, actor: str = "system") -> dict:
