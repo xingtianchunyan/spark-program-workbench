@@ -1,4 +1,5 @@
 """Manual full-text replacement in the review queue, using a synthetic final review."""
+import json
 import unittest
 
 import test_completion_prose as sample
@@ -40,17 +41,18 @@ class ManualFullText(unittest.TestCase):
             case.doCleanups()
         self.basis["meeting_id"] = self.fixture.manual["id"]
         self.fixture.manual["resolutions"][0] = self.basis["resolution"]
-        self.id = self.store.save_review_draft("101", "MeterNet", self.basis["resolution"]["main_post_url"],
-                                               "结项", self.original, basis=self.basis, reply_week=minutes.WEEK)
+        self.draft_id = self.store.save_review_draft(
+            "101", "MeterNet", self.basis["resolution"]["main_post_url"],
+            "结项", self.original, basis=self.basis, reply_week=minutes.WEEK)
         self.initial = self.get()
 
     def get(self):
-        status, doc = self.call(f"/api/drafts/item?id={self.id}&proposal=0")
+        status, doc = self.call(f"/api/drafts/item?id={self.draft_id}&proposal=0")
         self.assertEqual(200, status, doc)
         return doc
 
     def save(self, doc, body=EXTERNAL, **overrides):
-        data = dict(id=self.id, content=body, revision=doc["revision"], manual_full_text=True,
+        data = dict(id=self.draft_id, content=body, revision=doc["revision"], manual_full_text=True,
                     decision_stamp=doc["decision_stamp"], round_token=doc["round_token"])
         data.update(overrides)
         return self.call("/api/drafts/edit", data)
@@ -75,12 +77,21 @@ class ManualFullText(unittest.TestCase):
         self.assertTrue(updated["modified"])
         self.assertTrue(any("人工全文" in line for line in updated["record_notices"]))
         self.assertEqual(updated["basis"]["manual_full_text"]["actor"], "operator")
-        for key in ("resolution", "draft_context", "paragraph_evidence"):
+        for key in ("resolution", "paragraph_evidence"):
             self.assertEqual(updated["basis"][key], doc["basis"][key])
+        # The stored evidence remains intact. The view must flag checks of the old text.
+        original = doc["basis"]["draft_context"]
+        stored = json.loads(self.store.review_draft(self.draft_id)["basis_json"])
+        self.assertEqual(stored["draft_context"], original)
+        view = updated["basis"]["draft_context"].copy()
+        review = view.pop("evidence_review")
+        self.assertTrue(review["stale"] and review["needs_review"])
+        self.assertNotIn("body_digest", review)
+        self.assertEqual(view, {k: v for k, v in original.items() if k != "evidence_review"})
         self.assertEqual(updated["decision_stamp"], doc["decision_stamp"])
         self.assertFalse(updated["published_post_id"])
         self.assertEqual(409, self.save(doc)[0])
-        code, result = self.call("/api/drafts/round", dict(id=self.id, round_token=updated["round_token"],
+        code, result = self.call("/api/drafts/round", dict(id=self.draft_id, round_token=updated["round_token"],
                                                          decision_stamp=updated["decision_stamp"]))
         self.assertEqual(200, code, result)
         current = self.get()
@@ -106,10 +117,10 @@ class ManualFullText(unittest.TestCase):
         doc = self.initial
         self.assertEqual(409, self.save(doc, decision_stamp="old")[0])
         self.assertEqual(409, self.save(doc, round_token=None)[0])
-        self.store.comment_on_review_draft(self.id, doc["revision"], 0, 5, "原开头", "a")
+        self.store.comment_on_review_draft(self.draft_id, doc["revision"], 0, 5, "原开头", "a")
         self.assertEqual(409, self.save(doc)[0])
         with_comment = self.get()
-        self.store.set_review_approval(self.id, "b", doc["revision"], True, round_token=with_comment["round_token"])
+        self.store.set_review_approval(self.draft_id, "b", doc["revision"], True, round_token=with_comment["round_token"])
         self.assertEqual(409, self.save(with_comment)[0])
         fresh = self.get()
         self.assertTrue(fresh["approvals"])

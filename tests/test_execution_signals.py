@@ -226,6 +226,22 @@ class PublishedHistory(unittest.TestCase):
             self.refresh(conn, WEEK, posts)
             self.assertTrue(signals.describe(conn, "101", WEEK, meetings=[])["needs_reply"])
 
+    def test_linked_milestone_uses_structured_funding_action_not_the_budget(self):
+        posts = [MAIN, post(2, "请验收 M1 并拨付第二笔资金。", "2026-12-02")]
+        with self.store.transaction() as conn:
+            self.refresh(conn, WEEK, posts)
+            digest = signals.describe(conn, "101", WEEK, meetings=[])["request_hash"]
+            for action in ("", "none", "approve"):
+                with self.subTest(action=action):
+                    self.link(conn, decision="通过评审", request_hash=digest, budget="40%", funding_action=action)
+                    row = signals.describe(conn, "101", WEEK, meetings=[])
+                    self.assertEqual(row["needs_reply"], action != "approve")
+                    self.assertNotIn("payment_floor", row["review_items"][0])
+                    if action != "approve":
+                        self.assertTrue(row["payment_requested"])
+                        self.assertIn("请款仍待处理", row["reason"])
+                    conn.execute("DELETE FROM review_drafts WHERE topic_id='101'")
+
     def test_courtesy_does_not_revoke_votes_but_edited_link_on_earlier_floor_does(self):
         posts = [MAIN, post(2, 'Please review <a href="https://example.org/first">M2</a>.', "2026-12-09")]
         with self.store.transaction() as conn:

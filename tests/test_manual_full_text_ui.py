@@ -70,7 +70,8 @@ class ManualFullTextUI(unittest.TestCase):
         editor = self.open_editor()
         self.assertEqual(editor.input_value(), self.original)
         before = self.item
-        editor.press("Control+a")
+        editor.press("ControlOrMeta+a")
+        self.assertTrue(editor.evaluate("el => el.selectionStart === 0 && el.selectionEnd === el.value.length"))
         page.keyboard.insert_text(EXTERNAL)
 
         def cancel(dialog):
@@ -94,7 +95,7 @@ class ManualFullTextUI(unittest.TestCase):
             dialog.accept()
 
         page.once("dialog", confirm)
-        editor.press("Control+s")
+        editor.press("ControlOrMeta+s")
         page.wait_for_function("!reviewBusy && !reviewDirty()")
         self.assertEqual(self.dialogs, [self.dialogs[0]] * 3)
         for amount in ("408 USD", "192 USD", "600 USD"):

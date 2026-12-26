@@ -32,7 +32,7 @@ class ReviewJourneyTests(unittest.TestCase):
         store, page = workbench.fixture.store, workbench.page
         # Reply numbers are per topic and week, independent of the database id.
         previous = store.save_review_draft("102", "Other", "", "Reply", "Other")
-        store.delete_review_draft(previous, version=store.review_document(previous)["delete_version"])
+        store.delete_review_draft(previous, store.review_document(previous)["round_token"])
         draft_id = store.save_review_draft("101", "Example", "", "Reply", "Original")
         address = f"{workbench.base}/api/drafts/{draft_id}"
         original = store.review_document(draft_id)
@@ -49,12 +49,13 @@ class ReviewJourneyTests(unittest.TestCase):
         with page.expect_response(address) as refused:
             delete.click()
         self.assertEqual(refused.value.status, 409)
-        self.assertEqual(refused.value.request.headers.get("x-spark-draft-version"), original["delete_version"])
+        self.assertEqual(refused.value.request.headers.get("if-match"), json.dumps(original["round_token"]))
         self.assertIsNone(refused.value.request.post_data)
-        page.locator("#reviewEditStatus", has_text="重新打开").wait_for()
+        page.locator("#reviewEditStatus", has_text="请刷新后再移入回收站").wait_for()
         self.assertEqual(editor.input_value(), "Unsaved local text")
         self.assertEqual(store.review_document(draft_id)["round_token"], annotated["round_token"])
-        self.assertFalse(store.query("SELECT * FROM audit_events WHERE action='review_draft_deleted'"))
+        self.assertFalse(store.query("SELECT * FROM audit_events WHERE action='review_draft_archived' AND target=?",
+                                     (str(draft_id),)))
 
         # Reopen explicitly, then confirm deletion of the version that includes both records.
         approved = store.set_review_approval(draft_id, "peer", annotated["revision"], True,
@@ -75,9 +76,10 @@ class ReviewJourneyTests(unittest.TestCase):
         self.assertIn(f"回复 #{approved['reply_number']}", warnings[0])
         self.assertIn("本轮有 1 条批注，1 人已同意当前措辞", warnings[0])
         self.assertEqual(removed.value.status, 200)
-        self.assertEqual(removed.value.request.headers.get("x-spark-draft-version"), approved["delete_version"])
+        self.assertEqual(removed.value.request.headers.get("if-match"), json.dumps(approved["round_token"]))
         page.locator("#reviewEmpty").wait_for()
         self.assertIsNone(store.review_draft(draft_id))
+        self.assertIn(draft_id, [item["draft_id"] for item in store.archived_review_drafts()])
 
     def test_published_draft_in_stale_pending_queue_hides_delete(self):
         workbench = self.open_workbench()
@@ -89,6 +91,12 @@ class ReviewJourneyTests(unittest.TestCase):
         store.set_draft_publication(draft_id, reviewed["revision"], "operator",
                                     dict(id=123, post_number=2, url="https://talk.nervos.org/t/101/2"))
         page.locator("#reviewPendingTab").click()
+        # A stale pending list must reject a detail that has moved to the published queue.
+        page.locator("#reviewEditStatus", has_text="草稿或审阅状态已变化").wait_for()
+        self.assertTrue(page.locator("#reviewDelete").is_hidden())
+        page.locator('.nav-item[data-view="review"]').click()
+        page.locator("#reviewEmpty").wait_for()
+        page.locator('[data-review-queue="published"]').click()
         page.locator("#reviewPublishedLink:not([hidden])").wait_for(state="attached")
         self.assertTrue(page.locator("#reviewDelete").is_hidden())
 
@@ -118,7 +126,7 @@ class ReviewJourneyTests(unittest.TestCase):
                 page.route(f"{workbench.base}/api/{path}", intercept, times=1)
                 page.once("dialog", lambda dialog: dialog.accept())
                 page.locator("#reviewDelete").click()
-                message = "草稿已删除，队列刷新失败" if failure == "queue" else "可能已删除"
+                message = "已移入回收站，队列刷新失败" if failure == "queue" else "可能已移入回收站"
                 page.locator("#reviewEditStatus", has_text=message).wait_for()
                 self.assertEqual(editor.input_value(), "Unsaved text")
                 self.assertEqual(store.review_draft(draft_id) is not None, failure == "html")
@@ -164,8 +172,8 @@ class ReviewJourneyTests(unittest.TestCase):
 
             def call(opener, path, data=None, csrf=None, cookie=None, method=None, version=None):
                 headers = {"Content-Type": "application/json"}
-                if version is not None:
-                    headers["X-Spark-Draft-Version"] = version
+                if version:
+                    headers["If-Match"] = json.dumps(version)
                 if csrf:
                     headers["X-CSRF-Token"] = csrf
                 if cookie:
@@ -217,13 +225,21 @@ class ReviewJourneyTests(unittest.TestCase):
                 self.assertEqual((annotated["comments"][0]["quote"], annotated["comments"][0]["author"]),
                                  ("更新", "hanssen"))
                 update = {"id": draft_id, "comment_id": comment_id,
-                          "revision": edited["revision"], "body": "修改后的批注"}
+                          "revision": edited["revision"], "round_token": annotated["round_token"],
+                          "body": "修改后的批注"}
                 self.assertEqual(call(hanssen, "/api/drafts/comment/update", update)[0], 403)
                 status, updated = call(hanssen, "/api/drafts/comment/update", update, hanssen_csrf)
                 self.assertEqual(status, 200)
                 self.assertEqual(updated["comments"][0]["updated_by"], "hanssen")
+                self.assertEqual(updated["revision"], annotated["revision"])
+                self.assertNotEqual(updated["round_token"], annotated["round_token"])
+                for token in (None, annotated["round_token"]):
+                    stale = dict(update, body="来自旧页面", round_token=token)
+                    for action in ("update", "delete"):
+                        self.assertEqual(call(hanssen, "/api/drafts/comment/"+action, stale, hanssen_csrf)[0], 409)
                 status, detail = call(hanssen, f"/api/drafts/item?id={draft_id}")
                 self.assertEqual(status, 200)
+                self.assertEqual(detail["comments"], updated["comments"])
                 self.assertEqual(detail["draft_content"], "🚀更新回复")
                 self.assertIn("Alpha", detail["proposal"]["posts"][0]["text"])
 
@@ -249,8 +265,13 @@ class ReviewJourneyTests(unittest.TestCase):
                 delete_payload = {"id": draft_id, "comment_id": comment_id, "revision": edited["revision"]}
                 self.assertEqual(call(hanssen, "/api/drafts/comment/delete",
                                       delete_payload, hanssen_csrf)[0], 409)
-                self.assertEqual(call(hanssen, "/api/drafts/reopen", {"id": draft_id}, hanssen_csrf)[0], 200)
+                self.assertEqual(call(hanssen, "/api/drafts/reopen", {"id": draft_id}, hanssen_csrf)[0], 409)
+                completed_page = call(hanssen, f"/api/drafts/item?id={draft_id}&proposal=0")[1]
+                reopen = {"id": draft_id, "round_token": completed_page["round_token"]}
+                status, reopened = call(hanssen, "/api/drafts/reopen", reopen, hanssen_csrf)
+                self.assertEqual(status, 200)
                 self.assertEqual(len(call(zz, "/api/drafts?status=reviewed")[1]["drafts"]), 1)
+                delete_payload["round_token"] = reopened["round_token"]
                 status, deleted = call(hanssen, "/api/drafts/comment/delete", delete_payload, hanssen_csrf)
                 self.assertEqual(status, 200)
                 self.assertEqual(deleted["comments"][0]["deleted_by"], "hanssen")
@@ -266,7 +287,9 @@ class ReviewJourneyTests(unittest.TestCase):
                 self.assertEqual(completed["my_review"]["decision"], "reviewed")
                 self.assertTrue(completed["my_approval"])
                 self.assertEqual(len(call(zz, "/api/drafts?status=reviewed")[1]["drafts"]), 1)
-                self.assertEqual(call(hanssen, "/api/drafts/reopen", {"id": draft_id}, hanssen_csrf)[0], 200)
+                self.assertEqual(call(hanssen, "/api/drafts/reopen", reopen, hanssen_csrf)[0], 409)
+                self.assertEqual(call(hanssen, "/api/drafts/reopen",
+                                      dict(reopen, round_token=completed["round_token"]), hanssen_csrf)[0], 200)
                 self.assertEqual(call(zz, "/api/drafts?status=pending")[1]["drafts"], [])
                 self.assertEqual(call(
                     hanssen, f"/api/drafts/{draft_id}", csrf=hanssen_csrf, method="DELETE")[0], 403)
@@ -277,7 +300,7 @@ class ReviewJourneyTests(unittest.TestCase):
                 url = "https://talk.nervos.org/t/123/2"
                 post = {"id": 101, "post_number": 2, "url": url, "created_at": server.utcnow()}
                 revision = store.review_document(draft_id)["revision"]
-                payload = {"id": draft_id, "revision": revision, "url": url}
+                payload = {"id": draft_id, "revision": revision, "url": url, "previous_post_id": None}
                 with patch.object(server.review_publication, "resolve_reply", return_value=post) as resolve:
                     self.assertEqual(call(hanssen, path, payload, hanssen_csrf)[0], 403)
                     self.assertEqual(call(hanssen, "/api/login",
@@ -287,6 +310,8 @@ class ReviewJourneyTests(unittest.TestCase):
                     self.assertEqual(call(hanssen, "/api/forum/post", {}, operator_csrf)[0], 404)
                     self.assertEqual(call(hanssen, path, payload, operator_csrf)[0], 409)
                     self.assertEqual(call(hanssen, "/api/drafts/reviewed", payload, operator_csrf)[0], 200)
+                    old_client = {key: payload[key] for key in ("id", "revision", "url")}
+                    self.assertEqual(call(hanssen, path, old_client, operator_csrf)[0], 409)
                     status, linked = call(hanssen, path, payload, operator_csrf)
                     self.assertEqual(status, 200)
                     resolve.assert_called_once_with(url, "123")
@@ -294,23 +319,26 @@ class ReviewJourneyTests(unittest.TestCase):
                     self.assertEqual((published[0]["published_floor"], published[0]["published_url"]), (2, url))
                     self.assertEqual(call(zz, "/api/drafts?status=reviewed")[1]["drafts"], [])
                     delete_path = f"/api/drafts/{draft_id}"
-
-                    def delete(version=None, *, csrf=operator_csrf, path=delete_path):
-                        return call(hanssen, path, csrf=csrf, method="DELETE", version=version)
-
-                    status, error = delete(linked["delete_version"])
-                    self.assertEqual(status, 409)
+                    code, error = call(hanssen, delete_path, csrf=operator_csrf,
+                                       method="DELETE", version=linked["round_token"])
+                    self.assertEqual(code, 409)
                     self.assertIn("发布关联", error["error"])
-                    status, revoked = call(hanssen, path + "/revoke", payload, operator_csrf)
+                    self.assertEqual(call(hanssen, path + "/revoke", payload, operator_csrf)[0], 409)
+                    revoke = dict(payload, revision=linked["revision"], previous_post_id=101)
+                    status, unlinked = call(hanssen, path + "/revoke", revoke, operator_csrf)
                     self.assertEqual(status, 200)
                     self.assertEqual(call(zz, "/api/drafts?status=published")[1]["drafts"], [])
-                    for old in (None, revision, linked["delete_version"]):
-                        self.assertEqual(delete(old)[0], 409)
-                    current = revoked["delete_version"]
-                    self.assertEqual(delete(current, csrf=None)[0], 403)
-                    self.assertEqual(delete(current, path=delete_path + "/extra")[0], 404)
-                    self.assertFalse(store.query("SELECT * FROM audit_events WHERE action='review_draft_deleted'"))
-                    status, deleted_draft = delete(current)
+                    for old in (None, revision, linked["round_token"]):
+                        self.assertEqual(call(hanssen, f"/api/drafts/{draft_id}", csrf=operator_csrf,
+                                              method="DELETE", version=old)[0], 409)
+                    current = unlinked["round_token"]
+                    self.assertEqual(call(hanssen, delete_path, method="DELETE", version=current)[0], 403)
+                    self.assertEqual(call(hanssen, delete_path + "/extra", csrf=operator_csrf,
+                                          method="DELETE", version=current)[0], 404)
+                    self.assertFalse(store.query("SELECT * FROM audit_events WHERE action='review_draft_archived'"))
+                    status, deleted_draft = call(
+                        hanssen, f"/api/drafts/{draft_id}", csrf=operator_csrf, method="DELETE",
+                        version=unlinked["round_token"])
                     self.assertEqual((status, deleted_draft), (200, {"ok": True}))
                     self.assertEqual(call(hanssen, "/api/drafts?status=pending")[1]["drafts"], [])
                     self.assertEqual(call(zz, "/api/drafts?status=reviewed")[1]["drafts"], [])
@@ -320,7 +348,18 @@ class ReviewJourneyTests(unittest.TestCase):
                     event = store.audit_events(1)[0]
                     self.assertEqual(
                         (event["actor"], event["action"], event["target"]),
-                        (operator_home["session"]["username"], "review_draft_deleted", str(draft_id)))
+                        (operator_home["session"]["username"], "review_draft_archived", str(draft_id)))
+                    self.assertEqual(call(zz, "/api/drafts/archive")[0], 403)
+                    item, = call(hanssen, "/api/drafts/archive")[1]["items"]
+                    self.assertNotIn("snapshot_json", item)
+                    restore = dict(id=draft_id, archive_id=item["archive_id"])
+                    self.assertEqual(call(zz, "/api/drafts/restore", restore, zz_csrf)[0], 403)
+                    self.assertEqual(call(hanssen, "/api/drafts/restore", restore)[0], 403)
+                    self.assertEqual(call(hanssen, "/api/drafts/restore", restore, operator_csrf)[0], 200)
+                    self.assertEqual(call(hanssen, "/api/drafts/restore", restore, operator_csrf)[0], 409)
+                    self.assertEqual(call(hanssen, "/api/drafts/archive")[1]["items"], [])
+                    self.assertEqual(store.review_document(draft_id)["draft_content"], "🚀更新回复")
+                    self.assertEqual(store.audit_events(1)[0]["action"], "review_draft_restored")
             finally:
                 web_server.shutdown()
                 web_server.server_close()

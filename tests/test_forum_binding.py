@@ -36,12 +36,15 @@ class ForumBindingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 legacy.set_forum_binding("   ")
 
-    def test_corrupt_file_treated_as_unbound(self):
+    def test_corrupt_file_requires_recovery_instead_of_rebinding_over_old_data(self):
+        # The binding shares its file with the original minutes. Corrupt is not the same as absent.
         self.data_path.write_text("not-json", encoding="utf-8")
         with patch("spark_web.legacy.DATA_PATH", self.data_path):
-            self.assertIsNone(legacy.forum_binding())
-            legacy.set_forum_binding("zz_tovarishch")
-            self.assertEqual(legacy.forum_binding(), "zz_tovarishch")
+            with self.assertRaisesRegex(legacy.DataFileError, "备份"):
+                legacy.forum_binding()
+            with self.assertRaisesRegex(legacy.DataFileError, "备份"):
+                legacy.set_forum_binding("zz_tovarishch")
+            self.assertEqual(self.data_path.read_bytes(), b"not-json")
 
     def test_forum_settings_only_reports_presence_of_legacy_password(self):
         self.data_path.write_text(json.dumps({"nervos_username": "member", "nervos_password": "legacy"}),

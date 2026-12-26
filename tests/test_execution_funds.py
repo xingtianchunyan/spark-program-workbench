@@ -263,10 +263,13 @@ class FundingImportHTTP(unittest.TestCase):
         self.assertEqual(saved["resolutions"][0]["payout_ckb"], "80000")
         self.assertEqual(app.call("/api/meetings", source)[0], 400)
         endpoint = "/api/meetings/" + saved["id"] + "/update"
-        self.assertEqual(app.call(endpoint, dict(resolutions=[record(grant_ckb="900000")]))[0], 400)
+        versions = app.call("/api/business-records")[1]
+        update = dict(resolutions=[record(grant_ckb="900000")], revision=versions["meeting_revisions"][saved["id"]])
+        self.assertEqual(app.call(endpoint, update)[0], 400)
 
         newer = record(round="3", request_floor="11", milestone_id="M3", budget="20%")
-        imported = dict(section="meetings", value=[saved, dict(date=NEXT, resolutions=[newer])])
+        imported = dict(section="meetings", value=[saved, dict(date=NEXT, resolutions=[newer])],
+                        revision=versions["meetings_revision"])
         self.assertEqual(app.call("/api/legacy/section", imported)[0], 400)
         self.assertEqual(app.app.data["meetings"][-1], saved)
         newer["reserved_ckb"] = "80000"

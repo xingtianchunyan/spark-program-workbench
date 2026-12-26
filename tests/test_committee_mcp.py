@@ -237,6 +237,13 @@ class CommitteeTest(unittest.TestCase):
                     headers["Authorization"] = original
                 project = await rpc("tools/call", name="get_project", arguments={"topic_id":"101"})
                 self.assertIn("version", project.text)
+                for name, args, marker in [
+                        ("search_ecosystem", {"query": "#101"}, "references_only"),
+                        ("list_topic_posts", {"topic_id": "101"}, "uncached"),
+                        ("read_topic_post", {"topic_id": "101", "floor": 6}, "cached")]:
+                    reply = (await rpc("tools/call", name=name, arguments=args)).json()["result"]
+                    self.assertFalse(reply.get("isError"))
+                    self.assertIn(marker, reply["content"][0]["text"])
                 # Exercise the real Streamable HTTP tool schema, not only the Python helpers.
                 self.store.save_meeting_opinion("101", self.week, "hanssen", "待定", "补充演示")
                 for tool, marker in (("weekly_brief", "委员会决议纪要"), ("list_meeting_weeks", "selectable"),

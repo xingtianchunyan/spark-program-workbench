@@ -97,7 +97,7 @@ class RefreshTests(unittest.TestCase):
             httpd.server_close()
             thread.join(timeout=5)
 
-    def test_refresh_resumes_partial_project_and_migrates_existing_completions(self):
+    def test_refresh_preserves_partial_project_and_only_plans_existing_completions(self):
         original_data_path = storage.DATA_PATH
         with tempfile.TemporaryDirectory() as tmp:
             storage.DATA_PATH = Path(tmp) / "missing.json"
@@ -108,20 +108,24 @@ class RefreshTests(unittest.TestCase):
             store.set_step(key, "fund_pool", "verified", ["fund"])
             store.set_step(key, "project_list", "failed", [], "interrupted")
             runner = _Automation(store)
+            before = store.query("SELECT * FROM sync_jobs WHERE topic_id='10653'")
             try:
                 with patch.object(server, "STORE", store), patch.object(server, "tracker_module", return_value=_Tracker), \
                      patch.object(server, "automation", return_value=runner), patch.object(server, "AUTO_NOTION", True), \
-                     patch.object(server, "NOTION_TOKEN", "secret"), patch.object(server, "fetch_topic", return_value={}), \
-                     patch.object(server, "extract_completion", side_effect=lambda topic, base, status: {**base, "completion_date": "2026-09-20", "status": status}), \
+                     patch.object(server, "NOTION_TOKEN", "secret"), patch.object(server, "fetch_topic", side_effect=lambda t: {"id": t}), \
+                     patch.object(server, "extract_completion", side_effect=lambda topic, base, status: {**runner.read_ongoing_base(base["topic_id"]), "completion_date": "2026-09-20", "status": status}), \
                      patch.object(server.legacy, "save_cache"), patch.object(server.legacy, "load_data", return_value={}):
                     result = server.refresh_board("test")
+                    self.assertEqual(store.query("SELECT * FROM sync_jobs WHERE topic_id='10653'"), before)
+                    self.assertEqual(len(store.query("SELECT * FROM sync_jobs WHERE workflow='completion' AND status='ready'")), 2)
+                    self.assertFalse(server.refresh_board("scheduler")["transitions"])
             finally:
                 storage.DATA_PATH = original_data_path
-        self.assertEqual(runner.resumed, ["10653"])
-        self.assertEqual(set(runner.completed), {"10212", "10385"})
+        self.assertEqual(runner.resumed, [])
+        self.assertEqual(runner.completed, [])
         self.assertEqual(set(result["transitions"]), {"10212", "10385"})
         self.assertFalse(result["errors"])
-        self.assertEqual(runner.reconciled, 1)
+        self.assertEqual(runner.reconciled, 0)
 
     def _run_refresh(self, store, runner):
         patches = [
@@ -130,10 +134,12 @@ class RefreshTests(unittest.TestCase):
             patch.object(server, "automation", return_value=runner),
             patch.object(server, "AUTO_NOTION", True),
             patch.object(server, "NOTION_TOKEN", "secret"),
-            patch.object(server, "fetch_topic", return_value={}),
+            patch.object(server, "fetch_topic", side_effect=lambda topic_id: {
+                "id": topic_id, "post_stream": {"posts": [
+                    {"post_number": 1, "cooked": "Proposal"}, {"post_number": 2, "cooked": "Update"}]}}),
             patch.object(server, "extract_weekly_update", return_value=None),
             patch.object(server, "extract_completion",
-                         side_effect=lambda topic, base, status: {**base, "completion_date": "2026-09-20",
+                         side_effect=lambda topic, base, status: {**runner.read_ongoing_base(base["topic_id"]), "completion_date": "2026-09-20",
                                                                   "status": status}),
             patch.object(server.legacy, "save_cache"),
             patch.object(server.legacy, "load_data", return_value={}),
@@ -194,7 +200,7 @@ class RefreshTests(unittest.TestCase):
         self.assertFalse(result["new_projects"])
         self.assertFalse(result["errors"])
 
-    def test_refresh_stops_all_writes_when_identity_reconcile_fails(self):
+    def test_refresh_does_not_depend_on_notion_reconcile(self):
         class BrokenAutomation(_Automation):
             def reconcile_notion(self, actor):
                 raise RuntimeError("schema unavailable")
@@ -213,8 +219,8 @@ class RefreshTests(unittest.TestCase):
                 result = self._run_refresh(store, runner)
             finally:
                 storage.DATA_PATH = original_data_path
-        self.assertEqual(result["status"], "partial")
-        self.assertTrue(any("已停止本轮自动写入" in error for error in result["errors"]))
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(result["auto_notion"])
         self.assertEqual(runner.resumed, [])
         self.assertEqual(runner.completed, [])
 

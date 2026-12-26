@@ -162,9 +162,11 @@ class RewriteFrontend(unittest.TestCase):
         for method, path, changes, expected in [
             ("POST", "/api/drafts/edit", {"username": "bob"}, ["old"]),
             ("POST", "/api/drafts/reviewed", {"username": "bob"}, ["old"]),
+            ("POST", "/api/drafts/reviewed", {"draft_identity": {"account": "other"}}, ["old"]),
             ("DELETE", "/api/drafts/8", {"forum_username": "member-b"}, ["old"]),
             ("POST", "/api/drafts/approve", {"username": None}, ["old"]),
             ("POST", "/api/drafts/approve", {"csrf_token": ""}, ["old"]),
+            ("POST", "/api/drafts/approve", {"csrf_token": "  "}, ["old"]),
             ("POST", "/api/drafts/reviewed", {"forum_username": "@Member-A"}, ["old", "new"]),
         ]:
             with self.subTest(method=method, changes=changes):

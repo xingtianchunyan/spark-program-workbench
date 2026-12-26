@@ -81,6 +81,7 @@ class ApprovalFrontend(unittest.TestCase):
               showMiDetail({topic_id:101,title:'Case',url:'https://talk.nervos.org/t/101',
                 detailWeek:'2026-12-09'},MEETING_BUCKET_LABELS.pre_review);
             }""")
+            page.once("dialog", lambda d: d.accept())  # Replace the local preview.
             page.get_by_text("按委员会评审起草", exact=True).click()
             dialog = page.locator("#approvalDialog")
             dialog.wait_for()
@@ -117,11 +118,13 @@ class ApprovalFrontend(unittest.TestCase):
             page.locator("#approvalAmount").fill("680")
             self.assertIn("580,700 CKB",page.locator("#approvalTotal").text_content())
             self.assertIn("CoinGecko",page.locator("#approvalQuoteSource").text_content())
+            page.once("dialog", lambda d: d.accept())
             page.keyboard.press("Escape")
             page.wait_for_function("!document.querySelector('#generateDraft').disabled")
             self.assertEqual(len(requests), 1)
             self.assertEqual(page.locator("#draftOutput").input_value(), "Original")
 
+            page.once("dialog", lambda d: d.accept())
             page.evaluate("() => {window.done=generateDraft()}")
             submit = dialog.locator("button[type=submit]")
             for field, value in [("Amount", "0"), ("Amount", "400"), ("Scope", "  "), ("Scope", "外部仓库复现。"),
@@ -170,6 +173,7 @@ class ApprovalFrontend(unittest.TestCase):
             first.fill("45")
             self.assertIn("55%", remaining.inner_text())
             self.assertTrue(page.locator(".approval-funding").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+            page.once("dialog", lambda d: d.accept())
             page.locator("#approvalCancel").click()
             page.evaluate("window.done")
             self.assertEqual(page.evaluate("meetingDraftPlan.items[0].status"), "pending")

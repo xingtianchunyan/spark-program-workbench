@@ -941,7 +941,9 @@ class MeetingUI(unittest.TestCase):
         editor = p.locator(".mi-own-opinion")
         editor.fill("Please clarify the scope.")
         p.locator(".mi-save-opinion").click()
-        p.locator(".mi-opinions").get_by_role("status").filter(has_text="登录身份已变化").wait_for()
+        p.locator(".mi-opinion-notice").filter(has_text="登录身份已变化").wait_for()
+        self.assertEqual(p.locator(".mi-opinion-status").text_content(), "尚未提交")
+        self.assertEqual(p.evaluate("document.documentElement.dataset.sparkUnsaved"), "1")
         self.assertEqual(writes, ["/api/meeting-items/opinions"])
         # Task toggles also refresh the workbench after a rejected write.
         p.route("**/api/tasks/1/toggle", lambda route: route.fulfill(status=403, json={"error": "CSRF"}))
