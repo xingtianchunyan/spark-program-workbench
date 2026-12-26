@@ -4244,7 +4244,7 @@ function reviewControls(){
   $('#reviewEditMode').disabled=!editable;
   $('#reviewPrev').disabled=reviewBusy||reviewIndex<=0;
   $('#reviewNext').disabled=reviewBusy||reviewIndex>=reviewList.length-1;
-  const canDelete=!!reviewDocument&&reviewQueueMode!=='published'&&state.session?.role!=='viewer';
+  const canDelete=canDeleteReviewDraft();
   $('#reviewDelete').hidden=!canDelete;
   $('#reviewDelete').disabled=!canDelete||reviewBusy;
   const canLink=reviewDocument&&['reviewed','published'].includes(reviewDocument.viewer_status)&&
@@ -5638,21 +5638,39 @@ function stepReview(delta){
   const next=reviewIndex+delta;
   if(next>=0&&next<reviewList.length&&mayLeaveReview()){reviewIndex=next;showReviewItem()}
 }
+function canDeleteReviewDraft(){
+  return !!reviewDocument&&!reviewDocument.published_post_id&&reviewQueueMode!=='published'&&state.session?.role!=='viewer';
+}
 async function deleteReviewDraft(){
-  if(!reviewDocument||reviewBusy||state.session?.role==='viewer')return;
+  if(reviewBusy||!canDeleteReviewDraft())return;
   const draft=reviewDocument;
-  const warning=`确定永久删除草稿「${draft.title||'(无标题)'}」？\n\n将从所有成员的待审和已审阅队列中移除，并删除全部批注和审阅记录。此操作不可恢复。${reviewDirty()?'\n\n当前未保存的修改不会保存。':''}`;
+  const warn=message=>{reviewStatus(message);toast(message,true)};
+  if(!draft.delete_version)return warn('缺少草稿版本。请先复制未保存的修改，再刷新工作台核对。');
+  const comments=(draft.comments||[]).filter(c=>!c.deleted_at).length,approvals=draft.approvals?.length||0;
+  const warning=[
+    `确定永久删除草稿「${draft.title||'(无标题)'}」回复 #${draft.reply_number||draft.id}？`,
+    comments||approvals?`本轮有 ${comments} 条批注，${approvals} 人已同意当前措辞。`:'',
+    '将从所有成员的待审和已审阅队列中移除，并删除全部历史版本、批注和审阅记录。此操作不可恢复。',
+    reviewDirty()?'当前未保存的修改不会保存。':''
+  ].filter(Boolean).join('\n\n');
   if(!confirm(warning))return;
+  const uncertain='无法确认删除结果，草稿可能已删除。请先复制未保存的修改，再刷新工作台核对。';
+  let deleted=false;
   reviewBusy=true;reviewControls();
   try{
-    await api(`/api/drafts/${draft.id}`,{method:'DELETE'});
+    const result=await api(`/api/drafts/${draft.id}`,{method:'DELETE',headers:{'X-Spark-Draft-Version':draft.delete_version}});
+    if(result?.ok!==true)return warn(uncertain);
+    deleted=true;
     await refreshReviewQueues();
     applyReviewWeekFilter();
     reviewIndex=Math.max(0,Math.min(reviewIndex,reviewList.length-1));
     await showReviewItem();
     toast('草稿已从所有成员队列中删除');
-  }catch(e){reviewStatus(`删除或队列刷新失败：${e.message}`)}
-  finally{reviewBusy=false;reviewControls()}
+  }catch(e){
+    if(deleted)warn(`草稿已删除，队列刷新失败：${e.message}`);
+    else if(e instanceof TypeError||e.name==='AbortError'||e.status===408||e.status>=500)warn(uncertain);
+    else warn(`删除失败：${e.message}`);
+  }finally{reviewBusy=false;reviewControls()}
 }
 function closeReview(){
   if(!mayLeaveReview())return;

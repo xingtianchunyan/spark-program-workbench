@@ -3865,9 +3865,9 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.audit(session["username"], "task_deleted", str(task_id), {})
                 self.json(200, {"ok": True})
                 return
-            if path.startswith("/api/drafts/"):
+            if re.fullmatch(r"/api/drafts/[0-9]+", path):
                 draft_id = int(path.split("/")[3])
-                STORE.delete_review_draft(draft_id)
+                STORE.delete_review_draft(draft_id, version=self.headers.get("X-Spark-Draft-Version"))
                 STORE.audit(session["username"], "review_draft_deleted", str(draft_id), {})
                 self.json(200, {"ok": True})
                 return
@@ -3878,6 +3878,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json(404, {"error": "not found"})
         except PermissionError as exc:
             self.json(403, {"error": str(exc)})
+        except ReviewConflict as exc:
+            self.json(409, {"error": str(exc)})
         except (ValueError, KeyError) as exc:
             self.json(400, {"error": str(exc)})
         except Exception as exc:

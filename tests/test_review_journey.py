@@ -12,11 +12,119 @@ from pathlib import Path
 from unittest.mock import patch
 
 import spark_web.server as server
+import test_unified_minutes_ui as ui
 from spark_web import access_codes
 from spark_web.storage import Store
 
 
 class ReviewJourneyTests(unittest.TestCase):
+    def open_workbench(self):
+        self.addCleanup(ui.WeeklyPage.doClassCleanups)
+        ui.WeeklyPage.setUpClass()
+        workbench = ui.WeeklyPage()
+        self.addCleanup(workbench.doCleanups)
+        workbench.setUp()
+        self.addCleanup(workbench.tearDown)
+        return workbench
+
+    def test_stale_delete_keeps_unsaved_text_and_requires_a_new_confirmation(self):
+        workbench = self.open_workbench()
+        store, page = workbench.fixture.store, workbench.page
+        # Reply numbers are per topic and week, independent of the database id.
+        previous = store.save_review_draft("102", "Other", "", "Reply", "Other")
+        store.delete_review_draft(previous, version=store.review_document(previous)["delete_version"])
+        draft_id = store.save_review_draft("101", "Example", "", "Reply", "Original")
+        address = f"{workbench.base}/api/drafts/{draft_id}"
+        original = store.review_document(draft_id)
+        page.locator('.nav-item[data-view="review"]').click()
+        page.locator("#reviewEditMode").click()
+        editor, delete = page.locator("#reviewDraft"), page.locator("#reviewDelete")
+        editor.fill("Unsaved local text")
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        delete.click()
+        self.assertEqual(editor.input_value(), "Unsaved local text")
+        self.assertEqual(store.review_document(draft_id), original)
+        annotated = store.comment_on_review_draft(draft_id, original["revision"], 0, 4, "Check", "reader")
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_response(address) as refused:
+            delete.click()
+        self.assertEqual(refused.value.status, 409)
+        self.assertEqual(refused.value.request.headers.get("x-spark-draft-version"), original["delete_version"])
+        self.assertIsNone(refused.value.request.post_data)
+        page.locator("#reviewEditStatus", has_text="重新打开").wait_for()
+        self.assertEqual(editor.input_value(), "Unsaved local text")
+        self.assertEqual(store.review_document(draft_id)["round_token"], annotated["round_token"])
+        self.assertFalse(store.query("SELECT * FROM audit_events WHERE action='review_draft_deleted'"))
+
+        # Reopen explicitly, then confirm deletion of the version that includes both records.
+        approved = store.set_review_approval(draft_id, "peer", annotated["revision"], True,
+                                             round_token=annotated["round_token"])
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#reviewPendingTab").click()
+        page.locator("#reviewComments", has_text="Check").wait_for()
+        warnings = []
+
+        def confirm(dialog):
+            warnings.append(dialog.message)
+            dialog.accept()
+
+        page.once("dialog", confirm)
+        with page.expect_response(address) as removed:
+            delete.click()
+        self.assertNotEqual(approved["reply_number"], draft_id)
+        self.assertIn(f"回复 #{approved['reply_number']}", warnings[0])
+        self.assertIn("本轮有 1 条批注，1 人已同意当前措辞", warnings[0])
+        self.assertEqual(removed.value.status, 200)
+        self.assertEqual(removed.value.request.headers.get("x-spark-draft-version"), approved["delete_version"])
+        page.locator("#reviewEmpty").wait_for()
+        self.assertIsNone(store.review_draft(draft_id))
+
+    def test_published_draft_in_stale_pending_queue_hides_delete(self):
+        workbench = self.open_workbench()
+        store, page = workbench.fixture.store, workbench.page
+        draft_id = store.save_review_draft("101", "Example", "", "Reply", "Text")
+        page.locator('.nav-item[data-view="review"]').click()
+        page.locator("#reviewDelete").wait_for()
+        reviewed = store.mark_review_draft(draft_id, "operator")
+        store.set_draft_publication(draft_id, reviewed["revision"], "operator",
+                                    dict(id=123, post_number=2, url="https://talk.nervos.org/t/101/2"))
+        page.locator("#reviewPendingTab").click()
+        page.locator("#reviewPublishedLink:not([hidden])").wait_for(state="attached")
+        self.assertTrue(page.locator("#reviewDelete").is_hidden())
+
+    def test_delete_distinguishes_uncertain_results_from_a_failed_queue_refresh(self):
+        workbench = self.open_workbench()
+        store, page = workbench.fixture.store, workbench.page
+
+        def drop_reply(route):
+            route.fetch()
+            route.abort()
+
+        def timeout(route):
+            route.fetch()
+            route.fulfill(status=504, json={})
+
+        for failure, intercept in (
+                ("network", drop_reply), ("gateway", timeout),
+                ("queue", lambda route: route.abort()),
+                ("html", lambda route: route.fulfill(content_type="text/html", body="<html>Login</html>"))):
+            with self.subTest(failure=failure):
+                draft_id = store.save_review_draft("101", failure, "", "Reply", "Text")
+                page.locator('.nav-item[data-view="review"]').click()
+                page.locator("#reviewEditMode").click()
+                editor = page.locator("#reviewDraft")
+                editor.fill("Unsaved text")
+                path = "drafts?work=1" if failure == "queue" else f"drafts/{draft_id}"
+                page.route(f"{workbench.base}/api/{path}", intercept, times=1)
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.locator("#reviewDelete").click()
+                message = "草稿已删除，队列刷新失败" if failure == "queue" else "可能已删除"
+                page.locator("#reviewEditStatus", has_text=message).wait_for()
+                self.assertEqual(editor.input_value(), "Unsaved text")
+                self.assertEqual(store.review_draft(draft_id) is not None, failure == "html")
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.locator("#reviewClose").click()
+
     def test_two_members_review_comment_endorse_and_reopen(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -54,8 +162,10 @@ class ReviewJourneyTests(unittest.TestCase):
                 return urllib.request.build_opener(
                     urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-            def call(opener, path, data=None, csrf=None, cookie=None, method=None):
+            def call(opener, path, data=None, csrf=None, cookie=None, method=None, version=None):
                 headers = {"Content-Type": "application/json"}
+                if version is not None:
+                    headers["X-Spark-Draft-Version"] = version
                 if csrf:
                     headers["X-CSRF-Token"] = csrf
                 if cookie:
@@ -177,15 +287,30 @@ class ReviewJourneyTests(unittest.TestCase):
                     self.assertEqual(call(hanssen, "/api/forum/post", {}, operator_csrf)[0], 404)
                     self.assertEqual(call(hanssen, path, payload, operator_csrf)[0], 409)
                     self.assertEqual(call(hanssen, "/api/drafts/reviewed", payload, operator_csrf)[0], 200)
-                    self.assertEqual(call(hanssen, path, payload, operator_csrf)[0], 200)
+                    status, linked = call(hanssen, path, payload, operator_csrf)
+                    self.assertEqual(status, 200)
                     resolve.assert_called_once_with(url, "123")
                     published = call(zz, "/api/drafts?status=published")[1]["drafts"]
                     self.assertEqual((published[0]["published_floor"], published[0]["published_url"]), (2, url))
                     self.assertEqual(call(zz, "/api/drafts?status=reviewed")[1]["drafts"], [])
-                    self.assertEqual(call(hanssen, path + "/revoke", payload, operator_csrf)[0], 200)
+                    delete_path = f"/api/drafts/{draft_id}"
+
+                    def delete(version=None, *, csrf=operator_csrf, path=delete_path):
+                        return call(hanssen, path, csrf=csrf, method="DELETE", version=version)
+
+                    status, error = delete(linked["delete_version"])
+                    self.assertEqual(status, 409)
+                    self.assertIn("发布关联", error["error"])
+                    status, revoked = call(hanssen, path + "/revoke", payload, operator_csrf)
+                    self.assertEqual(status, 200)
                     self.assertEqual(call(zz, "/api/drafts?status=published")[1]["drafts"], [])
-                    status, deleted_draft = call(
-                        hanssen, f"/api/drafts/{draft_id}", csrf=operator_csrf, method="DELETE")
+                    for old in (None, revision, linked["delete_version"]):
+                        self.assertEqual(delete(old)[0], 409)
+                    current = revoked["delete_version"]
+                    self.assertEqual(delete(current, csrf=None)[0], 403)
+                    self.assertEqual(delete(current, path=delete_path + "/extra")[0], 404)
+                    self.assertFalse(store.query("SELECT * FROM audit_events WHERE action='review_draft_deleted'"))
+                    status, deleted_draft = delete(current)
                     self.assertEqual((status, deleted_draft), (200, {"ok": True}))
                     self.assertEqual(call(hanssen, "/api/drafts?status=pending")[1]["drafts"], [])
                     self.assertEqual(call(zz, "/api/drafts?status=reviewed")[1]["drafts"], [])
