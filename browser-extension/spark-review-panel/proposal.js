@@ -39,6 +39,28 @@
     sync();
   }
 
+  // Preserve the backend's units and unknowns. Neither a cash balance nor a
+  // payment is inferred from user text, and only this topic's floors can open.
+  function focusCard(body, topic, focus) {
+    if (!focus?.scene) return;
+    const card=add(body,'section','','box proposal-focus');
+    add(card,'h2','本轮重点 · '+focus.scene,'accent');
+    if (focus.warning) add(card,'p',focus.warning,'warn');
+    function rows(entries) {
+      const list=add(card,'dl');
+      for (const item of entries) {
+        add(list,'dt',item.label);
+        const value=add(list,'dd',item.value ?? '待核对');
+        if (valid(item.floor)) floorLink(value,topic,item.floor);
+      }
+    }
+    if (focus.items?.length) rows(focus.items);
+    if (focus.funds?.length) {
+      add(card,'h3','资金核对');
+      rows(focus.funds);
+    }
+  }
+
   function render(p) {
     const body=pane(), topic=String(p.topic_id);
     body.replaceChildren();
@@ -51,6 +73,7 @@
       agendaNote(body,card);
     if (String(p.floor)!=='1') floorLink(body,topic,1,'#1 主帖');
     if (p.warning) linkedText(add(body,'p','','warn'),topic,p.warning);
+    focusCard(body,topic,p.focus);
     const pre=p.pre_review;
     if (pre) {
       add(body,'h2','历史预审存档（只读）');

@@ -248,9 +248,10 @@
         !await ask('举手主持本周会议？','主持人负责确认决议和切换项目。')) return;
     let user=await api('review-panel');
     if (!latest.active && !(user.meeting_topics||user.projects).length) {
-      if (!await ask('刷新上会项目？','当前没有可用议程。将从论坛刷新本周项目，完成后可发起会议。'))return;
+      if (!await ask('刷新上会项目？','当前没有可用议程。将更新工作台已收录项目的跟帖，完成后可发起会议。'))return;
       status('正在刷新本周上会项目…');
-      await api('meeting-items/refresh',{});
+      const scan=await api('meeting-items/refresh',{});
+      if (['busy','partial','failed'].includes(scan.status)) return status(scan.message||'跟帖更新尚未完成，请稍后重载。',true);
       user=await api('review-panel');
       status();
     }
@@ -305,21 +306,46 @@
     try { await accept(await api('live-meeting',body)); }
     finally { schedule(0); }
   }
-  async function skipCurrent() {
-    if (!canSkip()) return;
-    // Sync before moving. A second host tab may have advanced in the meantime.
-    // Never apply this click to the next card, even if it is also optional.
-    const target=room;
-    await sync();
-    if (!canSkip() || cursor(room)!==cursor(target) || room.revision!==target.revision) {
-      return status('会议进度已变化，请核对当前项目后再操作。',true);
-    }
-    const current=room;
+  // The same buttons stay mounted as the meeting advances. Capture the card at
+  // press time, before any poll can replace it, and again check after the sync.
+  function bindCardAction(id,run) {
+    const control=$(id);
+    const target=()=>host() && room.current && displayed===cursor(room) &&
+      room.member===state.user?.member && (id!=='skip' || canSkip()) ?
+      JSON.stringify([epoch,cursor(room),room.member,room.index,room.current.bucket,room.revision]) : null;
+    const changed=()=>status('会议进度已变化，请核对当前项目后再操作。',true);
+    let pointer,keyboard;
+    control.addEventListener('pointerdown',event=>{
+      if (event.isPrimary && event.button===0) pointer=target();
+    });
+    control.addEventListener('pointercancel',()=>{pointer=null});
+    control.addEventListener('keydown',event=>{
+      if (event.key!=='Enter' && event.key!==' ') return;
+      if (event.repeat) { event.preventDefault(); return; }
+      keyboard=target();
+    });
+    control.onclick=event=>{
+      // Screen readers may activate the focused button without a down event.
+      const expected=event.detail || event.pointerType ? pointer :
+        keyboard===undefined ? target() : keyboard;
+      keyboard=pointer=undefined;
+      return task(async()=>{
+        if (!expected || expected!==target()) return changed();
+        await sync();
+        if (expected!==target()) return changed();
+        const request=await run(room);
+        if (!request) return;
+        if (expected!==target()) return changed();
+        await change(request);
+      });
+    };
+  }
+  async function skipCurrent(current) {
     const editing=new Set(current.busy||[]);
     if (busy()) editing.add(current.member);
     if (editing.size && !await ask('仍有人录入，跳过本项？',
       names([...editing])+' 正在录入或有未提交内容。跳过 #'+current.current.topic_id+' 不会提交意见或写入决议。')) return;
-    await change({...guard(current),action:'skip',token:current.token,force:editing.size>0});
+    return {...guard(current),action:'skip',token:current.token,force:editing.size>0};
   }
   async function switchScene(snapshot, scene) {
     if (!host() || !Object.hasOwn(PanelHost.scenes, scene)) return;
@@ -345,14 +371,8 @@
       if(host() && !await ask('退出主持？','会议会保留。可重新加入，主持人离线 90 秒后其他成员可接替。'))return;
       await leave();
     });
-    $('advance').onclick=()=>task(async()=>{
-      if(!host()||!room.current)return;
-      await sync();
-      if(!host()||!room.current)return;
-      const request=await PanelHost.confirm(room);
-      if(request)await change(request);
-    });
-    $('skip').onclick=()=>task(skipCurrent);
+    bindCardAction('advance',current=>PanelHost.confirm(current));
+    bindCardAction('skip',skipCurrent);
     $('takeover').onclick=()=>task(async()=>{
       if(room.can_takeover && await ask('接替主持？','你将接替已离线的主持人。'))
         await change({...guard(),action:'takeover'});
