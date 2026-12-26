@@ -60,6 +60,7 @@
   function busyChanged() {
     if (lastBusy !== Boolean(pending.size)) {
       lastBusy = Boolean(pending.size);
+      window.SparkEdits?.sync();
       window.SparkMeeting?.busyChanged();
     }
   }

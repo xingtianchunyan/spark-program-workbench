@@ -78,8 +78,8 @@ for(const tab of ['reviewed','published']){
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.39.2"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.39.2"', self.config)
+        self.assertIn('CLIENT_BUILD="2.44.0"', self.javascript)
+        self.assertIn('BUILD_VERSION = "2.44.0"', self.config)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
 
@@ -98,17 +98,25 @@ for(const tab of ['reviewed','published']){
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):
         self.assertIn('<button id="reviewDelete" class="danger">删除草稿</button>', self.html)
         self.assertIn("async function deleteReviewDraft()", self.javascript)
+        self.assertIn("method:'DELETE',headers:{'If-Match':JSON.stringify(draft.round_token)}", self.javascript)
+        self.assertIn("previous_post_id:draft.published_post_id??null", self.javascript)
+        self.assertIn('id="draftTrashOpen"', self.html)
+        self.assertIn("await api('/api/drafts/archive')", self.javascript)
+        self.assertIn("await api('/api/drafts/restore'", self.javascript)
         self.assertIn("$('#reviewDelete').onclick=deleteReviewDraft", self.javascript)
         self.assertIn("$('#reviewDelete').hidden=!canDelete", self.javascript)
         self.assertIn("$('#reviewDelete').disabled=!canDelete||reviewBusy", self.javascript)
+        trash_guard = self.javascript.split("function canManageDraftTrash(){", 1)[1].split("}", 1)[0]
+        self.assertIn("['operator','approver','administrator'].includes(state.session?.role)", trash_guard)
         guard = self.javascript.split("function canDeleteReviewDraft(){", 1)[1].split("}", 1)[0]
-        self.assertIn("state.session?.role!=='viewer'", guard)
+        self.assertIn("canManageDraftTrash()", guard)
+        self.assertIn("!reviewDocument.published_post_id", guard)
         self.assertIn("从所有成员的待审和已审阅队列中移除", self.javascript)
         start = self.javascript.index("async function deleteReviewDraft()")
         end = self.javascript.index("$('#reviewDelete').onclick=deleteReviewDraft", start)
         action = self.javascript[start:end]
+        self.assertIn("!canDeleteReviewDraft()", action)
         self.assertIn("await api(`/api/drafts/${draft.id}`,{method:'DELETE'", action)
-        self.assertIn("'X-Spark-Draft-Version':draft.delete_version", action)
         self.assertNotIn("persistReviewEdit()", action)
 
     def test_review_header_stacks_proposal_information_above_controls(self):

@@ -58,6 +58,16 @@ eval(source.slice(start, end));
     }, async () => { throw new Error('取消登录后不应等待重试'); }, text => statuses.push(text));
   } catch (error) { finalError = error; }
   if (attempts !== 1) throw new Error(`取消登录不应重试，实际调用 ${attempts} 次`);
+  attempts = 0;
+  try {
+    await loadInitialWorkbench(async () => {
+      attempts++;
+      throw Object.assign(new Error('请从备份恢复'), {recoveryRequired: true});
+    }, async () => { throw new Error('数据损坏不应重试'); }, text => statuses.push(text));
+  } catch (error) { finalError = error; }
+  if (attempts !== 1 || !finalError.recoveryRequired || statuses.at(-1) !== '数据需恢复') {
+    throw new Error('数据损坏时应直接显示恢复提示');
+  }
   console.log('transient retry and bounded failure: OK');
 })().catch(error => { console.error(error.stack || error); process.exit(1); });
 """
@@ -97,6 +107,7 @@ class WorkbenchSessionTests(unittest.TestCase):
             body=re.sub(r"<script.*?</script>", "", html), content_type="text/html"))
         p.goto("https://workbench.invalid/")
         p.add_script_tag(path=static / "talk_brief.js")
+        p.add_script_tag(path=static / "forum_scan.js")
         js = (static / "app.js").read_text("utf-8")
         p.add_script_tag(content=re.sub(r"(?m)^loadInitialWorkbench\(\).*", "", js))
         p.evaluate("""() => {
@@ -123,6 +134,7 @@ class WorkbenchSessionTests(unittest.TestCase):
             "config": {"team_mode": True}, "session": {"username": "bob", "csrf_token": "new"}}))
         p.evaluate("""() => {
           currentMeeting='1'; window.confirm=()=>true;
+          $('#meetingEditor').sourceRevision='revision-A';
           $('#toneContent').value='Unsaved text';
           $('#resolutionPreview').textContent='Draft preview';
         }""")
@@ -137,6 +149,28 @@ class WorkbenchSessionTests(unittest.TestCase):
                 self.assertEqual(p.evaluate("[state.session.username,csrf]"), ["alice", "old"])
                 self.assertEqual(p.locator("#toneContent").input_value(), "Unsaved text")
                 self.assertEqual(p.locator("#resolutionPreview").text_content(), "Draft preview")
+
+    def test_identity_error_on_delete_preserves_the_original_meeting_revision(self):
+        p, requests = self.p, []
+        p.evaluate("""() => {
+          currentMeeting='1'; window.confirm=()=>true;
+          $('#meetingEditor').sourceRevision='revision-A';
+        }""")
+        def reject(route):
+            requests.append((route.request.method, route.request.headers.get("if-match")))
+            route.fulfill(status=403, json={"error": "CSRF"})
+
+        p.route("**/api/meetings/1", reject)
+        p.route("**/api/workbench", lambda route: route.fulfill(json={
+            "config": {"team_mode": True},
+            "session": {"username": "alice", "forum_username": "member-a", "csrf_token": "new",
+                        "draft_identity": {"account": "different-signer"}}}))
+        p.evaluate("$('#deleteMeeting').onclick()")
+        self.assertEqual(requests, [("DELETE", '"revision-A"')])
+        self.assertIn("身份", p.locator("#toast").inner_text())
+        self.assertEqual(p.evaluate("[currentMeeting,originalMeetingRevision(),csrf]"), ["1", "revision-A", "old"])
+        self.assertTrue(p.evaluate("load().then(()=>false,e=>e.sessionChanged)"))
+        self.assertEqual(p.evaluate("csrf"), "old")
 
     def test_pending_refresh_does_not_clear_a_draft_batch_started_in_the_meantime(self):
         self.assertTrue(self.p.evaluate("""async () => {
@@ -183,7 +217,27 @@ class WorkbenchSessionTests(unittest.TestCase):
                 self.assertEqual(p.evaluate("state.session.role"), role)
                 self.assertEqual(tokens, ["new"] if role == "operator" else [])
                 if role == "operator":
-                    self.assertIn("刷新完成", p.locator("#toast").inner_text())
+                    self.assertIn("论坛扫描完成", p.locator("#toast").inner_text())
+
+    def test_failed_scan_bootstrap_still_allows_recovery_and_checks_the_loaded_version(self):
+        p, scans = self.p, []
+        def scan(route):
+            scans.append(route.request.url)
+            route.fulfill(json={})
+
+        p.route("**/api/refresh", scan)
+        p.route("**/api/timeline/refresh", scan)
+        p.route("**/api/workbench", lambda route: route.fulfill(
+            status=503, json={"error": "fixture", "recovery_required": True}))
+        p.evaluate("() => { state=null; csrf=''; return $('#refresh').onclick() }")
+        self.assertTrue(p.locator("#refresh").is_enabled())
+        self.assertTrue(p.evaluate("load().then(()=>false,e=>e.recoveryRequired)"))
+        p.route("**/api/workbench", lambda route: route.fulfill(json={
+            "config": {"team_mode": True, "version": "old"},
+            "session": {"username": "alice", "role": "operator", "csrf_token": "new"}}))
+        p.evaluate("Promise.all([ForumScan.run(false),ForumScan.run(true)])")
+        self.assertIn("版本不同", p.locator("#toast").inner_text())
+        self.assertEqual(scans, [])
 
 
 if __name__ == "__main__":

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import shutil
 import sqlite3
 import tempfile
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -53,51 +55,109 @@ def _snapshot_database(source: Path, target: Path) -> None:
                       "ai_clients", "ai_tokens", "ai_requests", "ai_grants", "ai_proposals"):
             if table in tables:
                 snapshot.execute(f"DELETE FROM {table}")
+        if "meta" in tables:
+            snapshot.execute("DELETE FROM meta WHERE key IN ('local_backup_enabled','local_backup_result','local_backup_files')")
         snapshot.commit()
         snapshot.execute("VACUUM")
 
 
-def _write_file(archive: ZipFile, path: Path, name: str) -> None:
-    if path.suffix.lower() != ".json":
-        archive.write(path, name)
-        return
-    clean = _without_credentials(json.loads(path.read_text(encoding="utf-8-sig")))
-    archive.writestr(name, json.dumps(clean, ensure_ascii=False, indent=2) + "\n")
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as src:
+        for chunk in iter(lambda: src.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def _write_tree(archive: ZipFile, root: Path, prefix: str, suffixes: set[str]) -> None:
-    if not root.is_dir() or root.is_symlink():
+def _capture_file(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.suffix.lower() == ".json":
+        data = _without_credentials(json.loads(source.read_text(encoding="utf-8-sig")))
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    else:
+        shutil.copyfile(source, target)
+
+
+def _capture_tree(source, target, suffixes):
+    if not source.is_dir() or source.is_symlink():
         return
-    root = root.resolve()
-    for path in sorted(root.rglob("*")):
-        relative = path.relative_to(root)
+    source = source.resolve()
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
         if (path.suffix.lower() in suffixes and not any(part.startswith(".") for part in relative.parts)
                 and path.is_file() and path.resolve() == path):
-            _write_file(archive, path, f"{prefix}/{relative.as_posix()}")
+            _capture_file(path, target / relative)
+
+
+def database_summary(path, *, require_schema=True):
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise ValueError("备份数据库完整性检查未通过")
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        keys = ("projects", "tasks", "review_drafts", "review_draft_comments", "review_draft_versions",
+                "review_draft_reviews", "review_draft_archive", "meeting_opinions", "async_minutes",
+                "audit_events", "sync_jobs", "sync_steps", "external_records", "meta", "live_meeting", "live_meeting_busy")
+        if require_schema and not set(keys).issubset(tables):
+            raise ValueError("备份中缺少必要的工作台数据表")
+        for table in ("sessions", "wallet_guest_sessions", "access_codes", "users",
+                      "ai_clients", "ai_tokens", "ai_requests", "ai_grants", "ai_proposals"):
+            if table in tables and conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                raise ValueError("备份中不应包含登录数据")
+        counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in keys if t in tables}
+        ddl = conn.execute("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type,name").fetchall()
+        return {"rows": counts, "schema_sha256": hashlib.sha256(json.dumps(ddl).encode()).hexdigest()}
+
+
+def check_state(folder):
+    from . import legacy
+    legacy.read_task_data(folder / "spark_task_data.json")
+    tracking = folder / "project_tracking.json"
+    if tracking.exists():
+        value = json.loads(tracking.read_text(encoding="utf-8"))
+        rows = value.get("projects") if isinstance(value, dict) else None
+        if (not isinstance(rows, list) or
+                len({str(r["topic_id"]) for r in rows if isinstance(r, dict) and r.get("topic_id")}) != len(rows)):
+            raise ValueError("项目跟踪缓存中的项目编号缺失或重复，无法验证备份")
 
 
 @contextmanager
-def build_archive(database: Path, data_dir: Path, knowledge_dir: Path):
-    """Build the archive on disk, keeping it available for the duration of the download."""
-    now = dt.datetime.now(dt.timezone.utc)
-    filename = f"spark-workbench-data-{now:%Y%m%d-%H%M%SZ}.zip"
+def build_archive(database: Path, data_dir: Path, knowledge_dir: Path, *, freeze=nullcontext):
+    """Hold the write barrier only for capture, never for compression or download."""
+    from .config import BUILD_VERSION
     with tempfile.TemporaryDirectory(prefix="spark-data-export-") as temporary:
-        root = Path(temporary)
-        snapshot = root / "spark_workbench.db"
-        _snapshot_database(database, snapshot)
-        path = root / filename
-        with ZipFile(path, "w", compression=ZIP_DEFLATED, compresslevel=3) as archive:
-            archive.write(snapshot, "state/spark_workbench.db")
+        root = Path(temporary) / "capture"
+        (root / "state").mkdir(parents=True)
+        snapshot = root / "state" / "spark_workbench.db"
+        with freeze():
+            now = dt.datetime.now(dt.timezone.utc)
+            if (data_dir / ".spark_task_data.json.meeting-pending").exists():
+                raise ValueError("纪要保存尚未完成，请先恢复纪要再备份")
+            _snapshot_database(database, snapshot)
             for name in _DATA_FILES:
                 source = data_dir / name
                 if source.is_file() and not source.is_symlink():
-                    _write_file(archive, source, f"state/{name}")
-            _write_tree(archive, data_dir / "meetings", "meetings", _MEETING_SUFFIXES)
-            _write_tree(archive, knowledge_dir, "knowledge", {".md", ".json"})
+                    _capture_file(source, root / "state" / name)
+            _capture_tree(data_dir / "meetings", root / "meetings", _MEETING_SUFFIXES)
+            _capture_tree(knowledge_dir, root / "knowledge", {".md", ".json"})
+        summary = database_summary(snapshot, require_schema=freeze is not nullcontext)
+        check_state(root / "state")
+        target = Path(temporary) / f"spark-workbench-data-{now:%Y%m%d-%H%M%SZ}.zip"
+        hashes = {}
+        with ZipFile(target, "w", compression=ZIP_DEFLATED, compresslevel=3) as archive:
+            for path in sorted(root.rglob("*")):
+                if path.is_file():
+                    name = path.relative_to(root).as_posix()
+                    hashes[name] = digest(path)
+                    archive.write(path, name)
             archive.writestr("manifest.json", json.dumps({
-                "format": "spark-workbench-data-export-v1",
-                "exported_at": now.isoformat(),
+                "format": "spark-workbench-data-export-v2", "build": BUILD_VERSION,
+                "exported_at": now.isoformat(), "database": summary, "sha256": hashes,
                 "files": archive.namelist(),
                 "excluded": ["environment and runtime secrets", "account credentials", "sessions", "access codes"],
             }, indent=2) + "\n")
-        yield path
+        with ZipFile(target) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("备份压缩包校验失败")
+        yield target

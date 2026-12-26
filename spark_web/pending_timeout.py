@@ -67,6 +67,9 @@ def observe(posts, members, *, incomplete=False, now=None):
     if rows[0]["post_number"] != 1 or applicant in members or len(authors) != len(rows):
         return result
     request = None
+    # The response clock resets on any applicant post. Keep the *last* public
+    # question separately for comparison after a reply, never for the deadline.
+    last_question = None
     for p in rows:
         user = p["username"].casefold()
         if user not in members and user != applicant:
@@ -84,12 +87,16 @@ def observe(posts, members, *, incomplete=False, now=None):
         if applicant not in mentions and (mentions or target and authors.get(target) != applicant):
             continue
         if _STOP.search(text):
-            request = None
-        elif request is None and _ASK.search(text):
-            if at < last:
-                return result
-            request = (p, at, text)
+            request = last_question = None
+        elif match := _ASK.search(text):
+            last_question = dict(floor=p["post_number"], text=text[match.start():match.start()+320])
+            if request is None:
+                if at < last:
+                    return result
+                request = (p, at, text)
     result.update(state="none", latest_floor=latest, latest_at=last.isoformat())
+    if last_question:
+        result["last_question"] = last_question
     if request:
         p, start, text = request
         due = deadline(start)

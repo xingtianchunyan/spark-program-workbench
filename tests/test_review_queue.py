@@ -217,7 +217,8 @@ class ReviewDraftStoreTests(unittest.TestCase):
         other = self.store.review_drafts("pending", "zz_tovarishch")
         self.assertEqual(len(other), 1)
         self.assertEqual(other[0]["other_reviews"][0]["username"], "hanssen")
-        self.store.reopen_review_draft(draft_id, "hanssen")
+        current = self.store.review_document(draft_id, "hanssen")
+        self.store.reopen_review_draft(draft_id, "hanssen", round_token=current["round_token"])
         self.assertEqual(len(self.store.review_drafts("pending", "hanssen")), 1)
         self.assertEqual(self.store.review_drafts("reviewed", "hanssen"), [])
         self.assertEqual(len(self.store.review_drafts("pending", "zz_tovarishch")), 1)
@@ -233,9 +234,49 @@ class ReviewDraftStoreTests(unittest.TestCase):
             expired = self.store.review_drafts("reviewed", "hanssen")
             self.assertTrue(expired[0]["my_review"]["automatic"])
             self.assertEqual(expired[0]["my_review"]["decision"], "expired")
-            reopened = self.store.reopen_review_draft(draft_id, "hanssen")
+            current = self.store.review_document(draft_id, "hanssen")
+            reopened = self.store.reopen_review_draft(draft_id, "hanssen", round_token=current["round_token"])
             self.assertEqual(reopened["pending_since"], "2026-11-27T00:00:00+00:00")
             self.assertEqual(len(self.store.review_drafts("pending", "hanssen")), 1)
+
+    def test_first_wording_approval_keeps_the_new_rounds_seven_days(self):
+        with patch("spark_web.storage.utcnow", return_value="2026-04-01T10:00:00+00:00"):
+            draft_id = self.draft()
+        with patch("spark_web.storage.utcnow", return_value="2026-05-20T10:00:00+00:00"):
+            old = self.store.review_document(draft_id, "hanssen")
+            self.assertEqual(old["my_review"]["decision"], "expired")
+            fresh = self.store.change_round(draft_id, old["round_token"], "operator")
+            doc = self.store.set_review_approval(draft_id, "hanssen", fresh["revision"], True,
+                                                 round_token=fresh["round_token"])
+            self.assertTrue(doc["my_approval"])
+            self.assertIsNone(doc["my_review"])
+            self.assertEqual(doc["pending_since"], "2026-05-20T10:00:00+00:00")
+            pending, = self.store.review_drafts("pending", "hanssen")
+            self.assertEqual(pending["review_due_at"], "2026-05-27T10:00:00+00:00")
+            doc = self.store.comment_on_review_draft(
+                draft_id, fresh["revision"], 0, 2, "需补充", "hanssen", withdraw=True)
+            self.assertFalse(doc["my_approval"])
+            self.assertEqual(doc["review_due_at"], pending["review_due_at"])
+        with patch("spark_web.storage.utcnow", return_value="2026-05-27T10:00:00+00:00"):
+            self.assertEqual(self.store.review_document(draft_id, "hanssen")["my_review"]["decision"], "expired")
+
+    def test_reopen_only_applies_to_the_review_seen_by_the_actor(self):
+        draft_id = self.draft()
+        old = self.store.mark_review_draft(draft_id, "hanssen")
+        self.store.change_round(draft_id, old["round_token"], "operator")
+        current = self.store.mark_review_draft(draft_id, "hanssen")
+        for token in ("", old["round_token"]):
+            with self.assertRaises(ReviewConflict):
+                self.store.reopen_review_draft(draft_id, "hanssen", round_token=token)
+            self.assertEqual(self.store.review_document(draft_id, "hanssen"), current)
+        reopened = self.store.reopen_review_draft(draft_id, "hanssen", round_token=current["round_token"])
+        self.assertIsNone(reopened["my_review"])
+        with self.assertRaises(ReviewConflict):
+            self.store.reopen_review_draft(draft_id, "hanssen", round_token=reopened["round_token"])
+        again = self.store.mark_review_draft(draft_id, "hanssen")
+        with self.assertRaises(ReviewConflict):
+            self.store.reopen_review_draft(draft_id, "hanssen", round_token=current["round_token"])
+        self.assertEqual(self.store.review_document(draft_id, "hanssen"), again)
 
     def test_direct_approval_and_endorsement(self):
         draft_id = self.draft()
@@ -254,10 +295,51 @@ class ReviewDraftStoreTests(unittest.TestCase):
 
     def test_delete(self):
         draft_id = self.draft()
-        reviewed = self.store.mark_review_draft(draft_id, "hanssen")
-        self.store.delete_review_draft(draft_id, version=reviewed["delete_version"])
+        marked = self.store.mark_review_draft(draft_id, "hanssen")
+        self.store.delete_review_draft(draft_id, marked["round_token"])
         self.assertIsNone(self.store.review_draft(draft_id))
         self.assertEqual(self.store.query("SELECT * FROM review_draft_reviews"), [])
+
+    def test_trash_checks_every_edit_and_restores_history_without_reusing_ids(self):
+        draft_id = self.draft()
+        old = self.store.review_document(draft_id)
+        self.store.save_review_draft("10338", "Wallet", "url", "预审", "version two",
+                                     target_id=draft_id, target_revision=old["revision"])
+        current = self.store.review_document(draft_id)
+        annotated = self.store.comment_on_review_draft(draft_id, current["revision"], 0, 3, "记录", "writer")
+        reviewed = self.store.mark_review_draft(draft_id, "reviewer")
+        for token in ("", old["round_token"], current["round_token"], annotated["round_token"]):
+            with self.assertRaises(ReviewConflict):
+                self.store.delete_review_draft(draft_id, token)
+        self.assertEqual(self.store.archived_review_drafts(), [])
+        self.store.delete_review_draft(draft_id, reviewed["round_token"], "operator")
+        self.assertFalse(self.store.review_drafts())
+        self.assertFalse(self.store.publication_drafts())
+        self.store = Store(self.store.path)
+        archived, = self.store.archived_review_drafts()
+        another = self.draft("version three")
+        self.assertNotEqual(another, draft_id)
+        restored = self.store.restore_review_draft(draft_id, archived["archive_id"], "reviewer")
+        for key in ("draft_content", "reply_week", "reply_number", "comments", "my_review", "history", "basis"):
+            self.assertEqual(restored[key], reviewed[key])
+        self.assertNotEqual(restored["revision"], reviewed["revision"])
+        self.assertNotEqual(restored["round_token"], reviewed["round_token"])
+        self.assertEqual(self.store.review_document(another)["draft_content"], "version three")
+        self.store.delete_review_draft(draft_id, restored["round_token"])
+        with self.assertRaises(ReviewConflict):
+            self.store.restore_review_draft(draft_id, archived["archive_id"], "operator")
+        self.assertEqual(len(self.store.archived_review_drafts()), 1)
+
+    def test_archive_and_audit_are_one_transaction(self):
+        draft_id = self.draft()
+        doc = self.store.review_document(draft_id)
+        with self.store.transaction() as conn:
+            conn.execute("""CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events
+                         BEGIN SELECT RAISE(ABORT,'test rollback'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.delete_review_draft(draft_id, doc["round_token"])
+        self.assertEqual(self.store.review_document(draft_id), doc)
+        self.assertFalse(self.store.archived_review_drafts())
 
     def test_delete_requires_the_current_round_even_when_the_body_is_unchanged(self):
         draft_id = self.draft()
@@ -267,7 +349,7 @@ class ReviewDraftStoreTests(unittest.TestCase):
         def reject_stale(seen):
             before = self.store.review_document(draft_id)
             with self.assertRaises(ReviewConflict):
-                self.store.delete_review_draft(draft_id, version=seen["delete_version"])
+                self.store.delete_review_draft(draft_id, round_token=seen["round_token"])
             self.assertEqual(self.store.review_document(draft_id), before)
 
         reject_stale(initial)
@@ -280,9 +362,10 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertEqual(reviewed["revision"], opened["revision"])
         edited = self.store.edit_review_draft(draft_id, reviewed["revision"], "v2", "editor")
         reject_stale(reviewed)
-        self.store.delete_review_draft(draft_id, version=edited["delete_version"])
+        self.store.delete_review_draft(draft_id, round_token=edited["round_token"])
         for table in ("review_drafts", "review_draft_versions", "review_draft_comments", "review_draft_reviews"):
             self.assertEqual(self.store.query(f"SELECT * FROM {table}"), [])
+        self.assertEqual(self.store.archived_review_drafts()[0]["draft_id"], draft_id)
 
     def test_delete_checks_the_version_inside_the_write_transaction(self):
         draft_id = self.draft()
@@ -296,7 +379,7 @@ class ReviewDraftStoreTests(unittest.TestCase):
 
         with patch.object(self.store, "transaction", side_effect=approve_before_lock):
             with self.assertRaises(ReviewConflict):
-                self.store.delete_review_draft(draft_id, version=opened["delete_version"])
+                self.store.delete_review_draft(draft_id, round_token=opened["round_token"])
         self.assertTrue(other.review_document(draft_id, "peer")["my_approval"])
 
     def test_delete_distinguishes_rounds_with_identical_text_and_timestamp(self):
@@ -306,9 +389,9 @@ class ReviewDraftStoreTests(unittest.TestCase):
             first = self.store.change_round(draft_id, original["round_token"], "editor")
             second = self.store.change_round(draft_id, first["round_token"], "editor")
         self.assertEqual(first["revision"], second["revision"])
-        self.assertNotEqual(first["delete_version"], second["delete_version"])
+        self.assertNotEqual(first["round_token"], second["round_token"])
         with self.assertRaises(ReviewConflict):
-            self.store.delete_review_draft(draft_id, version=first["delete_version"])
+            self.store.delete_review_draft(draft_id, round_token=first["round_token"])
         self.assertEqual(len(self.store.review_document(draft_id)["history"]), 2)
 
     def test_review_comment_survives_edits_moves_and_restart(self):
@@ -324,7 +407,7 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertIsNone(detached["comments"][0]["start_offset"])
         self.assertEqual(detached["comments"][0]["body"], "建议改写")
         self.assertEqual(Store(path=self.store.path).review_document(draft_id, "hanssen"), detached)
-        self.store.delete_review_draft(draft_id, version=detached["delete_version"])
+        self.store.delete_review_draft(draft_id, detached["round_token"])
         self.assertEqual(self.store.query("SELECT * FROM review_draft_comments"), [])
 
     def test_stale_revision_and_own_reviewed_draft_cannot_be_changed(self):
@@ -418,18 +501,18 @@ class ReviewDraftStoreTests(unittest.TestCase):
             self.store.delete_review_comment(
                 draft_id, comment_id, annotated["revision"], "zz_tovarishch")
         updated = self.store.update_review_comment(
-            draft_id, comment_id, annotated["revision"], "第二版", "hanssen")
+            draft_id, comment_id, annotated["revision"], "第二版", "hanssen", round_token=annotated["round_token"])
         self.assertEqual(updated["comments"][0]["body"], "第二版")
         self.assertEqual(updated["comments"][0]["updated_by"], "hanssen")
         self.assertIsNotNone(updated["comments"][0]["updated_at"])
         deleted = self.store.delete_review_comment(
-            draft_id, comment_id, updated["revision"], "hanssen")
+            draft_id, comment_id, updated["revision"], "hanssen", round_token=updated["round_token"])
         self.assertEqual(deleted["comments"][0]["deleted_by"], "hanssen")
         self.assertIsNotNone(deleted["comments"][0]["deleted_at"])
         self.assertEqual(deleted["comments"][0]["body"], "第二版")
         with self.assertRaises(ReviewConflict):
             self.store.delete_review_comment(
-                draft_id, comment_id, deleted["revision"], "hanssen")
+                draft_id, comment_id, deleted["revision"], "hanssen", round_token=deleted["round_token"])
 
     def test_reviewed_author_must_reopen_before_editing_comment(self):
         draft_id = self.store.save_review_draft("123", "例", "url", "模板", "原稿")

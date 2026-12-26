@@ -102,6 +102,31 @@ class WeeklyPage(unittest.TestCase):
         self.assertEqual(p.evaluate('reviewWeek'), api.WEEK)
         self.assertCountEqual(p.evaluate("reviewList.map(d=>d.topic_id)"), ["202", "303"])
 
+    def test_older_open_editor_keeps_its_token_and_input_after_refresh_and_conflict(self):
+        p = self.page
+        p.locator("#meetingEditor summary").click()
+        original = p.evaluate("originalMeetingRevision()")
+        self.assertTrue(original)
+        p.locator(".res-note").last.fill("当前待保留的修改")
+        self.fixture.manual["resolutions"][0]["note"] = "其他窗口刚保存的内容"
+        p.evaluate("refreshRecords('meetings')")
+        self.assertNotEqual(original, p.evaluate("state.meeting_revisions.m1"))
+        self.assertEqual(original, p.evaluate("originalMeetingRevision()"))
+        with p.expect_response("**/api/meetings/m1/update") as response:
+            p.locator("#saveMeeting").click()
+        self.assertEqual(response.value.status, 409)
+        self.assertEqual(response.value.request.post_data_json["revision"], original)
+        p.locator("#weeklyMessage", has_text="原纪要已更新").wait_for()
+        self.assertEqual(p.locator(".res-note").last.input_value(), "当前待保留的修改")
+        p.once("dialog", lambda dialog: dialog.accept())
+        with p.expect_response("**/api/meetings/m1") as response:
+            p.locator("#deleteMeeting").click()
+        self.assertEqual(response.value.status, 409)
+        self.assertEqual(p.locator(".res-note").last.input_value(), "当前待保留的修改")
+        p.once("dialog", lambda dialog: dialog.accept())
+        p.locator("#discardMeeting").click()
+        self.assertEqual(p.locator(".res-note").first.input_value(), "其他窗口刚保存的内容")
+
     def test_confirmation_and_changed_selection(self):
         p = self.page
         self.row('Project 303').locator('.wm-select').check()
@@ -123,6 +148,7 @@ class WeeklyPage(unittest.TestCase):
         self.assertFalse(p.locator("#meetingEditor").evaluate("el=>el.open"))
         self.assertEqual(p.locator('.wm-note').input_value(), "请演示本地流程。")
         p.locator('.wm-note').fill("取消时不保存")
+        p.once('dialog', lambda dialog: dialog.accept())
         p.locator('.wm-cancel').click()
         p.locator('#meetingEditor summary').click()
         self.assertTrue(p.locator("#meetingEditor").evaluate("el=>el.open"))

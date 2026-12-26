@@ -196,8 +196,9 @@ class WeeklyExportPage(unittest.TestCase):
         selected = """el => el.readOnly && el === document.activeElement &&
             el.selectionStart === 0 && el.selectionEnd === el.value.length"""
         self.assertTrue(area.evaluate(selected))
-        area.press("ArrowLeft")
-        self.assertFalse(area.evaluate(selected))
+        # A readonly textarea may ignore arrow keys on macOS.
+        area.click(position={"x": 16, "y": 16})
+        self.assertTrue(area.evaluate("el => el.readOnly && el === document.activeElement && el.selectionStart === el.selectionEnd"))
         dialog.get_by_role("button", name="全选", exact=True).click()
         self.assertTrue(area.evaluate(selected))
         dialog.get_by_role("button", name="关闭", exact=True).click()

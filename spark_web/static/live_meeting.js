@@ -162,11 +162,20 @@
     if(event.source===window&&event.origin===location.origin&&event.data?.source==='spark-talk-extension'&&
        event.data.type==='failed'&&event.data.request==='open-topic'&&discussing()){blocked=true;draw()}
   });
+  // A host change or a poll can invalidate a dialog while a member is typing.
+  // Keep the old fields available for copying, but never submit to the next item.
+  function retireDialog(box){
+    if(!box?.open)return;
+    if(!window.SparkEdits?.dialogDirty(box)){box.close();return}
+    box.querySelector('[role=alert]').textContent='会议已变化。输入仍保留，请复制后关闭并重新核对。';
+    for(const field of box.querySelectorAll('input,textarea,select,button[type=submit]'))field.disabled=true;
+    box.querySelector('.live-summary')?.setAttribute('hidden','');
+  }
   function detach(){
     joined='';automatic=false;blocked=false;followPause=false;draftShared=0;
     text(progress,'');
-    decisionDialog?.close();sceneDialog?.close();window.SparkVoice?.stop();window.SparkVoice?.session(null);
-    if(ownFloat&&miDetailWindow)closeMiDetailWindow();
+    retireDialog(decisionDialog);retireDialog(sceneDialog);window.SparkVoice?.stop();window.SparkVoice?.session(null);
+    if(ownFloat&&miDetailWindow&&!decisionDialog?.open&&!sceneDialog?.open)closeMiDetailWindow();
     ownFloat=false;
     if(oldFocus)setMiFocus(oldFocus);
     oldFocus='';
@@ -188,14 +197,14 @@
     if(joined&&!joinedHere()){detach();toast('本次会议已结束。');return}
     if(!joinedHere()){draw();return}
     if(sceneDialog?.open&&(!isHost()||sceneDialog.dataset.token!==room.token)){
-      sceneDialog.close();warned='评审信息发生变化，请重新核对评审事项。';
+      retireDialog(sceneDialog);warned='评审信息发生变化，请重新核对评审事项。';
     }
     if(discussing()){
       const same=wasTalking&&previous?.current?.topic_id===room.current.topic_id&&
         previous.current.number===room.current.number&&previous.current.execution?.scene===room.current.execution?.scene;
       if(!same){
         if(wasTalking&&pendingOpinion(previous))warned='上一项有尚未提交的意见，已保留在原项目。';
-        decisionDialog?.close();updateMiFollow();displayCard(room,!wasTalking||previous.current.topic_id!==room.current.topic_id);
+        retireDialog(decisionDialog);updateMiFollow();displayCard(room,!wasTalking||previous.current.topic_id!==room.current.topic_id);
       }else if(previous.token!==room.token&&JSON.stringify(previous.opinions)!==JSON.stringify(room.opinions)&&
           !busy()&&!miDetailBody.contains(miDetailBody.ownerDocument.activeElement)){
         const refresh=miDetailBody.querySelector('.mi-reload-opinions');
@@ -216,7 +225,7 @@
       }
       if(wasTalking){
         window.SparkVoice?.stop();
-        decisionDialog?.close();markCurrent();
+        retireDialog(decisionDialog);markCurrent();
         refreshRecords('meeting-items');
       }
       if(followDraft&&!isHost()&&room.draft_id&&draftShared!==room.draft_id&&!draftFollowing){
@@ -367,7 +376,7 @@
     use.onclick=()=>{
       if(!current()||ui.hidden||!output.textContent)return;
       if(fields.note.value!==beforeSuggestion&&!confirm('手填说明已有变化，确认替换为建议文字？'))return;
-      fields.note.value=output.textContent;
+      fields.note.value=output.textContent;fields.note.dispatchEvent(new Event('input',{bubbles:true}));
       use.hidden=true;status.textContent='已填入纪要说明，请核对后再提交。';
       fields.note.focus();
     };
@@ -495,6 +504,7 @@
     select.value=info.scene;
     select.onchange=()=>{submit.disabled=select.value===info.scene&&!info.legacy};
     select.onchange();
+    form.querySelector('button[type=button]').dataset.discardEdit='';
     form.querySelector('button[type=button]').onclick=()=>box.close();
     form.onsubmit=async e=>{
       e.preventDefault();
@@ -522,10 +532,11 @@
     if(!reviewing()||draftFollowing)return;
     if(!canFollowReview()){followPause=true;warned='请先保存修改并完成当前批注。';draw();return}
     draftFollowing=true;
-    const id=(!isHost()||initialDrafts)?room.draft_id:0, session=joined;
+    const id=(!isHost()||initialDrafts)?room.draft_id:0, session=joined, turn=viewRevision;
     try{
       const drafts=initialDrafts||(await api('/api/drafts')).drafts||[];
       if(!reviewing()||session!==joined||(sync&&room.draft_id!==id))return;
+      if(turn!==viewRevision){followPause=true;return}
       if(!canFollowReview()){followPause=true;return}
       const rows=drafts.filter(d=>(d.reply_week||reviewWeekKey(d.created_at))===room.week&&
         room.review_topics?.includes(String(d.topic_id))&&['pending','reviewed'].includes(d.viewer_status));
@@ -619,15 +630,17 @@
   }
   // A handoff opens an authorised queue only. It cannot start a meeting, elect
   // a host, select a shared draft on the host's behalf, or turn on automatic drafting.
-  async function panelHandoff(){
+  const safeHandoff=()=>!window.SparkEdits?.hasUnsaved()&&
+    document.documentElement.dataset.sparkUnsaved!=='1'&&canFollowReview();
+  async function panelHandoff(link=panelReviewLink){
     if(!signedIn()){toast('请使用已绑定委员会身份的账号审阅草稿。',true);return}
-    if(opening||joinedHere()||!canFollowReview())return;
-    const session=state.session, view=$('.view.active'), ticket=reviewTicket;
+    if(opening||joinedHere()||!safeHandoff())return;
+    const session=state.session, view=$('.view.active'), ticket=reviewTicket, turn=viewRevision;
     const current=()=>state?.session===session&&signedIn()&&ticket===reviewTicket&&
-      view===$('.view.active')&&canFollowReview();
+      turn===viewRevision&&view===$('.view.active')&&safeHandoff();
     opening=true;epoch++;
     try{
-      if(panelReviewLink==='#meeting-review'){
+      if(link==='#meeting-review'){
         const start=await api(endpoint);
         if(!start.active||start.phase!=='review'||!start.session_id){
           toast(start.active?'会议尚在讨论中，请在决议结束后进入审阅。':'当前没有正在审阅的会议。');return;
@@ -648,7 +661,7 @@
         if(!current())return;
         globalThis.SparkPublication?.render(queue);
         const pending=drafts.filter(d=>d.viewer_status==='pending');
-        const id=panelReviewLink==='#review'?0:Number(panelReviewLink.slice('#review-draft-'.length));
+        const id=link==='#review'?0:Number(link.slice('#review-draft-'.length));
         const weekOf=d=>d.reply_week||reviewWeekKey(d.created_at);
         const week=reviewWeekKey(new Date().toISOString());
         const target=id?pending.find(d=>d.id===id):pending.find(d=>weekOf(d)===week)||pending[0];
@@ -675,10 +688,20 @@
     if(own?.budget_basis)snapshot.budget_basis=own.budget_basis;
     return {meeting:{session_id:room.session_id,revision:room.revision,expected_own:snapshot}};
   }
-  window.SparkMeeting={locked,busyChanged,draftChanged,includesDraft,opinionGuard};
+  window.SparkMeeting={joinedHere,locked,busyChanged,draftChanged,includesDraft,opinionGuard};
   place();
+  // Only request an existing pending draft. The page retains control of its current editors.
+  window.addEventListener('message',event=>{
+    const m=event.data;
+    if(event.source!==window||event.origin!==location.origin||m?.source!=='spark-talk-extension'||
+       m.type!=='open-pending-draft'||typeof m.requestId!=='string'||m.requestId.length>64||
+       !Number.isSafeInteger(m.draftId)||!(/^[1-9]\d{0,14}$/).test(m.draftId))return;
+    const accepted=Boolean(signedIn()&&!opening&&!joinedHere()&&!pendingAIRequest&&safeHandoff());
+    window.postMessage({source:'spark-workbench',type:'draft-handoff',requestId:m.requestId,accepted},location.origin);
+    if(accepted)panelHandoff('#review-draft-'+m.draftId);
+  });
   if(panelReviewLink){
     if(state?.session)panelHandoff();
-    else window.addEventListener('spark-review-ready',panelHandoff,{once:true});
+    else window.addEventListener('spark-review-ready',()=>panelHandoff(),{once:true});
   }
 })();

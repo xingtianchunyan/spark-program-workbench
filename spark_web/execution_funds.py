@@ -456,7 +456,10 @@ def _ledger(conn, topic, week, round_number, meetings, timeline=None):
 
 def snapshot(conn, topic, *, week="", round_number="", meetings=None):
     """Read only. Supply the edited week and round to exclude its own reservation."""
-    result = _ledger(conn, topic, week, round_number, meetings)[0]
+    return _public_snapshot(_ledger(conn, topic, week, round_number, meetings)[0])
+
+
+def _public_snapshot(result):
     result.pop("verified_balance")
     if result.pop("legacy_paid_only"):
         result["reserved_ckb"] = ""
@@ -469,6 +472,28 @@ def snapshot(conn, topic, *, week="", round_number="", meetings=None):
         result["warning"] = "。".join(filter(None, (result["warning"],
             "未找到已确认的发放或拨款记录，请核对实付及已批未付金额，无则填 0")))
     return result
+
+
+def overview(conn, topic, *, week, round_number, meetings):
+    """Read-only display totals, *including* the current round's confirmed commitments.
+
+    Editing uses snapshot(), which excludes that round. Keep the two totals separate.
+    Neither unverified proposal budgets nor individual ballots are ledger entries.
+    """
+    from .business_records import round_number as normalize_round
+    ledger, errors, prior, _, _, payments, _ = _ledger(conn, topic, "", "", meetings)
+    view = _public_snapshot(ledger)
+    view.update(available_ckb="", approved_ckb="", proofs=[], incomplete=bool(errors))
+    if not errors:
+        if all(view[key] for key in ("grant_ckb", "paid_ckb", "reserved_ckb")):
+            _, total = _totals(view)
+            paid, reserved = _balances(view)
+            view["available_ckb"] = _ckb(total - paid - reserved)
+        for key, row in prior:
+            if key == (week, normalize_round(round_number)) and row.get("funding_action") in _APPROVING:
+                view["approved_ckb"] = calculate(row)
+        view["proofs"] = [dict(amount=_ckb(amount), tx=tx) for tx, amount in sorted(payments.items())]
+    return view
 
 
 def validate_snapshot(conn, topic, row, *, week="", meetings=None):

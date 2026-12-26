@@ -6,6 +6,7 @@ from collections import Counter
 
 from . import applicant_update, clarification, completion_prose, edit_fidelity, execution_echo, proposal_prose, decision_guard, execution_replies, reply_quality, settlement
 from .committee_writing import public_text
+from .draft_evidence import check_evidence, refresh_evidence_status
 from .execution_decisions import FUNDING
 from .draft_templates import (
     PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN, PROPOSAL_PENDING_LEGACY,

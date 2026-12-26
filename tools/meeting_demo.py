@@ -221,7 +221,8 @@ def _handler(s):
                 return self._send(200, CSS.encode(), "text/css; charset=utf-8")
             if path == "/demo.js":
                 return self._send(200, CLIENT.encode(), "text/javascript; charset=utf-8")
-            if not self.extension and path in {"/api/meeting-calendar", "/api/review-reconcile"}:
+            if not self.extension and path in {"/api/meeting-calendar", "/api/review-reconcile",
+                                               "/api/committee-tasks", "/api/committee-tasks/detail"}:
                 return super().do_GET()
             if path == "/api/health":
                 return self.json(200, dict(demo=True))
@@ -278,7 +279,8 @@ CSS = """
 #demo-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 #demo-bar b{color:#bdf767}#demo-role{width:auto}
 .topbar{height:auto;min-height:70px;flex-wrap:wrap}
-.nav-item:not([data-view=meeting-items],[data-view=meetings],[data-view=review],[data-view=templates]),
+.nav-item:not([data-view=overview],[data-view=meeting-items],[data-view=meetings],[data-view=review],[data-view=templates]),
+#view-overview>.metrics,#view-overview>.grid-2,#view-overview>section:not(#committeeTasks),
 #liaisonCorpusSync,#taskFromTemplate,#draftFromTemplate,.top-actions,#reviewFloat,[data-live-action=float],#miFollowControl,#miDetailFloat,#miRefresh,
 .live-opt:has(#liveAuto),.live-opt:has(#liveLink),a[href^="https://"],.spark-voice,#newMeeting,#importMeetingText,#importMeetings{display:none!important}
 #demo-help{margin:0 0 1rem;line-height:1.7}

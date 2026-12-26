@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import shutil
 import sqlite3
@@ -16,8 +17,8 @@ from typing import Any, Iterator
 from . import agenda_rounds, mcp_access, live_meeting, notice_scope, payment_edits, settlement, voice_vocabulary, task_archive
 from .config import DATA_PATH, DB_PATH
 from .meeting_agenda import week_start, VOTING_MEMBERS
-from .review_basis import clean_basis_markers
-from . import publication_work
+from .review_basis import clean_basis_markers, refresh_evidence_status
+from . import draft_archive, publication_work
 
 
 PRE_REVIEW_META_PREFIX = "pre_review_decision:"
@@ -229,7 +230,10 @@ def _stored_selection(raw, start, end):
 
 
 def _review_revision(row) -> str:
-    return checksum([_visible_draft(row["draft_content"]), row["created_at"], row["edited_at"]])
+    # Include the exact receipt and a monotonic version so link → unlink →
+    # relink, even at the same floor and timestamp, invalidates the old page.
+    return checksum([row["id"], _visible_draft(row["draft_content"]), row["created_at"], row["edited_at"],
+                     row["published_post_id"], row["published_floor"], row["publication_revision"]])
 
 
 def _review_anchor(before: str, after: str, start: int, end: int, prefix: int, suffix: int):
@@ -255,6 +259,16 @@ def checksum(value: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def weekly_span(update_key: str) -> tuple[int, int]:
+    """Read both the original post-N keys and the scanner's posts-A-B keys."""
+    match = re.fullmatch(r"post-([1-9]\d{0,8})|posts-([1-9]\d{0,8})-([1-9]\d{0,8})", str(update_key))
+    if match:
+        first, last = int(match[1] or match[2]), int(match[1] or match[3])
+        if first <= last and last >= 2:
+            return first, last
+    raise ValueError("周报标识须为 post-N 或 posts-A-B，并指向具体回帖")
+
+
 REVIEW_DECISIONS = {"reviewed", "endorsed"}
 REVIEW_WINDOW = dt.timedelta(days=7)
 
@@ -266,13 +280,11 @@ def _review_time(value: str) -> dt.datetime:
     return parsed.astimezone(dt.timezone.utc)
 
 
-def _review_view(row, reviews, username: str, now: str | None = None, *, include_basis: bool = True) -> dict:
-    from .draft_situations import review_category, review_topic_bucket
-
-    own = next((dict(review) for review in reviews if review["username"] == username), None)
-    pending_since = (own or {}).get("pending_since") or row["created_at"]
-    if not own and row["review_started_at"]:
-        pending_since = row["review_started_at"]
+def review_progress(row, own, now: str | None = None):
+    """Project one person's action and deadline, without treating approval as a review."""
+    # Agreeing with the wording can create an otherwise empty reviewer row.
+    # Only a personal reopen supersedes the start of the current round.
+    pending_since = (own or {}).get("pending_since") or row["review_started_at"] or row["created_at"]
     due_at = (_review_time(pending_since) + REVIEW_WINDOW).isoformat()
     if own and own.get("decision"):
         my_review = {key: own.get(key) for key in ("decision", "target_username", "reviewed_at")}
@@ -285,6 +297,14 @@ def _review_view(row, reviews, username: str, now: str | None = None, *, include
     else:
         my_review = None
         viewer_status = "pending"
+    return pending_since, due_at, my_review, viewer_status
+
+
+def _review_view(row, reviews, username: str, now: str | None = None, *, include_basis: bool = True) -> dict:
+    from .draft_situations import review_category, review_topic_bucket
+
+    own = next((dict(review) for review in reviews if review["username"] == username), None)
+    pending_since, due_at, my_review, viewer_status = review_progress(row, own, now)
     other_reviews = sorted(
         ({key: review[key] for key in ("username", "decision", "target_username", "reviewed_at")}
          for review in map(dict, reviews)
@@ -337,8 +357,8 @@ class Store:
     def _init(self) -> None:
         conn = self._connect()
         try:
-            conn.executescript(SCHEMA + task_archive.SCHEMA + agenda_rounds.SCHEMA + mcp_access.SCHEMA +
-                               live_meeting.SCHEMA + voice_vocabulary.SCHEMA)
+            conn.executescript(SCHEMA + task_archive.SCHEMA + draft_archive.SCHEMA + agenda_rounds.SCHEMA +
+                               mcp_access.SCHEMA + live_meeting.SCHEMA + voice_vocabulary.SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
             draft_columns = {row["name"] for row in conn.execute("PRAGMA table_info(review_drafts)")}
             if "edited_at" not in draft_columns:
@@ -352,6 +372,7 @@ class Store:
                 "published_by": "TEXT", "publication_candidates": "TEXT",
                 "publish_on": "TEXT", "publication_linked_at": "TEXT", "publication_anchor": "TEXT",
                 "ignored_publication_id": "INTEGER",
+                "publication_revision": "INTEGER NOT NULL DEFAULT 0",
             }.items():
                 if column not in draft_columns:
                     conn.execute(f"ALTER TABLE review_drafts ADD COLUMN {column} {sql_type}")
@@ -423,10 +444,16 @@ class Store:
         with self.transaction() as conn:
             if conn.execute("SELECT 1 FROM meta WHERE key='legacy_imported_v1'").fetchone():
                 return
+            from . import legacy
+            try:
+                with legacy._LOCK:
+                    data = legacy.read_task_data(DATA_PATH)
+            except legacy.DataFileError:
+                # Keep health and recovery guidance available. Never mark the damaged source imported.
+                return
             backup = DATA_PATH.with_name("spark_task_data.before_web.json")
             if not backup.exists():
                 shutil.copy2(DATA_PATH, backup)
-            data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
             for index, task in enumerate(data.get("tasks", [])):
                 inserted = conn.execute(
                     """INSERT OR IGNORE INTO tasks
@@ -532,9 +559,9 @@ class Store:
                     if (snapshot := opinion_snapshot(week,rows))
                     and not agenda_rounds.closed(conn,topic,week,agenda_rounds.read(conn,topic,week))}
 
-    def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str, note: str,
+    def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str | None, note: str,
                              *, agenda_title: str = "", round_number=None, guard=None, review_scene="", budget="",
-                             budget_basis="") -> None:
+                             budget_basis="") -> str:
         from .business_records import record
         with self.transaction() as conn:
             if guard:
@@ -546,18 +573,27 @@ class Store:
                 raise ReviewConflict("评审轮次已变化，请刷新意见")
             if info and agenda_rounds.closed(conn,topic_id,week,info):
                 raise ReviewConflict("已发布，请先开启新一轮评审")
-            from .execution_context import vote
-            vote(conn, topic_id, week, info, username, decision, review_scene, budget, budget_basis)
-            if not review_scene and username in info.get("execution_ballots", {}):
-                info["execution_ballots"].pop(username)
-                info.get("execution_targets", {}).pop(username, None)
-                agenda_rounds.write(conn, topic_id, week, info)
+            if decision is None:
+                # A note-only patch must not withdraw, re-price or retarget an existing vote.
+                # Read the current member's effective vote under the same lock as the guard.
+                if review_scene or budget or budget_basis:
+                    raise ValueError("仅修改留言时请勿同时更改评审事项或金额")
+                decision = next((row["decision"] for row in agenda_rounds.effective(conn, topic_id, week)
+                                 if row["username"] == username), "")
+            else:
+                from .execution_context import vote
+                vote(conn, topic_id, week, info, username, decision, review_scene, budget, budget_basis)
+                if not review_scene and username in info.get("execution_ballots", {}):
+                    info["execution_ballots"].pop(username)
+                    info.get("execution_targets", {}).pop(username, None)
+                    agenda_rounds.write(conn, topic_id, week, info)
             conn.execute("""INSERT INTO meeting_opinions VALUES(?,?,?,?,?,?)
                           ON CONFLICT(topic_id, week, username) DO UPDATE
                           SET decision=excluded.decision, note=excluded.note, updated_at=excluded.updated_at""",
                          (topic_id, week, username, decision, note, utcnow()))
             review_reconcile.changed_vote(conn,topic_id,week)
             record(conn, topic_id, week, utcnow(), agenda_title)
+            return decision
 
     def review_regeneration_guard(self, topic_id: str, template: str, signer_account: str = "",
                                   opinion_week: str = "") -> dict:
@@ -810,25 +846,75 @@ class Store:
             row["draft_content"] = _visible_draft(row["draft_content"])
         return rows
 
+    @staticmethod
+    def _publication_round(conn, document, *, automatic):
+        """A correction belongs to the draft's original agenda, not a newer round."""
+        from .business_records import round_number
+        if notice_scope.outside_round(document["basis"], document["draft_content"]):
+            return {}, False
+        info = agenda_rounds.read(conn, document["topic_id"], document["reply_week"])
+        if document["published_post_id"] in info.get("handled_posts", ()):
+            return info, True
+        # Legacy drafts may lack a numeric round. An explicit restart still
+        # gives an unambiguous boundary for drafts that already existed.
+        if info.get("since"):
+            created, since = _review_time(document["created_at"]), _review_time(info["since"])
+            if created < since:
+                return info, True
+            if automatic and created == since:
+                raise ReviewConflict("无法判定草稿所属轮次，请手动核对")
+        source = document["basis"].get("resolution")
+        number = round_number(source.get("round")) if isinstance(source, dict) else ""
+        if number and info.get("number") and number != str(info["number"]):
+            if automatic:
+                raise ReviewConflict("决议轮次与本轮不同，请手动核对")
+            # Preserve the meaning of imported, freely named rounds. Only a
+            # strictly earlier numeric round proves this is a historical link.
+            if number.isdecimal() and int(number) < info["number"]:
+                return info, True
+        return info, False
+
+    @staticmethod
+    def _check_automatic_link(conn, document, post, scan_versions):
+        if document["published_post_id"] or document["ignored_publication_id"]:
+            raise ReviewConflict("发布关联已人工调整，请手动核对楼层")
+        # An insert, restoration or edit during the network request can turn
+        # a previously unique match into an ambiguous one.
+        pending = conn.execute("""SELECT * FROM review_drafts
+            WHERE topic_id=? AND published_post_id IS NULL""", (document["topic_id"],))
+        if not scan_versions or any(scan_versions.get(r["id"]) != _review_revision(r) for r in pending):
+            raise ReviewConflict("本帖的待发布草稿已变化，请重新核对发布楼层")
+        reviews = conn.execute("""SELECT reviewed_at FROM review_draft_reviews
+            WHERE draft_id=? AND decision IS NOT NULL""", (document["id"],))
+        try:
+            posted = _review_time(post["created_at"])
+            started = max(_review_time(document[k]) for k in ("created_at", "edited_at", "review_started_at")
+                          if document[k])
+            reviewed = any(started <= _review_time(r[0]) <= posted for r in reviews if r[0])
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            reviewed = False
+        if not reviewed:
+            raise ReviewConflict("发帖时间与当前版本的审阅时间不一致，请手动核对")
+
     def set_draft_publication(self, draft_id: int, revision: str, actor: str,
-                              post: dict | None, *, automatic: bool = False) -> dict:
+                              post: dict | None, *, automatic: bool = False, scan_versions=None) -> dict:
         with self.transaction() as conn:
             document = self._review_document(conn, draft_id, actor)
             if document["revision"] != revision:
-                raise ReviewConflict("草稿版本已变更，请重新打开")
+                raise ReviewConflict("草稿或原发布楼层已变更，请重新打开核对")
+            agenda, prior_round = self._publication_round(conn, document, automatic=automatic)
+            if automatic and prior_round:
+                raise ReviewConflict("已开启新一轮评审，请手动核对旧稿对应的楼层")
             if post is None:
                 if not document["published_post_id"]:
                     raise ReviewConflict("此草稿没有发布关联")
                 conn.execute("""UPDATE review_drafts SET published_post_id=NULL,published_floor=NULL,
                     published_url=NULL,published_at=NULL,published_by=NULL,publication_candidates=NULL,publication_linked_at=NULL,
-                    ignored_publication_id=? WHERE id=?""", (document["published_post_id"], draft_id))
+                    ignored_publication_id=?,publication_revision=publication_revision+1 WHERE id=?""",
+                    (document["published_post_id"], draft_id))
             else:
                 if automatic:
-                    reviewed = conn.execute("""SELECT 1 FROM review_draft_reviews
-                        WHERE draft_id=? AND decision IS NOT NULL AND (?=0 OR reviewed_at>=?)""",
-                        (draft_id,document["modified"],document["edited_at"])).fetchone()
-                    if not reviewed or document["published_post_id"] or post["id"] == document["ignored_publication_id"]:
-                        raise ReviewConflict("草稿审阅或发布状态已变更")
+                    self._check_automatic_link(conn, document, post, scan_versions)
                 elif document["viewer_status"] not in {"reviewed", "published"}:
                     raise ReviewConflict("请先完成草稿审阅")
                 try:
@@ -842,15 +928,24 @@ class Store:
                     raise ReviewConflict("该楼层已关联另一份草稿")
                 conn.execute("""UPDATE review_drafts SET published_post_id=?,published_floor=?,
                     published_url=?,published_at=?,publication_linked_at=?,published_by=?,publication_candidates=NULL,
-                    ignored_publication_id=NULL WHERE id=?""",
+                    ignored_publication_id=NULL,publication_revision=publication_revision+1 WHERE id=?""",
                     (post["id"], post["post_number"], post["url"], post.get("created_at") or None, utcnow(), actor, draft_id))
+            if prior_round:
+                handled = [pid for pid in agenda.get("handled_posts", ()) if pid != document["published_post_id"]]
+                if post and post["id"] not in handled:
+                    handled.append(post["id"])
+                agenda_rounds.write(conn, document["topic_id"], document["reply_week"],
+                                    dict(agenda, handled_posts=handled))
+            self.audit_in(conn, actor, "review_publication_linked" if post else "review_publication_revoked",
+                          str(draft_id), dict(previous_post_id=document["published_post_id"],
+                                              post_id=(post or {}).get("id"), automatic=automatic))
             return self._review_document(conn, draft_id, actor)
 
     def save_publication_candidates(self, draft_id: int, revision: str, candidates: list[dict]) -> None:
         encoded = json.dumps(candidates)
         with self.transaction() as conn:
             draft = conn.execute("SELECT * FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
-            # An empty scan must not invalidate a review merely by changing NULL to "[]".
+            # A scan with no matches must not invalidate open reviews by turning NULL into "[]".
             if (draft and not draft["published_post_id"] and _review_revision(draft) == revision
                     and (draft["publication_candidates"] or "[]") != encoded):
                 conn.execute("UPDATE review_drafts SET publication_candidates=? WHERE id=?",
@@ -908,6 +1003,7 @@ class Store:
             if (name := (members.get(r["username"],r["username"]) or "").lower()) in VOTING_MEMBERS})
         doc = _review_view(row, reviews, username)
         context = doc["basis"].get("draft_context")
+        refresh_evidence_status(context, text)
         if isinstance(context, dict) and isinstance(context.get("minutes_summary"), str):
             context["minutes_summary"] = clean_basis_markers(context["minutes_summary"])
         mapped = doc["basis"].get("paragraph_evidence")
@@ -921,10 +1017,9 @@ class Store:
             mapped["paragraphs"] = paragraphs
         doc.update(draft_content=text, round_base=base, revision=_review_revision(row),
                    comments=comments, history=history, round_number=len(history)+1,
-                   reviewers=participants, round_token=checksum([dict(row, draft_content=text),comments,[dict(r) for r in reviews]]),
+                   reviewers=participants, round_token=checksum([len(history), dict(row, draft_content=text),
+                                                               comments, [dict(r) for r in reviews]]),
                    modified=base is not None and text != base)
-        # Bind deletion to the round without invalidating existing review and MCP tokens.
-        doc["delete_version"] = f"{doc['round_number']}:{doc['round_token']}"
         return doc
 
     @staticmethod
@@ -1148,13 +1243,19 @@ class Store:
                          (draft_id, left, right, text[start:end], body, author, utcnow(), kind))
             return self._review_document(conn, draft_id, author)
 
+    @staticmethod
+    def _check_round_token(document: dict, round_token: str) -> None:
+        # Text revisions alone do not change when comments or reviews change.
+        if not round_token or round_token != document["round_token"]:
+            raise ReviewConflict("草稿、批注或审阅记录已变化，或缺少最新版本。请先保留本地内容，再重新打开核对。")
+
     def _editable_comment(self, conn, draft_id: int, comment_id: int,
-                          revision: str, actor: str) -> tuple[dict, dict]:
+                          revision: str, actor: str, round_token: str) -> tuple[dict, dict]:
         document = self._review_document(conn, draft_id, actor)
         self._check_review_version(document, revision)
         comment = next((item for item in document["comments"] if item["id"] == comment_id), None)
         if comment is None:
-            raise KeyError("批注不存在")
+            raise ReviewConflict("当前轮次没有这条批注，请重新打开核对。")
         if comment["deleted_at"]:
             raise ReviewConflict("批注已删除，不能再次修改。")
         if (comment["applied_text"] is not None or comment["superseded_by"] is not None
@@ -1162,12 +1263,13 @@ class Store:
             raise ReviewConflict("这条批注已处理，请对最新正文重新批注。")
         if comment["author"] != actor:
             raise PermissionError("只能修改或删除自己添加的批注")
+        self._check_round_token(document, round_token)
         return document, comment
 
     def update_review_comment(self, draft_id: int, comment_id: int, revision: str,
-                              body: str, actor: str, *, withdraw=False, kind=None) -> dict:
+                              body: str, actor: str, *, round_token: str = "", withdraw=False, kind=None) -> dict:
         with self.transaction() as conn:
-            document, comment = self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            document, comment = self._editable_comment(conn, draft_id, comment_id, revision, actor, round_token)
             if kind is None:
                 kind = comment["kind"]
             body = comment_body(body, kind)
@@ -1178,9 +1280,9 @@ class Store:
             return self._review_document(conn, draft_id, actor)
 
     def delete_review_comment(self, draft_id: int, comment_id: int,
-                              revision: str, actor: str) -> dict:
+                              revision: str, actor: str, *, round_token: str = "") -> dict:
         with self.transaction() as conn:
-            self._editable_comment(conn, draft_id, comment_id, revision, actor)
+            self._editable_comment(conn, draft_id, comment_id, revision, actor, round_token)
             conn.execute("""UPDATE review_draft_comments
                 SET deleted_by=?,deleted_at=? WHERE id=?""", (actor, utcnow(), comment_id))
             return self._review_document(conn, draft_id, actor)
@@ -1215,12 +1317,16 @@ class Store:
                 (draft_id, reviewer, decision, target_username, now, now))
             return self._review_document(conn, draft_id, reviewer)
 
-    def reopen_review_draft(self, draft_id: int, reviewer: str = "local-admin") -> dict:
+    def reopen_review_draft(self, draft_id: int, reviewer: str = "local-admin", *, round_token: str = "") -> dict:
         if not reviewer.strip():
             raise ValueError("缺少审阅人")
         with self.transaction() as conn:
-            if self._review_document(conn, draft_id, reviewer)["published_post_id"]:
+            document = self._review_document(conn, draft_id, reviewer)
+            if document["published_post_id"]:
                 raise ReviewConflict("请先撤销发布关联")
+            self._check_round_token(document, round_token)
+            if document["viewer_status"] != "reviewed":
+                raise ReviewConflict("这份草稿已在你的待审队列中，请重新打开核对。")
             now = utcnow()
             conn.execute("""INSERT INTO review_draft_reviews
                 (draft_id,username,decision,target_username,pending_since,reviewed_at,updated_at)
@@ -1230,19 +1336,38 @@ class Store:
                 reviewed_at=NULL,updated_at=excluded.updated_at""", (draft_id, reviewer, now, now))
             return self._review_document(conn, draft_id, reviewer)
 
-    def delete_review_draft(self, draft_id: int, *, version: str | None) -> None:
+    def delete_review_draft(self, draft_id: int, round_token: str = "", actor: str = "local-admin") -> None:
         with self.transaction() as conn:
-            document = self._review_document(conn, draft_id)
+            document = self._review_document(conn, draft_id, actor)
             if document["published_post_id"]:
                 raise ReviewConflict("请先撤销发布关联")
-            if not version:
-                raise ReviewConflict("缺少草稿版本。请先复制未保存的修改，再刷新工作台核对。")
-            if version != document["delete_version"]:
-                raise ReviewConflict("草稿、批注或审阅状态已变化。请先复制未保存的修改，再重新打开草稿核对。")
-            conn.execute("DELETE FROM review_draft_versions WHERE draft_id=?", (draft_id,))
-            conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?", (draft_id,))
-            conn.execute("DELETE FROM review_draft_comments WHERE draft_id=?", (draft_id,))
-            conn.execute("DELETE FROM review_drafts WHERE id=?", (draft_id,))
+            if not round_token or round_token != document["round_token"]:
+                raise ReviewConflict("缺少最新版本，或草稿、批注及审阅记录已变化。请刷新后再移入回收站。")
+            archive_id = draft_archive.archive(conn, draft_id, actor, utcnow())
+            self.audit_in(conn, actor, "review_draft_archived", str(draft_id), {"archive_id": archive_id})
+
+    def archived_review_drafts(self) -> list[dict]:
+        return self.query("""SELECT archive_id,draft_id,topic_id,title,reply_week,reply_number,archived_at,archived_by
+            FROM review_draft_archive ORDER BY archive_id DESC""")
+
+    def restore_review_draft(self, draft_id: int, archive_id: int, actor: str) -> dict:
+        with self.transaction() as conn:
+            row = conn.execute("SELECT snapshot_json FROM review_draft_archive WHERE draft_id=? AND archive_id=?",
+                               (draft_id, archive_id)).fetchone()
+            if not row:
+                raise ReviewConflict("该草稿已恢复或回收站记录已更新，请重新打开回收站")
+            snapshot = json.loads(row["snapshot_json"])
+            draft, = snapshot["review_drafts"]
+            receipts = payment_edits.receipt_keys(draft["basis_json"], draft["draft_content"])
+            if receipts:
+                self._payment_notice_retry(conn, draft["topic_id"], draft["reply_week"], receipts,
+                                           draft["draft_content"], draft_id)
+            try:
+                draft_archive.restore(conn, draft_id, archive_id, snapshot)
+            except sqlite3.IntegrityError as exc:
+                raise ReviewConflict("恢复会与现有记录冲突，原稿仍在回收站") from exc
+            self.audit_in(conn, actor, "review_draft_restored", str(draft_id), {"archive_id": archive_id})
+            return self._review_document(conn, draft_id, actor)
 
     @staticmethod
     def _phrase_dict(row) -> dict:
@@ -1361,10 +1486,14 @@ class Store:
                 raise PermissionError("只有所有者能删除句式便签")
             conn.execute("DELETE FROM review_phrase_notes WHERE id=?", (note_id,))
 
+    @staticmethod
+    def audit_in(conn, actor: str, action: str, target: str, details: Any) -> None:
+        conn.execute("INSERT INTO audit_events(actor,action,target,details_json,created_at) VALUES(?,?,?,?,?)",
+                     (actor, action, target, json.dumps(details, ensure_ascii=False), utcnow()))
+
     def audit(self, actor: str, action: str, target: str, details: Any) -> None:
         with self.transaction() as conn:
-            conn.execute("INSERT INTO audit_events(actor,action,target,details_json,created_at) VALUES(?,?,?,?,?)",
-                         (actor, action, target, json.dumps(details, ensure_ascii=False), utcnow()))
+            self.audit_in(conn, actor, action, target, details)
 
     def get_meta(self, key: str) -> str | None:
         rows = self.query("SELECT value FROM meta WHERE key=?", (key,))
@@ -1465,7 +1594,8 @@ class Store:
     def audit_events(self, limit: int = 200) -> list[dict]:
         return self.query("SELECT * FROM audit_events ORDER BY id DESC LIMIT ?", (max(1, min(limit, 1000)),))
 
-    def queue_job(self, topic_id: str, workflow: str, payload: dict | None = None) -> str:
+    def queue_job(self, topic_id: str, workflow: str, payload: dict | None = None, *,
+                  status: str = "queued", message: str | None = None) -> str:
         suffix = ""
         if workflow == "weekly" and payload and payload.get("update_key"):
             suffix = ":" + str(payload["update_key"])
@@ -1476,14 +1606,100 @@ class Store:
                   "completion": ["completion"],
                   "closure": ["completion"]})[workflow]
         with self.transaction() as conn:
-            conn.execute("""INSERT INTO sync_jobs(idempotency_key,topic_id,workflow,status,payload_json,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?) ON CONFLICT(idempotency_key) DO UPDATE SET
+            if workflow == "weekly":
+                first, last = weekly_span((payload or {}).get("update_key"))
+                for row in self.weekly_jobs(topic_id, conn):
+                    if row["idempotency_key"] == key:
+                        # Never overwrite a prior attempt's evidence with an incoming retry.
+                        if row["payload_json"]:
+                            return key
+                    elif first <= row["last"] and last >= row["first"]:
+                        raise ValueError("该楼层已有周报作业，请核对原作业后重试")
+            conn.execute("""INSERT INTO sync_jobs(idempotency_key,topic_id,workflow,status,payload_json,created_at,updated_at,last_error)
+                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(idempotency_key) DO UPDATE SET
                 payload_json=COALESCE(excluded.payload_json,sync_jobs.payload_json),updated_at=excluded.updated_at""",
-                (key, topic_id, workflow, "queued", json.dumps(payload, ensure_ascii=False) if payload else None, now, now))
+                (key, topic_id, workflow, status, json.dumps(payload, ensure_ascii=False) if payload else None, now, now, message))
             for step in steps:
                 conn.execute("INSERT OR IGNORE INTO sync_steps(idempotency_key,step,status) VALUES(?,?,?)",
                              (key, step, "pending"))
         return key
+
+    def weekly_jobs(self, topic_id: str, conn=None) -> list[dict]:
+        sql = """SELECT j.*,s.status AS step_status,s.remote_ids_json,s.checksum,s.attempt_count
+                 FROM sync_jobs j LEFT JOIN sync_steps s ON j.idempotency_key=s.idempotency_key
+                 AND s.step='weekly_update' WHERE j.topic_id=? AND j.workflow='weekly'"""
+        rows = ([dict(r) for r in conn.execute(sql, (topic_id,))] if conn is not None
+                else self.query(sql, (topic_id,)))
+        for row in rows:
+            key = row["idempotency_key"].removeprefix(f"nervos:{topic_id}:weekly:").removesuffix(":v1")
+            row["first"], row["last"] = weekly_span(key)
+        return sorted(rows, key=lambda row: row["first"])
+
+    def complete_weekly_draft(self, job: dict, payload: dict) -> None:
+        """Allow a reviewed no-progress placeholder to be completed once, before any remote attempt."""
+        raw = json.dumps(payload, ensure_ascii=False)
+        with self.transaction() as conn:
+            result = conn.execute("""UPDATE sync_jobs SET status='queued',payload_json=?,updated_at=?,last_error=NULL
+                WHERE idempotency_key=? AND payload_json=? AND status='needs_input'
+                AND EXISTS(SELECT 1 FROM sync_steps s WHERE s.idempotency_key=sync_jobs.idempotency_key
+                           AND s.step='weekly_update' AND s.status='pending' AND s.attempt_count=0)""",
+                (raw, utcnow(), job["idempotency_key"], job["payload_json"]))
+            if not result.rowcount:
+                raise ValueError("周报已变更，请刷新后重新核对")
+        job.update(status="queued", payload_json=raw)
+
+    def _advance_weekly_cursor(self, conn, topic_id: str) -> None:
+        pos = conn.execute("SELECT last_forum_post_number FROM projects WHERE topic_id=?",
+                           (topic_id,)).fetchone()[0]
+        jobs = self.weekly_jobs(topic_id, conn)
+        if any(a["last"] >= b["first"] and b["last"] > pos for a, b in zip(jobs, jobs[1:])):
+            return
+        for row in jobs:
+            if row["last"] <= pos:
+                continue
+            # Floor 1 is the proposal. Legacy "verified" by title alone is not evidence.
+            if row["first"] > max(pos, 1) + 1:
+                break
+            if row["status"] != "ignored" and not (
+                    row["status"] == row["step_status"] == "verified"
+                    and row["checksum"] == checksum(["weekly-v2", json.loads(row["payload_json"])])):
+                break
+            pos = row["last"]
+        conn.execute("UPDATE projects SET last_forum_post_number=?,updated_at=? WHERE topic_id=?",
+                     (pos, utcnow(), topic_id))
+
+    def weekly_step(self, job: dict, page_id: str, stage: str, *, child_id=None,
+                    actor="system", error=None, conflict=False) -> None:
+        """Commit create intent before POST. A late response must not undo a newer receipt."""
+        key, topic_id = job["idempotency_key"], job["topic_id"]
+        payload = json.loads(job["payload_json"])
+        digest = checksum(["weekly-v2", payload])
+        now = utcnow()
+        verified = stage == "verified" and error is None
+        with self.transaction() as conn:
+            updated = conn.execute("""UPDATE sync_steps SET status=?,attempt_count=attempt_count+1,
+                remote_ids_json=COALESCE(?,remote_ids_json),checksum=?,last_error=?,verified_at=?
+                WHERE idempotency_key=? AND step='weekly_update' AND attempt_count=?
+                AND EXISTS(SELECT 1 FROM sync_jobs j JOIN projects p USING(topic_id)
+                  WHERE j.idempotency_key=? AND j.payload_json=? AND j.status!='ignored'
+                  AND p.notion_page_id=?)""",
+                (stage, json.dumps([child_id]) if child_id else None, digest, error, now if verified else None,
+                 key, job["attempt_count"], key, job["payload_json"], page_id))
+            if not updated.rowcount:
+                raise ValueError("周报作业或项目页已变更，请刷新后核对")
+            status = "verified" if verified else ("conflict" if conflict else "partial")
+            conn.execute("UPDATE sync_jobs SET status=?,last_error=?,updated_at=? WHERE idempotency_key=?",
+                         (status, error, now, key))
+            if verified:
+                natural_key = f"topic:{topic_id}:{payload['update_key']}"
+                conn.execute("""INSERT INTO external_records(system,object_type,natural_key,remote_id,checksum,created_at)
+                    VALUES('notion','weekly_update',?,?,?,?) ON CONFLICT(system,object_type,natural_key)
+                    DO UPDATE SET remote_id=excluded.remote_id,checksum=excluded.checksum""",
+                    (natural_key, child_id, digest, now))
+                self._advance_weekly_cursor(conn, topic_id)
+                self.audit_in(conn, actor, "notion_weekly_update_verified", key,
+                              {"page_id": page_id, "child_page_id": child_id})
+        job.update(step_status=stage, attempt_count=job["attempt_count"] + 1)
 
     def set_job_payload(self, key: str, payload: dict) -> None:
         with self.transaction() as conn:
@@ -1492,8 +1708,17 @@ class Store:
 
     def set_job_status(self, key: str, status: str, error: str | None = None) -> None:
         with self.transaction() as conn:
+            row = None
+            if status == "ignored":
+                row = conn.execute("""SELECT j.topic_id,j.status,s.status,s.attempt_count FROM sync_jobs j
+                    LEFT JOIN sync_steps s ON j.idempotency_key=s.idempotency_key AND s.step='weekly_update'
+                    WHERE j.idempotency_key=? AND j.workflow='weekly'""", (key,)).fetchone()
+                if row and tuple(row)[1:] != ("needs_input", "pending", 0):
+                    raise ValueError("只允许忽略尚未尝试写入、等待人工核对的周报，请刷新后确认")
             conn.execute("UPDATE sync_jobs SET status=?,last_error=?,updated_at=? WHERE idempotency_key=?",
                          (status, error, utcnow(), key))
+            if row:
+                self._advance_weekly_cursor(conn, row[0])
 
     def set_step(self, key: str, step: str, status: str, remote_ids: list[str] | None = None,
                  error: str | None = None, value_checksum: str | None = None) -> None:
@@ -1544,8 +1769,9 @@ class Store:
         """Mirror browser changes and verified steps to the legacy desktop JSON."""
         if not DATA_PATH.exists():
             return
-        with self._lock:
-            data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
+        from . import legacy
+        with self._lock, legacy._LOCK:
+            data = legacy.read_task_data(DATA_PATH)
             legacy_tasks = data.get("tasks", [])
             mirrored_tasks = []
             for row in self.query("""SELECT t.*,a.archived_at,a.restored_at FROM tasks t
@@ -1595,9 +1821,7 @@ class Store:
                     job["status"] = "core_verified"
                     completed.add(topic_id)
             data["notion_tasks_created"] = sorted(completed)
-            temp = DATA_PATH.with_suffix(DATA_PATH.suffix + ".tmp")
-            temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            temp.replace(DATA_PATH)
+            legacy._atomic_json(DATA_PATH, data)
 
     def list_state(self) -> dict:
         with self.read_snapshot() as conn:

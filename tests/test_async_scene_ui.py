@@ -146,3 +146,53 @@ class AsyncSceneUI(unittest.TestCase):
         p.locator('.mi-scene-hint').wait_for(state='detached')
         self.assertEqual(p.locator('.mi-scene-edit').count(), 0)
         self.assertEqual(p.locator('.mi-opinion-buttons button').all_text_contents(), SCENES['progress'])
+
+    def test_stale_note_survives_conflict_and_requires_an_explicit_choice_after_reload(self):
+        page = self.page
+        self.payload.update(username='hanssen', can_vote=True, material='first', execution=review('milestone'),
+                            items=[dict(username='hanssen', decision='通过评审', review_scene='milestone',
+                                        budget='30%', note='原文')])
+        def reject(route):
+            if route.request.method != 'POST':
+                return route.fallback()
+            self.posts.append(route.request.post_data_json)
+            route.fulfill(status=409, json={'error':'本人意见已变化，刷新意见后核对。'})
+        page.route('**/api/meeting-items/opinions*', reject)
+        self.open()
+        note = page.locator('.mi-own-opinion')
+        submit = page.locator('.mi-save-opinion')
+        note.fill('本地修改')
+        self.payload.update(material='second', items=[
+            dict(username='hanssen', decision='待补充说明', review_scene='milestone', note='另一端已改')])
+        submit.click()
+        page.locator('.mi-opinion-notice').filter(has_text='本人意见已变化').wait_for()
+        self.assertEqual(self.posts[0]['material'], 'first')
+        self.assertEqual(note.input_value(), '本地修改')
+        page.locator('.mi-reload-opinions').click()
+        conflict = page.locator('.mi-opinion-conflict')
+        conflict.filter(has_text='另一端已改').wait_for()
+        self.assertTrue(submit.is_disabled())
+        self.assertEqual(note.input_value(), '本地修改')
+        self.assertEqual(page.locator('.mi-vote-budget').input_value(), '30%')
+        note.fill('本地继续修改')
+        page.locator('.mi-reload-opinions').click()
+        page.wait_for_function("!document.querySelector('.mi-reload-opinions').disabled")
+        self.assertTrue(submit.is_disabled())
+        page.once('dialog', lambda dialog:dialog.accept())  # Both pages changed the note.
+        page.locator('.mi-keep-local').click()
+        self.assertTrue(submit.is_enabled())
+        self.assertTrue(page.locator('.mi-vote-budget').is_hidden())
+        self.assertEqual(page.locator('.mi-opinion-buttons [aria-pressed=true]').inner_text(), '待补充说明')
+        self.assertEqual(len(self.posts), 1)
+        submit.click()
+        page.locator('.mi-opinion-notice').filter(has_text='本人意见已变化').wait_for()
+        self.assertEqual(self.posts[1]['material'], 'second')
+        self.payload['material'] = 'third'
+        page.locator('.mi-reload-opinions').click()
+        page.once('dialog', lambda dialog:dialog.accept())
+        page.locator('.mi-use-latest').click()
+        self.assertEqual(note.input_value(), '另一端已改')
+        self.assertTrue(conflict.is_hidden())
+        self.assertTrue(page.locator('.mi-vote-budget').is_hidden())
+        self.assertFalse(page.evaluate('meetingOpinionEdits.size'))
+        self.assertEqual(len(self.posts), 2)
