@@ -42,7 +42,7 @@ class PublicationTests(unittest.TestCase):
         current = self.store.review_document(first["id"])
         self.assertEqual(current["published_floor"], 2)
         with self.assertRaises(ReviewConflict):
-            self.store.delete_review_draft(first["id"])
+            self.store.delete_review_draft(first["id"], version=current["delete_version"])
         self.store.set_draft_publication(first["id"], first["revision"], "local-admin", None)
         self.assertEqual(self.scan((2, "member", first["draft_content"]))["matched"], 0)
 
@@ -54,8 +54,30 @@ class PublicationTests(unittest.TestCase):
         for draft in (first, second):
             result = self.store.review_document(draft["id"])
             self.assertEqual(json.loads(result["publication_candidates"])[0]["post_number"], 8)
-        self.store.delete_review_draft(first["id"])
+        current = self.store.review_document(first["id"])
+        self.store.delete_review_draft(first["id"], version=current["delete_version"])
         self.assertEqual(self.scan((8, "member", text))["matched"], 0)
+
+    def test_scan_changes_the_version_only_when_the_candidates_change(self):
+        text = "Keep the first deployment window open for applicant testing."
+        draft = self.draft(text, review=False)
+
+        def scan(floor, reply):
+            self.scan((floor, "member", reply))
+            return self.store.review_document(draft["id"])["round_token"]
+
+        unrelated = "An unrelated announcement about the forum."
+        self.assertEqual(scan(8, unrelated), draft["round_token"])
+        matched = scan(8, text)
+        self.assertNotEqual(matched, draft["round_token"])
+        with self.assertRaises(ReviewConflict):
+            self.store.delete_review_draft(draft["id"], version=draft["delete_version"])
+        self.assertEqual(scan(8, text), matched)
+        changed = scan(9, text)
+        self.assertNotEqual(changed, matched)
+        cleared = scan(9, unrelated)
+        self.assertNotEqual(cleared, changed)
+        self.assertEqual(scan(9, unrelated), cleared)
 
     def test_selected_regeneration_archives_only_selected_version(self):
         first = self.draft("first")
@@ -72,7 +94,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(json.loads(snapshot)["draft_content"], "second")
         with self.assertRaises(ReviewConflict):
             self.store.draft_generation_target("123", self.week, regenerated, second["revision"])
-        self.store.delete_review_draft(regenerated)
+        self.store.delete_review_draft(regenerated, version=current["delete_version"])
         self.assertEqual(self.draft("third")["reply_number"], 3)
 
     def test_requires_a_reply_in_the_same_topic(self):

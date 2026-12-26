@@ -98,15 +98,18 @@ for(const tab of ['reviewed','published']){
     def test_global_delete_control_is_operator_only_and_does_not_autosave(self):
         self.assertIn('<button id="reviewDelete" class="danger">删除草稿</button>', self.html)
         self.assertIn("async function deleteReviewDraft()", self.javascript)
-        self.assertIn("await api(`/api/drafts/${draft.id}`,{method:'DELETE'})", self.javascript)
         self.assertIn("$('#reviewDelete').onclick=deleteReviewDraft", self.javascript)
         self.assertIn("$('#reviewDelete').hidden=!canDelete", self.javascript)
         self.assertIn("$('#reviewDelete').disabled=!canDelete||reviewBusy", self.javascript)
-        self.assertIn("state.session?.role==='viewer'", self.javascript)
+        guard = self.javascript.split("function canDeleteReviewDraft(){", 1)[1].split("}", 1)[0]
+        self.assertIn("state.session?.role!=='viewer'", guard)
         self.assertIn("从所有成员的待审和已审阅队列中移除", self.javascript)
         start = self.javascript.index("async function deleteReviewDraft()")
         end = self.javascript.index("$('#reviewDelete').onclick=deleteReviewDraft", start)
-        self.assertNotIn("persistReviewEdit()", self.javascript[start:end])
+        action = self.javascript[start:end]
+        self.assertIn("await api(`/api/drafts/${draft.id}`,{method:'DELETE'", action)
+        self.assertIn("'X-Spark-Draft-Version':draft.delete_version", action)
+        self.assertNotIn("persistReviewEdit()", action)
 
     def test_review_header_stacks_proposal_information_above_controls(self):
         self.assertRegex(

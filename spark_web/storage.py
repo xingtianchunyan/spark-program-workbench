@@ -847,11 +847,14 @@ class Store:
             return self._review_document(conn, draft_id, actor)
 
     def save_publication_candidates(self, draft_id: int, revision: str, candidates: list[dict]) -> None:
+        encoded = json.dumps(candidates)
         with self.transaction() as conn:
             draft = conn.execute("SELECT * FROM review_drafts WHERE id=?", (draft_id,)).fetchone()
-            if draft and not draft["published_post_id"] and _review_revision(draft) == revision:
+            # An empty scan must not invalidate a review merely by changing NULL to "[]".
+            if (draft and not draft["published_post_id"] and _review_revision(draft) == revision
+                    and (draft["publication_candidates"] or "[]") != encoded):
                 conn.execute("UPDATE review_drafts SET publication_candidates=? WHERE id=?",
-                             (json.dumps(candidates), draft_id))
+                             (encoded, draft_id))
 
     def review_drafts(self, status: str | None = None, username: str = "local-admin", *, connection=None) -> list[dict]:
         if status not in {None, "pending", "reviewed", "published"}:
@@ -920,6 +923,8 @@ class Store:
                    comments=comments, history=history, round_number=len(history)+1,
                    reviewers=participants, round_token=checksum([dict(row, draft_content=text),comments,[dict(r) for r in reviews]]),
                    modified=base is not None and text != base)
+        # Bind deletion to the round without invalidating existing review and MCP tokens.
+        doc["delete_version"] = f"{doc['round_number']}:{doc['round_token']}"
         return doc
 
     @staticmethod
@@ -1225,10 +1230,15 @@ class Store:
                 reviewed_at=NULL,updated_at=excluded.updated_at""", (draft_id, reviewer, now, now))
             return self._review_document(conn, draft_id, reviewer)
 
-    def delete_review_draft(self, draft_id: int) -> None:
+    def delete_review_draft(self, draft_id: int, *, version: str | None) -> None:
         with self.transaction() as conn:
-            if self._review_document(conn, draft_id)["published_post_id"]:
+            document = self._review_document(conn, draft_id)
+            if document["published_post_id"]:
                 raise ReviewConflict("请先撤销发布关联")
+            if not version:
+                raise ReviewConflict("缺少草稿版本。请先复制未保存的修改，再刷新工作台核对。")
+            if version != document["delete_version"]:
+                raise ReviewConflict("草稿、批注或审阅状态已变化。请先复制未保存的修改，再重新打开草稿核对。")
             conn.execute("DELETE FROM review_draft_versions WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_draft_reviews WHERE draft_id=?", (draft_id,))
             conn.execute("DELETE FROM review_draft_comments WHERE draft_id=?", (draft_id,))

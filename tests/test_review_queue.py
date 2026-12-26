@@ -254,10 +254,62 @@ class ReviewDraftStoreTests(unittest.TestCase):
 
     def test_delete(self):
         draft_id = self.draft()
-        self.store.mark_review_draft(draft_id, "hanssen")
-        self.store.delete_review_draft(draft_id)
+        reviewed = self.store.mark_review_draft(draft_id, "hanssen")
+        self.store.delete_review_draft(draft_id, version=reviewed["delete_version"])
         self.assertIsNone(self.store.review_draft(draft_id))
         self.assertEqual(self.store.query("SELECT * FROM review_draft_reviews"), [])
+
+    def test_delete_requires_the_current_round_even_when_the_body_is_unchanged(self):
+        draft_id = self.draft()
+        initial = self.store.review_document(draft_id)
+        opened = self.store.change_round(draft_id, initial["round_token"], "editor")
+
+        def reject_stale(seen):
+            before = self.store.review_document(draft_id)
+            with self.assertRaises(ReviewConflict):
+                self.store.delete_review_draft(draft_id, version=seen["delete_version"])
+            self.assertEqual(self.store.review_document(draft_id), before)
+
+        reject_stale(initial)
+        commented = self.store.comment_on_review_draft(draft_id, opened["revision"], 0, 1, "Check", "reader")
+        reject_stale(opened)
+        approved = self.approval(draft_id, "peer")
+        reject_stale(commented)
+        reviewed = self.store.mark_review_draft(draft_id, "reader")
+        reject_stale(approved)
+        self.assertEqual(reviewed["revision"], opened["revision"])
+        edited = self.store.edit_review_draft(draft_id, reviewed["revision"], "v2", "editor")
+        reject_stale(reviewed)
+        self.store.delete_review_draft(draft_id, version=edited["delete_version"])
+        for table in ("review_drafts", "review_draft_versions", "review_draft_comments", "review_draft_reviews"):
+            self.assertEqual(self.store.query(f"SELECT * FROM {table}"), [])
+
+    def test_delete_checks_the_version_inside_the_write_transaction(self):
+        draft_id = self.draft()
+        opened = self.store.review_document(draft_id)
+        other = Store(self.store.path)
+        transaction = self.store.transaction
+
+        def approve_before_lock():
+            other.set_review_approval(draft_id, "peer", opened["revision"], True, round_token=opened["round_token"])
+            return transaction()
+
+        with patch.object(self.store, "transaction", side_effect=approve_before_lock):
+            with self.assertRaises(ReviewConflict):
+                self.store.delete_review_draft(draft_id, version=opened["delete_version"])
+        self.assertTrue(other.review_document(draft_id, "peer")["my_approval"])
+
+    def test_delete_distinguishes_rounds_with_identical_text_and_timestamp(self):
+        draft_id = self.draft()
+        original = self.store.review_document(draft_id)
+        with patch("spark_web.storage.utcnow", return_value=original["created_at"]):
+            first = self.store.change_round(draft_id, original["round_token"], "editor")
+            second = self.store.change_round(draft_id, first["round_token"], "editor")
+        self.assertEqual(first["revision"], second["revision"])
+        self.assertNotEqual(first["delete_version"], second["delete_version"])
+        with self.assertRaises(ReviewConflict):
+            self.store.delete_review_draft(draft_id, version=first["delete_version"])
+        self.assertEqual(len(self.store.review_document(draft_id)["history"]), 2)
 
     def test_review_comment_survives_edits_moves_and_restart(self):
         draft_id = self.store.save_review_draft("123", "例", "url", "模板", "🚀开头\r\n中文锚点\n结束")
@@ -272,7 +324,7 @@ class ReviewDraftStoreTests(unittest.TestCase):
         self.assertIsNone(detached["comments"][0]["start_offset"])
         self.assertEqual(detached["comments"][0]["body"], "建议改写")
         self.assertEqual(Store(path=self.store.path).review_document(draft_id, "hanssen"), detached)
-        self.store.delete_review_draft(draft_id)
+        self.store.delete_review_draft(draft_id, version=detached["delete_version"])
         self.assertEqual(self.store.query("SELECT * FROM review_draft_comments"), [])
 
     def test_stale_revision_and_own_reviewed_draft_cannot_be_changed(self):
