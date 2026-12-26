@@ -173,6 +173,12 @@ def material(info):
                      info.get("latest_hash") or "", info.get("execution_materials") or {}])
 
 
+def opinion_material(topic, week, info, member, items):
+    """The workbench and sidebar both echo this opaque value when submitting a ballot."""
+    own = next((item for item in items if item["username"] == member), None)
+    return checksum([topic, week, info.get("number", 1), material(info), member, own])
+
+
 def eligible(conn, topic, week, info):
     return bool(info and not agenda_rounds.closed(conn, topic, week, info)
                 and not agenda_rounds.prior_publication(conn, topic, week))
@@ -339,7 +345,7 @@ def attach(conn, agenda, now=None):
     return agenda
 
 
-def validate_target(conn, topic, current, requested, data, now=None):
+def validate_target(conn, topic, current, requested, data, now=None, *, member=None):
     """A stale UI must never write through to a different round or end a later one."""
     from . import review_window, storage
     now = now or storage.utcnow()
@@ -355,12 +361,20 @@ def validate_target(conn, topic, current, requested, data, now=None):
     if requested != owner:
         raise ReviewConflict("评审归属或材料已变化，请保留输入并重新核对原期")
     info = agenda_rounds.read(conn, topic, requested)
-    if data.get("material") and data["material"] != material(info):
-        raise ReviewConflict("评审材料已更新，请核对后再提交")
     if requested != current and (data.get("number") != info.get("number") or not info):
         raise ReviewConflict("原期评审轮次已变化，请刷新")
-    if agenda_rounds.prior_publication(conn, topic, requested):
+    effective, rows, prior = agenda_rounds.context(conn, topic, requested, info)
+    if prior:
         raise ReviewConflict("申请已公开回复，请刷新后核对")
+    submitted = data.get("material")
+    if member is not None:
+        items = meeting_agenda.opinion_items(rows)
+        # Older clients may create a first opinion, but cannot overwrite one they never read.
+        legacy_first = submitted in (None, material(info)) and not any(item["username"] == member for item in items)
+        if not legacy_first and submitted != opinion_material(topic, requested, effective, member, items):
+            if submitted is None:
+                raise ReviewConflict("缺少意见版本，不能覆盖已提交的意见。请更新侧栏，或到网页工作台修改。")
+            raise ReviewConflict("你的本轮意见或评审材料已更新。请保留输入，刷新意见后核对。")
     if requested == current:
         review_window.begin_independent(conn, current, topic, now)
 

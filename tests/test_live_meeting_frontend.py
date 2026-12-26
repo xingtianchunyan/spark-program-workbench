@@ -290,6 +290,7 @@ class MeetingUI(unittest.TestCase):
         self.assertEqual(re.findall(r"#\d+", evidence.inner_text()), [f"#{floor}" for floor in floors])
         editor = popup.locator(".mi-own-opinion")
         editor.fill("请核对部署记录。")
+        self.assertEqual(p.locator(".mi-opinion-status").text_content(), "尚未提交")
         self.assertEqual(p.evaluate("fixture.talk"), [dict(url=topic, reuse=True)])
         jumps = [(19, latest.locator("a")), (18, popup.locator(".execution-card .wm-line a"))]
         jumps.extend((n, evidence.locator(f'.wm-source a[href="{topic}/{n}"]')) for n in floors)
@@ -655,11 +656,16 @@ class MeetingUI(unittest.TestCase):
         self.assertNotIn("建议优化", page.locator("#miLayout").inner_text())
         self.assertIn("全部项目 3", page.locator("#recordProgress").inner_text())
 
-    def open_ballot(self, *, member=LIAISON, scene="", can_vote=False, closed=False, role="operator"):
+    def open_ballot(self, *, member=LIAISON, scene="", can_vote=False, closed=False, role="operator", material=None,
+                    own=None):
         page = self.page
         bucket = "in_progress" if scene else "pending"
         data = dict(topic_id="45", username=member, week=WEEK, bucket=bucket, number=2,
                     items=[], votes={"待定": 1}, can_vote=can_vote, closed=closed, ballot_rules=ballot_rules())
+        if material:
+            data["material"] = material
+        if own:
+            data["items"] = [dict(username=member, **own)]
         if scene:
             data["execution"] = dict(scene=scene, choices=data["ballot_rules"]["execution"][scene])
         writes = []
@@ -675,6 +681,191 @@ class MeetingUI(unittest.TestCase):
         }""", [member, role, WEEK, bucket])
         page.locator(".mi-tally").wait_for()
         return writes
+
+    def test_stale_note_is_preserved_without_adopting_a_newer_vote_on_refresh(self):
+        p = self.page
+        writes = self.open_ballot(member="hanssen", can_vote=True, material="original")
+        editor, save = p.locator(".mi-own-opinion"), p.locator(".mi-save-opinion")
+        restore = p.locator(".mi-restore-opinion")
+        editor.fill("旧页面的补充")
+        latest = dict(username="hanssen", number=2, bucket="pending", can_vote=True, material="new",
+                      items=[dict(username="hanssen", decision="拒绝", note="新页面的意见")],
+                      votes={"拒绝": 1}, ballot_rules=ballot_rules())
+
+        def answer(route):
+            if route.request.method == "POST" and route.request.post_data_json["material"] == "original":
+                return route.fulfill(status=409, json={"error": "意见已更新，请刷新意见"})
+            return route.fulfill(json=latest)
+
+        p.route("**/api/meeting-items/opinions*", answer)
+        save.click()
+        p.get_by_text("意见已更新，请刷新意见", exact=True).wait_for()
+        # The sidebar checks this exact text before navigating the workbench tab.
+        status = p.locator(".mi-opinion-status")
+        self.assertEqual(status.text_content(), "尚未提交")
+        self.assertTrue(save.is_disabled())
+        self.assertEqual(editor.input_value(), "旧页面的补充")
+        p.locator(".mi-reload-opinions").click()
+        restore.wait_for()
+        self.assertEqual(status.text_content(), "尚未提交")
+        self.assertIn("新页面的意见", p.locator(".mi-opinion-list").inner_text())
+        self.assertEqual(editor.input_value(), "旧页面的补充")
+        editor.fill("继续补充")
+        p.locator(".mi-reload-opinions").click()
+        p.locator(".mi-reload-opinions:enabled").wait_for()
+        self.assertTrue(save.is_disabled())
+        p.once("dialog", lambda dialog: dialog.dismiss())
+        restore.click()
+        self.assertEqual(editor.input_value(), "继续补充")
+        self.assertEqual(writes, ["/api/meeting-items/opinions"])
+        p.once("dialog", lambda dialog: dialog.accept())
+        restore.click()
+        self.assertEqual(editor.input_value(), "新页面的意见")
+        self.assertEqual(p.evaluate("meetingOpinionEdits.size"), 0)
+        editor.fill("核对后的补充")
+        with p.expect_request("**/api/meeting-items/opinions") as request:
+            save.click()
+        data = request.value.post_data_json
+        self.assertEqual((data["material"], data["decision"], data["note"]), ("new", "拒绝", "核对后的补充"))
+
+    def test_reopening_a_project_keeps_the_version_of_unsent_changes(self):
+        p = self.page
+        self.open_ballot(member="hanssen", can_vote=True, material="a")
+        p.locator(".mi-opinion-buttons").get_by_text("待定", exact=True).click()
+        p.locator(".mi-own-opinion").fill("保留草稿")
+        for version, blocked in [("a", False), ("b", True), ("b", True)]:
+            with self.subTest(version=version):
+                self.open_ballot(member="hanssen", can_vote=True, material=version)
+                self.assertEqual(p.locator(".mi-own-opinion").input_value(), "保留草稿")
+                self.assertEqual(p.locator(".mi-save-opinion").is_disabled(), blocked)
+                self.assertEqual(p.locator(".mi-restore-opinion").is_visible(), blocked)
+
+    def test_refresh_recognizes_a_saved_ballot_after_a_lost_response(self):
+        p = self.page
+        self.open_ballot(member="hanssen", can_vote=True, material="old")
+        p.locator(".mi-opinion-buttons").get_by_text("待定", exact=True).click()
+        p.locator(".mi-own-opinion").fill(" 请补充预算 ")
+        saved = dict(username="hanssen", number=2, bucket="pending", can_vote=True, material="new",
+                     items=[dict(username="hanssen", decision="待定", note="请补充预算")],
+                     votes={"待定": 1}, ballot_rules=ballot_rules())
+        p.route("**/api/meeting-items/opinions*", lambda r: r.abort() if r.request.method == "POST"
+                else r.fulfill(json=saved))
+        p.locator(".mi-save-opinion").click()
+        p.locator(".mi-reload-opinions:enabled").wait_for()
+        self.assertEqual(p.locator(".mi-opinion-status").text_content(), "尚未提交")
+        p.locator(".mi-reload-opinions").click()
+        p.locator(".mi-opinion-list", has_text="请补充预算").wait_for()
+        self.assertEqual(p.evaluate("meetingOpinionEdits.size"), 0)
+        self.assertNotEqual(p.locator(".mi-opinion-status").text_content(), "尚未提交")
+        self.assertTrue(p.locator(".mi-save-opinion").is_enabled())
+
+    def test_late_success_does_not_clear_newer_edits(self):
+        p, held = self.page, []
+        self.open_ballot(material="old")
+        p.locator(".mi-own-opinion").fill("第一次提交")
+        p.route("**/api/meeting-items/opinions", lambda route: held.append(route))
+        with p.expect_request("**/api/meeting-items/opinions"):
+            p.locator(".mi-save-opinion").click()
+        self.assertEqual(p.locator(".mi-opinion-status").text_content(), "尚未提交")
+        self.open_ballot(material="old")
+        p.locator(".mi-own-opinion").fill("后来写的意见")
+        with p.expect_request("**/api/business-records"):
+            held[0].fulfill(json=dict(username=LIAISON, number=2, bucket="pending", can_vote=False, material="new",
+                                      items=[dict(username=LIAISON, decision="", note="第一次提交")], votes={}))
+        self.open_ballot(material="new", own=dict(decision="", note="第一次提交"))
+        self.assertEqual(p.locator(".mi-own-opinion").input_value(), "后来写的意见")
+        self.assertTrue(p.locator(".mi-save-opinion").is_disabled())
+
+    def test_meeting_conflict_names_the_required_refresh_action(self):
+        p = self.page
+        self.open_ballot(member="hanssen", can_vote=True, material="old")
+        p.locator(".mi-own-opinion").fill("交接时提交的意见")
+        p.route("**/api/meeting-items/opinions", lambda r: r.fulfill(status=409, json={"error": "会议进度已变化，请同步后重试"}))
+        p.locator(".mi-save-opinion").click()
+        p.locator(".mi-opinion-notice", has_text="刷新意见").wait_for()
+        self.assertTrue(p.locator(".mi-save-opinion").is_disabled())
+
+    def test_keeping_a_note_takes_the_latest_vote_and_checks_the_next_version(self):
+        p = self.page
+        self.open_ballot(member="hanssen", can_vote=True, material="old")
+        p.locator(".mi-own-opinion").fill("我写的意见")
+        writes = self.open_ballot(member="hanssen", can_vote=True, material="new",
+                                  own=dict(decision="拒绝", note=""))
+        p.locator(".mi-keep-opinion").click()
+        self.assertEqual(writes, [])
+        self.assertEqual(p.locator(".mi-own-opinion").input_value(), "我写的意见")
+        self.assertEqual(p.locator(".mi-opinion-buttons [aria-pressed=true]").inner_text(), "拒绝")
+        p.route("**/api/meeting-items/opinions", lambda r: r.fulfill(status=409, json={"error": "请刷新意见"}))
+        with p.expect_request("**/api/meeting-items/opinions") as post:
+            p.locator(".mi-save-opinion").click()
+        body = post.value.post_data_json
+        self.assertEqual((body["decision"], body["note"], body["material"]), ("拒绝", "我写的意见", "new"))
+        p.locator(".mi-opinion-notice", has_text="请刷新意见").wait_for()
+        self.assertTrue(p.locator(".mi-save-opinion").is_disabled())
+
+    def test_keeping_a_vote_does_not_overwrite_a_newer_note(self):
+        p = self.page
+        self.open_ballot(member="hanssen", can_vote=True, material="old", own=dict(decision="通过", note="原文"))
+        p.locator(".mi-opinion-buttons").get_by_text("待定", exact=True).click()
+        self.open_ballot(member="hanssen", can_vote=True, material="new", own=dict(decision="通过", note="新留言"))
+        p.locator(".mi-keep-opinion").click()
+        self.assertEqual(p.locator(".mi-own-opinion").input_value(), "新留言")
+        with p.expect_request("**/api/meeting-items/opinions") as post:
+            p.locator(".mi-save-opinion").click()
+        body = post.value.post_data_json
+        self.assertEqual((body["decision"], body["note"]), ("待定", "新留言"))
+
+    def test_conflicting_edits_to_the_same_note_need_confirmation_before_reuse(self):
+        p = self.page
+        self.open_ballot(material="first")
+        editor = p.locator(".mi-own-opinion")
+        editor.fill("本页留言")
+        writes = self.open_ballot(material="second", own=dict(decision="", note="其他页面的留言"))
+        keep = p.locator(".mi-keep-opinion")
+        p.once("dialog", lambda dialog: dialog.dismiss())
+        keep.click()
+        self.assertTrue(p.locator(".mi-save-opinion").is_disabled())
+        p.once("dialog", lambda dialog: dialog.accept())
+        keep.click()
+        self.assertEqual(editor.input_value(), "本页留言")
+        self.assertTrue(p.locator(".mi-save-opinion").is_enabled())
+        self.assertEqual(writes, [])
+
+    def test_keeping_a_note_preserves_the_latest_partial_amount_and_basis_together(self):
+        p = self.page
+        p.add_script_tag(path=STATIC / "partial_settlement.js")
+        original = dict(decision="部分通过并结项", note="", budget="20", budget_basis="add")
+        self.open_ballot(member="hanssen", can_vote=True, scene="final", material="old", own=original)
+        p.locator(".mi-own-opinion").fill("金额已核对")
+        latest = dict(original, budget="35", budget_basis="cut")
+        self.open_ballot(member="hanssen", can_vote=True, scene="final", material="new", own=latest)
+        p.locator(".mi-keep-opinion").click()
+        with p.expect_request("**/api/meeting-items/opinions") as post:
+            p.locator(".mi-save-opinion").click()
+        body = post.value.post_data_json
+        self.assertEqual((body["budget"], body["budget_basis"], body["note"]), ("35", "cut", "金额已核对"))
+
+    def test_refresh_cannot_silently_discard_a_note_when_the_round_ends(self):
+        p = self.page
+        editor, reload = p.locator(".mi-own-opinion"), p.locator(".mi-reload-opinions")
+        for number, closed in [(3, False), (2, True)]:
+            with self.subTest(number=number, closed=closed):
+                writes = self.open_ballot(material="open")
+                editor.fill("尚未提交的旧轮留言")
+                changed = dict(username=LIAISON, number=number, bucket="pending", closed=closed,
+                               items=[], votes={}, can_vote=False, material="changed")
+                p.route("**/api/meeting-items/opinions*", lambda route: route.fulfill(json=changed))
+                p.once("dialog", lambda dialog: dialog.dismiss())
+                reload.click()
+                p.locator(".mi-opinion-notice", has_text="请先复制").wait_for()
+                self.assertEqual(editor.input_value(), "尚未提交的旧轮留言")
+                self.assertTrue(p.locator(".mi-save-opinion").is_disabled())
+                p.once("dialog", lambda dialog: dialog.accept())
+                reload.click()
+                p.locator(".mi-opinion-week", has_text="本轮已发布" if closed else "第 3 轮").wait_for()
+                self.assertEqual(editor.input_value(), "")
+                self.assertEqual(p.evaluate("meetingOpinionEdits.size"), 0)
+                self.assertEqual(writes, [])
 
     def test_liaison_preview_never_writes_votes_or_marks_member_busy(self):
         writes = self.open_ballot()
