@@ -1,0 +1,28 @@
+#committeeTasks{margin:0 0 16px}
+#committeeTasks .panel-head{margin-bottom:10px}
+.ct-tabs,.ct-tabs button,.ct-line{display:flex;align-items:center;gap:8px}
+.ct-tabs{flex-wrap:wrap;margin-bottom:6px}
+.ct-tabs button{color:var(--muted);background:transparent;border-color:transparent;font-weight:600;padding:6px 10px}
+.ct-tabs button[aria-pressed=true]{background:#243321;border-color:#435735;color:var(--green)}
+.ct-tabs button:hover,.ct-line:hover{background:var(--panel2)}
+.ct-tabs button span{font-variant-numeric:tabular-nums}
+.ct-list{max-height:min(38vh,355px);overflow:auto;scrollbar-gutter:stable}
+.ct-line{width:100%;padding:12px 10px;text-align:left;gap:14px;background:none;border:0;border-top:1px solid var(--line);border-radius:0;font-weight:400;line-height:1.5}
+.ct-info{display:grid;gap:3px;flex:1;min-width:0;overflow-wrap:anywhere}
+.ct-state,.ct-info .muted,.ct-action{font-size:13px}
+.ct-state{max-width:24%;color:var(--text)}
+.ct-action,.ct-focus a{color:var(--blue)}
+.ct-focus{padding:14px;margin:10px 0;background:var(--panel2);border-radius:10px;overflow-wrap:anywhere}
+.ct-focus h3{margin:0;font-size:15px}
+.ct-focus dl{display:grid;grid-template-columns:minmax(62px,22%) 1fr;gap:8px 12px;margin:10px 0 0}
+.ct-focus dt{color:var(--muted)}
+.ct-focus dd{white-space:pre-line;margin:0;min-width:0}
+.ct-focus .ct-warning{color:var(--amber)}
+.ct-focus details{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.ct-focus summary{cursor:pointer;color:var(--green)}
+@media(max-width:640px){
+  .ct-line{display:grid;grid-template-columns:1fr auto;gap:6px}
+  .ct-info{grid-column:1/-1}
+  .ct-state{max-width:none;color:var(--muted)}
+  .ct-tabs button{padding:5px 7px}
+}
