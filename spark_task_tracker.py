@@ -1,4 +1,5 @@
 import json, os, sys, time, atexit, datetime, webbrowser, urllib.request, urllib.error, json as jsonlib, tkinter as tk, threading, re, socket
+import urllib.parse
 from tkinter import ttk, messagebox, simpledialog, scrolledtext
 
 from spark_web import grant_quote, pre_review, task_archive
@@ -6405,7 +6406,8 @@ class SparkTaskTracker:
         def _worker():
             try:
                 result = fetch_nervos_talk_projects()
-                self.root.after(0, lambda: self._refresh_apply(result, silent, None))
+                failure = " / ".join(result.get("errors") or [])
+                self.root.after(0, lambda: self._refresh_apply(result, silent, failure))
             except Exception as e:
                 err = str(e)
                 self.root.after(0, lambda: self._refresh_apply(None, silent, err))
@@ -6557,47 +6559,71 @@ class SparkTaskTracker:
 # Nervos Talk 数据同步
 # ============================================================
 
+TALK_PAGE_LIMIT = 100
+TALK_PAGE_SIZE = 30
+
+
+def _talk_json(path):
+    req = urllib.request.Request("https://talk.nervos.org" + path, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+        "Accept": "application/json",
+    })
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = resp.read().decode()
+    if raw.lstrip().startswith("<"):
+        raise ValueError("收到 HTML，无法读取列表")
+    return jsonlib.loads(raw)
+
+
 def get_spark_program_category_info():
-    """尝试从 Nervos Talk 获取 Spark Program 分区的 slug 和 id。
-    注意：Spark Program 是 DAOs & Funding 的子分类，需 include_subcategories=true。
-    """
-    try:
-        url = "https://talk.nervos.org/categories.json?include_subcategories=true"
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-            "Accept": "application/json"
-        })
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = jsonlib.loads(resp.read().decode())
-        for cat in data.get("category_list", {}).get("categories", []):
-            # 检查主分类
-            name = cat.get("name", "").lower()
-            if "spark program" in name:
-                return cat.get("slug", ""), cat.get("id")
-            # 检查子分类
-            for sub in cat.get("subcategory_list", []):
-                sub_name = sub.get("name", "").lower()
-                if "spark program" in sub_name:
-                    return sub.get("slug", ""), sub.get("id")
-    except Exception:
-        pass
-    return None, None
-    """尝试从 Nervos Talk 获取 Spark Program 分区的 slug 和 id。"""
-    try:
-        url = "https://talk.nervos.org/categories.json"
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-            "Accept": "application/json"
-        })
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = jsonlib.loads(resp.read().decode())
-        for cat in data.get("category_list", {}).get("categories", []):
-            name = cat.get("name", "").lower()
-            if "spark program" in name:
-                return cat.get("slug", ""), cat.get("id")
-    except Exception:
-        pass
-    return None, None
+    """Spark Program can be nested under DAOs & Funding. A missing source is not empty."""
+    data = _talk_json("/categories.json?include_subcategories=true")
+    for cat in data["category_list"]["categories"]:
+        for item in [cat, *(cat.get("subcategory_list") or [])]:
+            if "spark program" in item.get("name", "").lower():
+                return item.get("slug"), item.get("id")
+    raise ValueError("未找到 Spark Program 分区")
+
+
+def _talk_topics(path):
+    """Page a fixed origin and route. Never follow a URL returned by the forum."""
+    seen = set()
+    for page in range(TALK_PAGE_LIMIT):
+        data = _talk_json(f"{path}?per_page={TALK_PAGE_SIZE}&page={page}")
+        people = {str(u["id"]): u["username"] for u in data.get("users") or []
+                  if isinstance(u, dict) and u.get("id") is not None and isinstance(u.get("username"), str)}
+        listing = data.get("topic_list")
+        if not isinstance(listing, dict) or not isinstance(listing.get("topics"), list):
+            raise ValueError(f"第 {page + 1} 页缺少帖子列表")
+        topics = listing["topics"]
+        more = listing.get("more_topics_url")
+        if not topics:
+            if more:
+                raise ValueError("分页未完成却返回空页")
+            return
+        before = len(seen)
+        for topic in topics:
+            topic_id = topic.get("id") if isinstance(topic, dict) else None
+            if not re.fullmatch(r"[1-9][0-9]*", str(topic_id)):
+                raise ValueError(f"第 {page + 1} 页帖子编号异常")
+            topic_id = int(topic_id)
+            if topic_id not in seen:
+                seen.add(topic_id)
+                row = dict(topic, id=topic_id)
+                owner = people.get(str(_original_poster_id(row)))
+                if owner:
+                    row["original_poster_username"] = owner
+                yield row
+        if len(seen) == before:
+            raise ValueError(f"分页重复，第 {page + 1} 页没有新帖子")
+        if more:
+            # Only use the continuation to detect another page and catch jumps.
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(more).query)
+            if "page" in query and query["page"] != [str(page + 1)]:
+                raise ValueError("分页序号不连续")
+        elif "more_topics_url" in listing or len(topics) < int(listing.get("per_page") or TALK_PAGE_SIZE):
+            return
+    raise ValueError(f"达到分页上限（每个来源 {TALK_PAGE_LIMIT} 页），无法确认已读取全部帖子")
 
 
 def _normalize_tag_names(raw_tags):
@@ -6613,132 +6639,72 @@ def _normalize_tag_names(raw_tags):
     return names
 
 
-def fetch_nervos_talk_projects():
-    """从 Nervos Talk 拉取全部 Spark 相关帖子并按看板规则分类。"""
-    result = {
-        "all_posts": {},
-        "errors": [],
-        "classified": None,
-        "last_update": datetime.datetime.now().isoformat(),
+def _original_poster_id(topic):
+    for poster in topic.get("posters") or []:
+        label = str(poster.get("description", "")).casefold()
+        if poster.get("user_id") and ("original" in label or "发帖人" in label or "楼主" in label):
+            return poster["user_id"]
+    return topic.get("original_poster_id") or topic.get("user_id")
+
+
+def _board_post(topic):
+    original = _original_poster_id(topic)
+    author = topic.get("original_poster_username") or ""
+    return {
+        "id": topic["id"], "title": topic.get("title", ""), "slug": topic.get("slug", ""),
+        "tags": _normalize_tag_names(topic.get("tags", [])),
+        "author": author, "original_poster_username": author, "original_poster_id": original,
+        "last_poster_username": topic.get("last_poster_username") or "",
+        "url": f"https://talk.nervos.org/t/{topic.get('slug', '')}/{topic['id']}",
+        "created_at": topic.get("created_at", ""), "posts_count": int(topic.get("posts_count") or 0),
+        "highest_post_number": int(topic.get("highest_post_number") or 0),
+        "views": topic.get("views", 0),
     }
+
+
+def fetch_nervos_talk_projects():
+    """Read all tags and the category. Consumers must not publish partial scans."""
+    result = {"all_posts": {}, "errors": [], "last_update": datetime.datetime.now(datetime.timezone.utc).isoformat()}
     all_posts = {}
     classified = {
         "spark_program": {"official": [], "pre_review": [], "non_proposal": []},
         "submitted": [], "pending": [], "in_progress": [],
         "rejection": [], "completion": [], "closure": [],
     }
-    for tag in TALK_TAGS:
+    for source in [*TALK_TAGS, "category"]:
         try:
-            # 获取多页数据，确保不漏掉老帖子
-            tag_posts = []
-            for page in range(0, 3):  # 最多获取3页
-                per_page = 30  # Discourse tag.json 默认每页30个
-                url = f"https://talk.nervos.org/tag/{tag}.json?per_page={per_page}&page={page}"
-                req = urllib.request.Request(url, headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                    "Accept": "application/json, text/html, */*"
-                })
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw = resp.read().decode()
-                if raw.strip().startswith("<"):
-                    result["errors"].append(f"{tag}: HTML")
-                    break
-                data = jsonlib.loads(raw)
-                topics = data.get("topic_list", {}).get("topics", [])
-                if not topics:
-                    break  # 没有更多帖子
-                for topic in topics:
-                    post_id = topic.get("id")
-                    if post_id not in all_posts:
-                        # 获取主帖发帖者（Original Poster）的 user_id
-                        original_poster_id = None
-                        for poster in topic.get("posters", []):
-                            desc = poster.get("description", "")
-                            if isinstance(desc, list):
-                                desc = " ".join(desc)
-                            desc_str = str(desc).lower()
-                            if "original poster" in desc_str or "original" in desc_str:
-                                original_poster_id = poster.get("user_id")
-                                break
-                        # Fallback: 如果 posters 为空，使用 topic 的 user_id
-                        if original_poster_id is None:
-                            original_poster_id = topic.get("user_id")
-                        all_posts[post_id] = {
-                            "id": post_id, "title": topic.get("title", ""),
-                            "slug": topic.get("slug", ""), "tags": _normalize_tag_names(topic.get("tags", [])),
-                            "author": topic.get("last_poster_username", ""),
-                            "original_poster_id": original_poster_id,
-                            "url": f"https://talk.nervos.org/t/{topic.get('slug', '')}/{topic.get('id', '')}",
-                            "created_at": topic.get("created_at", ""),
-                            "posts_count": topic.get("posts_count", 0),
-                            "views": topic.get("views", 0),
-                        }
-                    else:
-                        # 合并标签（同一个帖子可能出现在多个标签下）
-                        existing_tags = set(all_posts[post_id]["tags"])
-                        new_tags = set(_normalize_tag_names(topic.get("tags", [])))
-                        all_posts[post_id]["tags"] = list(existing_tags | new_tags)
-                    tag_posts.append(all_posts[post_id])
-                if len(topics) < per_page:
-                    break  # 最后一页
-            result["all_posts"][tag] = tag_posts
-        except Exception as e:
-            result["errors"].append(f"{tag}: {str(e)}")
-
-    # 新增：从 Spark Program 分区获取帖子（兼容新分区机制）
-    cat_slug, cat_id = get_spark_program_category_info()
-    if cat_slug and cat_id:
-        try:
-            for page in range(0, 3):
-                per_page = 30
-                url = f"https://talk.nervos.org/c/{cat_slug}/{cat_id}.json?per_page={per_page}&page={page}"
-                req = urllib.request.Request(url, headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                    "Accept": "application/json, text/html, */*"
-                })
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw = resp.read().decode()
-                if raw.strip().startswith("<"):
-                    result["errors"].append("category: HTML")
-                    break
-                data = jsonlib.loads(raw)
-                topics = data.get("topic_list", {}).get("topics", [])
-                if not topics:
-                    break
-                for topic in topics:
-                    post_id = topic.get("id")
-                    if post_id not in all_posts:
-                        original_poster_id = None
-                        for poster in topic.get("posters", []):
-                            desc = poster.get("description", "")
-                            if isinstance(desc, list):
-                                desc = " ".join(desc)
-                            desc_str = str(desc).lower()
-                            if "original poster" in desc_str or "original" in desc_str:
-                                original_poster_id = poster.get("user_id")
-                                break
-                        if original_poster_id is None:
-                            original_poster_id = topic.get("user_id")
-                        all_posts[post_id] = {
-                            "id": post_id, "title": topic.get("title", ""),
-                            "slug": topic.get("slug", ""), "tags": _normalize_tag_names(topic.get("tags", [])),
-                            "author": topic.get("last_poster_username", ""),
-                            "original_poster_id": original_poster_id,
-                            "url": f"https://talk.nervos.org/t/{topic.get('slug', '')}/{topic.get('id', '')}",
-                            "created_at": topic.get("created_at", ""),
-                            "posts_count": topic.get("posts_count", 0),
-                            "views": topic.get("views", 0),
-                            "from_spark_category": True,
-                        }
-                    else:
-                        all_posts[post_id]["from_spark_category"] = True
-                        existing_tags = set(all_posts[post_id]["tags"])
-                        new_tags = set(_normalize_tag_names(topic.get("tags", [])))
-                        all_posts[post_id]["tags"] = list(existing_tags | new_tags)
-                if len(topics) < per_page:
-                    break
-        except Exception as e:
-            result["errors"].append(f"category: {str(e)}")
+            if source == "category":
+                slug, category_id = get_spark_program_category_info()
+                if not slug or not re.fullmatch(r"[1-9][0-9]*", str(category_id)):
+                    raise ValueError("Spark Program 分区信息缺失")
+                path = f"/c/{urllib.parse.quote(slug, safe='')}/{category_id}.json"
+            else:
+                path = f"/tag/{urllib.parse.quote(source, safe='')}.json"
+            items = []
+            for topic in _talk_topics(path):
+                post_id = topic["id"]
+                if post_id not in all_posts:
+                    all_posts[post_id] = _board_post(topic)
+                else:
+                    row = all_posts[post_id]
+                    owner = _original_poster_id(topic)
+                    if (not row["author"] and topic.get("original_poster_username")
+                            and (not row["original_poster_id"] or owner == row["original_poster_id"])):
+                        row.update(original_poster_id=owner, author=topic["original_poster_username"],
+                                   original_poster_username=topic["original_poster_username"])
+                    existing = all_posts[post_id]["tags"]
+                    tags = _normalize_tag_names(topic.get("tags", []))
+                    all_posts[post_id]["tags"] = list(dict.fromkeys(existing + tags))
+                    # A category can see a later reply than a tag. Deleted floors
+                    # mean that the number of visible posts can be lower than the last floor.
+                    for field in ("posts_count", "highest_post_number"):
+                        all_posts[post_id][field] = max(all_posts[post_id][field], int(topic.get(field) or 0))
+                if source == "category":
+                    all_posts[post_id]["from_spark_category"] = True
+                items.append(all_posts[post_id])
+            result["all_posts"][source] = items
+        except Exception as exc:
+            result["errors"].append(f"{source}: {exc}")
 
     # 统一分类
     OFFICIAL_USER_IDS = {3792, 3420}  # xingtianchunyan, zz_tovarishch
