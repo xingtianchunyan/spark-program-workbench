@@ -62,6 +62,15 @@ class McpSettings(unittest.TestCase):
         p.wait_for_function("async () => await navigator.clipboard.readText() !== 'unchanged'")
         return p.evaluate("navigator.clipboard.readText()")
 
+    def test_web_alias_displays_and_copies_only_the_primary_mcp_endpoint(self):
+        endpoint = self.data["mcp_endpoint"] = "https://spark-pilot.example/mcp"
+        self.settings()
+        self.assertEqual(self.page.inner_text("#aiEndpoint"), endpoint)
+        self.assertEqual(self.copy("#aiCopyUrl"), endpoint)
+        for client in ("gemini", "codex", "vscode"):
+            self.page.select_option("#aiClient", client)
+            self.assertIn(endpoint, self.copy("#aiCopyConfig"))
+
     def test_public_address_and_token_free_examples_at_both_widths(self):
         self.settings()
         p = self.page

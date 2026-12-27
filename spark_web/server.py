@@ -236,6 +236,23 @@ def _wallet_login_available() -> bool:
     return bool(WALLET_BINDINGS) or (WALLET_ONLY_LOGIN and wallet_auth.available())
 
 
+def _primary_https_origin() -> str:
+    return (os.environ.get("SPARK_TEAM_HTTPS_ORIGIN") or
+            load_env().get("SPARK_TEAM_HTTPS_ORIGIN", "")).rstrip("/")
+
+
+def _web_origin_allowed(origin: str) -> bool:
+    """Only wallet-only team sites can opt into a second, exact HTTPS origin."""
+    primary = _primary_https_origin()
+    if not primary.startswith("https://"):
+        return False
+    if origin == primary:
+        return True
+    alias = os.environ.get("SPARK_WEB_ALIAS_ORIGIN", "")
+    return (TEAM_MODE and WALLET_ONLY_LOGIN and origin == alias and
+            re.fullmatch(r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", alias) is not None)
+
+
 def _topic_text_cached(topic_id: str) -> dict:
     from .config import CACHE_PATH
     try:
@@ -1973,10 +1990,8 @@ class Handler(BaseHTTPRequestHandler):
         if self._direct_local_request():
             return False
         origin = self.headers.get("Origin", "")
-        configured = (os.environ.get("SPARK_TEAM_HTTPS_ORIGIN") or
-                      load_env().get("SPARK_TEAM_HTTPS_ORIGIN", "")).rstrip("/")
         if (self.client_address[0] in ("127.0.0.1", "::1") and
-                configured.startswith("https://") and origin == configured
+                _web_origin_allowed(origin)
                 and self.headers.get("X-Forwarded-Proto") == "https"):
             return True
         raise PermissionError("请从本机地址或已配置的私有 HTTPS 入口访问，勿通过局域网 HTTP 输入访问密钥或 Talk 密码")
@@ -2359,6 +2374,9 @@ class Handler(BaseHTTPRequestHandler):
             value["ballot_rules"] = meeting_agenda.ballot_rules()
             value["can_vote"] = _meeting_opinion_can_vote(session)
             value["mcp_enabled"] = mcp_access.enabled() and session.get("auth_method") == "wallet"
+            if value["mcp_enabled"] and (primary := _primary_https_origin()).startswith("https://"):
+                # The optional browser alias never changes the OAuth issuer or token audience.
+                value["mcp_endpoint"] = primary + "/mcp"
             value["session"] = {"username": session["username"], "role": session["role"],
                                 "csrf_token": session["csrf_token"],
                                 "auth_method": session.get("auth_method"),

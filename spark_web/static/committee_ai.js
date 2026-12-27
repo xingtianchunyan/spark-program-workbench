@@ -32,7 +32,7 @@
     dialog.scrollTop=0;h.focus();
   }
   dialog.addEventListener('close',()=>{if(!dialog.open)dialog.replaceChildren()});
-  const endpoint=location.origin+'/mcp';
+  let endpoint=location.origin+'/mcp';
   const client=byId('aiClient');
   const steps={
     chatgpt:'在 ChatGPT 的「插件」点 +，选择「添加自定义 MCP 服务器」，粘贴地址并选择 OAuth。按提示登录工作台，用绑定钱包确认授权。若没有入口，请联系工作区管理员。',
@@ -210,6 +210,7 @@
     owner=state.mcp_enabled?state.session.forum_username:'';
     inbox.hidden=panel.hidden=!owner;
     if(!owner){if(id)toast('请使用绑定的委员会钱包登录后再发起连接',true);return}
+    endpoint=state.mcp_endpoint || location.origin+'/mcp';
     byId('aiEndpoint').textContent=endpoint;
     setup();
     reload().catch(error);

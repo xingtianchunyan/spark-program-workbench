@@ -137,6 +137,45 @@ class WalletLoginEndpointTests(unittest.TestCase):
         self.bindings.clear()
         self.assertEqual(self.api("/api/workbench", cookie=session)[0], 401)
 
+    def test_web_alias_is_off_by_default_and_only_for_wallet_only_team_mode(self):
+        alias = "https://workbench.nervospark.org"
+        with patch.dict("os.environ", {"SPARK_WEB_ALIAS_ORIGIN": alias}):
+            self.assertEqual(self.api(CHALLENGE, {"address": ADDRESS}, origin=alias)[0], 403)
+        with patch.object(server, "WALLET_ONLY_LOGIN", True):
+            for invalid in ("", "*", "http://invalid.example", "https://*.example",
+                            alias + "/", alias + ":8443", alias + "@invalid.example", "null"):
+                with self.subTest(invalid=invalid), patch.dict("os.environ", {"SPARK_WEB_ALIAS_ORIGIN": invalid}):
+                    self.assertFalse(server._web_origin_allowed(invalid))
+                    self.assertFalse(server._web_origin_allowed(alias))
+                    self.assertTrue(server._web_origin_allowed(ORIGIN))
+
+    def test_dual_web_wallet_keeps_exact_signature_origin_and_original_mcp(self):
+        alias = "https://workbench.nervospark.org"
+        flags = {"SPARK_WEB_ALIAS_ORIGIN": alias, "SPARK_TEAM_MODE": "1", "SPARK_MCP_ENABLED": "1"}
+        with patch.object(server, "WALLET_ONLY_LOGIN", True), patch.dict("os.environ", flags), \
+             patch.object(wallet_auth, "verify", return_value=True) as verify:
+            for outside in (alias + ".example", "http://workbench.nervospark.org", "null", ""):
+                self.assertEqual(self.api(CHALLENGE, {"address": ADDRESS}, origin=outside)[0], 403)
+            for first, other in ((alias, ORIGIN), (ORIGIN, alias)):
+                status, data, cookie = self.api(CHALLENGE, {"address": ADDRESS}, origin=first)
+                self.assertEqual(status, 200)
+                self.assertIn("Website: " + first + "\n", data["message"])
+                self.assertEqual(self.api(LOGIN, {"signature": {}}, cookie=cookie, origin=other)[0], 403)
+            verify.assert_not_called()
+            for origin in (ORIGIN, alias):
+                _, _, ticket = self.api(CHALLENGE, {"address": ADDRESS}, origin=origin)
+                status, data, session = self.api(LOGIN, {"signature": {}}, cookie=ticket, origin=origin)
+                self.assertEqual(status, 200)
+                self.assertNotIn("domain=", session.lower())
+                self.assertEqual(verify.call_args.args[0].origin, origin)
+                self.assertEqual(self.api("/api/workbench", cookie=session)[1]["mcp_endpoint"], ORIGIN + "/mcp")
+                opts = dict(cookie=session, origin=origin)
+                self.assertEqual(self.api("/api/ai/manage", {"action": "list"}, **opts)[0], 403)
+                opts["csrf"] = data["csrf_token"]
+                self.assertEqual(self.api("/api/ai/manage", {"action": "list"}, **opts)[0], 200)
+                self.assertEqual(self.api("/api/logout", {}, **opts)[0], 200)
+                self.assertEqual(self.api("/api/workbench", cookie=session)[0], 401)
+
     def test_committee_grant_needs_bound_session_origin_csrf_and_enabled_server(self):
         _, _, pending = self.api(CHALLENGE, {"address": ADDRESS})
         with patch.object(wallet_auth, "verify", return_value=True):
