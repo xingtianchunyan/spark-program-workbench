@@ -31,6 +31,13 @@
     <button id="follow" class="flat" aria-pressed="true">跟随 Talk</button>
     <button id="reload" class="flat" title="重载工作台数据，不扫描论坛">重载</button>
   </div>
+  <label class="meta" id="workbenchLabel">工作台
+    <select id="workbenchOrigin" autocomplete="off" disabled>
+      <option value="" hidden disabled selected>请选择入口</option>
+      <option value="https://spark-workbench-pilot-production.up.railway.app">Railway 原站</option>
+      <option value="https://workbench.nervospark.org">workbench.nervospark.org</option>
+    </select>
+  </label>
   <div class="row meta" id="member" hidden>
     <span id="who"></span><span class="space" id="place"></span>
     <button id="logout" class="flat">退出</button>

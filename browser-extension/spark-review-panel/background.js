@@ -107,7 +107,7 @@ function fromWorkbench(sender) {
   // workbench document may subscribe to tab changes or request navigation.
   try {
     const origin = new URL(sender.url || sender.tab.url || sender.origin).origin;
-    return ['https://spark-workbench-pilot-production.up.railway.app',
+    return ['https://spark-workbench-pilot-production.up.railway.app', 'https://workbench.nervospark.org',
             'http://localhost:8765', 'http://127.0.0.1:8765'].includes(origin) &&
       (!sender.origin || sender.origin === origin) &&
       (!sender.tab.url || new URL(sender.tab.url).origin === origin) &&

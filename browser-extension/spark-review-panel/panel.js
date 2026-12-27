@@ -1,10 +1,16 @@
 'use strict';
 
-const BASE = 'https://spark-workbench-pilot-production.up.railway.app';
+const RAILWAY = 'https://spark-workbench-pilot-production.up.railway.app';
+const storePanelId = 'fkdbkeddijpafgflnjnmapilkhnagkca';
+const workbenchSites = new Set([RAILWAY, 'https://workbench.nervospark.org']);
+// Pinned for the document lifetime. Another window's preference must never
+// retarget a pending request, a login, a draft or an existing ballot.
+let BASE = '';
 const $ = id => document.getElementById(id);
 const main = $('main'), actions = $('actions');
+const sitePicker = $('workbenchOrigin');
 const tourLaunchers = document.querySelectorAll('[data-spark-tour="panel"]');
-const taskControls = [main, actions, $('room'), $('home'), $('reload'), $('follow'), $('logout'), ...tourLaunchers];
+const taskControls = [main, actions, sitePicker, $('room'), $('home'), $('reload'), $('follow'), $('logout'), ...tourLaunchers];
 const labels = {pending:'Pending', in_progress:'In-Progress', pre_review:'预审项目'};
 const state = {
   user:null, drafts:[], filter:'todo', view:'list', id:null, topic:null,
@@ -64,11 +70,54 @@ async function task(fn) {
   }
 }
 
+async function chooseInitialSite() {
+  try {
+    const stored = await chrome.storage?.local?.get('workbenchOrigin');
+    const site = stored?.workbenchOrigin === undefined ? RAILWAY : stored.workbenchOrigin;
+    if (!workbenchSites.has(site)) throw Error();
+    BASE = site;
+    sitePicker.value = site;
+    sitePicker.title = site;
+  } catch {
+    main.textContent = '请在上方选择工作台入口。';
+    throw Error('无法读取上次选择的入口，已暂停连接。');
+  } finally {
+    sitePicker.disabled = false;
+  }
+}
+function ensureCanSwitch() {
+  if (PanelMeeting.joined() || PanelMeeting.switching()) throw Error('请先退出会议模式，再切换入口。');
+  if (PanelVoice.listening() || PanelVoice.busy()) throw Error('请先结束语音，等待转写完成。');
+  if (state.dirty) throw Error('请先处理尚未提交的意见，再切换入口。');
+}
+sitePicker.onchange = () => {
+  const target = sitePicker.value;
+  sitePicker.value = BASE;
+  if (target===BASE || !workbenchSites.has(target)) return;
+  return task(async()=>{
+    ensureCanSwitch();
+    const warning = $('saved').hidden ? '' : '本次侧栏保留的未提交意见会清空，请先复制留存。';
+    const installHint = target!==RAILWAY && chrome.runtime?.id!==storePanelId
+      ? '新域名仅支持商店正式扩展提交评审。解压试装请取消并继续使用 Railway 原站。' : '';
+    if (!await ask('切换工作台入口？', warning+installHint+'侧栏将重新加载并使用 '+new URL(target).hostname+
+        ' 的独立登录会话。切换后请核对委员身份。其他已打开的侧栏保持原入口。')) return;
+    ensureCanSwitch();
+    try {
+      await chrome.storage.local.set({workbenchOrigin:target});
+    } catch {
+      throw Error('无法保存入口，未切换工作台。');
+    }
+    document.body.inert = true;
+    location.reload();
+  });
+};
+
 // Business requests originate here. Logout is sent from a dedicated same-origin workbench tab.
 const readable = new Set(['review-panel','review-panel/detail','drafts','meeting-items/opinions','live-meeting','voice','voice/vocabulary']);
 const writable = new Set(['meeting-items/opinions','meeting-items/scene','meeting-items/continuity','meeting-items/refresh','live-meeting','live-meeting/suggest',
                           'voice','voice/polish','voice/vocabulary']);
 async function api(path, body, csrf) {
+  if (!workbenchSites.has(BASE)) throw Error('请先选择工作台入口。');
   if (!(body ? writable : readable).has(path.split('?')[0])) throw Error('未支持的操作');
   const timeout=path==='meeting-items/refresh'?180000:path==='live-meeting/suggest'?140000:path==='voice/polish'?75000:20000;
   const options = {credentials:'include', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(timeout)};
@@ -80,7 +129,10 @@ async function api(path, body, csrf) {
   const res = await fetch(BASE + '/api/' + path, options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = Error(data.error || '工作台请求失败，请刷新核对 · ' + res.status);
+    const wrongInstall = res.status===403 && data.error==='请求来源不匹配' &&
+      BASE!==RAILWAY && chrome.runtime?.id!==storePanelId;
+    const err = Error(wrongInstall ? '试装版请切回 Railway 原站，核对登录身份和提交记录。' :
+      data.error || '工作台请求失败，请刷新核对 · ' + res.status);
     err.status = res.status;
     err.signedOut = res.status === 401 || (res.status === 403 && /CSRF|请先登录|请先绑定委员会账号/.test(err.message));
     throw err;
@@ -150,7 +202,7 @@ function login() {
     await chrome.windows.create({url:BASE+'/', type:'popup', width:660, height:800});
     status('登录后点击重载，或返回此侧栏。');
   },'primary');
-  add(main,'p','侧栏使用当前 Chrome 的登录会话。若已登录仍无法连接，请确认使用同一浏览器配置并允许扩展访问工作台。','meta');
+  add(main,'p','侧栏使用所选入口的登录会话。切换入口后可能需要重新登录。请使用同一 Chrome 配置并允许扩展访问所选网站。','meta');
 }
 async function canLeave() {
   if ((state.dirty || PanelVoice.listening() || PanelVoice.busy()) &&
@@ -995,7 +1047,7 @@ async function focusDraftTab(fragment) {
       if(before.pending?.hash===fragment){await focus(tab);return true}
       continue;
     }
-    const response=await chrome.tabs.sendMessage(tab.id,{type:'open-pending-draft',draftId},{frameId:0})
+    const response=await chrome.tabs.sendMessage(tab.id,{type:'open-pending-draft',workbenchOrigin:BASE,draftId},{frameId:0})
       .catch(()=>null);
     const current=await chrome.tabs.get(tab.id).catch(()=>null);
     const after=workbenchTab(current,owner);
@@ -1061,7 +1113,7 @@ $('follow').onclick=()=>task(async()=>{
   if(state.follow && active) await openProject(active);
 });
 $('logout').onclick=()=>task(async()=>{
-  if(!await ask('退出钱包登录？','此浏览器里的工作台也将退出，未提交内容会丢失。')) return;
+  if(!await ask('退出钱包登录？','此浏览器中 '+new URL(BASE).hostname+' 的工作台也将退出，未提交内容会丢失。其他入口保持原登录状态。')) return;
   // The server requires the workbench HTTPS Origin for logout, including when the last
   // web tab is closed. Use one new, inactive tab. Never close a user's existing tab.
   await PanelVoice.detach();
@@ -1072,18 +1124,22 @@ $('logout').onclick=()=>task(async()=>{
     while(Date.now()<deadline && !ready) {
       await new Promise(resolve=>setTimeout(resolve,150));
       const info=await chrome.tabs.get(tab.id);
-      if(info.url && info.url!==BASE+'/') break;
-      if(info.status!=='complete') continue;
-      const ack=await chrome.tabs.sendMessage(tab.id,{type:'check-logout'}, {frameId:0}).catch(()=>null);
+      if((info.pendingUrl && info.pendingUrl!==BASE+'/') ||
+          (info.url && info.url!=='about:blank' && info.url!==BASE+'/')) break;
+      if(info.status!=='complete' || info.pendingUrl || info.url!==BASE+'/') continue;
+      const ack=await chrome.tabs.sendMessage(tab.id,{type:'check-logout',workbenchOrigin:BASE}, {frameId:0}).catch(()=>null);
       ready=ack?.ok===true;
     }
     if(!ready) throw Error('工作台无法连接，请在工作台页面退出。');
+    const confirmed=await chrome.tabs.get(tab.id);
+    if(confirmed.url!==BASE+'/' || confirmed.pendingUrl || confirmed.status!=='complete')
+      throw Error('工作台页面已切换，退出操作已停止。');
     const result=await chrome.tabs.sendMessage(tab.id,
-      {type:'wallet-logout',csrf:state.user.csrf_token},{frameId:0});
+      {type:'wallet-logout',workbenchOrigin:BASE,csrf:state.user.csrf_token},{frameId:0});
     if(!result?.ok) throw Error('退出未完成，请刷新核对登录账号。');
   } finally {
     const info=await chrome.tabs.get(tab.id).catch(()=>null);
-    if(info && !info.active && info.url===BASE+'/') await chrome.tabs.remove(tab.id).catch(()=>{});
+    if(info && !info.active && !info.pendingUrl && info.url===BASE+'/') await chrome.tabs.remove(tab.id).catch(()=>{});
   }
   login();
 });
@@ -1108,6 +1164,7 @@ setInterval(()=>{
   });
 },60000);
 task(async()=>{
+  await chooseInitialSite();
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   state.talk=parseTalkLocation(tab?.url);
   await refresh();
