@@ -1,7 +1,8 @@
 (() => {
-  // Only the deployed workbench and the local launcher can subscribe.
-  if (!['https://spark-workbench-pilot-production.up.railway.app',
-        'http://localhost:8765', 'http://127.0.0.1:8765'].includes(location.origin)) return false;
+  // Local launchers can follow Talk, but cannot receive privileged panel commands.
+  const hosted = ['https://spark-workbench-pilot-production.up.railway.app',
+    'https://workbench.nervospark.org'].includes(location.origin);
+  if (!hosted && !['http://localhost:8765', 'http://127.0.0.1:8765'].includes(location.origin)) return false;
   if (!document.querySelector('meta[name="spark-workbench"][content="talk-follow-v1"]')) return false;
 
   const toPage = (type, details = {}) => {
@@ -10,11 +11,12 @@
   if (!globalThis.sparkTalkFollowBridge) {
     globalThis.sparkTalkFollowBridge = true;
     chrome.runtime.onMessage.addListener((message, sender, respond) => {
+      if (sender.id !== chrome.runtime.id || !message) return false;
       if (message.type === 'active-topic') toPage('active-topic', {topic: message.topic});
       // Only the extension's own panel can check navigation or request logout.
       // Web page messages below never forward these commands.
-      if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('panel.html') ||
-          location.origin !== 'https://spark-workbench-pilot-production.up.railway.app') return false;
+      if (!hosted || sender.url !== chrome.runtime.getURL('panel.html') ||
+          message.workbenchOrigin !== location.origin) return false;
       if (message.type === 'check-draft-navigation' || message.type === 'open-pending-draft') {
         const blocked = document.documentElement?.dataset?.sparkUnsaved === '1' || !!document.querySelector(
           'dialog[open], #reviewSave:enabled, #reviewAddManual:disabled, .live-strip:not([hidden])'

@@ -10,6 +10,9 @@ footer{background:#161c24;border-top:1px solid var(--line);display:grid;gap:10px
 .space{flex:1;text-align:right}
 .meta,small{font-size:12px;color:var(--sub);font-weight:450}
 #member{margin-top:3px}
+#workbenchLabel{margin-top:4px}
+#workbenchOrigin{flex:1;min-width:0;max-width:100%;font:inherit;color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px}
+#workbenchOrigin:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 h1,h2,p{margin:0 0 9px}
 h1{font-size:19px;line-height:1.45}
 h2{font-size:14px;margin-top:18px}

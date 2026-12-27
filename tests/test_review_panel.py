@@ -13,6 +13,7 @@ import test_meeting_draft_api as fixture
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / "browser-extension" / "spark-review-panel"
 BASE = "https://spark-workbench-pilot-production.up.railway.app"
+ALIAS = "https://workbench.nervospark.org"
 
 
 class ReviewPanelTest(unittest.TestCase):
@@ -20,7 +21,15 @@ class ReviewPanelTest(unittest.TestCase):
     def test_worker(self):
         manifest = json.loads((PANEL / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(set(manifest["permissions"]), {"storage", "sidePanel"})
-        self.assertEqual(set(manifest["host_permissions"]), {BASE + "/*", "https://talk.nervos.org/*"})
+        self.assertEqual(set(manifest["host_permissions"]), {BASE + "/*", ALIAS + "/*", "https://talk.nervos.org/*"})
+        bridges = [rule for rule in manifest["content_scripts"] if "bridge.js" in rule["js"]]
+        self.assertEqual(len(bridges), 1)
+        self.assertEqual(set(bridges[0]["matches"]), {
+            BASE + "/*", ALIAS + "/*", "http://127.0.0.1/*", "http://localhost/*"})
+        csp = manifest["content_security_policy"]["extension_pages"]
+        connect = [rule.split()[1:] for rule in csp.split(";") if rule.strip().startswith("connect-src ")]
+        self.assertEqual(len(connect), 1)
+        self.assertEqual(set(connect[0]), {BASE, ALIAS})
         self.assertTrue((PANEL / manifest["side_panel"]["default_path"]).exists())
         subprocess.run(["node", "-e", r"""
 const vm = require("node:vm"), fs = require("node:fs"), assert = require("node:assert/strict");
@@ -35,10 +44,22 @@ const ctx = vm.createContext({URL, chrome, console});
 ctx.importScripts = file => vm.runInContext(fs.readFileSync(file,"utf8"),ctx);
 ctx.importScripts("background.js");
 assert.equal(enabled,true);
+chrome.runtime.id = "fixture";
+const [base, alias] = process.argv.slice(1);
+for (const origin of [base, alias, "http://127.0.0.1:8765", "http://localhost:8765"]) {
+  const sender = {id:"fixture",frameId:0,origin,tab:{url:origin+"/"}};
+  assert.equal(ctx.fromWorkbench(sender),true);
+  assert.equal(ctx.fromWorkbench({...sender,frameId:1}),false);
+  assert.equal(ctx.fromWorkbench({...sender,id:"foreign"}),false);
+  assert.equal(ctx.fromWorkbench({...sender,tab:{...sender.tab,pendingUrl:(origin===base?alias:base)+"/"}}),false);
+}
+for (const origin of [alias+".invalid", alias+":4321", "http://workbench.nervospark.org", "https://talk.nervos.org"]) {
+  assert.equal(ctx.fromWorkbench({id:"fixture",frameId:0,origin,tab:{url:origin+"/"}}),false);
+}
 assert.equal(ctx.parseTalkLocation("https://talk.nervos.org/t/name/101/8").floor,"8");
 assert.equal(ctx.parseTalkLocation("https://talk.nervos.org/t/202#post_7").topicId,"202");
 assert.equal(ctx.parseTalkLocation("https://example.org/t/101/8"),null);
-"""], cwd=PANEL, check=True, timeout=10)
+""", BASE, ALIAS], cwd=PANEL, check=True, timeout=10)
 
     def test_panel(self):
         self.panel(False)
@@ -46,7 +67,13 @@ assert.equal(ctx.parseTalkLocation("https://example.org/t/101/8"),null);
     def test_meeting(self):
         self.panel(True)
 
-    def panel(self, meeting):
+    def test_alias_panel(self):
+        self.panel(False, ALIAS)
+
+    def test_alias_meeting(self):
+        self.panel(True, ALIAS)
+
+    def panel(self, meeting, origin=BASE):
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
@@ -88,7 +115,7 @@ assert.equal(ctx.parseTalkLocation("https://example.org/t/101/8"),null);
                 url = urlsplit(req.url)
                 if url.hostname == "panel.invalid" and url.path[1:] in panel_assets:
                     return route.fulfill(path=PANEL / url.path[1:])
-                if not req.url.startswith(BASE + "/api/"):
+                if not req.url.startswith(origin + "/api/"):
                     return route.abort()
                 headers = {"access-control-allow-credentials": "true",
                            "access-control-allow-origin": "https://panel.invalid",
@@ -100,13 +127,14 @@ assert.equal(ctx.parseTalkLocation("https://example.org/t/101/8"),null);
                 if req.method == "POST":
                     self.assertEqual(req.headers.get("x-csrf-token"), case.csrf)
                     writes.append(body)
-                code, reply = case.call(req.url[len(BASE):], body, token=token)
+                code, reply = case.call(req.url[len(origin):], body, token=token)
                 return route.fulfill(status=code, json=reply, headers=headers)
 
             context.route("**/*", serve)
-            context.add_init_script("""
-let activeURL = 'https://talk.nervos.org/t/name/101/9', handler;
+            context.add_init_script("window.expectedOrigin=" + json.dumps(origin) + ";"+ """
 window.chrome = window.chrome || {};
+window.chrome.storage = {local:{get:async()=>({workbenchOrigin:window.expectedOrigin})}};
+let activeURL = 'https://talk.nervos.org/t/name/101/9', handler;
 window.chrome.tabs = {query:async()=>[{url:activeURL}],onUpdated:{addListener(){}},
   onActivated:{addListener:f=>{handler=f}}};
 let logoutURL, tabCount=0;
@@ -119,6 +147,7 @@ Object.assign(window.chrome.tabs,{
   get:async id=>({windowId:7,url:logoutURL,status:'complete',active:false}),
   remove:async id=>{logoutURL=null},
   sendMessage:async(id,msg)=>{
+    if(msg.workbenchOrigin !== expectedOrigin || logoutURL!==expectedOrigin+'/') throw Error('Wrong logout origin');
     if(msg.type==='check-logout') return {ok:true};
     if(msg.type!=='wallet-logout') throw Error('Unexpected action');
     const response=await fetch(logoutURL+'api/logout',{method:'POST',credentials:'include',
@@ -143,13 +172,15 @@ window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+
             see("Cell Atlas")
             see("当前第 9 楼")
             if meeting:
-                self.check_meeting(page, click, see, store, week, errors)
+                self.check_meeting(page, click, see, store, week, errors, origin)
                 browser.close()
                 return
             click("待定")
             page.locator("#preview input").check()
             see("本票计为拒绝")
             page.locator("textarea").fill("需要验证独立使用场景。")
+            self.assert_switch_blocked(page, origin)
+            self.assertEqual(page.locator("textarea").input_value(), "需要验证独立使用场景。")
             page.evaluate("moveToTalk('202')")
             see("Cell Atlas")
             with store.transaction() as db:
@@ -172,7 +203,7 @@ window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+
             self.assertEqual(writes[-1]["decision"], "拒绝 · 偏 Pending")
             page.locator(".card").filter(has_text="Example 101").click()
             page.wait_for_function("createdTabs.length===1")
-            self.assertEqual(page.evaluate("createdTabs"), [BASE + "/#review-draft-1"])
+            self.assertEqual(page.evaluate("createdTabs"), [origin + "/#review-draft-1"])
             self.assertEqual(len(writes), 2)
             self.assertFalse(page.locator("#copy").count())
             with store.transaction() as db:
@@ -188,13 +219,22 @@ window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+
             self.assertFalse(errors)
             browser.close()
 
-    def check_meeting(self, page, click, see, store, week, errors):
+    def assert_switch_blocked(self, page, origin):
+        selector = page.locator("#workbenchOrigin")
+        self.assertEqual(selector.input_value(), origin)
+        if selector.is_enabled() and selector.is_visible():
+            selector.select_option(ALIAS if origin == BASE else BASE)
+        self.assertFalse(page.locator("#confirm").is_visible())
+        self.assertEqual(selector.input_value(), origin)
+
+    def check_meeting(self, page, click, see, store, week, errors, origin):
         server = fixture.server
         host = "xingtianchunyan"
         room = server.live_meeting.action(store, host, week, dict(action="start", topics=["101","202"]))
         click("重载")
         click("加入会议")
         see("退出跟随")
+        self.assert_switch_blocked(page, origin)
         page.wait_for_function("createdTabs.length===1")
         self.assertEqual(page.evaluate("createdTabs"), ["https://talk.nervos.org/t/101"])
         click("通过")
@@ -227,7 +267,7 @@ window.moveToTalk = async topic => {activeURL='https://talk.nervos.org/t/name/'+
         see("决议阶段已完成")
         self.assertEqual(len(page.evaluate("createdTabs")),1)
         click("到工作台审阅草稿 ↗")
-        self.assertEqual(page.evaluate("createdTabs.at(-1)"),BASE+"/#meeting-review")
+        self.assertEqual(page.evaluate("createdTabs.at(-1)"),origin+"/#meeting-review")
         server.live_meeting.action(store,host,week,dict(action="end",
               session_id=room["session_id"], revision=3))
         click("重载")
