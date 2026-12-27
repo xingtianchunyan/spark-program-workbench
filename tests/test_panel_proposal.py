@@ -3,9 +3,20 @@ import json
 import os
 from pathlib import Path
 import unittest
+from time import monotonic
 from urllib.parse import urlsplit
 
 PANEL = Path(__file__).resolve().parents[1]/"browser-extension"/"spark-review-panel"
+
+
+def wait_for_panel(page, expression):
+    # Chromium may block Playwright's wait_for_function string evaluation under
+    # the MV3 script-src policy. Poll the same read-only test predicates.
+    deadline = monotonic() + 4
+    while not page.evaluate(expression):
+        if monotonic() >= deadline:
+            raise AssertionError(f"Panel state did not settle: {expression}")
+        page.wait_for_timeout(20)
 
 
 class ProposalPanelTest(unittest.TestCase):
@@ -177,13 +188,19 @@ class ProposalPanelTest(unittest.TestCase):
         launch=p.locator('button[data-spark-tour="panel"]:visible')
         p.locator(".pv-mic").click()
         p.get_by_text("同意并开启",exact=True).click()
-        p.wait_for_function("PanelVoice.listening()")
+        wait_for_panel(p, "PanelVoice.listening()")
         self.assertTrue(launch.is_disabled())
+        selector = p.locator("#workbenchOrigin")
+        if selector.is_enabled():
+            selector.select_option("https://workbench.nervospark.org")
+        self.assertFalse(p.locator("#confirm").is_visible())
+        self.assertEqual(selector.input_value(), p.evaluate("BASE"))
+        self.assertTrue(p.evaluate("PanelVoice.listening()"))
         p.locator("#proposalTab").click()
         self.assertTrue(launch.is_disabled())
         p.locator("#reviewTab").click()
         p.locator(".pv-mic").click()
-        p.wait_for_function("!PanelVoice.listening() && !PanelVoice.busy()")
+        wait_for_panel(p, "!PanelVoice.listening() && !PanelVoice.busy()")
         self.assertTrue(launch.is_enabled())
         p.get_by_role("button",name="加入会议").click()
         p.get_by_role("button",name="退出跟随").wait_for()
@@ -587,7 +604,7 @@ class ProposalPanelTest(unittest.TestCase):
             link=summary.locator("a.talk-floor")
             self.assertEqual(link.get_attribute("href"),"https://talk.nervos.org/t/101/19")
             link.click()
-            p.wait_for_function("scrolled.length===1")
+            wait_for_panel(p, "scrolled.length===1")
             self.assertEqual(p.evaluate("scrolled"),[[5,"19"]])
             warning=card.locator(".execution .warn a.talk-floor")
             self.assertEqual(warning.get_attribute("href"),"https://talk.nervos.org/t/101/9")
@@ -607,7 +624,7 @@ class ProposalPanelTest(unittest.TestCase):
                 self.assertIn(expected,card.inner_text().replace(",",""))
             rows.locator('a[href$="/101/1"]').click()
             rows.locator('a[href$="/101/9"]').click()
-            p.wait_for_function("navigated.length===1")
+            wait_for_panel(p, "navigated.length===1")
             self.assertEqual(p.evaluate("scrolled"),[[5,"19"],[5,"1"]])
             self.assertEqual(p.evaluate("navigated"),[[5,"https://talk.nervos.org/t/101/9"]])
             self.assertEqual(p.evaluate("opened"),[])
@@ -630,7 +647,7 @@ class ProposalPanelTest(unittest.TestCase):
         p.locator("main>textarea").fill("本人意见")
         p.locator(".pv-mic").click()
         p.get_by_text("同意并开启",exact=True).click()
-        p.wait_for_function("PanelVoice.listening()")
+        wait_for_panel(p, "PanelVoice.listening()")
         p.locator("#proposalTab").click()
         p.evaluate("talk('202')")
         p.get_by_text("Update Beta").wait_for()
@@ -648,7 +665,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertFalse(p.evaluate("writes"))
         p.locator(".pv-mic").click()
         p.locator("footer button").click()
-        p.wait_for_function("writes.length===1")
+        wait_for_panel(p, "writes.length===1")
         self.assertEqual(p.evaluate("writes[0].topic_id"),"101")
         self.assertEqual(p.evaluate("writes[0].budget"),"40%")
 
@@ -700,14 +717,14 @@ class ProposalPanelTest(unittest.TestCase):
           put(8,'/',{active:true,type:'popup'});
         }""")
         p.locator('.card').filter(has_text="Draft two").click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("opened"),[])
         self.assertEqual(p.evaluate("checked"),[[2,"open-pending-draft",0,10],[1,"open-pending-draft",0,10]])
         self.assertEqual(p.evaluate("moves"),[[1,True,None]])
         p.get_by_text("全部项目",exact=True).click()
         p.locator('.card').filter(has_text="Alpha").click()
         p.get_by_role("button",name="审阅 2026-12-16 · 回复 #1 →").click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("moves.at(-1)"),[1,True,None])
         self.assertEqual(p.evaluate("[opened,focused,writes]"),[[],[[8,True],[8,True]],[]])
         self.assertEqual(p.evaluate("checked.at(-1)[3]"),9)
@@ -718,12 +735,12 @@ class ProposalPanelTest(unittest.TestCase):
         card=p.locator(".card").filter(has_text="Draft one")
         p.evaluate("() => {put(1,'/',{windowId:8,blocked:true})}")
         card.click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("[moves,focused,opened]"),[[[1,True,None]],[[8,True]],[]])
         self.assertIn("工作台",p.locator("#notice").inner_text())
         p.evaluate("() => {tabs.get(1).blocked=false; tabs.get(1).dragging=true}")
         card.click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("opened"),[])
         p.evaluate("""() => {
           tabs.get(1).dragging=false;
@@ -731,7 +748,7 @@ class ProposalPanelTest(unittest.TestCase):
           window.beforeReply=id=>{if(id===2) tabs.delete(id);if(id===3) tabs.get(id).url='https://example.org/'};
         }""")
         card.click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("moves.at(-1)"),[1,True,None])
         self.assertEqual(p.evaluate("focused.at(-1)"),[8,True])
         self.assertEqual(p.evaluate("[opened,writes]"),[[],[]])
@@ -746,7 +763,7 @@ class ProposalPanelTest(unittest.TestCase):
           put(4,'/static/index.html',{windowId:8});
         }""")
         p.locator(".card").filter(has_text="Draft one").click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("moves"),[[4,True,None]])
         self.assertEqual(p.evaluate("[focused,opened,writes]"),[[[8,True]],[],[]])
 
@@ -765,7 +782,7 @@ class ProposalPanelTest(unittest.TestCase):
             onMessage:{addListener:fn=>window.receive=fn}};
           window.check=(path='panel.html')=>{
             let result=null;
-            receive({type:'check-draft-navigation'},{id:'ext',url:chrome.runtime.getURL(path)},r=>result=r);
+            receive({type:'check-draft-navigation',workbenchOrigin:location.origin},{id:'ext',url:chrome.runtime.getURL(path)},r=>result=r);
             return result;
           };
         }""")
@@ -783,7 +800,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertEqual(work.evaluate("check()"),{"blocked":True})
         work.evaluate("""() => {
           window.requests=[];
-          window.navigate=()=>new Promise(resolve=>receive({type:'open-pending-draft',draftId:9},
+          window.navigate=()=>new Promise(resolve=>receive({type:'open-pending-draft',workbenchOrigin:location.origin,draftId:9},
             {id:'ext',url:chrome.runtime.getURL('panel.html')},resolve));
           window.addEventListener('message',ev=>{
             if(ev.data?.type!=='open-pending-draft')return;
@@ -802,7 +819,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.draft_tabs()
         p.evaluate("put(2,'/',{legacy:true})")
         p.locator(".card").filter(has_text="Draft one").click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("[moves,opened,writes]"),[[[2,True,None]],[],[]])
         self.assertIn("保留原页面",p.locator("#notice").inner_text())
 
@@ -810,13 +827,13 @@ class ProposalPanelTest(unittest.TestCase):
         p=self.page
         p.evaluate("""() => {fixture.profile.refresh_status={last_status:'partial',last_success_at:'2026-12-24T02:15:00Z'};}""")
         p.locator('#reload').click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertIn("10:15",p.locator("#scanTime").inner_text())
         self.assertIn("部分失败",p.locator("#scanTime").inner_text())
         note=p.locator("main>textarea")
         note.fill("保留在当前项目")
         p.locator("#reload").click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(note.input_value(),"保留在当前项目")
         self.assertEqual(p.evaluate("writes"),[])
         self.assertIn("已保留",p.locator("#notice").inner_text())
@@ -826,7 +843,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.draft_tabs()
         for title in ("Draft one","Draft one","Draft two"):
             p.locator(".card").filter(has_text=title).click()
-            p.wait_for_function("!state.busy")
+            wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("opened"),[p.evaluate("BASE+'/#review-draft-9'")])
         self.assertEqual(p.evaluate("moves.at(-1)[0]"),81)
         self.assertTrue(p.evaluate("moves.every(m=>m[2]===undefined)"))
@@ -857,7 +874,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertEqual(link.get_attribute("href"),"https://talk.nervos.org/t/101/21")
         p.evaluate("requests.length=0")
         link.click()
-        p.wait_for_function("opened.length===1")
+        wait_for_panel(p, "opened.length===1")
         self.assertEqual(p.evaluate("opened"),["https://talk.nervos.org/t/101/21"])
         self.assertFalse(p.evaluate("requests.length"))
         alpha.locator("button").click()
@@ -1006,7 +1023,7 @@ class ProposalPanelTest(unittest.TestCase):
         changed.wait_for()
         self.assertFalse(p.evaluate("PanelHost.open() || writes.length"))
         skip.press("Enter")
-        p.wait_for_function("writes.length===1")
+        wait_for_panel(p, "writes.length===1")
         self.assertEqual(p.evaluate("writes.map(w=>[w.action,w.revision])"),[["skip",3]])
 
     def test_comment_preserves_vote_until_explicit_withdrawal_and_blocks_new_identity(self):
@@ -1026,18 +1043,18 @@ class ProposalPanelTest(unittest.TestCase):
         save=p.locator('#actions .primary')
         note.fill("补充意见")
         save.click()
-        p.wait_for_function("writes.length===1 && !state.busy")
+        wait_for_panel(p, "writes.length===1 && !state.busy")
         self.assertEqual(p.evaluate("writes.map(w=>[w.decision,w.budget,w.note])"),[["通过评审","25%","补充意见"]])
         p.evaluate("refresh()")
         p.get_by_role("button",name="通过评审",exact=True).click()
         note.fill("只留文字")
         save.click()
         p.locator('#confirm button[value=cancel]').click()
-        p.wait_for_function("!state.busy")
+        wait_for_panel(p, "!state.busy")
         self.assertEqual(p.evaluate("writes.length"),1)
         save.click()
         p.locator('#confirm button[value=yes]').click()
-        p.wait_for_function("writes.length===2 && !state.busy")
+        wait_for_panel(p, "writes.length===2 && !state.busy")
         self.assertEqual(p.evaluate("[writes[1].decision,writes[1].budget,writes[1].note]"),["","","只留文字"])
         p.evaluate("refresh()")
         note.fill("登录切换前的意见")
@@ -1087,7 +1104,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertEqual(p.locator("main>textarea").input_value(),"尚未核对地址")
         p.locator("#skip").click()
         p.locator("#confirm button[value=yes]").click()
-        p.wait_for_function("writes.length===1")
+        wait_for_panel(p, "writes.length===1")
         self.assertEqual(p.evaluate("writes"),[dict(action="skip",session_id="session",
             revision=1,token="quiet-card",force=True)])
 
@@ -1126,7 +1143,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertFalse(p.evaluate("writes"))
         p.locator("main>textarea").fill("请核对演示")
         p.get_by_text("提交留言",exact=True).click()
-        p.wait_for_function("writes.length===1")
+        wait_for_panel(p, "writes.length===1")
         body=p.evaluate("writes[0]")
         self.assertEqual(body["decision"],"")
         self.assertEqual(body["note"],"请核对演示")
@@ -1147,7 +1164,7 @@ class ProposalPanelTest(unittest.TestCase):
         p=self.page
         p.evaluate("window.delay='101'")
         p.locator("#proposalTab").click()
-        p.wait_for_function("window.release!==undefined")
+        wait_for_panel(p, "window.release!==undefined")
         p.evaluate("talk('202')")
         p.get_by_text("Update Beta").wait_for()
         p.evaluate("release()")
@@ -1156,7 +1173,7 @@ class ProposalPanelTest(unittest.TestCase):
         target=p.locator('#proposalBody a[href="https://talk.nervos.org/t/202/8"]')
         self.assertIn("#8",target.inner_text())
         target.click()
-        p.wait_for_function("opened.length===1")
+        wait_for_panel(p, "opened.length===1")
         self.assertEqual(p.evaluate("opened"),["https://talk.nervos.org/t/202/8"])
         p.locator("#proposalPicker").select_option("303")
         p.get_by_text("Update Archived").wait_for()
@@ -1367,7 +1384,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertNotIn("private-name",p.locator("main").inner_text())
         self.assertNotIn("drafts",p.evaluate("requests"))
         p.locator('.card button').filter(has_text='Draft two').click()
-        p.wait_for_function('!state.busy')
+        wait_for_panel(p, '!state.busy')
         self.assertEqual(p.evaluate("checked"),[[2,"open-pending-draft",0,10]])
         self.assertEqual(p.evaluate('opened'),[])
         p.locator('nav').get_by_text('等待他人 2',exact=True).click()
@@ -1383,7 +1400,7 @@ class ProposalPanelTest(unittest.TestCase):
         self.assertIn("已投票",p.locator("main").inner_text())
         p.locator('.card').filter(has_text='Alpha').click()
         p.get_by_role("button",name="审阅 2026-12-16 · 回复 #1 →").click()
-        p.wait_for_function('!state.busy')
+        wait_for_panel(p, '!state.busy')
         self.assertEqual(p.evaluate("checked.at(-1)[3]"),9)
         self.assertFalse(p.evaluate("writes"))
 
@@ -1407,7 +1424,7 @@ class ProposalPanelTest(unittest.TestCase):
         anchor=p.locator('[data-group=followup] a')
         self.assertEqual(anchor.get_attribute("href"),"https://talk.nervos.org/t/101/19")
         anchor.click()
-        p.wait_for_function('opened.length===1')
+        wait_for_panel(p, 'opened.length===1')
         self.assertEqual(p.evaluate('opened'),['https://talk.nervos.org/t/101/19'])
         p.locator('nav').get_by_text('等待他人 0').click()
         p.evaluate("""async()=>{delete fixture.profile.tasks; await refresh(false)}""")
