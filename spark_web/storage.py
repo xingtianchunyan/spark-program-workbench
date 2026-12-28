@@ -1608,13 +1608,15 @@ class Store:
         with self.transaction() as conn:
             if workflow == "weekly":
                 first, last = weekly_span((payload or {}).get("update_key"))
+                exists = False
                 for row in self.weekly_jobs(topic_id, conn):
                     if row["idempotency_key"] == key:
                         # Never overwrite a prior attempt's evidence with an incoming retry.
-                        if row["payload_json"]:
-                            return key
+                        exists = bool(row["payload_json"])
                     elif first <= row["last"] and last >= row["first"]:
                         raise ValueError("该楼层已有周报作业，请核对原作业后重试")
+                if exists:
+                    return key
             conn.execute("""INSERT INTO sync_jobs(idempotency_key,topic_id,workflow,status,payload_json,created_at,updated_at,last_error)
                 VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(idempotency_key) DO UPDATE SET
                 payload_json=COALESCE(excluded.payload_json,sync_jobs.payload_json),updated_at=excluded.updated_at""",
@@ -1625,7 +1627,12 @@ class Store:
         return key
 
     def weekly_jobs(self, topic_id: str, conn=None) -> list[dict]:
-        sql = """SELECT j.*,s.status AS step_status,s.remote_ids_json,s.checksum,s.attempt_count
+        sql = """SELECT j.*,s.status AS step_status,s.remote_ids_json,s.checksum,s.attempt_count,
+                 s.verified_at,s.last_error AS step_error,
+                 EXISTS(SELECT 1 FROM external_records e WHERE e.system='notion' AND e.object_type='weekly_update'
+                     AND e.natural_key='topic:'||j.topic_id||':'||
+                       json_extract(CASE WHEN json_valid(j.payload_json) THEN j.payload_json END,
+                                    '$.update_key')) AS has_receipt
                  FROM sync_jobs j LEFT JOIN sync_steps s ON j.idempotency_key=s.idempotency_key
                  AND s.step='weekly_update' WHERE j.topic_id=? AND j.workflow='weekly'"""
         rows = ([dict(r) for r in conn.execute(sql, (topic_id,))] if conn is not None
@@ -1633,7 +1640,7 @@ class Store:
         for row in rows:
             key = row["idempotency_key"].removeprefix(f"nervos:{topic_id}:weekly:").removesuffix(":v1")
             row["first"], row["last"] = weekly_span(key)
-        return sorted(rows, key=lambda row: row["first"])
+        return sorted(rows, key=lambda row: (row["first"], row["last"]))
 
     def complete_weekly_draft(self, job: dict, payload: dict) -> None:
         """Allow a reviewed no-progress placeholder to be completed once, before any remote attempt."""
@@ -1652,8 +1659,11 @@ class Store:
         pos = conn.execute("SELECT last_forum_post_number FROM projects WHERE topic_id=?",
                            (topic_id,)).fetchone()[0]
         jobs = self.weekly_jobs(topic_id, conn)
-        if any(a["last"] >= b["first"] and b["last"] > pos for a, b in zip(jobs, jobs[1:])):
-            return
+        high = 0
+        for row in jobs:
+            if row["first"] <= high and max(high, row["last"]) > pos:
+                return
+            high = max(high, row["last"])
         for row in jobs:
             if row["last"] <= pos:
                 continue
@@ -1713,6 +1723,12 @@ class Store:
                 row = conn.execute("""SELECT j.topic_id,j.status,s.status,s.attempt_count FROM sync_jobs j
                     LEFT JOIN sync_steps s ON j.idempotency_key=s.idempotency_key AND s.step='weekly_update'
                     WHERE j.idempotency_key=? AND j.workflow='weekly'""", (key,)).fetchone()
+                if row:
+                    weekly = self.weekly_jobs(row[0], conn)
+                    selected = next(job for job in weekly if job["idempotency_key"] == key)
+                    if any(job is not selected and job["first"] <= selected["last"]
+                           and selected["first"] <= job["last"] for job in weekly):
+                        raise ValueError("历史周报楼层重叠，不能跳过原作业")
                 if row and tuple(row)[1:] != ("needs_input", "pending", 0):
                     raise ValueError("只允许忽略尚未尝试写入、等待人工核对的周报，请刷新后确认")
             conn.execute("UPDATE sync_jobs SET status=?,last_error=?,updated_at=? WHERE idempotency_key=?",
