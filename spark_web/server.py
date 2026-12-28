@@ -25,7 +25,7 @@ from . import access_codes, ai_usage, chain, backups, draft_situations, template
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts)
 from . import forum_refresh, legacy, meeting_agenda, meeting_drafts, committee_agenda, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
-from . import notion_confirmation
+from . import weekly_coverage, notion_confirmation
 from .notion import NotionClient, NotionConflict, NotionError, refresh_policy
 from . import notion_preview, business_records, panel_details, agenda_status, tracking_review, committee_tasks
 from . import async_scene, execution_context, execution_signals, execution_funds, update_agreements
@@ -1640,6 +1640,7 @@ def enrich_jobs_state(state: dict) -> dict:
                    and other.get("idempotency_key") != job.get("idempotency_key")
                    for other in jobs):
                 job["stale"] = True
+    weekly_coverage.mark_overlaps(jobs)
     state["jobs"] = jobs
     return state
 
@@ -1648,8 +1649,13 @@ def _weekly_posts(topic_id, topic, cursor):
     if str(topic.get("id")) != topic_id or topic.get("_fetch_error") or topic.get("_fetch_incomplete"):
         raise WorkflowInputError("周报主题不符或回帖未抓全，请重新刷新")
     posts = topic.get("post_stream", {}).get("posts", [])
+    if (len(posts) < int(topic.get("posts_count") or 0)
+            or max((int(p["post_number"]) for p in posts), default=0) < int(topic.get("highest_post_number") or 0)):
+        raise WorkflowInputError("周报回帖未抓全，请重新刷新")
     rows = {}
     for post in posts:
+        if str(post.get("topic_id", topic_id)) != topic_id:
+            raise WorkflowInputError("周报楼层所属主题不符")
         number = int(post["post_number"])
         if number > max(1, cursor):
             if number in rows:
@@ -1658,8 +1664,7 @@ def _weekly_posts(topic_id, topic, cursor):
     return rows
 
 
-def _weekly_revision(post):
-    return checksum([post.get(k) for k in ("id", "post_number", "username", "cooked", "updated_at")])
+_weekly_revision = weekly_coverage.revision
 
 
 def _extract_one_weekly(topic_id, topic, post):
@@ -1682,41 +1687,19 @@ def _sync_weekly(project, topic, result):
     cursor = int(project.get("last_forum_post_number") or 0)
     posts = _weekly_posts(topic_id, topic, cursor)
     jobs = STORE.weekly_jobs(topic_id)
-    if any(a["last"] >= b["first"] and b["last"] > cursor for a, b in zip(jobs, jobs[1:])):
-        raise WorkflowInputError("历史周报作业覆盖的楼层重叠，请核对原作业")
-    # Pre-existing ranges are atomic legacy jobs. Never repackage their contents
-    # into a larger range merely because more replies have arrived.
-    last = max(cursor, 1)
-    for number in sorted(posts):
-        if number <= last:
+    floors, review = weekly_coverage.pending_floors(topic_id, cursor, posts, jobs)
+    if review:
+        result.setdefault("weekly_review", []).extend(review)
+    for number in floors:
+        update = dict(_extract_one_weekly(topic_id, topic, posts[number]), project_name=project["title"])
+        if not update.get("progress"):
+            STORE.queue_job(topic_id, "weekly", update, status="needs_input",
+                            message=f"第 {number} 楼未识别到进展，请核对原帖后忽略或补充周报")
             continue
-        if number != last + 1:
-            raise WorkflowInputError(f"缺少第 {last + 1} 楼，周报未越过该楼")
-        existing = [j for j in jobs if j["first"] <= number <= j["last"]]
-        if existing:
-            job = existing[0]
-            last = job["last"]
-            if sum(number <= n <= last for n in posts) != last - number + 1:
-                raise WorkflowInputError("历史周报范围重叠或缺楼，请核对")
-            if job["status"] in {"ignored", "needs_input"}:
-                continue
-            update = json.loads(job["payload_json"])
-            if (str(update.get("topic_id")) != topic_id or
-                    job["idempotency_key"] != f"nervos:{topic_id}:weekly:{update.get('update_key')}:v1"):
-                raise WorkflowInputError("周报作业与原始来源不符，请核对")
-            if update.get("source_revision") and update["source_revision"] != _weekly_revision(posts[last]):
-                raise WorkflowInputError(f"第 {last} 楼在提取后已修改，请核对原作业")
-        else:
-            last = number
-            update = dict(_extract_one_weekly(topic_id, topic, posts[number]), project_name=project["title"])
-            if not update.get("progress"):
-                STORE.queue_job(topic_id, "weekly", update, status="needs_input",
-                                message=f"第 {number} 楼未识别到进展，请核对原帖后忽略或补充周报")
-                continue
-            update = weekly_payload(update)
-            STORE.queue_job(topic_id, "weekly", update, status="ready",
-                            message=f"已提取第 {number} 楼周报，请核对后手动确认")
-        if not existing and topic_id not in result["weekly_updates"]:
+        update = weekly_payload(update)
+        STORE.queue_job(topic_id, "weekly", update, status="ready",
+                        message=f"已提取第 {number} 楼周报，请核对后手动确认")
+        if topic_id not in result["weekly_updates"]:
             result["weekly_updates"].append(topic_id)
 
 
