@@ -265,12 +265,13 @@ function jobStatusRow(j,grouped=false){
   const topic=String(j.topic_id||''), floor=String(j.payload?.post_number||'');
   const source=j.workflow==='weekly'&&/^[1-9]\d{0,14}$/.test(topic)&&/^[1-9]\d{0,8}$/.test(floor)?
     ` · <a href="https://talk.nervos.org/t/${topic}/${floor}" target="_blank" rel="noreferrer">第 ${floor} 楼 ↗</a>`:'';
-  const skip=j.workflow==='weekly'&&j.status==='needs_input';
+  const skip=j.workflow==='weekly'&&j.status==='needs_input'&&!j.weekly_overlap;
   const sub=grouped?'帖子':j.workflow+' ·';
   const key=esc(j.idempotency_key);
   return `<div class="item"><div><strong>${esc(title)}</strong><p class="muted"><small>${esc(sub)} ${esc(topic)}${source}${!grouped&&j.applicant?' · 申请人 '+esc(j.applicant):''}</small></p>
+    ${j.weekly_overlap?'<p>历史周报范围重叠，已保留原始记录。外部同步前需逐楼核对。</p>':''}
     <p>${esc(j.last_error||'')}</p><div>${(j.steps||[]).map(s=>tag(s.step+' · '+s.status)).join(' ')}${j.stale?tag('已被覆盖'):''}</div>
-    ${j.payload&&!j.stale&&!['verified','core_verified','ignored'].includes(j.status)?`<button class="load-job" data-key="${key}">载入修正</button>`:''}
+    ${j.payload&&!j.stale&&!j.weekly_overlap&&!['verified','core_verified','ignored'].includes(j.status)?`<button class="load-job" data-key="${key}">载入修正</button>`:''}
     ${skip||j.stale?`<button class="dismiss-job" data-key="${key}">${skip?'跳过此楼':'忽略'}</button>`:''}</div>${tag(j.status)}</div>`;
 }
 function jobCard(j){return jobStatusRow(j)}
