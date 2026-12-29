@@ -8,6 +8,7 @@ SECTIONS = {
     "projects": ["board", "timeline"],
     "meeting": ["meeting-items", "meetings"],
     "reply": ["draft", "review", "templates"],
+    "funds": ["funds"],
     "more": ["settings", "links", "knowledge", "notion", "audit"],
 }
 
@@ -35,11 +36,11 @@ class WorkspaceNavigation(unittest.TestCase):
         self.assertEqual(self.page.locator("#sectionNav [aria-current]").get_attribute("data-view"), view)
         self.assertEqual(self.page.locator(".view.active").count(), 1)
 
-    def test_original_pages_are_reachable_without_duplicate_routes(self):
+    def test_original_pages_and_ledger_are_reachable_without_duplicate_routes(self):
         p = self.page
         self.assertEqual(self.sections(), list(SECTIONS))
         self.assertEqual(p.locator("#nav button > span:first-of-type").all_text_contents(),
-                         ["工作台", "项目", "会议", "回复", "更多"])
+                         ["工作台", "项目", "会议", "回复", "资金", "更多"])
         self.assertEqual(p.locator("#sectionNav [data-view]").count(), sum(map(len, SECTIONS.values())))
         self.assertEqual(p.inner_text("[data-view=overview]"), "待办")
         for section, views in SECTIONS.items():
@@ -73,7 +74,7 @@ class WorkspaceNavigation(unittest.TestCase):
         self.assertEqual(self.sections(), ["desk", "projects"])
         self.assertEqual(self.tabs(), [])
         self.assertTrue(p.locator("#committeeTasks").is_hidden())
-        self.assertFalse(p.evaluate("['tasks','settings','review','meeting-items'].some(x=>switchView(x))"))
+        self.assertFalse(p.evaluate("['tasks','settings','funds','review','meeting-items'].some(x=>switchView(x))"))
         p.click("#nav [data-section=projects]")
         self.assertEqual(self.tabs(), ["board", "timeline"])
         p.click("#sectionNav [data-view=timeline]")

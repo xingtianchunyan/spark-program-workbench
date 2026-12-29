@@ -6,7 +6,7 @@
 const names=['agenda','minutes','review','panel'];
 const views=['meeting-items','meetings','review'];
 const sectionFor={overview:'desk','meeting-items':'meeting',meetings:'meeting',review:'reply'};
-const sectionNames={desk:'工作台',projects:'项目',meeting:'会议',reply:'回复',more:'更多'};
+const sectionNames={desk:'工作台',projects:'项目',meeting:'会议',reply:'回复',funds:'资金',more:'更多'};
 const titles=[['上会项目','调整事项后提交意见'],['会议纪要','查找原话和最终决议'],['审阅队列','对照、批注、完成审阅'],['扩展侧栏','跟随原帖，处理两类待办']];
 const launchers=()=>document.querySelectorAll('button[data-spark-tour]');
 let dialog, identity='', role='guest', surface, cleanup;
@@ -991,6 +991,7 @@ const sectionIcons={
  projects:'M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18',
  meeting:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 3v4m10-4v4M3 10h18M8 15h3',
  reply:'M20 5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1Z M3 6l9 7 9-7',
+ funds:'M20 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8H5a2 2 0 0 1-2-2M21 12h-6v4h6',
  more:'M5 12h.01M12 12h.01M19 12h.01'
 };
 const layout={

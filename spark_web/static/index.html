@@ -12,6 +12,7 @@
   <script src="/static/partial_settlement.js"></script>
   <link rel="stylesheet" href="/static/committee_tasks.css">
   <link rel="stylesheet" href="/static/writing_review.css">
+  <link rel="stylesheet" href="/static/funds_view.css">
   <link rel="stylesheet" href="/static/workspace.css">
 </head>
 <body>
@@ -22,6 +23,7 @@
   <button type="button" class="workspace-link" hidden data-section="projects" data-label="PROJECTS"><svg aria-hidden="true" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18"/></svg><span>项目</span></button>
   <button type="button" class="workspace-link" hidden data-section="meeting" data-label="MEETINGS"><svg aria-hidden="true" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 3v4m10-4v4M3 10h18M8 15h3"/></svg><span>会议</span></button>
   <button type="button" class="workspace-link" hidden data-section="reply" data-label="REPLIES"><svg aria-hidden="true" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" viewBox="0 0 24 24"><path d="M20 5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1Z M3 6l9 7 9-7"/></svg><span>回复</span><span id="reviewIndicators"><i id="reviewNavBadge" class="nav-badge" title="全部评审期内待我审阅的稿件" hidden></i></span></button>
+  <button type="button" class="workspace-link" hidden data-section="funds" data-label="FUNDS"><svg aria-hidden="true" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" viewBox="0 0 24 24"><path d="M20 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8H5a2 2 0 0 1-2-2M21 12h-6v4h6"/></svg><span>资金</span></button>
   <button type="button" class="workspace-link" hidden data-section="more" data-label="MORE"><svg aria-hidden="true" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg><span>更多</span></button>
 </nav>
 <details class="sidebar-foot" id="accountTools" open>
@@ -50,6 +52,7 @@
     <button type="button" class="nav-item" data-group="reply" data-view="draft" hidden>AI 起草</button>
     <button type="button" class="nav-item" data-group="reply" data-view="review" hidden>审阅队列</button>
     <button type="button" class="nav-item" data-group="reply" data-view="templates" hidden>回复模板</button>
+    <button type="button" class="nav-item" data-group="funds" data-view="funds" hidden>资金台账</button>
     <button type="button" class="nav-item" data-group="more" data-view="settings" hidden>设置</button>
     <button type="button" class="nav-item" data-group="more" data-view="links" hidden>常用链接</button>
     <button type="button" class="nav-item" data-group="more" data-view="knowledge" hidden>知识库</button>
@@ -207,6 +210,7 @@
     <div class="actions meeting-draft-actions"><button id="generateMeetingDrafts" class="primary">一键生成选中草稿</button><button id="openMeetingReview" hidden>进入待审队列</button><span id="meetingDraftProgress" class="muted" role="status"></span></div>
   </section>
 </section>
+<section class="view" id="view-funds"></section>
 <section class="view" id="view-links"><div id="linkGrid" class="link-grid"></div></section>
 <section class="view" id="view-knowledge"><div class="subtabs"><button class="active" data-kbtab="files">知识文件</button><button data-kbtab="chunks">知识块</button><button data-kbtab="ecosystem" hidden>生态项目</button><button data-kbtab="characters">人物角色</button><button data-kbtab="tone">措辞知识</button></div><div id="kb-files" class="kb-pane active split"><section class="panel list-pane"><div id="knowledgeList" class="menu-list"></div></section><section class="panel editor-pane"><div class="panel-head"><h2 id="knowledgeTitle">选择文件</h2><div><button id="rebuildIndex">🔧 重建索引</button><select hidden id="knowledgeScope" aria-label="检索使用范围" title="检索范围，资助档位规则独立加载"></select><button id="saveKnowledge" class="primary">保存</button></div></div><textarea id="knowledgeContent" class="output"></textarea></section></div><div id="kb-chunks" class="kb-pane split"><section class="panel list-pane"><select id="kbTagFilter"><option value="">全部标签</option></select><div id="kbChunkList" class="menu-list"></div></section><section class="panel editor-pane"><div class="panel-head"><h2 id="kbChunkTitle">选择知识块</h2><span id="kbChunkMeta" class="muted"></span></div><textarea id="kbChunkContent" class="output" readonly></textarea></section></div><div id="kb-ecosystem" class="kb-pane"><section class="panel">
   <h2>生态项目检索</h2>
@@ -814,7 +818,7 @@
   <div id="phraseCards"></div>
 </div>
 <section id="toast" class="toast" hidden></section><dialog id="aiDialog" aria-labelledby="aiTitle"></dialog><script src="/static/committee_ai.js"></script><script src="/static/talk_brief.js"></script><script src="/static/forum_scan.js"></script>
-<script src="/static/writing_review.js"></script><script src="/static/committee_tasks.js"></script>
+<script src="/static/writing_review.js"></script><script src="/static/committee_tasks.js"></script><script src="/static/funds_view.js"></script>
 <script src="/static/app.js"></script><script src="/static/review_phrases.js"></script>
 <script src="/static/publication_work.js"></script>
 <script src="/static/meeting_voice.js"></script>
