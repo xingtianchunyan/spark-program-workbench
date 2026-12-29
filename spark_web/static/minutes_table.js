@@ -1409,7 +1409,7 @@
       const action = el('div', 'wm-action');
       const oldMaterial=row.reconcile_mode==='late_round' && row.past_round;
       if (row.reconcile_required)status.append(el('span','wm-hint','请打开「跨周评审归并」复核'));
-      if (!oldMaterial && !row.reconcile_required && !row.continuation_week && (row.source === 'manual' ? options.canManage : options.canEdit)) {
+      if (!oldMaterial && !row.reconcile_required && !row.continuation_week && options.canEdit) {
         const edit = button('wm-edit', '编辑', () => editResolution(row, {
           context, onDirty:options.onDirty, onSave:fields => options.onEdit(row, fields)
         }));

@@ -450,7 +450,7 @@ def changed_vote(conn,topic,week):
     decided = conn.execute("SELECT outcome FROM async_minutes WHERE week=? AND topic_id=? ORDER BY id DESC LIMIT 1",
                            (week,topic)).fetchone()
     manual = any(business_records.meeting_topic(r) == topic and r.get("decision")
-                 for meeting in legacy.load_data().get("meetings", ())
+                 for meeting in legacy.decision_meetings(conn)
                  if business_records.date_week(meeting.get("date")) == week
                  for r in meeting.get("resolutions", ()))
     if (manual or decided and decided[0] or pair["has_decision"] or pair.get("reviewed_fingerprint")

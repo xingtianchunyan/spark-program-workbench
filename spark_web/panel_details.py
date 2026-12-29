@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import re
 
-from . import agenda_rounds, execution_context, execution_funds, legacy, live_meeting, meeting_agenda, project_focus, topic_titles
+from . import (agenda_rounds, committee_contract, execution_context, execution_funds, legacy,
+               live_meeting, meeting_agenda, project_focus, topic_titles)
 
 _TOPIC = re.compile(r"[1-9][0-9]{0,14}")
 _BUCKETS = live_meeting.BUCKETS
@@ -47,12 +48,13 @@ def choices(topics, rounds, cached, weekly):
     return [row for bucket in _BUCKETS for row in rows.values() if row["bucket"] == bucket]
 
 
-def remember_posts(conn, refreshed):
+def remember_posts(conn, refreshed, *, snapshots=None):
     """Keep at most the main post and last applicant post per topic across restarts."""
     stamp = refreshed.get("updated_at")
     if not stamp:
         return
-    snapshots = legacy.applicant_snapshot()
+    if snapshots is None:
+        snapshots = legacy.applicant_snapshot()
     for topic, signal in (refreshed.get("applicant_updates") or {}).items():
         if signal.get("bucket") not in _BUCKETS or not _TOPIC.fullmatch(topic):
             continue
@@ -141,7 +143,7 @@ def _weekly(row, topic):
     return dict(entries=entries)
 
 
-def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, records, meetings):
+def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, records, meetings, structured=False):
     """Use exact Talk IDs and cached committee evidence only. Never fetch arbitrary URLs."""
     current = [(phase, c) for phase, cards in (cached.get("items") or {}).items()
                if phase in _BUCKETS for c in cards if str(c.get("post_id")) == topic]
@@ -160,9 +162,12 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
                       or latest.get("week") == week and latest.get("roster"))
     when = week if is_current else max(latest.get("week", ""), max(reviews, default=""),
                                        historical[0] if historical else "") or week
+    cached_only = False
     if is_current:
         from . import review_calendar
-        when = review_calendar.input_routes(conn, week).get(topic, {}).get("week", week)
+        route = review_calendar.input_routes(conn, week).get(topic, {})
+        when = route.get("week", week)
+        cached_only = structured and when != week and route.get("cached_only", False)
     if when != week:
         info = agenda_rounds.read(conn, topic, when) or {}
     pre = reviews.get(when) or reviews.get(info.get("pre_week"))
@@ -182,7 +187,10 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
     author = next((s.get("author") or s.get("original_poster_username") for s in sources
                    if s.get("author") or s.get("original_poster_username")), "")
     # The regular card contains only a short preview. Never mix two topic revisions.
-    snapshot = legacy.applicant_snapshot().get(topic) or []
+    # Before the first sync of a new week, use only the owner's matching revision.
+    if cached_only:
+        card, signal, post, project = {}, {}, {}, {}
+    snapshot = [] if cached_only else legacy.applicant_snapshot().get(topic) or []
     by_floor = {item["floor"]: item["text"] for item in snapshot}
     floor = card.get("latest_op_floor") or signal.get("latest_op_floor") or info.get("floor")
     saved = {} if by_floor else _cached_posts(conn, topic, info, floor)
@@ -208,8 +216,16 @@ def detail(conn, *, topic, member, week, cached, board, weekly, pre_reviews, rec
     ledger = None
     if bucket == "in_progress" and is_current:
         ledger = execution_funds.overview(conn, topic, week=when, round_number=result["number"], meetings=meetings)
-        result["execution"] = execution_context.describe(conn, topic, when, meetings=meetings, overview=ledger)
-    result["focus"] = project_focus.build(conn, result, ledger, stale=card.get("stale"))
+        result["execution"] = execution_context.describe(
+            conn, topic, when, meetings=meetings, overview=ledger, current_week=week)
+    if structured:
+        # The legacy number falls back to 1 even without a synchronized round.
+        result["round_number"] = info.get("number")
+        if ledger and not result["round_number"]:
+            ledger = dict(ledger, approved_ckb="")
+        result["funds"] = committee_contract.funding(ledger)
+    result["focus"] = project_focus.build(conn, result, ledger, stale=cached_only or card.get("stale"),
+                                          structured=structured)
     return result
 
 

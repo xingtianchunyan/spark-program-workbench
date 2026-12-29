@@ -7,11 +7,9 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-
-from . import ai_usage
 from typing import Any
 
-from .config import setting
+from . import ai_usage
 
 
 TALK_ORIGIN = "https://talk.nervos.org"
@@ -169,25 +167,30 @@ def normalized_posts(topic: dict, after_post_number: int = 0) -> list[dict]:
 
 
 def _ai_endpoint() -> tuple[str, str, str]:
-    if setting("SPARK_AI_API_KEY"):
-        return ("https://api.siliconflow.cn/v1/chat/completions", setting("SPARK_AI_API_KEY"),
-                setting("SPARK_AI_MODEL", "deepseek-ai/DeepSeek-V3"))
-    if setting("SPARK_KIMI_API_KEY"):
-        return ("https://api.moonshot.cn/v1/chat/completions", setting("SPARK_KIMI_API_KEY"),
-                setting("SPARK_KIMI_MODEL", "moonshot-v1-8k"))
+    from .legacy import ai_credentials
+    provider, key, model = ai_credentials()
+    if key:
+        endpoint = "api.moonshot.cn" if provider == "kimi" else "api.siliconflow.cn"
+        return f"https://{endpoint}/v1/chat/completions", key, model
     raise RuntimeError("尚未在 .env 中配置 SPARK_AI_API_KEY 或 SPARK_KIMI_API_KEY")
 
 
 def ai_json(prompt: str) -> dict:
     endpoint, key, model = _ai_endpoint()
-    response = _request_json(endpoint, method="POST", payload={
-        "model": model,
-        "messages": [{"role": "system", "content": "Return one strict JSON object only."},
-                     {"role": "user", "content": prompt}],
-        "temperature": 0.1,
-    }, headers={"Authorization": f"Bearer {key}"}, timeout=120)
+    try:
+        response = _request_json(endpoint, method="POST", payload={
+            "model": model,
+            "messages": [{"role": "system", "content": "Return one strict JSON object only."},
+                         {"role": "user", "content": prompt}],
+            "temperature": 0.1,
+        }, headers={"Authorization": f"Bearer {key}"}, timeout=120)
+    except Exception:
+        # A provider may echo the bearer token in its error body.
+        raise RuntimeError("AI 提取失败，请核对当前模型、密钥或服务状态") from None
     ai_usage.record(response, "siliconflow" if "siliconflow" in endpoint else "kimi", model, prompt)
     content = response.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+    if key in content:
+        raise RuntimeError("AI 返回内容异常，已停止提取")
     match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", content, re.S)
     if match:
         content = match.group(1)

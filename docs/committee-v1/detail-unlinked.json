@@ -1,0 +1,153 @@
+{
+  "contract": "v1",
+  "member": "voter_a",
+  "can_vote": true,
+  "is_liaison": false,
+  "topic_id": "900",
+  "title": "Demo M1",
+  "week": "2026-12-23",
+  "bucket": "in_progress",
+  "author": "",
+  "body": "",
+  "update": "谢谢！",
+  "summary": "",
+  "warning": "",
+  "material_week": "2026-12-23",
+  "round_number": 1,
+  "floor": 9,
+  "archived": false,
+  "closed": false,
+  "focus": {
+    "code": "acceptance",
+    "scene": "验收",
+    "warning": "缺少约定开始日和实际首款日期，暂不推断逾期 · 未找到已核对的立项通知，请按发布原文补录固定总额和累计发放情况。未找到已确认的发放或拨款记录，请核对实付及已批未付金额，无则填 0",
+    "stale": false,
+    "items": [
+      {
+        "key": "current_request",
+        "label": "本轮申请",
+        "value": "请验收 M1 并拨付第二笔资金",
+        "floor": 7
+      },
+      {
+        "key": "acceptance_type",
+        "label": "验收类型",
+        "value": "阶段验收",
+        "floor": null
+      },
+      {
+        "key": "deliverables",
+        "label": "交付材料（待验）",
+        "value": "请验收 M1 并拨付第二笔资金。",
+        "floor": 7
+      },
+      {
+        "key": "followup",
+        "label": "跟进提示",
+        "value": "验收已有回复，请款仍待处理",
+        "floor": 7
+      },
+      {
+        "key": "update_agreement",
+        "label": "更新约定",
+        "value": "未记录",
+        "floor": null
+      }
+    ],
+    "funds": [
+      {
+        "key": "grant",
+        "label": "批准总额",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "payment_request",
+        "label": "本次申请",
+        "value": "待处理 · 请验收 M1 并拨付第二笔资金",
+        "floor": 7
+      },
+      {
+        "key": "suggestion",
+        "label": "本次拟批",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "reserved_ckb",
+        "label": "已批未付",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "paid_ckb",
+        "label": "实际已付",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "available_ckb",
+        "label": "可用余额",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "proof",
+        "label": "付款凭证",
+        "value": "未找到可展示的交易凭证",
+        "floor": null
+      }
+    ]
+  },
+  "execution": {
+    "scene": "milestone",
+    "suggested_scene": "milestone",
+    "reason": "验收已有回复，请款仍待处理",
+    "warning": "缺少约定开始日和实际首款日期，暂不推断逾期 · 未找到已核对的立项通知，请按发布原文补录固定总额和累计发放情况。未找到已确认的发放或拨款记录，请核对实付及已批未付金额，无则填 0",
+    "manual": false,
+    "needs_reply": true,
+    "waiting": false,
+    "payment_requested": true,
+    "request_floor": 7,
+    "request_hash": "bcc0309af2f7e852b6185e44c6762414ed46071a066f1f713618cae41964b497",
+    "primary_summary": "请验收 M1 并拨付第二笔资金",
+    "review_items": [
+      {
+        "kind": "payment",
+        "summary": "请验收 M1 并拨付第二笔资金",
+        "status": "open",
+        "scene": "milestone",
+        "resolution": "通过评审，请款仍待处理",
+        "floor": 7,
+        "origin_floor": null,
+        "reply_floor": 8,
+        "payment_floor": null,
+        "review_reply_floor": 8,
+        "funding_reply_floor": null,
+        "matters": {
+          "payment": "open",
+          "review": "handled"
+        }
+      }
+    ]
+  },
+  "funds": {
+    "grant_usd": null,
+    "grant_ckb": null,
+    "paid_ckb": null,
+    "reserved_ckb": null,
+    "available_ckb": null,
+    "approved_ckb": null,
+    "incomplete": false,
+    "proofs": [],
+    "warning": "未找到已核对的立项通知，请按发布原文补录固定总额和累计发放情况。未找到已确认的发放或拨款记录，请核对实付及已批未付金额，无则填 0"
+  },
+  "opinions": [],
+  "history": [
+    {
+      "week": "2026-12-23",
+      "outcome": "",
+      "text": ""
+    }
+  ]
+}

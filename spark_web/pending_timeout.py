@@ -157,7 +157,7 @@ def recorded(conn, topic, data, meetings=None):
     """Only compare decisions during this period of waiting, not earlier applications."""
     from . import business_records, legacy
     if meetings is None:
-        meetings = legacy.load_data().get("meetings", [])
+        meetings = legacy.decision_meetings(conn)
     after = business_records.date_week(data["requested_at"])
     final = ("通过", "有条件通过", "拒绝", DECISION)
     for m in meetings:

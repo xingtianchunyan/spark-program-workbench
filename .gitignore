@@ -37,3 +37,5 @@ current_access.txt
 tools/cloudflared.exe
 /spark_web/static/wallet-auth.js
 /spark_web/wallet-auth-verify.cjs
+
+.personal-ai/

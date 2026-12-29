@@ -1,0 +1,338 @@
+{
+  "not_imported": {
+    "state": "not_imported",
+    "revision": "",
+    "policy": {
+      "settlement_asset": "CKB",
+      "historical_assets": [
+        "USDI",
+        "USDT"
+      ],
+      "conversion_path": [
+        "USDI",
+        "USDT",
+        "CKB"
+      ],
+      "conversion_basis": "committee_statement",
+      "derive_balance_from_conversion": false,
+      "posting_allowed": false,
+      "payment_execution": "external",
+      "payment_authorized": false
+    },
+    "batch": null,
+    "projects": {},
+    "issues": [],
+    "counts": {
+      "open": 0,
+      "disputed": 0,
+      "confirmed": 0
+    }
+  },
+  "ready": {
+    "state": "ready",
+    "revision": "0cc4f11e1741c358c8a44dac5dfd730c36b229734907680d05f1b4c8ce625c52",
+    "policy": {
+      "settlement_asset": "CKB",
+      "historical_assets": [
+        "USDI",
+        "USDT"
+      ],
+      "conversion_path": [
+        "USDI",
+        "USDT",
+        "CKB"
+      ],
+      "conversion_basis": "committee_statement",
+      "derive_balance_from_conversion": false,
+      "posting_allowed": false,
+      "payment_execution": "external",
+      "payment_authorized": false
+    },
+    "batch": {
+      "differences": 1,
+      "digest": "dd9d6b01c8309b3aac00c8a36183408a1315ff06789d7d83250eb72b2a60e9c9",
+      "fee_warning_shannons": 100000000,
+      "max_block": 15,
+      "registry_digest": "e9a866c3287985f82a551f9b43e8b1bf9a9061ed031a939d99c5867fdee1c383",
+      "roundings": 1,
+      "transactions": 3,
+      "unregistered_wallets": 0
+    },
+    "projects": {
+      "1": {
+        "advances": {
+          "ckb": "0",
+          "count": 0,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "balance_ckb": "799.999965",
+        "change": {
+          "ckb": "799.999965",
+          "count": 1,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "external_deposits": {
+          "ckb": "0",
+          "count": 0,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "fees_ckb": "0.000035",
+        "first_payment": {
+          "actual_ckb": "200",
+          "announced_ckb": "199.6",
+          "difference_ckb": "0.4",
+          "index": 0,
+          "rounded": true,
+          "tx_hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "funding": {
+          "ckb": "1000",
+          "count": 1,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "grant_ckb": "1000",
+        "paid": {
+          "ckb": "200",
+          "count": 1,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "refund": {
+          "ckb": "0",
+          "count": 0,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "reserve_ckb": "0",
+        "round_id": "1",
+        "unassigned": {
+          "ckb": "0",
+          "count": 0,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "wallet": "ckb1qrg6n7rh4mfltcruh8zjkcdtjmgx7fg2u6yre3ls5fprmvyhdlyzzqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygawrzu4"
+      }
+    },
+    "issues": [
+      {
+        "code": "amount_difference",
+        "detail": {
+          "kind": "usage",
+          "observed_amount": "200",
+          "observed_asset": "CKB",
+          "original_amount": "90",
+          "original_asset": "CKB",
+          "source_id": "use1"
+        },
+        "index": 0,
+        "issue_id": "418ff6108ff50e7f6aaad3717d5aeb7944d969ec8e2cf36df023d2ee34dd8d72",
+        "topic_id": "1",
+        "tx_hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "status": "open",
+        "history": []
+      },
+      {
+        "code": "closed_with_balance",
+        "detail": {
+          "balance_ckb": "799.999965",
+          "status": "Closure"
+        },
+        "index": null,
+        "issue_id": "93c320e6117b68739e771eb11dd994afee1cfd1a3c509b368350359397561faa",
+        "topic_id": "1",
+        "tx_hash": "",
+        "status": "open",
+        "history": []
+      },
+      {
+        "code": "missing_history_reference",
+        "detail": {
+          "amount": "200",
+          "asset": "CKB",
+          "block": 15
+        },
+        "index": 0,
+        "issue_id": "b8e9a6d10110d5b0a162c7eabae62e7ca45cc08aea11e952886700ce94e51a7a",
+        "topic_id": "1",
+        "tx_hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "status": "open",
+        "history": []
+      }
+    ],
+    "counts": {
+      "open": 3,
+      "disputed": 0,
+      "confirmed": 0
+    }
+  },
+  "post": {
+    "revision": "0cc4f11e1741c358c8a44dac5dfd730c36b229734907680d05f1b4c8ce625c52",
+    "issue_id": "418ff6108ff50e7f6aaad3717d5aeb7944d969ec8e2cf36df023d2ee34dd8d72",
+    "action": "dispute",
+    "reason": "演示数据，待核对原始凭证"
+  },
+  "reply": {
+    "revision": "12f702ecc066e2f7924ef2826e6eaabb08e85dd93e54e1902f4150c0aabf9f2e",
+    "issue_id": "418ff6108ff50e7f6aaad3717d5aeb7944d969ec8e2cf36df023d2ee34dd8d72",
+    "status": "disputed",
+    "posting_allowed": false
+  },
+  "refreshed": {
+    "state": "ready",
+    "revision": "12f702ecc066e2f7924ef2826e6eaabb08e85dd93e54e1902f4150c0aabf9f2e",
+    "policy": {
+      "settlement_asset": "CKB",
+      "historical_assets": [
+        "USDI",
+        "USDT"
+      ],
+      "conversion_path": [
+        "USDI",
+        "USDT",
+        "CKB"
+      ],
+      "conversion_basis": "committee_statement",
+      "derive_balance_from_conversion": false,
+      "posting_allowed": false,
+      "payment_execution": "external",
+      "payment_authorized": false
+    },
+    "batch": {
+      "differences": 1,
+      "digest": "dd9d6b01c8309b3aac00c8a36183408a1315ff06789d7d83250eb72b2a60e9c9",
+      "fee_warning_shannons": 100000000,
+      "max_block": 15,
+      "registry_digest": "e9a866c3287985f82a551f9b43e8b1bf9a9061ed031a939d99c5867fdee1c383",
+      "roundings": 1,
+      "transactions": 3,
+      "unregistered_wallets": 0
+    },
+    "projects": {
+      "1": {
+        "advances": {
+          "ckb": "0",
+          "count": 0,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "balance_ckb": "799.999965",
+        "change": {
+          "ckb": "799.999965",
+          "count": 1,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "external_deposits": {
+          "ckb": "0",
+          "count": 0,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "fees_ckb": "0.000035",
+        "first_payment": {
+          "actual_ckb": "200",
+          "announced_ckb": "199.6",
+          "difference_ckb": "0.4",
+          "index": 0,
+          "rounded": true,
+          "tx_hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "funding": {
+          "ckb": "1000",
+          "count": 1,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "grant_ckb": "1000",
+        "paid": {
+          "ckb": "200",
+          "count": 1,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "refund": {
+          "ckb": "0",
+          "count": 0,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "reserve_ckb": "0",
+        "round_id": "1",
+        "unassigned": {
+          "ckb": "0",
+          "count": 0,
+          "token_capacity_ckb": "0",
+          "usdi": "0"
+        },
+        "wallet": "ckb1qrg6n7rh4mfltcruh8zjkcdtjmgx7fg2u6yre3ls5fprmvyhdlyzzqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygawrzu4"
+      }
+    },
+    "issues": [
+      {
+        "code": "amount_difference",
+        "detail": {
+          "kind": "usage",
+          "observed_amount": "200",
+          "observed_asset": "CKB",
+          "original_amount": "90",
+          "original_asset": "CKB",
+          "source_id": "use1"
+        },
+        "index": 0,
+        "issue_id": "418ff6108ff50e7f6aaad3717d5aeb7944d969ec8e2cf36df023d2ee34dd8d72",
+        "topic_id": "1",
+        "tx_hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "status": "disputed",
+        "history": [
+          {
+            "id": "12f702ecc066e2f7924ef2826e6eaabb08e85dd93e54e1902f4150c0aabf9f2e",
+            "actor": "demo",
+            "action": "dispute",
+            "evidence": "",
+            "from_state": "open",
+            "issue_id": "418ff6108ff50e7f6aaad3717d5aeb7944d969ec8e2cf36df023d2ee34dd8d72",
+            "reason": "演示数据，待核对原始凭证",
+            "to_state": "disputed"
+          }
+        ]
+      },
+      {
+        "code": "closed_with_balance",
+        "detail": {
+          "balance_ckb": "799.999965",
+          "status": "Closure"
+        },
+        "index": null,
+        "issue_id": "93c320e6117b68739e771eb11dd994afee1cfd1a3c509b368350359397561faa",
+        "topic_id": "1",
+        "tx_hash": "",
+        "status": "open",
+        "history": []
+      },
+      {
+        "code": "missing_history_reference",
+        "detail": {
+          "amount": "200",
+          "asset": "CKB",
+          "block": 15
+        },
+        "index": 0,
+        "issue_id": "b8e9a6d10110d5b0a162c7eabae62e7ca45cc08aea11e952886700ce94e51a7a",
+        "topic_id": "1",
+        "tx_hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "status": "open",
+        "history": []
+      }
+    ],
+    "counts": {
+      "open": 2,
+      "disputed": 1,
+      "confirmed": 0
+    }
+  }
+}

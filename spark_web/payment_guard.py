@@ -112,7 +112,7 @@ def _other_settlement(conn, group, tx, meetings):
     topics = {topic for topic, in conn.execute("""SELECT DISTINCT topic_id FROM async_minutes
               WHERE outcome<>'' AND instr(lower(opinions), ?)""", (tx,))}
     if meetings is None:
-        meetings = legacy.load_data().get("meetings", ())
+        meetings = legacy.decision_meetings(conn)
     for meeting in meetings:
         if not meeting.get("automatic"):
             for row in meeting.get("resolutions") or ():

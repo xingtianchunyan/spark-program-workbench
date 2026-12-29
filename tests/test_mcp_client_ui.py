@@ -52,6 +52,7 @@ class McpSettings(unittest.TestCase):
 
     def settings(self):
         self.page.goto(self.base)
+        self.page.click('#nav [data-section=more]')
         self.page.locator('.nav-item[data-view="settings"]').click()
         self.page.locator("#aiAccess").wait_for()
 

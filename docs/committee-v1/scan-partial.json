@@ -1,0 +1,20 @@
+{
+  "contract": "v1",
+  "member": "voter_a",
+  "is_liaison": false,
+  "can_vote": true,
+  "scan": {
+    "running": false,
+    "has_snapshot": true,
+    "snapshot_at": "2026-12-27T10:50:00+00:00",
+    "last_source": "manual",
+    "last_status": "partial",
+    "snapshot_updated": true,
+    "last_full_at": "2026-12-27T10:50:14+00:00",
+    "last_full_status": "partial",
+    "last_full_snapshot_updated": true,
+    "schedule_reason": "outside_hours",
+    "client_online": true,
+    "next_eligible_at": "2026-12-28T08:00:00+08:00"
+  }
+}

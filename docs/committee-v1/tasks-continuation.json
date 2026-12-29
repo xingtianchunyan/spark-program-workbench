@@ -1,0 +1,42 @@
+{
+  "contract": "v1",
+  "member": "voter_c",
+  "can_vote": true,
+  "is_liaison": false,
+  "week": "2026-12-23",
+  "tasks": {
+    "vote": [
+      {
+        "topic_id": "505",
+        "title": "New 505",
+        "week": "2026-12-16",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "核对材料并表决",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-23",
+        "continuation": "继续核对 2026-12-16 周的原评审材料",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "target": {
+          "type": "project",
+          "topic_id": "505",
+          "week": "2026-12-16",
+          "round_number": 1
+        }
+      }
+    ],
+    "review": [],
+    "waiting": [],
+    "followup": [],
+    "reviewed": []
+  }
+}

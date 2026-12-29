@@ -18,8 +18,6 @@ _DATA_FILES = (
     "spark_pre_review_reference.json",
     "chain_scan_cache.json",
     "project_wallets.json",
-    "notion_workspace.json",
-    "notion_preview.json",
     "spark_program_knowledge_base.md",
     "pre_review_analysis_last.md",
 )
@@ -112,7 +110,11 @@ def database_summary(path, *, require_schema=True):
 
 def check_state(folder):
     from . import legacy
-    legacy.read_task_data(folder / "spark_task_data.json")
+    from . import decision_store, fund_ledger, history_store
+    fund_ledger.validate_file(folder / "spark_workbench.db")
+    history_store.validate_file(folder / "spark_workbench.db")
+    data = legacy.read_task_data(folder / "spark_task_data.json")
+    decision_store.validate_file(folder / "spark_workbench.db", data.get("meetings", []), history=True)
     tracking = folder / "project_tracking.json"
     if tracking.exists():
         value = json.loads(tracking.read_text(encoding="utf-8"))

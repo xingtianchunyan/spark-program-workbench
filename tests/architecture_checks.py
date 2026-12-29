@@ -306,7 +306,10 @@ if __name__ == "__main__":
         env = {k: os.environ[k] for k in ("PATH","SYSTEMROOT","TEMP","TMP","HOME","USERPROFILE","LANG")
                if k in os.environ}
         with patch.dict(os.environ, {**env, "SPARK_DATA_DIR":str(ROOT)}, clear=True):
-            from spark_web import (server, storage, legacy, config, weekly_minutes, review_calendar,
+            # The entire isolated process uses fake_config above and denies all network access.
+            from spark_web import config
+            config.NOTION_ENABLED = True
+            from spark_web import (server, storage, legacy, weekly_minutes, review_calendar,
                     agenda_rounds, project_tracking, mcp_tools, mcp_weekly, workflows,
                     review_publication as publication)
             print(f"Offline workbench checks | v{config.BUILD_VERSION}", flush=True)

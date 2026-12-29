@@ -6,7 +6,7 @@ import json
 import re
 
 from . import agenda_rounds, agenda_status, live_meeting, notice_scope, topic_titles, weekly_minutes, weekly_roster, settlement
-from . import pending_timeout
+from . import config, pending_timeout
 from .execution_decisions import FUNDING, INTERIM, REPLY_FIELDS, reply_options_key
 from .execution_scenes import SETTLEMENT
 from .meeting_agenda import opinion_snapshot, week_start, VOTING_MEMBERS
@@ -522,7 +522,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             if row.get("continuation_week"):
                 continue
             if row.get("phase") == "in_progress" and when == target:
-                evidence = execution_context.describe(conn, topic, when, meetings=meetings)
+                evidence = execution_context.describe(conn, topic, when, meetings=meetings, current_week=current_week)
                 row["execution"] = evidence
                 if evidence.get("has_evidence"):
                     row["needs_reply"] = bool(evidence.get("needs_reply"))
@@ -651,7 +651,7 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
             row.pop("needs_reply", None)
         drafted = decision_drafts(row)
         if (no_reply or drafted or row.get("prior_publication") or row.get("earlier_request")
-                or row.get("terminal_stage")):
+                or row.get("terminal_stage") or evidence.get("terminal")):
             row.pop("needs_reply", None)
         if (active and not row.get("prior_publication") and not row.get("timeout_invalid") and (row["formal"] or
                 not row.get("origin_week") and row["outcome"] and not row.get("requires_discussion")
@@ -688,7 +688,10 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 payload = [row["topic_id"], row["pending_timeout"]["key"], task]
             key = "record_done:" + hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
             if key not in done:
-                row["task_keys"][task] = key
+                # Historical completion keys include the original wording. Change
+                # only the displayed label so switching modes never reopens work.
+                label = task if config.NOTION_ENABLED else task.removesuffix("及 Notion")
+                row["task_keys"][label] = key
         row["tasks"] = list(row["task_keys"])
         if row.get("continuation_week"):
             row.update(needs_reply=False, followup_required=False, tasks=[], task_keys={})

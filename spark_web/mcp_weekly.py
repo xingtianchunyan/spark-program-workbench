@@ -51,7 +51,7 @@ def _pre_reviews(conn):
 
 def snapshot(conn):
     """Internal only. Same cached inputs, voting rules, order and draft gates as the web page."""
-    meetings = [dict(m) for m in legacy.load_data().get("meetings", []) if isinstance(m, dict)]
+    meetings = [dict(m) for m in legacy.decision_meetings(conn) if isinstance(m, dict)]
     records = business_records.project(None, meetings, _pre_reviews(conn), project_tracking.load(),
                                        connection=conn, board=legacy.load_cache(), current_week=mcp_tools.current())
     groups = minutes_view.build(meetings, records, memos=minutes_edit.memos(conn))
@@ -116,6 +116,8 @@ def _item(week, row, record, *, full=False):
     result = mcp_tools.pick(row, "topic_id phase source status selectable confirmable past_round needs_reply majority continuation_week decision_saved_at")
     result.update(mcp_tools.pick(row, "reconciled_week reconcile_required reconcile_mode material_floor material_at"))
     result.update(mcp_tools.pick(row, "terminal_stage followup_floor followup_reason followup_deferred published_floors first_notices"))
+    if active:
+        mcp_tools.focus_open_question(result, record)
     if active and week == mcp_tools.current():
         result.update(mcp_tools.pick(record, "review_optional agenda_label agenda_hint"))
     if active and row.get("pending_timeout") and record.get("pending_timeout"):

@@ -736,7 +736,7 @@ def _plain(value: Any) -> str:
 
 def _page_property(page: dict, name: str) -> Any:
     """不依赖 notion.property_value 的属性读取（兼容 FakeNotion 的归一化结构）。"""
-    from .notion import property_value
+    from .archive_fields import property_value
     try:
         return property_value(page, name)
     except Exception:
@@ -834,7 +834,7 @@ def scan_main(notion: Any, config: dict, rpc: ChainRPC | None = None,
     existing = read_transactions_rows(notion, config)
     known_projects = read_project_wallets(notion, config)
 
-    from .notion import values_match
+    from .archive_fields import values_match
     withdrawal = config["select_values"]["withdrawal"]
     deposit = config["select_values"]["deposit"]
     missing, mismatched = [], []
@@ -905,7 +905,7 @@ def apply_main(notion: Any, config: dict, records: list[dict],
     人工记账语义。因此同一 tx_hash 已存在时，即使字段不一致也仅报告 preserved，
     不把自动推导值写回 Notion。
     """
-    from .notion import values_match
+    from .archive_fields import values_match
     existing = read_transactions_rows(notion, config)
     known_projects = read_project_wallets(notion, config)
     withdrawal = config["select_values"]["withdrawal"]
@@ -980,7 +980,7 @@ def _plain_items_text(items: Any) -> str:
 def _verify_row(notion: Any, page_id: str | None, properties: dict) -> None:
     if not page_id:
         raise ChainError("写入后未返回页面 id")
-    from .notion import values_match
+    from .archive_fields import values_match
     page = notion.retrieve_page(page_id)
     conflicts = {}
     for name, wanted in properties.items():

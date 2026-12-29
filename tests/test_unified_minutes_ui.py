@@ -48,6 +48,7 @@ class WeeklyPage(unittest.TestCase):
         p.set_default_timeout(5000)
         p.goto(self.base)
         p.locator('#meetingList button[data-week]').wait_for(state='attached')
+        p.click('#nav [data-section=meeting]')
         p.locator('.nav-item[data-view=meetings]').click()
         p.locator('.wm-row').first.wait_for()
 
@@ -58,8 +59,32 @@ class WeeklyPage(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
+    def confirm_offline_payment(self, expected_ckb):
+        p = self.page
+        prompt = p.locator('#offlineMinutes')
+        prompt.wait_for()
+        self.assertIn(expected_ckb + " CKB", prompt.inner_text())
+        self.assertNotIn('PRIVATE', prompt.inner_text())
+        prompt.locator('[name=held_on]').fill('2026-12-15')
+        prompt.locator('[name=source]').fill('结项复核会')
+        prompt.locator('[name=reason]').fill('核对剩余额度，两位委员同意结项和补发')
+        prompt.locator('[name=participants]').first.check()
+        prompt.locator('[name=participants]').nth(1).check()
+        prompt.locator('[type=submit]').click()
+
     def row(self, name):
         return self.page.locator('.wm-row').filter(has=self.page.locator('.wm-toggle', has_text=name))
+
+    def test_expanded_decision_guide_fits_the_meeting_page(self):
+        p = self.page
+        guide = p.locator('#view-meetings .week-guide')
+        guide.locator('summary').click()
+        self.assertTrue(guide.locator('table').is_visible())
+        for width in (320, 390, 768, 1024, 1180, 1366):
+            with self.subTest(width=width):
+                p.set_viewport_size(dict(width=width, height=800))
+                self.assertTrue(guide.evaluate("el=>el.scrollWidth<=el.clientWidth+1"))
+                self.assertTrue(p.evaluate("document.documentElement.scrollWidth<=innerWidth+1"))
 
     def test_minutes_follows_agenda_in_committee_navigation(self):
         nav = self.page.locator(".nav-item[data-view]")
@@ -68,6 +93,80 @@ class WeeklyPage(unittest.TestCase):
         start = order.index("meeting-items")
         self.assertEqual(order[start:start + 4], ["meeting-items", "meetings", "draft", "review"])
         self.assertTrue(self.page.locator("#view-meetings").is_visible())
+
+    def open_as_member(self, role="operator"):
+        with self.fixture.store.transaction() as db:
+            db.execute("UPDATE users SET role=?,forum_username=? WHERE username='operator'", (role, api.A))
+        p = self.page
+        p.reload()
+        p.click('#nav [data-section=meeting]')
+        p.locator('.nav-item[data-view=meetings]').click()
+        p.locator('.wm-row').first.wait_for()
+        self.assertFalse(p.evaluate('state.can_confirm_week'))
+
+    def test_member_can_download_a_proposal_but_cannot_record_an_approval(self):
+        p = self.page
+        with self.fixture.store.transaction() as db:
+            api.agenda_rounds.sync(db, api.WEEK, {"505": dict(title="Project 505", bucket="pending")},
+                                   [], api.server.utcnow())
+        self.fixture.vote("505", "通过", "个人意见", members=(api.A,))
+        self.open_as_member()
+        self.assertTrue(p.locator('#importMeetings').is_hidden())
+        self.assertTrue(p.locator('#meetingEditor').is_hidden())
+        self.assertEqual(p.locator('.wm-edit,.wm-confirm').count(), 0)
+        self.assertTrue(self.row('Alpha').locator('.wm-select').is_enabled())
+        original = self.row('505').locator('.wm-state').inner_text()
+        self.assertIn('待表决', original)
+        writes = []
+        def capture_write(request):
+            path = urlsplit(request.url).path
+            if request.method in ('POST', 'DELETE') and not path.startswith('/api/client/'):
+                writes.append(path)
+        p.on('request', capture_write)
+        p.locator('#newMeeting').click()
+        self.assertIn("联络员", p.locator('#minutesDraftHint').inner_text())
+        p.locator('#stageResolution').click()
+        p.locator('.wm-project-input').fill('Project 505')
+        p.locator('.wm-main').fill('https://talk.nervos.org/t/505')
+        p.locator('.wm-decision').select_option('通过')
+        p.locator('.wm-budget').fill('100')
+        p.locator('.wm-save').click()
+        with p.expect_download() as file:
+            p.locator('#confirmImportMeeting').click()
+        text = file.value.path().read_text("utf-8")
+        for term in ('未经确认', 'Project 505', '100', '通过'):
+            self.assertIn(term, text)
+        p.locator('#cancelImportMeeting').click()
+        self.assertEqual(writes, [])
+        self.assertEqual(self.row('505').locator('.wm-state').inner_text(), original)
+        self.assertEqual(self.fixture.app.data["meetings"], [self.fixture.manual])
+
+    def test_member_text_preview_and_viewer_controls(self):
+        p = self.page
+        self.open_as_member()
+        p.locator('#importMeetingText').click()
+        p.locator('#importMeetingRaw').fill("2026.12.14 委员会决议纪要\n1. Other: 通过，批准 500 USD")
+        p.locator('#parseRegex').click()
+        p.locator('#importResolutions strong', has_text='Other').wait_for()
+        self.assertIn('下载本地草案', p.locator('#confirmImportMeeting').inner_text())
+        self.assertEqual(self.fixture.app.data["meetings"], [self.fixture.manual])
+        p.once("dialog", lambda d: d.accept())
+        p.locator('#cancelImportMeeting').click()
+        self.open_as_member('viewer')
+        for selector in ['#newMeeting', '#importMeetingText', '#weeklyAll', '#weeklyGenerate']:
+            self.assertTrue(p.locator(selector).is_disabled())
+        self.assertTrue(p.locator('#meetingEditor').is_hidden())
+
+    def test_missing_capability_and_empty_week_never_enable_formal_writes(self):
+        p = self.page
+        # Supersede the refresh started by opening this page before simulating
+        # a response from an older server that omits the capability.
+        p.evaluate("() => { recordRequest++; delete state.can_confirm_week; renderMeetings() }")
+        self.assertEqual(p.locator('.wm-edit,.wm-confirm').count(), 0)
+        self.assertTrue(p.locator('#meetingEditor').is_hidden())
+        p.evaluate("() => { state.weeks=[]; renderMeetings() }")
+        self.assertTrue(p.locator('#importMeetings').is_hidden())
+        self.assertTrue(p.locator('#newMeeting').is_enabled())
 
     def test_cross_source_selection_review_and_export(self):
         p = self.page

@@ -258,7 +258,7 @@ class FundingImportHTTP(unittest.TestCase):
         self.enterContext(patch.object(legacy, "save_data", side_effect=app.app.data.update))
 
         source = dict(date=WEEK, resolutions=[record(project="Demo")])
-        status, saved = app.call("/api/meetings", source)
+        status, saved = app.submit_offline("/api/meetings", source)
         self.assertEqual(status, 200, saved)
         self.assertEqual(saved["resolutions"][0]["payout_ckb"], "80000")
         self.assertEqual(app.call("/api/meetings", source)[0], 400)
@@ -273,6 +273,6 @@ class FundingImportHTTP(unittest.TestCase):
         self.assertEqual(app.call("/api/legacy/section", imported)[0], 400)
         self.assertEqual(app.app.data["meetings"][-1], saved)
         newer["reserved_ckb"] = "80000"
-        status, result = app.call("/api/legacy/section", imported)
+        status, result = app.submit_offline("/api/legacy/section", imported)
         self.assertEqual(status, 200, result)
         self.assertEqual(app.app.data["meetings"][-1]["resolutions"][0]["payout_ckb"], "40000")

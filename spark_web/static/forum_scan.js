@@ -7,6 +7,11 @@
     hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   const time=iso=>iso&&Number.isFinite(Date.parse(iso))?beijing.format(new Date(iso)):'';
   const canScan=()=>['operator','administrator','approver'].includes(state?.session?.role);
+  // Stored scan messages can predate the removal of the sync page.
+  function displayStatus(value){
+    return state?.config?.notion_enabled===false?
+      value.replaceAll('请核对任务和同步记录','请核对待办和审计记录'):value;
+  }
   function render(){
     const v=state?.refresh_status;
     const guest=!state?.session||isGuest();
@@ -18,7 +23,7 @@
       node.setAttribute('aria-busy',String(!!busy));
     }
     globalButton.textContent=pending||v?.running?'正在扫描…':'扫描新提案和更新';
-    if(!readOnly)globalButton.title='扫描论坛并准备本地任务，不向 Notion 写入';
+    if(!readOnly)globalButton.title=state?.config?.notion_enabled===false?'扫描论坛并更新本地资料':'扫描论坛并准备本地任务，不向 Notion 写入';
     box.hidden=guest||(!v&&!offline&&!pending);
     if(box.hidden)return;
     const schedule=v?.schedule||{}, last=time(v?.last_success_at);
@@ -30,7 +35,7 @@
     if(offline)lines.push('当前页面保留断线前的结果。恢复连接后请展开此处核对。');
     if(busy)lines.push('扫描进行中，完成前保留已有结果。');
     else if(v?.last_status==='failed'||v?.last_status==='partial'){
-      lines.push((time(v.last_failure_at)||'最近一次')+' · '+(v.last_error||'部分步骤未完成，请核对同步记录。'));
+      lines.push((time(v.last_failure_at)||'最近一次')+' · '+(v.last_error||'部分步骤未完成，请核对扫描记录。'));
     }
     const why={busy:'正在扫描',no_client:'等待工作台网页在线',outside_hours:'当前不在扫描时段',
       cooldown:'等待下一次检查',ready:'已满足扫描条件'};
@@ -39,7 +44,7 @@
       lines.push([why[schedule.reason],time(schedule.next_eligible_at)&&'最早 '+time(schedule.next_eligible_at)].filter(Boolean).join(' · '));
     }
     lines.push('更新时间线只扫描论坛。更新跟帖只检查已知项目。');
-    el('scanInfo').textContent=lines.join('\n');
+    el('scanInfo').textContent=displayStatus(lines.join('\n'));
     if(v?.running&&!pending&&!offline)watch();
   }
   function watch(){
@@ -74,14 +79,17 @@
       timeline?'时间线已更新，共 '+(v.timeline||[]).length+' 条。':'论坛扫描完成，共 '+(v.scanned??'—')+' 条。';
     const lines=[headline];
     if(v.status==='busy')return headline;
-    if(changed&&!timeline){
+    if(changed&&!timeline&&Array.isArray(v.intake)){
+      lines.push('采集主题 '+v.intake.length+' · 上会材料更新 '+(v.agenda_updates||[]).length+
+        ' · 新项目 '+(v.new_projects||[]).length+' · 状态迁移 '+(v.transitions||[]).length);
+    }else if(changed&&!timeline){
       lines.push('新项目 '+(v.new_projects||[]).length+' · 周更 '+(v.weekly_updates||[]).length+
         ' · 状态迁移 '+(v.transitions||[]).length+' · 新任务 '+(v.auto_tasks||[]).length);
-      lines.push('未写入 Notion。同步作业需在同步页逐项核对并确认。');
+      if(state?.config?.notion_enabled!==false)lines.push('未写入 Notion。同步作业需在同步页逐项核对并确认。');
     }
     if(v.message&&v.status!=='ok')lines.push(v.message);
-    if(v.errors?.length)lines.push(v.errors.slice(0,3).map(e=>typeof e==='string'?e:e.message||e.error||'请查看同步记录').join('\n'));
-    return lines.join('\n');
+    if(v.errors?.length)lines.push(v.errors.slice(0,3).map(e=>typeof e==='string'?e:e.message||e.error||'请查看扫描记录').join('\n'));
+    return displayStatus(lines.join('\n'));
   }
   async function run(timeline){
     if(pending||state?.refresh_status?.running)return;

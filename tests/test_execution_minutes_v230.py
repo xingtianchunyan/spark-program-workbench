@@ -7,7 +7,7 @@ from unittest.mock import patch
 import test_committee_mcp as agent
 import test_mcp_weekly as fixture
 import test_unified_minutes_api as http
-from spark_web import (agenda_rounds, business_records, execution_context, legacy, mcp_weekly,
+from spark_web import (agenda_rounds, config, business_records, execution_context, legacy, mcp_weekly,
                        minutes_brief, minutes_edit, weekly_roster)
 
 
@@ -87,12 +87,12 @@ class ExecutionMinutes(TestCase):
     def test_completion_and_termination_same_amount_have_distinct_followups(self):
         self.edit(**dict(PAID, review_scene="final", decision="部分通过并结项", milestone_id=""))
         item, = self.f.read(mcp_weekly.rows)["items"]
-        self.assertIn("核对结项记录及 Notion", item["followups"])
+        self.assertIn("核对结项记录及 Notion" if config.NOTION_ENABLED else "核对结项记录", item["followups"])
         self.assertEqual(item["payout_ckb"], "1600")
         self.edit(**dict(PAID, decision="关停并部分拨款", note="交付不满足验收约定。"))
         changed, = self.f.read(mcp_weekly.rows)["items"]
-        self.assertIn("核对关停记录及 Notion", changed["followups"])
-        self.assertNotIn("核对结项记录及 Notion", changed["followups"])
+        self.assertIn("核对关停记录及 Notion" if config.NOTION_ENABLED else "核对关停记录", changed["followups"])
+        self.assertNotIn("核对结项记录及 Notion" if config.NOTION_ENABLED else "核对结项记录", changed["followups"])
         self.assertEqual(changed["payout_ckb"], item["payout_ckb"])
 
     def test_signal_overrides_legacy_floor_until_real_supplement(self):
@@ -230,7 +230,7 @@ class ExecutionEditHTTP(TestCase):
                                     [], http.server.utcnow())
         endpoint = "/api/weekly-minutes/edit"
         payload = dict(f.ref(f.rows()[TOPIC]), week=WEEK, **PAID)
-        self.assertEqual(f.call(endpoint, payload)[0], 200)
+        self.assertEqual(f.submit_offline(endpoint, payload)[0], 200)
         row = f.rows()[TOPIC]
         self.assertEqual(row["payout_ckb"], "1600")
         self.assertEqual(f.call(endpoint, payload)[0], 409)

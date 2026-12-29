@@ -846,14 +846,12 @@ def call_ai_api(provider, api_key, prompt, model=None, timeout=90):
         content = result.get("choices", [{}])[0].get("message", {}).get("content", "")
         if not content:
             return None, "API 返回了空内容"
+        if api_key in content:
+            return None, "AI 返回内容异常，已停止处理"
         return content, None
     except urllib.error.HTTPError as e:
-        try:
-            body = jsonlib.loads(e.read().decode())
-            err_msg = body.get("error", {}).get("message", str(e))
-        except Exception:
-            err_msg = str(e)
-        return None, f"API 错误 ({e.code}): {err_msg}"
+        # Provider error bodies can contain the API key. Never persist or display them.
+        return None, f"API 错误 ({e.code})，请检查当前密钥、模型与额度"
     except (TimeoutError, socket.timeout):
         return None, (f"请求超时（{timeout} 秒无响应）。AI 生成较慢，"
                       f"可点击重试；若反复超时，请检查网络或在设置中更换模型/服务商")
@@ -861,7 +859,7 @@ def call_ai_api(provider, api_key, prompt, model=None, timeout=90):
         if "timed out" in str(e).lower():
             return None, (f"请求超时（{timeout} 秒无响应）。AI 生成较慢，"
                           f"可点击重试；若反复超时，请检查网络或在设置中更换模型/服务商")
-        return None, f"请求失败: {str(e)}"
+        return None, "AI 请求失败，请检查当前服务商与网络连接"
 
 
 # ============================================================

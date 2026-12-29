@@ -156,6 +156,13 @@ class Agenda:
                 card.setdefault("author", board.get("original_poster_username") or board.get("author") or "")
                 card.setdefault("url", board.get("url") or "https://talk.nervos.org/t/" + topic)
             if bucket == "in_progress":
+                if not source and info.get("floor") and info.get("bucket") == bucket:
+                    # A restart loses the in-memory roster. Use a persisted excerpt
+                    # only when its floor and both hashes match this exact round.
+                    from . import panel_details
+                    saved = panel_details._cached_posts(conn, topic, info, info["floor"])
+                    if saved:
+                        card.update(latest_op_floor=info["floor"], latest_op_content=(saved.get("update") or "")[:300])
                 signal = execution_context.describe(conn, topic, self.week, meetings=meetings)
                 if signal.get("terminal") and topic not in frozen:
                     continue

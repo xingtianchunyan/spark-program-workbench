@@ -1,0 +1,226 @@
+{
+  "not_imported": {
+    "schema": "spark.funds.overview.v1",
+    "state": "not_imported",
+    "revision": "",
+    "policy": {
+      "settlement_asset": "CKB",
+      "historical_assets": [
+        "USDI",
+        "USDT"
+      ],
+      "conversion_path": [
+        "USDI",
+        "USDT",
+        "CKB"
+      ],
+      "conversion_basis": "committee_statement",
+      "derive_balance_from_conversion": false,
+      "posting_allowed": false,
+      "payment_execution": "external",
+      "payment_authorized": false
+    },
+    "max_block": null,
+    "limit": 25,
+    "offset": 0,
+    "unassigned": null,
+    "counts": null,
+    "observed_rounds": null,
+    "total": 0,
+    "items": [],
+    "next_offset": null
+  },
+  "overview": {
+    "schema": "spark.funds.overview.v1",
+    "state": "ready",
+    "revision": "25dea09cb9d324a3d91726e8d2aa38bffa25430007ef4ccfa5dac1830f9239f7",
+    "policy": {
+      "settlement_asset": "CKB",
+      "historical_assets": [
+        "USDI",
+        "USDT"
+      ],
+      "conversion_path": [
+        "USDI",
+        "USDT",
+        "CKB"
+      ],
+      "conversion_basis": "committee_statement",
+      "derive_balance_from_conversion": false,
+      "posting_allowed": false,
+      "payment_execution": "external",
+      "payment_authorized": false
+    },
+    "max_block": 1234,
+    "limit": 25,
+    "offset": 0,
+    "unassigned": {
+      "open": 1,
+      "disputed": 0,
+      "confirmed": 0,
+      "attention": 1
+    },
+    "counts": {
+      "open": 4,
+      "disputed": 0,
+      "confirmed": 0,
+      "attention": 4
+    },
+    "observed_rounds": 1,
+    "total": 3,
+    "items": [
+      {
+        "round_id": "9863",
+        "observed": {
+          "grant_ckb": "50",
+          "balance_ckb": "30",
+          "reserve_ckb": "1",
+          "fees_ckb": null,
+          "funding": null,
+          "paid": {
+            "count": 3,
+            "ckb": "20.00000001",
+            "usdi": "4",
+            "token_capacity_ckb": "142"
+          },
+          "advances": {
+            "count": 3,
+            "ckb": "3",
+            "usdi": "4",
+            "token_capacity_ckb": "142"
+          },
+          "refund": null,
+          "external_deposits": null,
+          "unassigned": null
+        },
+        "topic_ids": [
+          "9731",
+          "9863"
+        ],
+        "topic_id": "9731",
+        "name": "First",
+        "counts": {
+          "open": 2,
+          "disputed": 0,
+          "confirmed": 0,
+          "attention": 2
+        }
+      },
+      {
+        "round_id": "11",
+        "observed": null,
+        "topic_ids": [
+          "11"
+        ],
+        "topic_id": "11",
+        "name": null,
+        "counts": {
+          "open": 1,
+          "disputed": 0,
+          "confirmed": 0,
+          "attention": 1
+        }
+      },
+      {
+        "round_id": "2",
+        "observed": null,
+        "topic_ids": [
+          "2"
+        ],
+        "topic_id": "2",
+        "name": "Other",
+        "counts": {
+          "open": 0,
+          "disputed": 0,
+          "confirmed": 0,
+          "attention": 0
+        }
+      }
+    ],
+    "next_offset": null
+  },
+  "alerts": {
+    "schema": "spark.funds.alerts.v1",
+    "state": "ready",
+    "revision": "25dea09cb9d324a3d91726e8d2aa38bffa25430007ef4ccfa5dac1830f9239f7",
+    "policy": {
+      "settlement_asset": "CKB",
+      "historical_assets": [
+        "USDI",
+        "USDT"
+      ],
+      "conversion_path": [
+        "USDI",
+        "USDT",
+        "CKB"
+      ],
+      "conversion_basis": "committee_statement",
+      "derive_balance_from_conversion": false,
+      "posting_allowed": false,
+      "payment_execution": "external",
+      "payment_authorized": false
+    },
+    "max_block": 1234,
+    "limit": 25,
+    "offset": 0,
+    "counts": {
+      "open": 4,
+      "disputed": 0,
+      "confirmed": 0,
+      "attention": 4
+    },
+    "by_code": {
+      "amount_difference": 2,
+      "external_deposit": 1,
+      "high_fee": 1
+    },
+    "total": 4,
+    "items": [
+      {
+        "issue_id": "0000000000000000000000000000000000000000000000000000000000000001",
+        "code": "amount_difference",
+        "label": "核对金额差异",
+        "status": "open",
+        "topic_id": "9863",
+        "round_id": "9863",
+        "name": "First",
+        "tx_hash": "0xabababababababababababababababababababababababababababababababab",
+        "index": 1
+      },
+      {
+        "issue_id": "0000000000000000000000000000000000000000000000000000000000000002",
+        "code": "amount_difference",
+        "label": "核对金额差异",
+        "status": "open",
+        "topic_id": "9731",
+        "round_id": "9863",
+        "name": "First",
+        "tx_hash": "0xabababababababababababababababababababababababababababababababab",
+        "index": 2
+      },
+      {
+        "issue_id": "0000000000000000000000000000000000000000000000000000000000000004",
+        "code": "external_deposit",
+        "label": "核对外部入金来源",
+        "status": "open",
+        "topic_id": "11",
+        "round_id": "11",
+        "name": null,
+        "tx_hash": "0xabababababababababababababababababababababababababababababababab",
+        "index": 4
+      },
+      {
+        "issue_id": "0000000000000000000000000000000000000000000000000000000000000003",
+        "code": "high_fee",
+        "label": "核对交易手续费",
+        "status": "open",
+        "topic_id": "",
+        "round_id": null,
+        "name": null,
+        "tx_hash": "0xabababababababababababababababababababababababababababababababab",
+        "index": 3
+      }
+    ],
+    "next_offset": null
+  }
+}

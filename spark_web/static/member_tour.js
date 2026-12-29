@@ -5,6 +5,8 @@
 
 const names=['agenda','minutes','review','panel'];
 const views=['meeting-items','meetings','review'];
+const sectionFor={overview:'desk','meeting-items':'meeting',meetings:'meeting',review:'reply'};
+const sectionNames={desk:'工作台',projects:'项目',meeting:'会议',reply:'回复',more:'更多'};
 const titles=[['上会项目','调整事项后提交意见'],['会议纪要','查找原话和最终决议'],['审阅队列','对照、批注、完成审阅'],['扩展侧栏','跟随原帖，处理两类待办']];
 const launchers=()=>document.querySelectorAll('button[data-spark-tour]');
 let dialog, identity='', role='guest', surface, cleanup;
@@ -92,7 +94,6 @@ const skin=sheet(layout.practiceCSS);
 shadow.adoptedStyleSheets=[sheet(layout.coachCSS)];
 const q=s=>s?screen.querySelector(s):null, $=s=>shadow.getElementById(s);
 const selection=()=>root.getSelection?.()||window.getSelection();
-const headers={overview:['WORKBENCH','工作台总览'],'meeting-items':['COMMITTEE QUEUE','上会项目'],meetings:['COMMITTEE','会议纪要'],review:['COMMITTEE REVIEW','审阅队列']};
 const encode=s=>String(s??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[x]);
 const ctx={escape:encode,liaison:false,note:'',comment:'',panelNote:''};
 ctx.liaison=role==='liaison';
@@ -113,16 +114,21 @@ function threadSwitch(render){
  return items;
 }
 function route(){
- const nav=(view,body,page,title,tip)=>({view,body,target:'.nav-item[data-view="'+page+'"]',title,tip});
  if(chapter===0){
    const list=threadSwitch(agenda);
-   return [nav('overview',layout.overview,'meeting-items','从「上会项目」开始','这次用虚构提案练习。先点导航里的「上会项目」，找到申请人刚提出的问题。本页不会发送意见或投票。'),
-    ...list,nav('meeting-items',list.at(-1).body,'meetings','到「会议纪要」看最终答复','记住评审期是 12 月 16 日至 22 日。现在时间来到下一周，点导航里的「会议纪要」查看当时的决议。')];
+   const {title,question}=fireflyPractice(ctx);
+   const home=`<div class="panel"><div class="panel-head"><h2>${ctx.liaison?'联络员总览':'我的评审'}</h2><button>更新待办</button></div>
+     <div class="stack"><strong>${ctx.liaison?'待我跟进':'待我表决'}</strong>
+     <div class="item"><div><strong>${title} · #9001</strong><p>申请人追问 · 原帖 #8</p>${question}</div></div></div></div>`;
+   return [{view:'overview',body:home,target:'#nav [data-section="meeting"]',title:'从「会议」打开上会项目',
+     tip:'工作台先看「待办」，完整项目列表在「项目」。这次练习先点「会议」，查看萤火地图的追问。'},
+    ...list,{view:'meeting-items',body:list.at(-1).body,target:'#sectionNav [data-view="meetings"]',
+     title:'到「会议纪要」看最终答复',tip:'记住评审期是 12 月 16 日至 22 日。现在时间来到下一周，点「会议」下的「会议纪要」查看当时的决议。'}];
  }
  if(chapter===1)return minutes(ctx);
  if(chapter===2)return review(ctx);
  const queue=review(ctx);
- return [{view:'review',body:queue.at(-1).body,target:'#extensionStoreOpen',title:'找到扩展入口',tip:'正式使用时，从这里安装扩展，再到浏览器工具栏打开侧栏。练习中点击即可模拟打开，不会访问商店。'},
+ return [{view:'review',body:queue.at(-1).body,target:'#extensionStoreOpen',title:'找到扩展入口',tip:'正式使用时，在「帮助与账号」里点「安装/更新扩展」，再到浏览器工具栏打开侧栏。练习中点击即可模拟打开，不会访问商店。'},
  ...threadSwitch(panel),
  {view:'review',body:queue[0].body.replace('请通过私信提交测试结果，录屏可选。','请在原帖回复测试结果，录屏可选。').replace(/\bV1\b/g,'V2'),target:'#reviewTitle',read:true,title:'已回到工作台的审阅队列',tip:'这里模拟联络员改稿后重新送审。核对「萤火地图 · 回复 #2」和正文里的「原帖」。实际点击待审稿会优先复用已打开的工作台。'}];
 }
@@ -139,9 +145,15 @@ function save(){
 }
 function pageEntry(){
  if(surface!=='web')return null;
- const selector=chapter===3?'#extensionStoreOpen':'#nav [data-view="'+views[chapter]+'"]';
- const target=document.querySelector(selector);
- return target&&!target.hidden&&target.getClientRects().length?target:null;
+ const selectors=chapter===3?['#accountTools:not([open]) > summary','#extensionStoreOpen']:[
+  '#sectionNav [data-view="'+views[chapter]+'"]',
+  '#nav .workspace-link[data-section="'+sectionFor[views[chapter]]+'"]'
+ ];
+ for(const selector of selectors){
+   const target=document.querySelector(selector);
+   if(target&&!target.hidden&&target.getClientRects().length)return target;
+ }
+ return null;
 }
 function locate(){
  const target=pageEntry();
@@ -162,7 +174,10 @@ function menu(end=false){
   role==='unknown'?'这是模拟委员视角，正式评审以已登录账号的权限为准。':
   '委员路线包含联络员切换事项的示范，正式操作以登录权限为准。';
  const resume=!!state.current&&!end;
- const locateButton=step&&pageEntry()?'<button class="st-link" data-act="locate">退出并标出入口</button>':'';
+ const entry=step&&pageEntry();
+ const label=chapter===3?(entry?.matches('summary')?'帮助与账号':'安装/更新扩展'):
+  entry?.matches('.workspace-link')?sectionNames[sectionFor[views[chapter]]]:titles[chapter][0];
+ const locateButton=entry?'<button class="st-link" data-act="locate">退出并标出「'+label+'」入口</button>':'';
  directory.hidden=false;
  directory.innerHTML=`<div class="st-scroll${end?' st-finish':''}">
   <div class="st-row"><span class="st-label">SPARK PROGRAM · 实景练习</span><button data-exit class="st-link st-x" aria-label="退出教程" title="退出教程（Esc）">×</button></div>
@@ -171,7 +186,7 @@ function menu(end=false){
   ${role==='liaison'?'<button data-act="role" class="st-link">体验'+(ctx.liaison?'委员':'联络员')+'视角</button>':''}</div>
   <p>练习使用虚构提案，不会提交真实评审。${tip}</p>
   ${titles.map(([name,goal],i)=>`<button class="st-chapter${i===recommended?' st-recommended':''}" data-go="${names[i]}">
-   <b>0${i+1}</b><span><strong>${name}</strong><small>${goal}</small></span>
+   <b>0${i+1}</b><span><strong>${views[i]?sectionNames[sectionFor[views[i]]]+' → ':''}${name}</strong><small>${goal}</small></span>
    <span>${state.done.includes(i)?'✓ 完成':i===recommended?'推荐起点':'进入 ›'}</span></button>`).join('')}
   <div class="st-row st-demos">重看事项切换<button data-demo="0" class="st-link">工作台</button><button data-demo="3" class="st-link">扩展侧栏</button></div>
   <small>仅在本机记录进度。关闭练习后不会保留输入的文字。</small>
@@ -242,6 +257,7 @@ function go(c,n){
  $('cover').hidden=true;$('cover').replaceChildren();
  const view=step.view||['meeting-items','meetings','review','panel'][chapter];
  const old=prevSurface===view;
+ const accountOpen=q('#accountTools')?.open??(innerWidth>740);
  const offsets=old?[...screen.querySelectorAll('[id]')].filter(el=>el.scrollTop||el.scrollLeft).map(el=>[el.id,el.scrollTop,el.scrollLeft]):[];
  prevSurface=view;
  const isPanel=view==='panel';
@@ -251,8 +267,19 @@ function go(c,n){
  if(isPanel)screen.innerHTML=thread+step.body;
  else {
  screen.innerHTML=layout.nav+`<section class="view active" id="view-${view}">${step.body}</section></main></div>`;
- for(const link of screen.querySelectorAll('.nav-item'))link.classList.toggle('active',link.dataset.view===view);
- q('#sectionTitle').textContent=headers[view][1];q('#sectionEyebrow').textContent=headers[view][0];
+ // Only the three workspaces used by these lessons need simulated secondary controls.
+ const section=sectionFor[view];
+ q('#nav [data-section="'+section+'"]').classList.add('active');
+ const tabs={
+   desk:[['overview','待办'],['tasks','任务管理']],
+   meeting:[['meeting-items','上会项目'],['meetings','会议纪要']],
+   reply:[['draft','AI 起草'],['review','审阅队列'],['templates','回复模板']]
+ };
+ q('#sectionNav').innerHTML=tabs[section].map(([id,name])=>
+  `<button class="nav-item${id===view?' active':''}" data-view="${id}">${name}</button>`).join('');
+ q('#sectionTitle').textContent=sectionNames[section];
+ q('#accountTools').open=accountOpen||step.target==='#extensionStoreOpen';
+ if(section==='reply')q('#sectionNav [data-view=review]').append(q('#reviewNavBadge'));
  q('#userBadge').textContent=roleView?'liaison · 联络员':'maple · 委员';
  if(q('#reviewPendingTab')?.textContent.includes('（0）'))q('#reviewNavBadge').hidden=true;
  }
@@ -431,6 +458,9 @@ screen.addEventListener('click',e=>{
  if(target.closest('a,button'))e.preventDefault();
  if(mode||folded)return;
  if(target.closest('#memberGuide,.tour-launch'))return menu();
+ if(target.closest('#accountTools > summary')&&step.target==='#extensionStoreOpen'){
+   e.preventDefault();point(main,true);return;
+ }
  if(target.closest('#reviewCommentCancel,#confirm button[value="cancel"]'))return previous();
  if(target===disagree||target.closest('#reviewApprovalControl')&&disagree)return;
  if(has(destination,target)){
@@ -956,42 +986,74 @@ function panel(ctx) {
 }
 
 // Static styles and frame markup from the approved offline practice. No live DOM is cloned.
+const sectionIcons={
+ desk:'M3 6l2 2 4-4M12 6h9M3 16l2 2 4-4M12 16h9',
+ projects:'M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18',
+ meeting:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 3v4m10-4v4M3 10h18M8 15h3',
+ reply:'M20 5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1Z M3 6l9 7 9-7',
+ more:'M5 12h.01M12 12h.01M19 12h.01'
+};
 const layout={
 nav: String.raw`
 <aside class="sidebar"><div class="brand"><span class="brand-dot"></span><div><strong>Spark Program</strong><small>Operations Workbench</small></div></div>
-<nav id="nav">
-<button class="nav-item active" data-view="overview"><span>⌂</span>总览</button><button class="nav-item" data-view="tasks"><span>✓</span>任务</button><button class="nav-item" data-view="board"><span>▦</span>项目看板</button><button class="nav-item" data-view="timeline"><span>◷</span>时间线</button><button class="nav-item nav-priority" data-view="meeting-items"><span>♜</span>上会项目</button><button class="nav-item" data-view="meetings"><span>◫</span>会议纪要</button><button class="nav-item" data-view="draft"><span>✦</span>AI 起草</button><button class="nav-item nav-priority nav-review" data-view="review"><span>✉</span>审阅队列<i id="reviewNavBadge" class="nav-badge">1</i></button><button class="nav-item" data-view="templates"><span>▤</span>回复模板</button><button class="nav-item" data-view="links"><span>↗</span>常用链接</button><button class="nav-item" data-view="knowledge"><span>◇</span>知识库</button><button class="nav-item" data-view="notion"><span>Ｎ</span>Notion 同步</button><button class="nav-item" data-view="audit"><span>⌁</span>审计记录</button><button class="nav-item" data-view="settings"><span>⚙</span>设置</button>
-</nav><div class="sidebar-foot"><span id="userBadge">maple · 委员</span><small>离线练习</small></div></aside>
-<div class="shell"><header class="topbar"><div><p class="eyebrow" id="sectionEyebrow">WORKBENCH</p><h1 id="sectionTitle">工作台总览</h1></div>
+<nav id="nav" aria-label="主导航">
+  ${Object.entries(sectionNames).map(([id,name])=>
+   `${id==='projects'?'<span class="workspace-caption">按业务查找</span>':''}
+   <button class="workspace-link" data-section="${id}">
+    <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="${id==='more'?4:1.65}"><path d="${sectionIcons[id]}"/></svg>
+    <span>${name}</span>${id==='reply'?'<i id="reviewNavBadge">待审 1</i>':''}
+   </button>`).join('')}
+</nav>
+<details id="accountTools" class="sidebar-foot">
+  <summary><span id="userBadge">maple · 委员</span><span>帮助与账号</span></summary>
+  <div class="account-actions">
   <button type="button" id="memberGuide" data-committee-only data-spark-tour="auto" aria-haspopup="dialog">
     <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>新手教程
   </button>
-  <div class="top-actions"><span id="connection" class="badge">Notion 待配置</span><a id="extensionStoreOpen" class="button-link" href="#"  rel="noopener noreferrer" aria-label="安装/更新扩展" data-committee-only><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6V4a3 3 0 0 1 6 0v2h5v5h1a2.5 2.5 0 0 1 0 5h-1v5h-6v-1a2.5 2.5 0 0 0-5 0v1H3v-6h1a2.5 2.5 0 0 0 0-5H3V6z"/></svg>安装/更新扩展</a><button id="refresh" class="primary" data-committee-only>刷新并自动同步</button><button type="button" id="aiInbox">AI 待确认</button><button id="logout" type="button">退出钱包登录</button></div></header><main>
+  <a id="extensionStoreOpen" class="button-link" href="#"  rel="noopener noreferrer" aria-label="安装/更新扩展" data-committee-only><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6V4a3 3 0 0 1 6 0v2h5v5h1a2.5 2.5 0 0 1 0 5h-1v5h-6v-1a2.5 2.5 0 0 0-5 0v1H3v-6h1a2.5 2.5 0 0 0 0-5H3V6z"/></svg>安装/更新扩展</a>
+  <button id="logout" type="button">退出钱包登录</button></div>
+</details></aside>
+<div class="shell"><header class="topbar"><h1 id="sectionTitle">工作台</h1>
+  <nav id="sectionNav" aria-label="当前工作区"></nav>
+  <div class="top-actions"><span id="connection" class="badge">离线练习</span><button id="refresh">扫描新提案和更新</button></div>
+</header><main>
 `,
-overview: String.raw`<div class="metrics"><article data-committee-only><span>待处理任务</span><strong id="mOpen">3</strong></article><article><span>进行中项目</span><strong id="mProgress">4</strong></article><article data-committee-only><span>等待上会</span><strong id="mMeeting">5</strong></article><article data-committee-only><span>Notion 已核验</span><strong id="mVerified">0</strong></article></div><div class="grid-2"><section class="panel" data-committee-only><div class="panel-head"><h2>最近任务</h2><button data-jump="tasks">查看全部</button></div><div id="recentTasks" class="stack"><article class="item"><div><strong>核对申请人的两个问题</strong><p>萤火地图 · #8</p></div><span class="tag">待处理</span></article><article class="item"><div><strong>检查第一阶段测试报告</strong><p>风向标</p></div><span class="tag">待处理</span></article><article class="item"><div><strong>核对验收材料</strong><p>海盐浏览器插件</p></div><span class="tag">待处理</span></article></div></section><section class="panel"><div class="panel-head"><h2>最近项目动态</h2><button data-jump="timeline">打开时间线</button></div><div id="overviewTimeline" class="compact-table"><div class="compact-row"><span>2026-12-22</span><a href="#">萤火地图 · 提交测试结果的方式</a><span>firefly</span></div><div class="compact-row"><span>2026-12-21</span><a href="#">风向标 · 第一阶段测试报告</a><span>wind_lab</span></div><div class="compact-row"><span>2026-12-21</span><a href="#">轻舟钱包 · 测试网体验优化</a><span>skiff</span></div><div class="compact-row"><span>2026-12-20</span><a href="#">海盐浏览器插件</a><span>salt</span></div><div class="compact-row"><span>2026-12-19</span><a href="#">纸鹤 · 链上票据查询工具</a><span>crane</span></div></div></section></div><section class="panel" data-committee-only><div class="panel-head"><h2>同步状态</h2><button data-jump="notion">查看详情</button></div><div id="recentJobs" class="stack"><p class="muted">暂无同步作业</p></div></section>`,
-webCSS: String.raw`:host{color-scheme:dark;--bg:#0b0d11;--side:#101218;--panel:#151820;--panel2:#1b1f29;--line:#2a2f3b;--text:#eef1f6;--muted:#9199aa;--green:#b8f55b;--blue:#79a7ff;--red:#ff7285;--amber:#ffd06a;--radius:14px}
+webCSS: String.raw`:host{color-scheme:dark;--bg:#1e2226;--side:#202428;--panel:#25282c;--panel2:#303338;--line:rgba(244,245,246,.16);--text:#f4f5f6;--muted:#b8bbc2;--accent:#8b7cff;--green:#baaefe;--blue:#c4bcff;--red:#ff7285;--amber:#ffd06a;--radius:12px}
 *{box-sizing:border-box}
-.stage{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
-.sidebar{position:fixed;inset:0 auto 0 0;width:228px;background:var(--side);border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;z-index:5}
-.brand{display:flex;gap:11px;align-items:center;padding:8px 10px 22px}
-.brand-dot{width:12px;height:12px;border-radius:50%;background:var(--green);box-shadow:0 0 20px #b8f55baa}
+.stage{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+.sidebar{position:fixed;inset:0 auto 0 0;width:208px;background:var(--side);border-right:1px solid var(--line);padding:20px 14px 12px;display:flex;flex-direction:column;overflow:auto;z-index:5}
+.brand{display:flex;gap:11px;align-items:center;padding:8px 8px 28px}
+.brand-dot{width:9px;height:9px;margin:0 12px 11px 0;background:var(--accent);box-shadow:11px 0 var(--accent),0 11px var(--accent),11px 11px var(--accent)}
 .brand div{display:grid}
-.brand strong{font-size:14px}
-.brand small,.sidebar-foot small{color:var(--muted);font-size:10px;letter-spacing:.6px}
-nav{display:grid;gap:3px;overflow:auto}
-.nav-item{display:flex;gap:12px;align-items:center;text-align:left;background:transparent;border:0;color:var(--muted);padding:10px 12px;border-radius:9px;font-weight:600}
-.nav-item span{width:18px;text-align:center}
-.nav-item:hover,.nav-item.active{background:#242934;color:var(--text)}
-.nav-item.active{box-shadow:inset 3px 0 var(--green)}
-.sidebar-foot{margin-top:auto;display:grid;padding:16px 10px 4px;border-top:1px solid var(--line)}
-.shell{margin-left:228px;min-height:100vh}
-.topbar{height:90px;display:flex;align-items:center;justify-content:space-between;padding:0 30px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#0b0d11e8;backdrop-filter:blur(14px);z-index:4}
-.topbar h1{margin:2px 0 0;font-size:23px}
-.eyebrow{font-size:10px;color:var(--green);letter-spacing:1.6px;margin:0}
+.brand strong{font-size:16px}
+.brand small{color:var(--muted);font-size:10px;letter-spacing:.6px}
+#nav{display:flex;flex-direction:column;flex:1 0 auto;gap:5px;padding-bottom:14px}
+.workspace-caption{margin:14px 10px 3px;padding-top:18px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+#nav .workspace-link{display:flex;align-items:center;gap:12px;padding:12px 14px;min-height:46px;border-radius:9px;color:#d6d8de;background:none;border:none;font-size:15px;font-weight:550;white-space:nowrap}
+#nav .workspace-link.active{background:#8b7cff23;color:var(--text);box-shadow:inset 3px 0 var(--accent)}
+#nav .workspace-link.active svg{color:var(--blue)}
+#nav [data-section=more]{margin-top:auto}
+#reviewNavBadge{color:var(--blue);font:600 11px/17px system-ui,sans-serif;white-space:nowrap}
+#accountTools{margin:0;padding:10px 4px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+#accountTools summary{display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px;padding:6px;cursor:pointer;list-style:none;overflow-wrap:anywhere}
+#accountTools summary::-webkit-details-marker{display:none}
+#accountTools summary::after{content:"";display:block;width:6px;height:6px;margin:0 4px 3px auto;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+#accountTools[open] summary::after{margin-bottom:-3px;transform:rotate(225deg)}
+#userBadge{color:var(--text);font-size:13px;font-weight:550;flex-basis:100%}
+.account-actions{display:grid;gap:2px;margin-top:3px}
+#accountTools :is(button,.button-link){display:inline-flex;align-items:center;gap:6px;min-height:34px;color:var(--muted);border:0;background:none;padding:6px;white-space:nowrap;font-weight:500;font-size:13px;text-decoration:none}
+#accountTools svg{color:inherit}
+#sectionNav{display:flex;flex-wrap:wrap;gap:0 18px}
+#sectionNav .nav-item{display:flex;align-items:center;gap:6px;background:none;border:0;border-radius:0;color:var(--muted);padding:9px 1px;font-weight:600;white-space:nowrap}
+#sectionNav .nav-item.active{color:var(--text);box-shadow:inset 0 -2px var(--accent)}
+.shell{margin-left:208px;min-height:100vh}
+.topbar{display:flex;gap:10px 18px;min-height:76px;align-items:center;flex-wrap:wrap;padding:12px 30px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:4}
+.topbar h1{margin:0;font-size:23px}
+.topbar #refresh{border-radius:40px;font-size:13px;padding:8px 12px;border:1px solid #7c7e84;background:none;color:var(--text)}
 .top-actions,.actions,.toolbar,.panel-head,.form-row{display:flex;align-items:center;gap:10px}
 .toolbar{margin-bottom:16px}
 .toolbar input{max-width:420px}
-.top-actions{justify-content:flex-end}
+.top-actions{margin-left:auto;flex-wrap:wrap}
 main{max-width:1500px;margin:auto;padding:28px 30px 80px}
 .view{display:none}
 .view.active{display:block}
@@ -1016,12 +1078,12 @@ main{max-width:1500px;margin:auto;padding:28px 30px 80px}
 .tag.conflict,.tag.failed{color:var(--red);border-color:#70404a}
 .tag.pending,.tag.queued,.tag.ready,.tag.partial,.tag.needs_input{color:var(--amber);border-color:#6b5b34}
 button,input,select,textarea{font:inherit}
-button{border:1px solid var(--line);background:#202530;color:var(--text);border-radius:9px;padding:8px 12px;cursor:pointer;font-weight:650}
+button{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:9px;padding:8px 12px;cursor:pointer;font-weight:650}
 button:hover{border-color:#596276}
-button.primary{background:var(--green);color:#10130b;border-color:var(--green)}
+button.primary{background:var(--accent);color:#12101f;border-color:var(--accent)}
 button.danger{background:#3a2027;color:#ffb4be;border-color:#71404a}
 button.wide{width:100%;padding:12px}
-input,select,textarea{width:100%;border:1px solid var(--line);background:#0e1117;color:var(--text);border-radius:9px;padding:10px 11px;outline:none}
+input,select,textarea{width:100%;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:9px;padding:10px 11px;outline:none}
 input:focus,select:focus,textarea:focus{border-color:#687386}
 textarea{resize:vertical;min-height:220px;line-height:1.55}
 textarea.short{min-height:100px}
@@ -1066,24 +1128,48 @@ dialog::backdrop{background:#000b}
 .toast{position:fixed;right:24px;bottom:24px;max-width:620px;z-index:20;padding:14px 18px;background:#222733;border:1px solid #586174;border-radius:11px;box-shadow:0 18px 60px #000a;white-space:pre-wrap}
 .empty{padding:30px;text-align:center;color:var(--muted)}
 a{color:var(--blue)}
-@media(max-width:1000px){.sidebar{width:72px;padding:16px 8px}
-.brand div,.nav-item:not(.active){font-size:0}
-.nav-item{justify-content:center}
-.nav-item span{font-size:16px}
-.sidebar-foot{display:none}
-.shell{margin-left:72px}
+@media(max-width:1100px){
+.sidebar{width:128px;padding:16px 8px 10px}
+.brand{justify-content:center;padding:10px 0 22px}
+.brand div{display:none}
+#nav .workspace-link{flex-wrap:wrap;gap:2px 8px;padding:12px 9px;font-size:14px}
+#nav #reviewNavBadge{margin-left:27px}
+#accountTools :is(button,.button-link){padding:4px 0;font-size:12px;gap:3px}
+.shell{margin-left:128px}}
+@media(max-width:1000px){
 .metrics{grid-template-columns:1fr 1fr}
 .split,.grid-2{grid-template-columns:1fr}
 .list-pane{max-height:260px}
 .topbar,main{padding-left:18px;padding-right:18px}}
-@media(max-width:620px){.sidebar{position:static;width:auto;height:auto}
-.brand{padding-bottom:10px}
-.brand div{display:grid}
-.sidebar nav{display:flex;overflow:auto}
-.nav-item{min-width:48px}
+@media(min-width:741px) and (max-height:750px){
+  .sidebar{padding-block:8px;overflow-y:auto}
+  .brand{padding-block:4px 12px}
+  #nav{padding-bottom:8px;gap:2px;flex:1 0 auto}
+  #nav .workspace-link{padding-block:9px;min-height:40px}
+  .workspace-caption{margin-block:6px 2px;padding-top:9px}
+  #accountTools{padding-top:4px}
+  #accountTools :is(button,.button-link,#memberGuide){padding-block:6px}
+}
+@media(max-width:740px){
+.sidebar{position:static;width:auto;height:auto;padding:6px 10px 0;border:none;border-bottom:1px solid var(--line)}
+.brand,.workspace-caption{display:none}
+#nav{flex:none;flex-direction:row;gap:0;padding:0}
+#nav .workspace-link{flex:1;flex-direction:column;justify-content:flex-start;gap:4px;padding:9px 0 7px;font-size:12px;min-width:0}
+#nav .workspace-link.active{box-shadow:inset 0 -2px var(--accent)}
+#nav [data-section=more]{margin:0}
+#nav #reviewNavBadge{margin-left:0}
+#accountTools{border:0;padding:0}
+#accountTools summary{gap:6px;min-height:32px}
+#accountTools summary::after{margin-left:1px}
+#userBadge{flex:1;font-size:12px;color:var(--muted)}
+.account-actions{display:flex;flex-wrap:wrap;gap:4px;justify-content:space-around;margin:0 0 6px}
+#accountTools :is(button,.button-link){min-height:38px}
+#sectionNav{order:3;width:100%;gap:0 14px}
+#sectionNav .nav-item{padding:8px 1px;font-size:13px}
 .shell{margin:0}
-.topbar{position:static;height:auto;padding-top:14px;padding-bottom:14px;align-items:flex-end}
-.topbar h1{font-size:18px}
+.topbar{position:static;min-height:auto;gap:6px 12px;padding:10px 12px}
+.topbar h1{font-size:18px}}
+@media(max-width:620px){
 .metrics{grid-template-columns:1fr 1fr}
 .top-actions .badge{display:none}
 main{padding:18px 12px}
@@ -1180,7 +1266,7 @@ main{padding:18px 12px}
 .chain-summary strong{color:var(--green)}
 .mi-detail h2{font-size:15px;margin-top:0}
 .mi-detail h3{font-size:12px;color:var(--muted);margin-bottom:4px}
-.button-link{display:inline-block;text-decoration:none;border:1px solid var(--line);background:#202530;color:var(--text);border-radius:9px;padding:8px 12px;font-weight:650}
+.button-link{display:inline-block;text-decoration:none;border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:9px;padding:8px 12px;font-weight:650}
 .timeline-toolbar{flex-wrap:wrap}
 .timeline-toolbar #timelineSearch{flex:1 1 220px;min-width:180px}
 .timeline-toolbar #timelineLimit{width:72px;flex:0 0 72px;padding:8px 6px}
@@ -1379,7 +1465,7 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 #reviewBackToTop{position:fixed;right:clamp(12px,2vw,30px);bottom:clamp(12px,2vh,24px);z-index:10;box-shadow:0 2px 12px #0006}
 .review-header{flex:none;display:flex;justify-content:space-between;flex-direction:column;align-items:stretch;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line,#2a3340);padding-bottom:10px;margin-bottom:10px}
 .review-title-box{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}
-#reviewCounter{background:var(--blue);color:#fff;border-radius:12px;padding:2px 10px;font-size:13px;white-space:nowrap}
+#reviewCounter{background:var(--accent);color:#12101f;border-radius:12px;padding:2px 10px;font-size:13px;white-space:nowrap}
 #reviewTitle{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52vw}
 .review-week-bar label,.opinion-draft-toolbar label{margin:0}
 #reviewCategory,#opinionDraftWeek{width:auto;max-width:100%}
@@ -1417,13 +1503,7 @@ details.panel[open]>summary.panel-head{margin-bottom:12px}
 #reviewCommentQuote{max-height:24vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #toast{z-index:450}
 .review-hint{margin:8px 0 0;font-size:12px}
-.nav-item{position:relative}
-#nav [data-view="meeting-items"]{--nav-accent:var(--green);--nav-tint:#28341e;--nav-border:#719447}
-#nav [data-view="review"]{--nav-accent:var(--blue);--nav-tint:#202d44;--nav-border:#5b80b9}
-#nav .nav-priority{background:var(--nav-tint);border:1px solid var(--nav-border);color:var(--nav-accent);padding:9px 11px}
-#nav .nav-priority:hover,#nav .nav-priority.active{background:#242934;border-color:var(--nav-accent);color:var(--text)}
-#nav .nav-priority.active{box-shadow:inset 3px 0 var(--nav-accent)}
-.nav-badge{position:absolute;top:2px;right:5px;background:var(--red);color:#1c0b10;border-radius:999px;min-width:16px;height:16px;padding:0 4px;font-size:10px;font-style:normal;font-weight:800;line-height:16px;text-align:center;pointer-events:none}
+.nav-badge{position:absolute;top:2px;right:5px;background:var(--accent);color:#12101f;border-radius:999px;min-width:16px;height:16px;padding:0 4px;font-size:10px;font-style:normal;font-weight:800;line-height:16px;text-align:center;pointer-events:none}
 #reviewArchive summary{margin:12px 0 8px;color:var(--blue);cursor:pointer}
 .review-meeting-sel{margin-bottom:8px;padding:6px 9px;font-size:12px}
 .review-filter-row{display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap}
@@ -1595,16 +1675,6 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .nav-item[hidden], [data-committee-only][hidden] { display: none; }
 .guest-access #view-overview .grid-2 { grid-template-columns: minmax(0, 1fr); }
 
-.topbar { min-height: 90px; height: auto; gap: 16px; flex-wrap: wrap; padding-block: 12px; }
-.top-actions { flex-wrap: wrap; justify-content: flex-start; }
-.top-actions button, .top-actions .button-link { flex: 0 0 auto; }
-#memberGuide { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; color: var(--green); border-color: #526b31; background: #1b2518; }
-#memberGuide[hidden] { display: none; }
-#memberGuide[data-new="true"], #memberGuide:hover { color: #172109; border-color: var(--green); background: var(--green); }
-#memberGuide:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
-@media(max-width:620px){#memberGuide { min-height: 42px; margin-right: 0; }}
-#extensionStoreOpen svg{vertical-align:-3px;margin-right:6px;color:var(--blue)}
-#extensionStoreOpen:hover,#extensionStoreSettings:hover{border-color:#596276}
 #extensionStatus{font-size:12px;color:#aab4c7;margin-left:6px}
 #extensionStatus.connected{color:var(--green)}
 .team-login { width: min(440px, calc(100vw - 32px)); }
@@ -1682,7 +1752,7 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 .record-badges .mi-onboarding{background:#24384f;color:#bddcff;border:1px solid #456285}
 .mi-agenda-hint{margin:6px 0;padding:7px 10px;border-left:3px solid var(--blue);background:#182335;color:#c7dfff;font-size:12px;line-height:1.6}
 #recordProgress button{font-size:12px;padding:4px 9px}
-#recordProgress .active{color:var(--accent);border-color:currentColor}
+#recordProgress .active{color:var(--blue);border-color:currentColor}
 .record-link{color:#bbef73;font-size:12px;text-decoration:underline}
 .record-detail,#recordTasks{padding:9px 12px;margin:6px 0;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
 .record-detail summary,#recordTasks summary{cursor:pointer;font-size:13px}
@@ -1968,7 +2038,7 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
   display:flex;align-items:center;flex-wrap:wrap;gap:7px 10px;min-width:0
 }
 .live-entry,.live-strip,.live-dialog{overflow-wrap:anywhere}
-.live-entry .live-enter{background:#1a2a23;border-color:#536e45;color:#d4ff98}
+.live-entry .live-enter{background:var(--panel);border-color:var(--line);color:var(--green)}
 .live-entry .live-enter:hover{border-color:var(--green)}
 .live-entry .live-opt,.live-dialog .live-opt{margin:0;font-size:12px;cursor:pointer;color:#c5cddd}
 .live-opt input.check{width:16px;height:16px;margin:0;accent-color:var(--green);flex-shrink:0}
@@ -2689,22 +2759,22 @@ dialog.host-dialog {
 .partial-proof[open]>div{margin:9px 0;display:grid;gap:9px;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}
 .partial-fix{font-size:13px;white-space:normal}
 `,
-coachCSS: String.raw`:host{--mint:#b8f55b;--bg:#171c25;--fg:#f0f4fa;--line:#374252;--muted:#adb8cc;color:var(--fg);font:14px/1.58 system-ui,"Microsoft YaHei",sans-serif;text-align:left;letter-spacing:normal;pointer-events:none;color-scheme:dark}
+coachCSS: String.raw`:host{--mint:#baaefe;--bg:#25282c;--fg:#f4f5f6;--line:#45484c;--muted:#b8bbc2;color:var(--fg);font:14px/1.58 system-ui,"Microsoft YaHei",sans-serif;text-align:left;letter-spacing:normal;pointer-events:none;color-scheme:dark}
 *{box-sizing:border-box}
 *[hidden]{display:none!important}
-button{border:1px solid var(--line);font:inherit;font-size:13px;font-weight:610;background:#242c39;border-radius:8px;color:inherit;padding:7px 11px;cursor:pointer}
-button:hover{background:#354356;border-color:#8392a7}
-button:focus-visible{outline:2px solid #9bc7ff;outline-offset:2px}
+button{border:1px solid var(--line);font:inherit;font-size:13px;font-weight:610;background:#303338;border-radius:8px;color:inherit;padding:7px 11px;cursor:pointer}
+button:hover{background:#393b43;border-color:#8392a7}
+button:focus-visible{outline:2px solid #c4bcff;outline-offset:2px}
 button[disabled]{opacity:.45;pointer-events:none}
-button.primary{background:var(--mint);border-color:var(--mint);color:#142008}
-button.primary:hover{background:#cef991}
-button.link{border-color:transparent;background:none;color:#afcdfd;padding:5px}
+button.primary{background:var(--mint);border-color:var(--mint);color:#12101f}
+button.primary:hover{background:#c4bcff}
+button.link{border-color:transparent;background:none;color:#c4bcff;padding:5px}
 button.link:hover{color:white;background:#27303d}
-#spot{position:fixed;border:2px solid var(--mint);border-radius:10px;box-shadow:0 0 0 100vmax #01040b68,0 0 0 5px #b8f55b23;z-index:2}
+#spot{position:fixed;border:2px solid var(--mint);border-radius:10px;box-shadow:0 0 0 100vmax #01040b68,0 0 0 5px #baaefe23;z-index:2}
 #spot.alert{border-color:#ffd388}
-#tip,#mini,#confirmBox{position:fixed;pointer-events:auto;background:var(--bg);border:1px solid #4b576a;border-radius:15px;box-shadow:0 10px 42px #0009;z-index:4}
+#tip,#mini,#confirmBox{position:fixed;pointer-events:auto;background:var(--bg);border:1px solid #55585c;border-radius:15px;box-shadow:0 10px 42px #0009;z-index:4}
 #tip{padding:15px 17px 13px;width:min(344px,calc(100vw - 22px));overflow-y:auto;max-height:calc(100dvh - 24px);scrollbar-width:thin}
-#mini{right:14px;bottom:18px;color:var(--mint);background:#152317;border-color:#6f9146}
+#mini{right:14px;bottom:18px;color:var(--mint);background:#2b293e;border-color:#8b7cff}
 .row{display:flex;align-items:center;gap:8px}
 .space{flex:1}
 #chapter{color:var(--mint);font-size:13px;font-weight:680}
@@ -2713,28 +2783,28 @@ button.link:hover{color:white;background:#27303d}
 #tip #shrink{line-height:14px;padding:2px 4px;font-size:17px;color:var(--muted)}
 .meter{display:flex;gap:4px;margin:10px 0 12px}
 .meter i{height:3px;flex:1;background:#364051;border-radius:2px}
-.meter .past{background:#729744}
+.meter .past{background:#8b7cff}
 .meter .now{background:var(--mint)}
 h2,h3,p{margin:0}
 h2{font-size:18px;line-height:1.42;letter-spacing:.1px}
 h3{font-size:17px}
 #words{color:#d2dbea;font-size:14px;margin-top:6px;line-height:1.65}
 #feedback{color:#ffd391;font-size:13px;margin-top:9px}
-#feedback.good{color:#bbeb9f}
+#feedback.good{color:#b8e1ca}
 #extras{margin-top:10px;display:flex;gap:6px;flex-wrap:wrap}
 #extras:empty{display:none}
-#extras button{padding:6px 10px;background:#20354c;border-color:#435b7b;color:#cce2ff}
-#extras button:hover{background:#29466b}
+#extras button{padding:6px 10px;background:#34333f;border-color:#605886;color:#d7d1ff}
+#extras button:hover{background:#443f62}
 #tools{border-top:1px solid #333d4b;padding-top:10px;margin-top:13px;gap:5px}
 #tools button{white-space:nowrap}
 #tools .link{color:var(--muted)}
 #tools #continue{margin-left:auto;padding:6px 12px}
-#instruction{color:#d3f9a0;font-weight:600;font-size:13px;margin-left:auto}
+#instruction{color:#c4bcff;font-weight:600;font-size:13px;margin-left:auto}
 #cover{position:fixed;inset:0;display:grid;place-items:center;background:#010307b8;pointer-events:auto;z-index:8}
 #confirmBox{position:relative;width:min(480px,94vw);max-height:90vh;overflow:auto;padding:24px}
 #confirmBox{background:#24262d}
 #confirmBox p{white-space:pre-wrap;line-height:1.7;color:#e0e6ee;margin:16px 0 22px}
-#confirmBox .primary{background:#b3d2ff;border-color:transparent;color:#10233a}
+#confirmBox .primary{background:#baaefe;border-color:transparent;color:#10233a}
 #pointer{position:fixed;z-index:5;width:24px;height:30px;filter:drop-shadow(0 2px 3px #000);pointer-events:none}
 @media(max-width:650px),(max-height:560px){#tip{padding:10px 12px}
 #words{font-size:13px;line-height:1.5;margin-top:4px}
@@ -2746,7 +2816,7 @@ h2{font-size:16px}
 #tools #continue{padding:5px 8px}
 #chapter{font-size:12px}}
 
-#tools #instruction{font-size:13px;white-space:normal;line-height:1.45;color:#cef99a;text-align:right}
+#tools #instruction{font-size:13px;white-space:normal;line-height:1.45;color:#c4bcff;text-align:right}
 #tools #instruction:hover{text-decoration:underline}
 @media(max-width:380px){#tools{gap:0}
 #tools #instruction{font-size:12px}}
@@ -2757,7 +2827,7 @@ h2{font-size:16px}
 #chapter,#role{font-size:11px}}
 `,
 practiceCSS: String.raw`#screen{display:contents}
-:host{background:#0b0d11;scroll-behavior:auto}
+:host{background:#1e2226;scroll-behavior:auto}
 #coach{display:block;position:fixed;inset:0;z-index:2147483000;pointer-events:none;isolation:isolate}
 .stage.in-panel{position:fixed;top:0;right:0;width:min(390px,100vw);border-left:1px solid #343c4b;background:#11151c}
 .stage.in-panel #talk{position:fixed;inset:0 min(390px,100vw) 0 0;overflow:hidden;background:#171819;color:#fafafa;line-height:1.65;font-size:16px}

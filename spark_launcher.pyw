@@ -32,7 +32,7 @@ RESTART_SECONDS = 320
 LOCAL_URL = f"http://127.0.0.1:{PORT}/"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from spark_web import code_update, legacy, netlify_gateway, runtime_control
+from spark_web import code_update, config, legacy, netlify_gateway, runtime_control
 
 ACCESS_ENTRY = re.compile(r"^([A-Za-z0-9_.]+)：([A-Z2-9]{4}(?:-[A-Z2-9]{4}){3})$", re.M)
 TUNNEL_URL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
@@ -60,6 +60,8 @@ def port_in_use(port: int = PORT) -> bool:
 
 def run_notion_setup(parent: tk.Misc | None = None) -> bool:
     """运行 Notion 首次配置并返回是否成功。"""
+    if not config.NOTION_ENABLED:
+        return False
     token = simpledialog.askstring(
         "Spark Program Workbench · Notion 设置",
         "请粘贴已启用 Notion API 的 Personal Access Token：",
@@ -528,9 +530,10 @@ class LauncherApp:
                         variable=self.open_page).grid(row=3, column=0, columnspan=2,
                                                       sticky="w", pady=(10, 0))
         self.notion_first = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame, text="启动前先配置 Notion（仅首次需要，约 1 分钟）",
-                        variable=self.notion_first).grid(row=4, column=0, columnspan=2,
-                                                         sticky="w")
+        if config.NOTION_ENABLED:
+            ttk.Checkbutton(frame, text="启动前先配置 Notion（可选）",
+                            variable=self.notion_first).grid(row=4, column=0, columnspan=2,
+                                                             sticky="w")
         self.tunnel = tk.BooleanVar(value=True)
         self.tunnel_check = ttk.Checkbutton(frame, text="启动新公网隧道（仅团队服务，每次生成新域名和密钥）",
                                             variable=self.tunnel)
@@ -722,7 +725,7 @@ class LauncherApp:
             messagebox.showerror("拉取最新代码", message, parent=self.root)
 
     def launch(self) -> None:
-        if self.notion_first.get() and not run_notion_setup(parent=self.root):
+        if config.NOTION_ENABLED and self.notion_first.get() and not run_notion_setup(parent=self.root):
             return
         self._set_service_controls("disabled")
         self.copy_btn.config(state="disabled")

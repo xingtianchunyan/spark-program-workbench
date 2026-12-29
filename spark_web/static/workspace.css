@@ -1,0 +1,133 @@
+/* Persistent destinations. A single set of subpages also serves deep links. */
+:root{--rail:208px}
+.sidebar{width:var(--rail);padding:20px 14px 12px}
+.shell{margin-left:var(--rail)}
+.brand{padding:8px 8px 28px}
+.brand strong{font-size:16px}
+.brand-dot{
+  border-radius:0;width:9px;height:9px;margin:0 12px 11px 0;background:var(--accent);
+  box-shadow:11px 0 var(--accent),0 11px var(--accent),11px 11px var(--accent)
+}
+#nav{display:flex;flex-direction:column;flex:1;gap:5px;padding-bottom:14px}
+.workspace-caption{margin:14px 10px 3px;padding-top:18px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.workspace-link{
+  position:relative;display:flex;align-items:center;gap:12px;padding:12px 14px;
+  color:#d6d8de;border:none;background:none;font-size:15px;font-weight:550;
+  text-align:left;min-height:46px;border-radius:9px
+}
+.workspace-link span{white-space:nowrap}
+.workspace-link svg{width:19px;height:19px;stroke-width:1.65;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.workspace-link:hover{background:var(--panel2)}
+.workspace-link.active{color:var(--text);background:#8b7cff23;box-shadow:inset 3px 0 var(--accent)}
+.workspace-link.active svg{color:var(--blue)}
+.workspace-link[data-section=more]{margin-top:auto}
+.workspace-link[data-section=more] svg{stroke-width:4}
+#reviewIndicators{display:flex;gap:2px 8px;align-items:center;flex-wrap:wrap;width:auto;white-space:nowrap}
+#reviewIndicators:not(:has(> :not([hidden]))){display:none}
+#reviewIndicators .nav-badge,#reviewIndicators .publish-due{
+  position:static;font-size:11px;font-weight:600;line-height:17px;height:auto;padding:0;background:none
+}
+#reviewIndicators .nav-badge{color:var(--blue)}
+#nav [data-section=reply]:has(#reviewDueBadge){flex-wrap:wrap;row-gap:2px}
+#nav #reviewIndicators:has(#reviewDueBadge){flex-basis:100%;margin-left:31px}
+#sectionNav [data-view=review]{gap:8px}
+/* Keep account utilities separate from the current workspace's actions. */
+#accountTools{display:block;margin-top:auto;padding:10px 0 0;font-size:12px;overflow-wrap:anywhere;color:var(--muted)}
+#accountTools summary{
+  display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px;padding:6px 10px;
+  cursor:pointer;list-style:none;border-radius:8px
+}
+#accountTools summary::-webkit-details-marker{display:none}
+#accountTools summary::after{
+  content:"";display:block;width:6px;height:6px;margin:0 4px 3px auto;
+  border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)
+}
+#accountTools[open] summary::after{margin-bottom:-3px;transform:rotate(225deg)}
+#userBadge{color:var(--text);font-size:13px;font-weight:550;flex-basis:100%}
+#accountTools small{order:1;flex-basis:100%}
+#accountTools .account-actions{display:grid;gap:2px;margin-top:3px}
+#accountTools :is(button,.button-link,#memberGuide){
+  display:flex;align-items:center;justify-content:flex-start;gap:9px;
+  background:none;color:var(--muted);border:0;border-radius:8px;padding:8px 10px;font-weight:500;
+  font-size:13px;line-height:1.5;text-decoration:none;text-align:left;margin:0;white-space:nowrap
+}
+#accountTools #extensionStoreOpen svg{margin:0;color:inherit}
+#accountTools #logout::before{
+  content:"";width:16px;height:16px;background:currentColor;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4H4v16h6m5-13 5 5-5 5m-6-5h11'/%3E%3C/svg%3E") center/contain no-repeat
+}
+#accountTools #memberGuide[data-new=true]{color:var(--blue)}
+#accountTools :is(summary,button,.button-link,#memberGuide):hover{background:var(--panel2);color:var(--text)}
+#accountTools .account-actions [hidden]{display:none!important}
+#accountTools summary:focus-visible{outline:2px solid var(--blue)}
+.topbar{background:var(--bg);gap:10px 24px;min-height:76px;justify-content:flex-start}
+.topbar .eyebrow{display:none}
+.topbar button{background:transparent;color:var(--muted);border:1px solid transparent;border-radius:40px;font-size:13px;padding:8px}
+.topbar #refresh,.topbar #aiInbox{color:var(--text);border-color:var(--control-line);padding-inline:12px}
+.topbar #aiInbox{color:var(--blue)}
+.topbar button:hover{background:var(--panel2);border-color:var(--blue);color:var(--text)}
+.top-actions{margin-left:auto;gap:8px}
+#sectionNav{display:flex;align-items:center;flex-wrap:wrap;gap:0 18px;overflow:visible}
+#sectionNav .nav-item{
+  padding:9px 1px;font-size:14px;color:var(--muted);background:transparent;
+  border:none;border-radius:0;box-shadow:none;min-width:0
+}
+#sectionNav .nav-item:hover{color:var(--blue)}
+#sectionNav .nav-item.active{box-shadow:inset 0 -2px var(--accent);color:var(--text)}
+#nav [hidden],#sectionNav[hidden],#sectionNav [hidden]{display:none}
+#nav button:focus-visible,#sectionNav button:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+@media(max-width:1100px){
+  :root{--rail:128px}
+  .sidebar{padding:16px 8px 10px}
+  .brand{justify-content:center;padding:10px 0 22px}
+  .brand div{display:none}
+  .workspace-link{gap:8px;padding:12px 9px;font-size:14px}
+  #nav [data-section=reply]{flex-wrap:wrap;row-gap:2px}
+  #nav #reviewIndicators,#nav #reviewIndicators:has(#reviewDueBadge){flex-basis:100%;margin-left:27px}
+  #accountTools summary{padding-inline:6px}
+  #accountTools :is(button,.button-link,#memberGuide){gap:5px;padding-inline:4px;font-size:12px}
+  .topbar{gap:8px 14px}
+  .topbar button{font-size:12px;padding:8px 10px}
+  #sectionNav{gap:0 12px}
+}
+@media(min-width:741px) and (max-height:750px){
+  .sidebar{padding-block:8px;overflow-y:auto}
+  .brand{padding-block:4px 12px}
+  #nav{padding-bottom:8px;gap:2px;flex:1 0 auto}
+  #nav .workspace-link{padding-block:9px;min-height:40px}
+  .workspace-caption{margin-block:6px 2px;padding-top:9px}
+  #accountTools{padding-top:4px}
+  #accountTools :is(button,.button-link,#memberGuide){padding-block:6px}
+}
+@media(max-width:740px){
+  .sidebar{position:static;width:auto;padding:6px 10px 0;border:none;border-bottom:1px solid var(--line)}
+  .brand{display:none}
+  #nav{flex:none;flex-direction:row;gap:0;overflow:visible;padding:0}
+  .workspace-caption{display:none}
+  #nav .workspace-link{
+    flex:1;flex-direction:column;justify-content:center;gap:4px;font-size:12px;
+    padding:9px 0 7px;border-radius:6px 6px 0 0
+  }
+  #nav .workspace-link.active{box-shadow:inset 0 -2px var(--accent)}
+  #nav .workspace-link[data-section=more]{margin:0}
+  #nav [data-section=reply],#nav [data-section=reply]:has(#reviewDueBadge){flex-wrap:nowrap;gap:4px}
+  #nav #reviewIndicators,#nav #reviewIndicators:has(#reviewDueBadge){flex-basis:auto;margin:0;flex-direction:column;gap:0}
+  #nav:has(#reviewIndicators) .workspace-link{justify-content:flex-start}
+  #accountTools{padding:0;border:none}
+  #accountTools summary{gap:6px;min-height:32px}
+  #accountTools summary::after{margin-left:1px}
+  #userBadge{flex:1;font-size:12px;color:var(--muted)}
+  #accountTools small{order:0;flex-basis:auto}
+  #accountTools .account-actions{display:flex;gap:4px;justify-content:space-around;flex-wrap:wrap;margin:0 0 6px}
+  #accountTools :is(button,.button-link,#memberGuide){min-height:38px}
+  #accountTools #logout::before{display:none}
+  .shell{margin-left:0}
+  .topbar{position:static;align-items:center;gap:6px 12px;padding:10px 12px;min-height:auto}
+  .topbar h1{font-size:18px}
+  #scanInfo{max-width:calc(100vw - 32px)}
+  #sectionNav{order:3;width:100%;gap:0 14px}
+  #sectionNav .nav-item{font-size:13px;padding:8px 1px}
+  .top-actions{gap:6px}
+  .topbar button{padding:7px 4px}
+  main{padding:12px}
+}

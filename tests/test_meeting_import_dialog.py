@@ -55,6 +55,33 @@ class MeetingImportDialog(unittest.TestCase):
         self.assertEqual(self.data['meetings'][-1]['title'], '手动补录')
         self.assertEqual(len(self.data['meetings'][-1]['resolutions']), 1)
 
+    def confirm_offline(self):
+        prompt = self.page.locator("#offlineMinutes")
+        prompt.wait_for()
+        self.store.assert_not_called()
+        prompt.locator("[name=held_on]").fill("2026-12-15")
+        prompt.locator("[name=source]").fill("线下演练记录")
+        prompt.locator("[name=reason]").fill("逐项核对后同意所列决议和金额")
+        voters = prompt.locator("[name=participants]")
+        voters.first.check()
+        prompt.locator("[type=submit]").click()
+        self.assertTrue(prompt.is_visible())
+        self.store.assert_not_called()
+        voters.nth(1).check()
+        prompt.locator("[type=submit]").click()
+
+    def test_cancel_offline_confirmation_keeps_preview_and_never_writes(self):
+        p = self.page
+        p.locator("#importDate").fill("2026-12-15")
+        p.locator("#importTitle").fill("尚待核对")
+        self.save.click()
+        p.locator("#offlineMinutes button[type=button]").click()
+        p.locator("#offlineMinutes").wait_for(state="detached")
+        self.assertTrue(self.save.is_enabled())
+        self.assertEqual(p.locator("#importTitle").input_value(), "尚待核对")
+        self.assertEqual(self.edit.count(), 2)
+        self.store.assert_not_called()
+
     def test_import_uses_staged_fields_and_preserves_untouched_rows(self):
         p = self.page
         self.assertEqual(self.edit.count(), 2)
@@ -78,6 +105,7 @@ class MeetingImportDialog(unittest.TestCase):
         self.assertEqual(p.locator("#importResolutions script").count(), 0)
         self.store.assert_not_called()
         self.save.click()
+        self.confirm_offline()
         self.workbench.row("Edited").wait_for()
         self.store.assert_called_once()
         saved = self.data["meetings"][-1]
@@ -124,6 +152,7 @@ class MeetingImportDialog(unittest.TestCase):
         p.locator(".wm-save").click()
         self.assertIn("M2 · 暂缓拨款", p.locator("#importResolutions").inner_text())
         self.save.click()
+        self.confirm_offline()
         self.workbench.row("First").wait_for()
         p.locator("#meetingEditor summary").click()
         row = p.locator(".res-row").filter(has=p.locator(".res-options", has_text="M2"))

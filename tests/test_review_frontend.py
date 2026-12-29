@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import unittest
 
 
@@ -78,8 +79,9 @@ for(const tab of ['reviewed','published']){
 
     def test_reviewed_documents_are_read_only_and_version_is_updated(self):
         self.assertIn("reviewEditor().readOnly=!editable", self.javascript)
-        self.assertIn('CLIENT_BUILD="2.44.0"', self.javascript)
-        self.assertIn('BUILD_VERSION = "2.44.0"', self.config)
+        version = re.search(r'BUILD_VERSION = "(\d+\.\d+\.\d+)"', self.config)
+        self.assertIsNotNone(version)
+        self.assertIn(f'CLIENT_BUILD="{version.group(1)}"', self.javascript)
         self.assertIn(".review-queue-tabs", self.css)
         self.assertIn(".review-peers", self.css)
 
@@ -133,7 +135,7 @@ for(const tab of ['reviewed','published']){
         self.assertNotIn('id="reviewOverlay"', self.html)
         self.assertNotIn("#reviewOverlay", self.javascript)
         self.assertNotIn("#reviewOverlay", self.css)
-        self.assertIn('review:["COMMITTEE REVIEW","审阅队列"]', self.javascript)
+        self.assertRegex(self.html, r'data-group="reply" data-view="review"[^>]*>审阅队列')
         self.assertIn("switchView('review')", self.javascript)
         self.assertIn("!$('#view-review').classList.contains('active')", self.javascript)
 
@@ -210,7 +212,7 @@ console.log('REVIEW_CATEGORY_TEST_OK');
         self.assertIn("REVIEW_CATEGORY_TEST_OK", result.stdout)
 
     def test_meeting_navigation_follows_the_committee_workflow(self):
-        nav = self.html.split('<nav id="nav">', 1)[1].split("</nav>", 1)[0]
+        nav = self.html.split('<nav id="sectionNav"', 1)[1].split("</nav>", 1)[0]
         import re
         links = re.findall(r'data-view="([^"]+)"', nav)
         index = links.index("meeting-items")

@@ -5,8 +5,8 @@
 /* Keep the foreground/background pair from button.primary on confirmation actions. */
 .spark-voice button,.sv-paragraph { font-size:12px; padding:5px 9px; line-height:1.5 }
 .spark-voice .sv-mic,#sv-review,.sv-paragraph {display:inline-flex;align-items:center;justify-content:center;gap:5px}
-.spark-voice .sv-mic {border-color:#45679e;color:#c0d6ff;background:#1a2b45}
-.spark-voice[data-state="on"] .sv-mic {border-color:#63904e;color:var(--green);background:#1d301f}
+.spark-voice .sv-mic {border-color:var(--accent-line);color:var(--blue);background:var(--accent-bg)}
+.spark-voice[data-state="on"] .sv-mic {border-color:var(--success-line);color:var(--success);background:var(--success-bg)}
 .spark-voice .sv-status { color:var(--muted); font-size:12px; margin:5px 0 0 }
 .spark-voice .sv-status[data-warn="true"] {color:var(--amber)}
 .spark-voice .sv-subtle,.sv-paragraph { background:transparent; color:var(--blue); border-color:transparent; padding:4px }

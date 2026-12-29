@@ -4,6 +4,7 @@ from copy import deepcopy
 import unittest
 
 from spark_web import execution_signals as signals
+from spark_web.report_periods import report_evidence
 
 
 def post(n, at, body):
@@ -17,6 +18,61 @@ def evaluate(posts=(), *, now="2026-12-19", start="2026-12-19", due="", **tracki
 
 
 class ReportPeriods(unittest.TestCase):
+    def test_completed_work_before_a_plan_counts_once_regardless_of_punctuation(self):
+        for body in ("第 4 周更新：压测脚本完成。", "第 4 周更新：已完成压测脚本。",
+                     "周报：已完成压测脚本，下次更新在 1 月 2 日。",
+                     "周报：已完成压测脚本。下次更新在 1 月 2 日。",
+                     "第四周进展：压测脚本完成，下一步部署测试环境。",
+                     "第4周更新：按照计划已完成压测脚本。", "周报：下次更新在 1 月 2 日，本周已完成压测脚本。",
+                     "Weekly report: next update on January 2, this week we completed the script.",
+                     "Week 4 update: The load test script is complete, next update on January 2.",
+                     "Completed the load test script, will deploy next week.",
+                     "Weekly update: the payment module is complete. Implemented the UI.",
+                     "本周进展：支付模块开发完成，已收到首款。"):
+            with self.subTest(body=body):
+                self.assertEqual(report_evidence(body, {}), dict(progress=True, report_kind="report"))
+                row = evaluate([post(2, "2026-12-19", body)], due="2026-12-19")
+                self.assertEqual((row["last_update"], row["due_date"]), ("2026-12-19", "2026-12-26"))
+                self.assertFalse(row["reminder_level"])
+
+    def test_future_date_in_same_sentence_cannot_replace_actual_period(self):
+        for body in ("第 4 周更新（2026-12-04）：压测脚本完成，下次更新 2026-12-25。",
+                     "周报（2026年12月04日）已完成开发，2026年12月25日将部署新版。",
+                     "Weekly report (December 4, 2026): deployed the UI, next update December 25, 2026.",
+                     "Weekly report\nReporting period: 2026-11-28 to 2026-12-04. "
+                     "Implemented features, next report due on 2026-12-25."):
+            with self.subTest(body=body):
+                self.assertEqual(report_evidence(body, {})["period_end"], "2026-12-04")
+                row = evaluate([post(3, "2026-12-18", body)], start="2026-12-01", due="2026-12-04")
+                self.assertEqual(row["due_date"], "2026-12-11")
+                self.assertEqual(row["reminder_level"], "gentle")
+
+    def test_header_does_not_turn_non_reports_into_work(self):
+        cases = {
+            "promise": ("第 4 周更新：压测脚本未完成。", "周报\n暂未完成测试，下周部署。",
+                        "Weekly update: The script isn't complete.", "First weekly report\nTests pending.",
+                        "Week 4 update: I have not completed the tests yet.", "下次更新在 1 月 2 日。",
+                        "Week 4 update: I will finish the tests on Friday.", "周报：我会在下个星期提交脚本。"),
+            "receipt": ("第4周更新：首款已到账。", "周报：已完成付款。", "周报\n收到 1000 CKB。", "Weekly report: credited 40 USD.",
+                        "Weekly update: Payment completed.", "Weekly report\nFirst installment has been received."),
+            "reference": ("如上周周报所述，压测脚本完成。", "转述：已完成部署。", "周报\n引用：压测脚本完成。",
+                          "As previously reported in our Week 4 update, we completed the script."),
+        }
+        for kind, bodies in cases.items():
+            for body in bodies:
+                with self.subTest(body=body):
+                    self.assertEqual(report_evidence(body, {}), dict(progress=False, report_kind=kind))
+                    row = evaluate([post(2, "2026-12-19", body)], due="2026-12-19")
+                    self.assertEqual((row["last_update"], row["due_date"]), ("", "2026-12-19"))
+
+    def test_mixed_report_keeps_request_and_does_not_turn_ordinary_supplements_into_reports(self):
+        text = "第4周更新：压测脚本完成，下次更新在 1 月 2 日。请评审并拨款。"
+        row = evaluate([post(2, "2026-12-19", text)], due="2026-12-19")
+        self.assertEqual((row["last_update"], row["scene"]), ("2026-12-19", "milestone"))
+        self.assertTrue(row["payment_requested"])
+        self.assertEqual(report_evidence("压测脚本完成，请验收。", ["review"])["report_kind"], "request")
+        self.assertEqual(report_evidence("压测脚本完成。", {}, supplement=True)["report_kind"], "supplement")
+
     def test_seven_historical_windows(self):
         for posts, start, due, now, expected in [
             ([post(4, "2026-12-17", "Work starts Monday. I'll post my first weekly update on 28 Dec.")],

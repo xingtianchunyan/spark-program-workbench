@@ -1,0 +1,190 @@
+{
+  "contract": "v1",
+  "member": "liaison_demo",
+  "can_vote": false,
+  "is_liaison": true,
+  "topic_id": "900",
+  "title": "示例项目 · 阶段交付",
+  "week": "2026-12-16",
+  "bucket": "in_progress",
+  "author": "",
+  "body": "示例提案，分阶段交付。",
+  "update": "谢谢！",
+  "summary": "",
+  "warning": "",
+  "material_week": "2026-12-16",
+  "round_number": 1,
+  "floor": 9,
+  "archived": false,
+  "closed": true,
+  "focus": {
+    "code": "acceptance",
+    "scene": "验收",
+    "warning": "缺少约定开始日和实际首款日期，暂不推断逾期 · 未找到已核对的立项通知，请按发布原文补录固定总额和累计发放情况。未找到已确认的发放或拨款记录，请核对实付及已批未付金额，无则填 0",
+    "stale": false,
+    "items": [
+      {
+        "key": "current_request",
+        "label": "本轮申请",
+        "value": "请对项目进行最终验收",
+        "floor": 6
+      },
+      {
+        "key": "acceptance_type",
+        "label": "验收类型",
+        "value": "最终验收",
+        "floor": null
+      },
+      {
+        "key": "terms",
+        "label": "原始约定（待核）",
+        "value": "示例提案，分阶段交付。",
+        "floor": 1
+      },
+      {
+        "key": "deliverables",
+        "label": "交付材料（待验）",
+        "value": "请对项目进行最终验收。",
+        "floor": 6
+      },
+      {
+        "key": "followup",
+        "label": "跟进提示",
+        "value": "申请最终验收或尾款",
+        "floor": 6
+      },
+      {
+        "key": "update_agreement",
+        "label": "更新约定",
+        "value": "未记录",
+        "floor": null
+      }
+    ],
+    "funds": [
+      {
+        "key": "grant",
+        "label": "批准总额",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "payment_request",
+        "label": "本次申请",
+        "value": "待处理 · 请发放第二笔款",
+        "floor": 5
+      },
+      {
+        "key": "suggestion",
+        "label": "本次拟批",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "reserved_ckb",
+        "label": "已批未付",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "paid_ckb",
+        "label": "实际已付",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "available_ckb",
+        "label": "可用余额",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "proof",
+        "label": "付款凭证",
+        "value": "未找到可展示的交易凭证",
+        "floor": null
+      }
+    ]
+  },
+  "execution": {
+    "scene": "final",
+    "suggested_scene": "final",
+    "reason": "申请最终验收或尾款",
+    "warning": "缺少约定开始日和实际首款日期，暂不推断逾期 · 未找到已核对的立项通知，请按发布原文补录固定总额和累计发放情况。未找到已确认的发放或拨款记录，请核对实付及已批未付金额，无则填 0",
+    "manual": false,
+    "needs_reply": true,
+    "waiting": false,
+    "payment_requested": false,
+    "request_floor": 6,
+    "request_hash": "3167cc7b8eada97c0a78a498f8e47254dba50ce201e643d28a8a8294ee9f9043",
+    "primary_summary": "请对项目进行最终验收",
+    "review_items": [
+      {
+        "kind": "review",
+        "summary": "请验收 M1",
+        "status": "handled",
+        "scene": "milestone",
+        "resolution": "通过评审",
+        "floor": 7,
+        "origin_floor": null,
+        "reply_floor": 8,
+        "payment_floor": null,
+        "review_reply_floor": 8,
+        "funding_reply_floor": null,
+        "matters": {
+          "review": "handled"
+        }
+      },
+      {
+        "kind": "review",
+        "summary": "请对项目进行最终验收",
+        "status": "open",
+        "scene": "final",
+        "resolution": "",
+        "floor": 6,
+        "origin_floor": null,
+        "reply_floor": null,
+        "payment_floor": null,
+        "review_reply_floor": null,
+        "funding_reply_floor": null,
+        "matters": {
+          "review": "open"
+        }
+      },
+      {
+        "kind": "payment",
+        "summary": "请发放第二笔款",
+        "status": "open",
+        "scene": "milestone",
+        "resolution": "",
+        "floor": 5,
+        "origin_floor": null,
+        "reply_floor": null,
+        "payment_floor": null,
+        "review_reply_floor": null,
+        "funding_reply_floor": null,
+        "matters": {
+          "payment": "open"
+        }
+      }
+    ]
+  },
+  "funds": {
+    "grant_usd": null,
+    "grant_ckb": null,
+    "paid_ckb": null,
+    "reserved_ckb": null,
+    "available_ckb": null,
+    "approved_ckb": null,
+    "incomplete": false,
+    "proofs": [],
+    "warning": "未找到已核对的立项通知，请按发布原文补录固定总额和累计发放情况。未找到已确认的发放或拨款记录，请核对实付及已批未付金额，无则填 0"
+  },
+  "opinions": [],
+  "history": [
+    {
+      "week": "2026-12-16",
+      "outcome": "",
+      "text": "回复 #1 · 已发布至第 8 楼\n\n2026-12-17T00:08:00Z · 第 8 楼已发布"
+    }
+  ]
+}

@@ -42,6 +42,24 @@ def capture(posts, applicant):
             for p in sorted(posts, key=lambda p: p["post_number"])]
 
 
+def _store_thread(conn, topic, at, posts):
+    obj = dict(topic_id=topic, as_of=at, source="agenda", posts=posts, complete=True)
+    conn.execute("""INSERT INTO meta VALUES(?,?) ON CONFLICT(key)
+                 DO UPDATE SET value=excluded.value WHERE value!=excluded.value""",
+                 (KEY + topic, json.dumps(obj, ensure_ascii=False)))
+
+
+def persist_topic(conn, topic, at, posts):
+    """Do not advance the full-snapshot clock when only one project was refreshed."""
+    row = conn.execute("SELECT value FROM meta WHERE key='mcp_board'").fetchone()
+    board = json.loads(row[0]) if row else {}
+    _store_thread(conn, topic, at, posts)
+    board.setdefault("topic_at", {})[topic] = at
+    board["observed"] = sorted(set(board.get("observed", ())) | {topic})
+    board["failed_topics"] = sorted(set(board.get("failed_topics", ())) - {topic})
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('mcp_board',?)", (json.dumps(board, ensure_ascii=False),))
+
+
 def persist(conn, refreshed, previews):
     """One copy of each sanitized public thread. No copy in the meeting JSON."""
     at = refreshed["updated_at"]
@@ -62,10 +80,7 @@ def persist(conn, refreshed, previews):
             conn.execute("INSERT OR IGNORE INTO meta VALUES (?,?)", (KEY + topic, json.dumps(obj, ensure_ascii=False)))
     for topic, posts in full.items():
         if topic not in failed and re.fullmatch(r"[1-9][0-9]{0,14}", topic):
-            obj = dict(topic_id=topic, as_of=at, source="agenda", posts=posts, complete=True)
-            conn.execute("""INSERT INTO meta VALUES(?,?) ON CONFLICT(key)
-                         DO UPDATE SET value=excluded.value WHERE value!=excluded.value""",
-                         (KEY + topic, json.dumps(obj, ensure_ascii=False)))
+            _store_thread(conn, topic, at, posts)
     return dict(failed_topics=sorted(failed), observed=sorted(full))
 
 
@@ -137,7 +152,8 @@ def load(conn, topic, cache=None):
     stamp = obj.get("as_of")
     failed = topic in cache.get("failed_topics", ())
     source = obj.get("source", "uncached")
-    stale = failed or (source == "agenda" and (stamp != cache.get("at") or topic not in cache.get("observed", ())))
+    expected = cache.get("topic_at", {}).get(topic, cache.get("at"))
+    stale = failed or (source == "agenda" and (stamp != expected or topic not in cache.get("observed", ())))
     out = {}
     for p in obj.get("posts", []):
         floor = p["floor"]

@@ -96,6 +96,8 @@ class Editor(unittest.TestCase):
         self.assertTrue(d.locator('.wm-dialog-body').evaluate('el=>el.scrollWidth<=el.clientWidth+1'))
         d.locator('.wm-note').fill(ROW['note'])
         d.locator('.wm-save').click()
+        # The close event removes the previous editor asynchronously.
+        d.wait_for(state='detached')
         saved = self.p.evaluate('window.saved')
         self.assertEqual((saved['budget'],saved['settlement_basis'],saved['settlement_input']), ('192','total','600'))
         checked = execution_decisions.check_record(dict(saved, phase='in_progress'))

@@ -10,7 +10,7 @@ import tempfile
 import threading
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 import webbrowser
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -209,7 +209,8 @@ def _handler(s):
         def do_GET(self):
             if not self._allowed():
                 return
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path == "/":
                 html = (ROOT / "spark_web/static/index.html").read_text(encoding="utf-8")
                 html = html.replace("<title>", "<title>本地演练 · ").replace(
@@ -222,12 +223,14 @@ def _handler(s):
             if path == "/demo.js":
                 return self._send(200, CLIENT.encode(), "text/javascript; charset=utf-8")
             if not self.extension and path in {"/api/meeting-calendar", "/api/review-reconcile",
-                                               "/api/committee-tasks", "/api/committee-tasks/detail"}:
+                                               "/api/committee-tasks", "/api/committee-tasks/detail",
+                                               "/api/committee-tasks/drafts", "/api/refresh/status"}:
                 return super().do_GET()
             if path == "/api/health":
                 return self.json(200, dict(demo=True))
-            if path == "/api/review-panel/detail":
-                return self._serve_proposal_detail(self._session())
+            if path == "/api/review-panel/detail" or (
+                    path == "/api/review-panel" and "contract" in parse_qs(parsed.query, keep_blank_values=True)):
+                return self._serve_committee(parsed, self._session(), panel=True)
             if path == "/api/liaison-corpus" and not self.extension:
                 return self.json(200, dict(indexed=0, analyzed=0, message="演练使用固定示例"))
             if path == "/api/review-panel":
@@ -277,11 +280,10 @@ BAR = """<div id="demo-bar"><b>仅本地演练 · 模拟数据</b>
 
 CSS = """
 #demo-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-#demo-bar b{color:#bdf767}#demo-role{width:auto}
+#demo-bar b{color:var(--blue)}#demo-role{width:auto}
 .topbar{height:auto;min-height:70px;flex-wrap:wrap}
-.nav-item:not([data-view=overview],[data-view=meeting-items],[data-view=meetings],[data-view=review],[data-view=templates]),
 #view-overview>.metrics,#view-overview>.grid-2,#view-overview>section:not(#committeeTasks),
-#liaisonCorpusSync,#taskFromTemplate,#draftFromTemplate,.top-actions,#reviewFloat,[data-live-action=float],#miFollowControl,#miDetailFloat,#miRefresh,
+#liaisonCorpusSync,#taskFromTemplate,#draftFromTemplate,.top-actions,#extensionStoreOpen,#logout,#reviewFloat,[data-live-action=float],#miFollowControl,#miDetailFloat,#miRefresh,
 .live-opt:has(#liveAuto),.live-opt:has(#liveLink),a[href^="https://"],.spark-voice,#newMeeting,#importMeetingText,#importMeetings{display:none!important}
 #demo-help{margin:0 0 1rem;line-height:1.7}
 """
@@ -339,10 +341,8 @@ def main():
         for key in list(os.environ):
             if key.upper().startswith(("SPARK_", "NOTION_", "RAILWAY_", "GEMINI_", "KIMI_")):
                 del os.environ[key]
-        os.environ.update(SPARK_DATA_DIR=home, SPARK_TEAM_MODE="1", SPARK_NOTION_AUTO_EXECUTE="0")
+        os.environ.update(SPARK_DATA_DIR=home, SPARK_TEAM_MODE="1", SPARK_NOTION_AUTO_EXECUTE="0", SPARK_NOTION_MODE="off")
         sys.addaudithook(_offline)
-        from spark_web import config
-        config.load_workspace_config = lambda: {}
         from spark_web import server
         server.TEAM_MODE = True
         _seed(server)

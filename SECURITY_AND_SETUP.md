@@ -7,8 +7,7 @@
 - Team login uses member-specific, single-use access codes. Talk passwords are required only for explicit forum publishing, are never saved, and never require a personal API key. Older versions may still have a plaintext `nervos_password` in `spark_task_data.json`; the workbench no longer uses it. See the browser README for migration.
 - JSON saves use an in-process lock plus atomic file replacement to avoid partial writes.
 - WebBridge is disabled by default and only accepts a fixed action allowlist from the workbench client.
-- Notion tasks are completed only after the corresponding Notion records have been read back and verified.
-- Every new In-Progress project still creates all four workflow tasks. Project List and Fund Pool are verification-gated now; Dashboard and Spark Contacts remain queued for their later automation design.
+- Historical synchronization jobs stay in the database for audit. Active tasks exclude obsolete synchronization steps. In-progress projects can still have a local contact follow-up.
 
 ## Local `.env`
 
@@ -20,11 +19,9 @@ The workbench creates `.env` automatically when it detects keys in an older JSON
 
 The browser workbench does not use the old local WebBridge. Translation sends the current draft directly to the AI provider selected in Settings (Kimi or SiliconFlow), using its HTTPS API, and replaces the editor text only after a successful response. Nothing is sent to Immersive Translate.
 
-## Notion access
+## Archived Notion data
 
-The workbench targets the copied Dashboard in the configured workspace. Forum scans do not write to Notion. Review each proposed operation in the Notion view and explicitly confirm it. The setup wizard is a separate administrative action that can create schema fields.
-
-Create a Notion Personal Access Token, then select the Notion setup option in `spark_launcher.pyw` or run `py -3 -m spark_web.setup`. The setup program verifies access to all four data sources before saving the token to `.env`. Never put the token in source code or `spark_task_data.json`.
+The workbench runs independently. The browser service and launcher ignore saved Notion tokens, automatic-write flags and legacy mode. Railway excludes the old adapters and workspace settings from its image. Never add credentials for a migration. Use a verified offline export on a copy of the data directory, then compare the archive and ledger checksums before switching. See [verification and rollback](docs/quality/standalone.md).
 
 ## Browser service
 

@@ -1,5 +1,7 @@
 # Spark Program Workbench · Browser and Team Architecture
 
+> Historical design. The current workbench stores historical records locally and disables Notion adapters and synchronization. See [standalone operation](docs/quality/standalone.md).
+
 ## Target
 
 A local-first workbench opened in a browser, with a clean path to a private team deployment. The desktop Tkinter version remains usable during migration, but the browser service becomes the single writer once database migration begins.

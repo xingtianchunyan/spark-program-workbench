@@ -1,0 +1,51 @@
+{
+  "contract": "v1",
+  "member": "liaison_demo",
+  "can_vote": false,
+  "is_liaison": true,
+  "week": "2026-12-23",
+  "tasks": {
+    "vote": [],
+    "review": [],
+    "waiting": [],
+    "followup": [
+      {
+        "topic_id": "903",
+        "title": "Demo continued",
+        "week": "2026-12-16",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进 · 需回复",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-23",
+        "continuation": "继续核对 2026-12-16 周的原评审材料，本周尚未同步新材料",
+        "focus": {
+          "code": "progress",
+          "stale": true,
+          "floor": 23,
+          "excerpt": "原期材料",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": "applicant",
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "903",
+          "week": "2026-12-16",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      }
+    ],
+    "reviewed": []
+  }
+}

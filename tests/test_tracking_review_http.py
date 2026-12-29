@@ -217,16 +217,26 @@ class TrackingReviewHTTPTests(unittest.TestCase):
         config = {"api_version": "fixture", "data_sources": {k: k for k in props}, "properties": props}
         page = {"properties": {"ID": {"type": "number", "number": 701},
                                "Paid": {"type": "rich_text", "rich_text": [{"plain_text": "37.5%"}]}}}
-        with patch.multiple(server, NOTION_TOKEN="fixture", WORKSPACE=config), \
-                patch.object(server, "NotionClient") as client:
-            client.return_value.query.side_effect = lambda source: [page] if source == "ongoing_projects" else []
-            synced = self.public_funding(self.call({}, path="/api/project-tracking/sync-funding"))
+        if server.NOTION_ENABLED:
+            with patch.multiple(server, NOTION_TOKEN="fixture", WORKSPACE=config), \
+                    patch.object(server, "NotionClient") as client:
+                client.return_value.query.side_effect = lambda source: [page] if source == "ongoing_projects" else []
+                synced = self.public_funding(self.call({}, path="/api/project-tracking/sync-funding"))
+            original_amount = "37.5%"
+        else:
+            original = self.path.read_bytes()
+            status, data = self.call({}, path="/api/project-tracking/sync-funding")
+            self.assertEqual(status, 409)
+            self.assertTrue(data["integration_disabled"])
+            self.assertEqual(self.path.read_bytes(), original)
+            synced = self.public_funding(self.call())
+            original_amount = "20%"
         self.assertEqual(synced["paid"]["value"], "0")
         self.assertTrue(synced["paid"]["manual"])
-        self.assertEqual(tracking.load()["projects"][0]["actual_amount"], "37.5%")
+        self.assertEqual(tracking.load()["projects"][0]["actual_amount"], original_amount)
         reset = self.public_funding(self.write_funding(synced["version"], {"paid": None}, role="administrator"))
         self.assertEqual(reset["paid"]["value"], "")
-        self.assertIn("37.5%", str(reset["notes"]))
+        self.assertIn(original_amount, str(reset["notes"]))
         self.assertFalse(reset["paid"]["manual"])
         self.assertEqual(reset["approved"], saved["approved"])
         self.assertEqual(self.write_funding(synced["version"], changes)[0], 409)

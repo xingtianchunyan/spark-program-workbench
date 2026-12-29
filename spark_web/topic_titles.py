@@ -51,7 +51,7 @@ def _sources(conn, board, meetings, pre_reviews, tracking):
         if isinstance(project, dict):
             yield project.get("topic_id"), project.get("name")
     if meetings is None:
-        meetings = legacy.load_data().get("meetings") or []
+        meetings = legacy.decision_meetings(conn)
     for meeting in sorted((m for m in meetings if isinstance(m, dict)), key=lambda m: m.get("date") or "", reverse=True):
         for res in meeting.get("resolutions") or []:
             yield meeting_drafts._topic_id(res.get("main_post_url")), res.get("project")

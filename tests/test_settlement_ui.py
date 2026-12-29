@@ -164,6 +164,7 @@ class FinalPaymentHTTP(unittest.TestCase):
                            'settlement-tx':LINK, 'settlement-ckb':'558,107'}.items():
             p.locator('.wm-' + key).fill(value)
         p.locator('.wm-save').click()
+        ui.confirm_offline_payment('558107')
         p.locator('.wm-dialog').wait_for(state='detached')
         self.assertIn('尾款已付', row.inner_text())
         self.assertEqual(fixture.rows()['530']['settlement_receipt']['tx_hash'], TX)

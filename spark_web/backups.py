@@ -117,7 +117,8 @@ def inspect_archive(archive: Path, destination: Path | None = None):
                 conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES ('legacy_imported_v1','restored')")
                 conn.commit()
             # A drill must not start external jobs, restore live sessions or replay legacy imports.
-            (target / ".env").write_text("SPARK_NOTION_AUTO_EXECUTE=0\nSPARK_MCP_ENABLED=0\n", encoding="utf-8")
+            (target / ".env").write_text(
+                "SPARK_NOTION_MODE=off\nSPARK_NOTION_AUTO_EXECUTE=0\nSPARK_MCP_ENABLED=0\n", encoding="utf-8")
             if destination.exists() or destination.is_symlink():
                 raise ValueError("目标目录已被占用")
             target.rename(destination)

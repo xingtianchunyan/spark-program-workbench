@@ -15,7 +15,7 @@ from typing import Any, Callable
 from .config import PROJECT_TRACKING_PATH
 from .forum import clean_html, fetch_topic
 from .lifecycle import completion_disputed, event_status as _event_status
-from .notion import property_value
+from .archive_fields import property_value
 from .tracking_dates import apply_forum_dates, date_string as _date, import_dates, report_dates
 
 

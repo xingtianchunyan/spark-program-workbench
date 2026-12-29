@@ -142,7 +142,7 @@ def _supplement(meetings, week, row, fields):
     return source
 
 
-def save(conn, week, row, payload):
+def save(conn, week, row, payload, *, team=False):
     from . import review_reconcile
     if row.get("reconcile_mode") == "late_round" and row.get("past_round"):
         raise ReviewConflict("旧材料评审仅供查阅，请在原期当前轮次记录决议")
@@ -194,8 +194,12 @@ def save(conn, week, row, payload):
         original = row["original_round"] if manual and row.get("review_scene") else fields["round"]
         execution_funds.validate_snapshot(conn, topic, dict(fields, round=original),
                                           week=week, meetings=meetings)
+    proof = {}
+    if team:
+        from . import minutes_authority
+        proof = minutes_authority.verify_edit(conn, week, row, fields, payload)
     source = _replace(meetings, row, fields) if manual else _supplement(meetings, week, row, fields)
     legacy.save_data(data)
     if not manual and not row["meeting_id"] and "memo" in row and "ai_suggestion" not in payload:
         conn.execute("DELETE FROM meta WHERE key=?", (memo_key,))
-    return {"meeting_id": source["id"], "memo": False}
+    return {"meeting_id": source["id"], "memo": False, "audit_details": proof}
