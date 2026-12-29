@@ -133,6 +133,7 @@ class WorkbenchSessionTests(unittest.TestCase):
         p.route("**/api/workbench", lambda route: route.fulfill(json={
             "config": {"team_mode": True}, "session": {"username": "bob", "csrf_token": "new"}}))
         p.evaluate("""() => {
+          state.can_confirm_week=true;state.session.role='operator';
           currentMeeting='1'; window.confirm=()=>true;
           $('#meetingEditor').sourceRevision='revision-A';
           $('#toneContent').value='Unsaved text';
@@ -153,6 +154,7 @@ class WorkbenchSessionTests(unittest.TestCase):
     def test_identity_error_on_delete_preserves_the_original_meeting_revision(self):
         p, requests = self.p, []
         p.evaluate("""() => {
+          state.can_confirm_week=true;state.session.role='operator';
           currentMeeting='1'; window.confirm=()=>true;
           $('#meetingEditor').sourceRevision='revision-A';
         }""")

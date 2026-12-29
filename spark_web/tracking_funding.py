@@ -345,8 +345,8 @@ def decide(data, actor, store, board):
     row = next((r for r in state["projects"] if str(r["topic_id"]) == topic), None)
     stage = tracking._board_posts(board() or {})[1].get(topic, "")
     from . import legacy
-    meetings = legacy.load_data().get("meetings", ())
     with store.read_snapshot() as conn:
+        meetings = legacy.decision_meetings(conn)
         view = row and presentation(row, stage, conn=conn, meetings=meetings,
                                     can_review=True, projects=state["projects"])
         if not view or not view["editable"] or data["version"] != view["version"]:

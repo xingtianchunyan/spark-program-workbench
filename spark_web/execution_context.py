@@ -15,10 +15,18 @@ def _target_warning(info, signal):
     return ""
 
 
-def describe(conn, topic, week, *, meetings=None, overview=None):
+def describe(conn, topic, week, *, meetings=None, overview=None, current_week=None):
     from . import execution_signals, execution_funds
     info = agenda_rounds.read(conn, topic, week)
     signal = execution_signals.describe(conn, topic, week, meetings=meetings) or {}
+    # A current view may point back to a reconciled, already published round.
+    # Its frozen snapshot predates the reply. Only a live terminal decision can
+    # supersede that signal, never the original round, ballots or grant ledger.
+    if (current_week and current_week > week and not signal.get("terminal")
+            and agenda_rounds.closed(conn, topic, week, info)):
+        live = execution_signals.describe(conn, topic, current_week, meetings=meetings) or {}
+        if live.get("terminal"):
+            signal = live
     suggested = signal.get("scene") or "progress"
     manual = info.get("execution_override")
     scene = manual or info.get("execution_scene") or suggested
@@ -43,7 +51,10 @@ def describe(conn, topic, week, *, meetings=None, overview=None):
                   scenes=execution_scenes.SCENES, choices=execution_scenes.SCENES[scene],
                   warning=" · ".join(filter(None, [signal.get("warning"), funds.get("warning"),
                                                    _target_warning(info, signal)])))
-    if scene != suggested:
+    # Keep the saved review scene for history, without reopening a published final decision.
+    if signal.get("terminal"):
+        result.update(quiet=True, needs_reply=False, waiting=False, recommendation="")
+    elif scene != suggested:
         result.update(recommendation="", needs_reply=scene != "progress", waiting=False)
     if not manual and not info.get("execution_scene") and any(
             item.get("decision") and not item.get("review_scene")

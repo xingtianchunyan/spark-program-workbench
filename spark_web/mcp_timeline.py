@@ -89,7 +89,7 @@ def query(conn, grant, topic_id="", offset=0, version=""):
     if topic_id:
         rows = [r for r in rows if str(r["topic_id"]) == topic_id]
     from . import tracking_funding
-    meetings = legacy.load_data().get("meetings", ())
+    meetings = legacy.decision_meetings(conn)
     stop = offset + PAGE
     items = []
     for row in rows[offset:stop]:

@@ -6,12 +6,12 @@ or completes the review. No task, review, or timeout is persisted by a read.
 """
 from collections import defaultdict
 
-from . import meeting_agenda, storage, topic_titles
+from . import committee_contract, meeting_agenda, storage, topic_titles
 
-LIAISON = "xingtianchunyan"
+LIAISON = committee_contract.LIAISON
 
 
-def _ballots(tasks, cards, opinions, member, week):
+def _ballots(tasks, cards, opinions, member, week, *, structured=False):
     liaison = member == LIAISON
     for card in cards:
         topic = card["topic_id"]
@@ -32,8 +32,17 @@ def _ballots(tasks, cards, opinions, member, week):
             or (card.get("warning") and by_member[voter].get("origin_week")))
         row = dict(topic_id=topic, title=card["title"], kind="vote", status=card["own_status"],
                    week=card.get("review_week") or week, number=card.get("number"))
+        if structured:
+            row.update(vote_state="voted" if voted else "commented" if own.get("note") else "none",
+                       inherited=bool(own.get("origin_week")),
+                       followup_deferred=bool(liaison and card.get("followup_deferred")))
         if liaison:
             row["missing"] = missing
+            if structured:
+                row["comment_only"] = [name for name in missing if by_member.get(name, {}).get("note")
+                                       and not by_member[name].get("decision")]
+                if card.get("followup_required"):
+                    row["followup_kind"] = "applicant"
             if card.get("followup_required"):
                 label = "已暂缓，仅跟进" if card.get("followup_deferred") else "跟进"
                 row["next"] = " · ".join(filter(None, (label, card.get("followup_reason"))))
@@ -67,7 +76,7 @@ def _reviewers(draft, reviews, bindings, now):
     return missing, automatic
 
 
-def _drafts(conn, tasks, member, username, week, now):
+def _drafts(conn, tasks, member, username, week, now, *, structured=False):
     # Two bounded projections instead of loading each document, annotations,
     # historical revisions or private generation evidence into the panel.
     bindings = {name: (talk or "").strip().removeprefix("@").casefold()
@@ -98,14 +107,28 @@ def _drafts(conn, tasks, member, username, week, now):
             status += " · 同意措辞"
         row = dict(topic_id=draft["topic_id"], title=draft["title"], draft_id=draft["id"], kind="review",
                    status=status, next=step, week=draft["reply_week"], number=draft["reply_number"])
+        if structured:
+            row.update(review_state=committee_contract.review_state(action),
+                       wording_approved=bool(own and own.get("approved_at")))
         if member == LIAISON:
             row.update(missing=missing, automatic=automatic)
         tasks[group].append(row)
 
 
-def build(conn, *, cards, opinions, member, username, week, now):
-    tasks = dict(vote=[], review=[], waiting=[], followup=[], reviewed=[])
-    _ballots(tasks, cards, opinions, member, week)
-    _drafts(conn, tasks, member, username, week, now)
-    topic_titles.fill([row for group in tasks.values() for row in group], conn)
+def attach_review_rounds(conn, rows, key):
+    # Same ordinal as Storage._review_document. No draft bodies or version JSON.
+    if rows:
+        versions = dict(conn.execute("SELECT draft_id, count(*) FROM review_draft_versions GROUP BY draft_id"))
+        for row in rows:
+            row["review_round_number"] = versions.get(row[key], 0) + 1
+
+
+def build(conn, *, cards, opinions, member, username, week, now, structured=False):
+    tasks = {group: [] for group in committee_contract.GROUPS}
+    _ballots(tasks, cards, opinions, member, week, structured=structured)
+    _drafts(conn, tasks, member, username, week, now, structured=structured)
+    rows = [row for group in tasks.values() for row in group]
+    if structured:
+        attach_review_rounds(conn, [r for r in rows if r["kind"] == "review"], "draft_id")
+    topic_titles.fill(rows, conn)
     return tasks

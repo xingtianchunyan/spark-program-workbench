@@ -60,6 +60,10 @@ class ManualFullTextUI(unittest.TestCase):
         return route.fulfill(json={})
 
     def open_editor(self):
+        # Navigation is visible before the initial session arrives. A queue
+        # read started under a different session is intentionally discarded.
+        self.page.wait_for_function("Boolean(state?.session?.username)")
+        self.page.click('#nav [data-section=reply]')
         self.page.locator('.nav-item[data-view="review"]').click()
         self.page.locator("#reviewBasis .review-paragraph").first.wait_for()
         self.page.locator("#reviewEditMode").click()

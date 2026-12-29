@@ -83,7 +83,6 @@
   const exportButton=$('#exportMeetingMd'),copyButton=$('#copyWeekMd');
   const copyDialog=$('#weekCopyDialog'),copyText=$('#weekCopyText');
   let activeWeek='',busy=false,checking=false,exporting='',editorId='';
-  const canManage=()=>state.session?.role!=='viewer';
   const currentWeek=()=>state?.weeks?.find(w=>w.week===activeWeek);
   const mainRows=week=>week.rows.filter(row=>!MinutesTable.isPrior(row));
   const eligible=row=>row.selectable&&!MinutesTable.isPrior(row)&&results.get(row.key)?.status!=='success';
@@ -91,13 +90,14 @@
   const meetingById=id=>(state.meetings||[]).find(m=>String(m.id)===String(id));
 
   function controls(){
+    renderMeetingActions(busy);
     const week=currentWeek();
     if(!week)return;
     const rows=mainRows(week),count=rows.filter(eligible).length;
     $('#weeklyAll').textContent=count&&count===selected.size?'取消全选':'全选可起草';
-    $('#weeklyAll').disabled=!canManage()||busy||!count||dirty;
+    $('#weeklyAll').disabled=!canDraftMinutes()||busy||!count||dirty;
     generateButton.textContent=busy?'正在起草…':'批量生成草稿（'+selected.size+'）';
-    generateButton.disabled=!canManage()||busy||!selected.size||dirty;
+    generateButton.disabled=!canDraftMinutes()||busy||!selected.size||dirty;
     $('#weeklyRefresh').disabled=busy;
     copyButton.disabled=exportButton.disabled=dirty||busy||!!exporting;
     copyButton.textContent=exporting==='copy'?'正在复制…':'复制整周纪要 (MD)';
@@ -111,7 +111,6 @@
     $('#weeklyCounts').textContent=rows.length+' 项 · '+count+' 项可起草 · '+
       rows.filter(r=>r.status==='待核对').length+' 项待核对'+(replies?' · '+replies+' 项需回复':'');
     for(const item of $('#meetingList').querySelectorAll('button'))item.disabled=busy;
-    for(const id of ['newMeeting','importMeetings','importMeetingText'])$('#'+id).disabled=busy||!canManage();
     editor.inert=busy;
     $('#discardMeeting').hidden=!dirty;
 
@@ -122,7 +121,7 @@
     if(!week)return;
     controls();
     MinutesTable.render($('#weeklyTable'),week,state.records||[],{
-      canEdit:!!state.can_confirm_week,canManage:canManage(),canDraft:canManage(),
+      canEdit:canEditMinutes(),canDraft:canDraftMinutes(),
       busy:busy||dirty,selected,results,
       onSelect(row,checked){
         if(checked)selected.set(row.key,row.revision);
@@ -179,6 +178,7 @@
     const week=weeks.find(w=>w.week===requested)||byId||currentWeek()||weeks[0];
     if(dirty&&editorId&&String(currentMeeting)===editorId&&
         (!byId||byId.week!==activeWeek||!meetingById(editorId))){
+      renderMeetingActions(busy);
       message.textContent='原纪要已被移除或移动，输入仍保留。请复制修改后再放弃本地编辑。';
       return;
     }
@@ -193,6 +193,7 @@
     const tools=$('#weeklyPanel .week-tools');
     if(exportButton.parentElement!==tools)copyButton.after(exportButton);
     if(!week){
+      renderMeetingActions(busy);
       list.innerHTML=empty('暂无会议');editor.hidden=true;currentMeeting=editorId='';dirty=false;return;
     }
     for(const w of weeks){
@@ -226,7 +227,7 @@
     }
     const raw=week.meeting_ids.map(meetingById).filter(Boolean);
     const m=raw.find(x=>String(x.id)===String(currentMeeting))||raw[0];
-    editor.hidden=!m||!canManage();
+    editor.hidden=!m||!canEditMinutes();
     currentMeeting=m?String(m.id):'';
     if(m){
       source.replaceChildren(...raw.map(x=>new Option((x.automatic?'自动汇总':'手动纪要')+' · '+x.date+' · '+x.title,x.id)));
@@ -274,7 +275,7 @@
   }
 
   generateButton.onclick=async()=>{
-    if(dirty||busy||!canManage())return;
+    if(dirty||busy||!canDraftMinutes())return;
     if(meetingDraftBusy||$('#generateDraft').dataset.running||outstanding){
       toast('另有起草任务进行中，请稍后再试。');return;
     }

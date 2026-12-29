@@ -43,6 +43,9 @@ class PreviewError(Exception):
 
 
 def _post_api(path: str, payload: dict) -> dict:
+    from .config import NOTION_ENABLED
+    if not NOTION_ENABLED:
+        raise PreviewError("已停用 Notion 集成")
     """POST notion.site /api/v3/<path>，返回解析后的 JSON。4xx/5xx 原样抛 PreviewError。
 
     上游对 syncRecordValuesSpaceInitial 可能返回 fanoutData（要求带 x-notion-cell

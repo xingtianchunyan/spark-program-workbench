@@ -1,6 +1,7 @@
 """Run the team workbench behind Railway's HTTPS edge and a local proxy."""
 
 from contextlib import closing
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 import pwd
@@ -179,6 +180,21 @@ def run_timeline_job(state: Path, environment: dict, permissions: dict) -> None:
         print(f"Timeline correction not verified ({type(error).__name__})", file=sys.stderr, flush=True)
 
 
+def web_ready(nonce: str) -> bool:
+    """Only the web process that just checked the volume may unlock MCP."""
+    with closing(HTTPConnection("127.0.0.1", APP_PORT, timeout=2)) as conn:
+        conn.request("GET", "/api/ready")
+        response = conn.getresponse()
+        data = json.loads(response.read(4096))
+    if not isinstance(data, dict) or data.get("launch_nonce") != nonce:
+        raise RuntimeError("Unexpected web process on the internal port")
+    if response.status == 200 and data.get("ok") is True and data.get("recovery_required") is False:
+        return True
+    if response.status == 503 and data.get("ok") is False and data.get("recovery_required") is True:
+        return False
+    raise RuntimeError("Unexpected workbench readiness response")
+
+
 def main() -> int:
     os.umask(0o077)
     state, domain = deployment_settings()
@@ -189,7 +205,8 @@ def main() -> int:
     environment = {**os.environ, "SPARK_DATA_DIR": str(state),
                    "SPARK_TEAM_MODE": "1", "SPARK_TEAM_HTTPS_ORIGIN": f"https://{domain}",
                    "SPARK_WALLET_ONLY_LOGIN": "1", "SPARK_MCP_ENABLED": os.getenv("SPARK_MCP_ENABLED", "1"),
-                   "SPARK_NOTION_AUTO_EXECUTE": "0", "RAILWAY_PUBLIC_DOMAIN": domain}
+                   "SPARK_NOTION_MODE": "off", "SPARK_NOTION_AUTO_EXECUTE": "0",
+                   "NOTION_TOKEN": "", "RAILWAY_PUBLIC_DOMAIN": domain}
     permissions = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
     run_timeline_job(state, environment, permissions)
     stopped = Event()
@@ -197,15 +214,30 @@ def main() -> int:
         signal.signal(signum, lambda *_: stopped.set())
     processes = []
     try:
-        for command in (
-            [sys.executable, "-m", "spark_web.server", "--no-browser", "--host", "127.0.0.1", "--port", str(APP_PORT)],
-            ["caddy", "run", "--config", "deploy/railway/Caddyfile", "--adapter", "caddyfile"],
-        ):
-            processes.append(subprocess.Popen(command, env=environment, **permissions))
-        if environment["SPARK_MCP_ENABLED"] == "1":
+        nonce = secrets.token_hex(16)
+        command = [sys.executable, "-m", "spark_web.server", "--no-browser",
+                   "--host", "127.0.0.1", "--port", str(APP_PORT)]
+        web = subprocess.Popen(command, env=dict(environment, SPARK_LAUNCH_NONCE=nonce), **permissions)
+        processes.append(web)
+        # Do not race the web process's recovery journal and decision validation.
+        while not stopped.is_set():
+            if web.poll() is not None:
+                return 1
+            try:
+                ready = web_ready(nonce)
+                break
+            except (OSError, HTTPException):
+                stopped.wait(0.25)
+        if stopped.is_set():
+            return 0
+        if not ready:
+            print("Recovery required. Serving diagnostics only, MCP disabled.", flush=True)
+        elif environment["SPARK_MCP_ENABLED"] == "1":
             mcp_env = dict(environment, PYTHONPATH="/opt/mcp")
             processes.append(subprocess.Popen([sys.executable, "-m", "spark_web.mcp_service"],
                                               env=mcp_env, **permissions))
+        proxy = ["caddy", "run", "--config", "deploy/railway/Caddyfile", "--adapter", "caddyfile"]
+        processes.append(subprocess.Popen(proxy, env=environment, **permissions))
         while not stopped.wait(0.5):
             if any(process.poll() is not None for process in processes):
                 return 1

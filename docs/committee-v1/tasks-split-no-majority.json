@@ -1,0 +1,188 @@
+{
+  "contract": "v1",
+  "member": "liaison_demo",
+  "can_vote": false,
+  "is_liaison": true,
+  "week": "2026-12-16",
+  "tasks": {
+    "vote": [],
+    "review": [],
+    "waiting": [
+      {
+        "topic_id": "504",
+        "title": "New 504",
+        "week": "2026-12-16",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进未表决委员",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-16",
+        "continuation": "",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": null,
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "504",
+          "week": "2026-12-16",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_b",
+          "voter_c"
+        ]
+      },
+      {
+        "topic_id": "505",
+        "title": "New 505",
+        "week": "2026-12-16",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进未表决委员",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-16",
+        "continuation": "",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": null,
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "505",
+          "week": "2026-12-16",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      }
+    ],
+    "followup": [
+      {
+        "topic_id": "501",
+        "title": "New 501",
+        "week": "2026-12-16",
+        "kind": "vote",
+        "status": "待核对",
+        "next": "请确认立项条件及批准的美元金额",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-16",
+        "continuation": "",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": "minutes",
+        "meeting_deferred": false,
+        "minutes_reason": "请确认立项条件及批准的美元金额",
+        "target": {
+          "type": "minutes",
+          "topic_id": "501",
+          "week": "2026-12-16",
+          "round_number": 1,
+          "key": "[\"2026-12-16\",\"topic\",\"501\",\"1\"]"
+        },
+        "missing": []
+      },
+      {
+        "topic_id": "502",
+        "title": "New 502",
+        "week": "2026-12-16",
+        "kind": "vote",
+        "status": "待核对",
+        "next": "请确认立项条件及批准的美元金额",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-16",
+        "continuation": "",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": "minutes",
+        "meeting_deferred": false,
+        "minutes_reason": "请确认立项条件及批准的美元金额",
+        "target": {
+          "type": "minutes",
+          "topic_id": "502",
+          "week": "2026-12-16",
+          "round_number": 1,
+          "key": "[\"2026-12-16\",\"topic\",\"502\",\"1\"]"
+        },
+        "missing": [
+          "voter_c"
+        ]
+      },
+      {
+        "topic_id": "503",
+        "title": "New 503",
+        "week": "2026-12-16",
+        "kind": "vote",
+        "status": "待讨论",
+        "next": "表决已齐但未形成多数，请安排讨论",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-16",
+        "continuation": "",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": "minutes",
+        "meeting_deferred": false,
+        "minutes_reason": "表决已齐但未形成多数，请安排讨论",
+        "target": {
+          "type": "minutes",
+          "topic_id": "503",
+          "week": "2026-12-16",
+          "round_number": 1,
+          "key": "[\"2026-12-16\",\"topic\",\"503\",\"1\"]"
+        },
+        "missing": []
+      }
+    ],
+    "reviewed": []
+  }
+}

@@ -1,0 +1,137 @@
+{
+  "contract": "v1",
+  "member": "liaison_demo",
+  "can_vote": false,
+  "is_liaison": true,
+  "topic_id": "903",
+  "title": "Demo continued",
+  "week": "2026-12-16",
+  "bucket": "in_progress",
+  "author": "",
+  "body": "初始提案",
+  "update": "原期材料",
+  "summary": "",
+  "warning": "上次同步 2026-12-22 06:43:00+00:00",
+  "material_week": "2026-12-23",
+  "round_number": 1,
+  "floor": 23,
+  "archived": false,
+  "closed": false,
+  "focus": {
+    "code": "progress",
+    "scene": "在研",
+    "warning": "跟帖未完整获取，保留上次内容，请核对原帖",
+    "stale": true,
+    "items": [
+      {
+        "key": "latest_post",
+        "label": "最新发言",
+        "value": "原期材料",
+        "floor": 23
+      },
+      {
+        "key": "update_agreement",
+        "label": "更新约定",
+        "value": "未记录",
+        "floor": null
+      }
+    ],
+    "funds": [
+      {
+        "key": "grant",
+        "label": "批准总额",
+        "value": "680 USD / 580700 CKB",
+        "floor": 4
+      },
+      {
+        "key": "payment_request",
+        "label": "本次申请",
+        "value": "未识别到待处理请款，请核对原帖",
+        "floor": null
+      },
+      {
+        "key": "suggestion",
+        "label": "本次拟批",
+        "value": "待核对",
+        "floor": null
+      },
+      {
+        "key": "reserved_ckb",
+        "label": "已批未付",
+        "value": "0 CKB",
+        "floor": null
+      },
+      {
+        "key": "paid_ckb",
+        "label": "实际已付",
+        "value": "348420 CKB",
+        "floor": null
+      },
+      {
+        "key": "available_ckb",
+        "label": "可用余额",
+        "value": "232280 CKB",
+        "floor": null
+      },
+      {
+        "key": "proof",
+        "label": "付款凭证",
+        "value": "116140 CKB · 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "floor": null
+      },
+      {
+        "key": "proof",
+        "label": "付款凭证",
+        "value": "232280 CKB · 0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "floor": null
+      }
+    ]
+  },
+  "execution": {
+    "scene": "progress",
+    "suggested_scene": "progress",
+    "reason": "",
+    "warning": "",
+    "manual": false,
+    "needs_reply": false,
+    "waiting": false,
+    "payment_requested": false,
+    "request_floor": null,
+    "request_hash": null,
+    "primary_summary": "",
+    "review_items": []
+  },
+  "funds": {
+    "grant_usd": "680",
+    "grant_ckb": "580700",
+    "paid_ckb": "348420",
+    "reserved_ckb": "0",
+    "available_ckb": "232280",
+    "approved_ckb": null,
+    "incomplete": false,
+    "proofs": [
+      {
+        "tx": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "amount_ckb": "116140"
+      },
+      {
+        "tx": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "amount_ckb": "232280"
+      }
+    ],
+    "warning": ""
+  },
+  "opinions": [],
+  "history": [
+    {
+      "week": "2026-12-23",
+      "outcome": "",
+      "text": ""
+    },
+    {
+      "week": "2026-12-16",
+      "outcome": "",
+      "text": ""
+    }
+  ]
+}

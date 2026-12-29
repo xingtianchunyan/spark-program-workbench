@@ -15,7 +15,7 @@ from typing import Any
 
 from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
-from . import committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
+from . import personal_ai, committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
 from . import execution_replies, template_catalog, settlement, reply_brief, clarification, resubmission, pending_timeout
 from .execution_decisions import FUNDING, INTERIM, check_execution, valid_funding
@@ -79,7 +79,7 @@ def read_task_data(path: Path, *, recovering=False) -> dict:
     return data
 
 
-# The file remains the source of manual minutes in this release. Do not expose
+# The JSON compatibility copy and SQLite decision ledger share a journal. Do not expose
 # tentative edits to readers. The journal contains only the prior meetings,
 # never the other fields of the task file (which can include credentials).
 _MEETING_PENDING = ContextVar("meeting_pending", default=None)
@@ -134,6 +134,7 @@ def meeting_transaction(store):
         pending = []
         try:
             with store.transaction() as conn:
+                start_audit = conn.execute("SELECT COALESCE(MAX(id),0) FROM audit_events").fetchone()[0]
                 token = _MEETING_PENDING.set(pending)
                 try:
                     yield conn
@@ -144,7 +145,9 @@ def meeting_transaction(store):
                     original, proposed = pending[0]
                     previous = original.get("meetings", [])
                     updated = proposed["meetings"]
-                    if previous != updated:
+                    if checksum(previous) != checksum(updated):
+                        from . import decision_store
+                        decision_store.record(conn, previous, updated, start_audit)
                         marker = os.urandom(16).hex()
                         conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (_COMMIT_KEY, marker))
                         _atomic_json(meeting_journal_path(DATA_PATH), dict(
@@ -159,13 +162,27 @@ def meeting_transaction(store):
             recover_meeting_journal(store)
 
 
+def decision_meetings(conn):
+    """Read decisions at the same SQLite snapshot as votes, payments and receipts."""
+    from . import decision_store
+    current = decision_store.read(conn) if conn is not None else None
+    if current is not None:
+        return current
+    return load_data().get("meetings", [])
+
+
+def _mirror(meetings):
+    from . import decision_store
+    return decision_store.validate_file(DATA_PATH.with_name("spark_workbench.db"), meetings)
+
+
 def load_data() -> dict:
     with _LOCK:
         data = read_task_data(DATA_PATH)
         for field in _SECRET_FIELDS:
             data.pop(field, None)
         data.setdefault("templates", {})
-        data.setdefault("meetings", [])
+        data["meetings"] = _mirror(data.get("meetings", []))
         data["characters"] = drafting_characters.reconcile_profiles(data.get("characters"))
         data.setdefault("board_whitelist", {})
         data.setdefault("reply_tone_knowledge", "")
@@ -184,6 +201,12 @@ def save_data(data: dict) -> None:
                 raise RuntimeError("每次会议操作只允许一次纪要写入")
             pending.append((raw, clean))
             return
+        from .storage import checksum
+        _mirror(raw.get("meetings", []))
+        if checksum(raw.get("meetings", [])) != checksum(clean.get("meetings", [])):
+            # Legacy helpers can still prepare a new installation before the
+            # baseline exists. Once activated, edits require the recorder.
+            _mirror(clean.get("meetings", []))
         # 密文字段不回填进对外数据，但必须从磁盘原样保留，
         # 否则任何一次 load→save 往返都会把 Talk 绑定 / AI Key 永久抹掉
         for field in _SECRET_FIELDS:
@@ -264,10 +287,11 @@ def save_ai_preferences(provider: str, model: str) -> dict:
     if provider not in {"kimi", "siliconflow"}:
         raise ValueError("不支持的 AI 服务商")
     with _LOCK:
-        data = load_data()
+        # Do not persist display defaults or normalize unrelated project fields.
+        data = read_task_data(DATA_PATH)
         data["ai_provider"] = provider
         data["ai_model"] = str(model)
-        save_data(data)
+        _atomic_json(DATA_PATH, data)
     return {"ok": True}
 
 
@@ -445,15 +469,9 @@ def write_knowledge(relative: str, content: str) -> dict:
 
 
 def ai_settings() -> dict:
-    data = load_data()
-    env = load_env()
-    provider = data.get("ai_provider") or "siliconflow"
-    model = data.get("ai_model") or ("moonshot-v1-8k" if provider == "kimi" else "deepseek-ai/DeepSeek-V3")
-    return {
-        "provider": provider,
-        "model": model,
-        "has_key": bool(env.get("SPARK_KIMI_API_KEY") if provider == "kimi" else env.get("SPARK_AI_API_KEY")),
-    }
+    """Public metadata for the shared defaults, even inside a personal request."""
+    provider, key, model = shared_ai_credentials()
+    return {"provider": provider, "model": model, "has_key": bool(key)}
 
 
 def public_state(quick_links: dict[str, str]) -> dict:
@@ -781,10 +799,17 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         # even if this topic has votes or minutes in the current review week.
         committee_opinions = weekly_meeting = None
     data = load_data()
-    settings = ai_settings()
     tracker = tracker_module()
-    provider = str(payload.get("provider") or settings["provider"])
-    model = str(payload.get("model") or settings["model"])
+    own = personal_ai.credentials()
+    if own:
+        provider, _, model = own
+        # A stale client may still send the shared provider and its model.
+        if payload.get("provider") == provider and payload.get("model"):
+            model = str(payload["model"])
+    else:
+        settings = ai_settings()
+        provider = str(payload.get("provider") or settings["provider"])
+        model = str(payload.get("model") or settings["model"])
     template_name = str(payload.get("template") or "")
     automatic = template_name == role_reply_templates.AUTO_TEMPLATE
     templates = merged_templates()
@@ -2041,18 +2066,29 @@ def attach_talk(meeting, index, attachment):
 # ---------------------------------------------------------------------------
 
 def ai_credentials() -> tuple[str, str, str]:
-    """返回 (provider, api_key, model)，key 取自 .env。"""
+    """Resolve the requesting member first. Background workers have no member."""
+    return personal_ai.credentials() or shared_ai_credentials()
+
+
+def shared_ai_credentials(provider: str | None = None) -> tuple[str, str, str]:
+    """Use one live source for drafts, translation, extraction and unattended jobs."""
     data = load_data()
-    provider = (data.get("ai_provider") or "siliconflow").strip()
     env = load_env()
-    if provider == "kimi":
-        key = (env.get("SPARK_KIMI_API_KEY") or "").strip()
-        model = (data.get("ai_model") or env.get("SPARK_KIMI_MODEL") or "moonshot-v1-8k").strip()
-    else:
-        provider = "siliconflow"
-        key = (env.get("SPARK_AI_API_KEY") or "").strip()
-        model = (data.get("ai_model") or env.get("SPARK_AI_MODEL") or "deepseek-ai/DeepSeek-V3").strip()
-    return provider, key, model
+
+    def value(name: str) -> str:
+        return (env.get(name) or os.environ.get(name) or "").strip()
+
+    selected = (data.get("ai_provider") or "").strip()
+    if not selected:
+        selected = "kimi" if value("SPARK_KIMI_API_KEY") and not value("SPARK_AI_API_KEY") else "siliconflow"
+    provider = provider or selected
+    if provider not in {"kimi", "siliconflow"}:
+        raise ValueError("请选择有效的 AI 服务商")
+    kimi = provider == "kimi"
+    prefix = "SPARK_KIMI" if kimi else "SPARK_AI"
+    model = (data.get("ai_model") or "").strip() if provider == selected else ""
+    model = model or value(prefix + "_MODEL") or ("moonshot-v1-8k" if kimi else "deepseek-ai/DeepSeek-V3")
+    return provider, value(prefix + "_API_KEY"), model
 
 
 def generate_tone_knowledge() -> str:
@@ -2060,7 +2096,7 @@ def generate_tone_knowledge() -> str:
     meetings = load_data().get("meetings", [])
     if not meetings:
         raise ValueError("暂无会议纪要，无法生成知识库")
-    provider, key, _model = ai_credentials()
+    provider, key, model = ai_credentials()
     if not key:
         raise ValueError("未配置 API Key，请先在设置中配置 SPARK_AI_API_KEY / SPARK_KIMI_API_KEY")
     tracker = tracker_module()
@@ -2113,7 +2149,7 @@ def generate_tone_knowledge() -> str:
 
 所有决议纪要（含主帖与关联帖内容）:
 {all_content}"""
-    content, err = call_ai(provider, key, prompt, "deepseek-ai/DeepSeek-V4-Flash")
+    content, err = call_ai(provider, key, prompt, model)
     if err or not content:
         raise RuntimeError(f"AI 分析失败: {err or '空返回'}")
     save_tone(content.strip())
@@ -2179,10 +2215,22 @@ def meeting_items_refresh(*, on_ready=None) -> dict:
 
 def _refresh_known_posts() -> dict:
     """获取完整的进行中和 Pending 名单，单独判断每个项目是否需要沟通。"""
-    from . import committee_agenda, execution_signals, mcp_access
+    from . import weekly_roster
     global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT, _TOPIC_SNAPSHOT, _MEETING_ITEMS
-    cache = load_cache()
-    classified = (cache or {}).get("classified") or {}
+    classified = (load_cache() or {}).get("classified") or {}
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    previous = weekly_roster.current_agenda(meeting_agenda.week_start(now), _MEETING_ITEMS)
+    refreshed, snapshots, observations, history = collect_known_posts(classified, fetch_topic_posts, now, previous)
+    _APPLICANT_SNAPSHOT = snapshots
+    _EXECUTION_SNAPSHOT = (refreshed["applicant_updates"], observations)
+    _TOPIC_SNAPSHOT = (refreshed["applicant_updates"], history)
+    _MEETING_ITEMS = refreshed
+    return dict(_MEETING_ITEMS)
+
+
+def collect_known_posts(classified, read_posts, now, previous):
+    """Build one observation without publishing any in-memory or persistent state."""
+    from . import committee_agenda, execution_signals, mcp_access
     stages = committee_agenda.stages(classified)
     all_posts = [(key, post) for key in _MEETING_STATUS_BUCKETS for post in classified.get(key, [])
                  if stages.get(str(post.get("id"))) == key]
@@ -2206,9 +2254,6 @@ def _refresh_known_posts() -> dict:
                 if isinstance(item, dict)}
     meeting_items: dict[str, list] = {key: [] for key in _MEETING_BUCKETS}
 
-    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    from . import weekly_roster
-    previous = weekly_roster.current_agenda(meeting_agenda.week_start(now), _MEETING_ITEMS)
     failed_topics = {}
     seen = set()
     for cat_key, post in all_posts:
@@ -2226,7 +2271,7 @@ def _refresh_known_posts() -> dict:
             observations[str(post_id)] = (dict(post_id=post_id, title=post.get("title", ""), url=url,
                                                author=post.get("author", ""), last_op_time="", ai_summary=""), failed)
         try:
-            posts_list = fetch_topic_posts(str(post_id))
+            posts_list = read_posts(str(post_id))
         except Exception:
             continue
         if not posts_list:
@@ -2355,19 +2400,44 @@ def _refresh_known_posts() -> dict:
     for key in meeting_items:
         meeting_items[key].sort(key=lambda x: x.get("last_op_time", ""), reverse=False)
 
-    _APPLICANT_SNAPSHOT = snapshots
-    _EXECUTION_SNAPSHOT = (applicant_updates, observations)
-    _TOPIC_SNAPSHOT = (applicant_updates, history)
     status = ("failed" if len(failed_topics) == len(seen) else "partial") if failed_topics else "ok"
     message = ""
     if failed_topics:
         sample = "、".join("#"+topic for topic in list(failed_topics)[:6])
         message = f"{len(failed_topics)} 个项目跟帖未完整获取（{sample}），已有材料保留，请稍后重试。"
-    _MEETING_ITEMS = dict(applicant_updates=applicant_updates, pending_observations=pending_observations,
-                          author_floors=author_floors, items=meeting_items, updated_at=now, status=status,
-                          failed_topics=list(failed_topics), message=message,
-                          last_success_at=previous.get("last_success_at", "") if failed_topics else now)
-    return dict(_MEETING_ITEMS)
+    refreshed = dict(applicant_updates=applicant_updates, pending_observations=pending_observations,
+                     author_floors=author_floors, items=meeting_items, updated_at=now, status=status,
+                     failed_topics=list(failed_topics), message=message,
+                     last_success_at=previous.get("last_success_at", "") if failed_topics else now)
+    return refreshed, snapshots, observations, history
+
+
+def merge_scanned_topic(topic, refreshed, snapshots, observations, history):
+    """Replace only this topic in a warm roster. Leave a cold roster cold."""
+    global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT, _TOPIC_SNAPSHOT, _MEETING_ITEMS
+    old = _MEETING_ITEMS
+    from . import weekly_roster
+    if not old.get("updated_at") or not weekly_roster.current_agenda(
+            meeting_agenda.week_start(refreshed["updated_at"]), old):
+        return
+    fresh = refreshed["items"]["in_progress"]
+    if not fresh:
+        return
+    items = dict(old["items"])
+    rows = list(items.get("in_progress", []))
+    for i, row in enumerate(rows):
+        if str(row.get("post_id")) == topic:
+            rows[i] = fresh[0]
+            break
+    else:
+        return
+    items["in_progress"] = rows
+    updates = {**old.get("applicant_updates", {}), **refreshed["applicant_updates"]}
+    floors = {**old.get("author_floors", {}), **refreshed["author_floors"]}
+    _APPLICANT_SNAPSHOT = {**_APPLICANT_SNAPSHOT, **snapshots}
+    _EXECUTION_SNAPSHOT = (updates, {**execution_snapshot(old), **observations})
+    _TOPIC_SNAPSHOT = (updates, {**topic_snapshot(old), **history})
+    _MEETING_ITEMS = dict(old, items=items, applicant_updates=updates, author_floors=floors)
 
 
 def meeting_items_get(*, refresh_if_empty: bool = True) -> dict:

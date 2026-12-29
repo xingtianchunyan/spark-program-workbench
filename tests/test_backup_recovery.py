@@ -131,6 +131,13 @@ class RecoveryTests(unittest.TestCase):
 
 
 class NotionPolicyTests(unittest.TestCase):
+    def test_disabled_client_never_opens_a_connection(self):
+        with patch("spark_web.config.NOTION_ENABLED", False), patch("urllib.request.urlopen") as request:
+            with self.assertRaisesRegex(notion.NotionError, "已停用"):
+                notion.NotionClient("fixture")
+            request.assert_not_called()
+
+    @patch("spark_web.config.NOTION_ENABLED", True)
     def test_only_reads_and_post_queries_allowed_when_refresh_writes_are_off(self):
         client = notion.NotionClient("fixture")
         with patch("urllib.request.urlopen") as request:
@@ -145,6 +152,7 @@ class NotionPolicyTests(unittest.TestCase):
             client.request("PATCH","/pages/x",{})
             self.assertEqual(request.call_count,3)
 
+    @patch("spark_web.config.NOTION_ENABLED", True)
     def test_switch_off_stops_retry(self):
         client = notion.NotionClient("fixture")
         with patch("urllib.request.urlopen", side_effect=TimeoutError()) as request, patch("time.sleep"), \

@@ -29,6 +29,9 @@ class DataExportTests(unittest.TestCase):
             (root / "spark_task_data.json").write_text(json.dumps({
                 "ai_api_key": "private-legacy-key", "meetings": [{"title": "Original meeting"}],
             }), encoding="utf-8")
+            # Obsolete settings never block, leak into or get erased by a business export.
+            for old in ("notion_workspace.json", "notion_preview.json"):
+                (root / old).write_bytes(b"malformed obsolete file")
             (root / "meetings").mkdir()
             (root / "meetings" / "agenda.md").write_text("# Meeting", encoding="utf-8")
             (root / "knowledge").mkdir()
@@ -55,6 +58,8 @@ class DataExportTests(unittest.TestCase):
                 httpd.server_close()
 
             self.assertEqual(status, 200)
+            for old in ("notion_workspace.json", "notion_preview.json"):
+                self.assertEqual((root / old).read_bytes(), b"malformed obsolete file")
             self.assertIn("attachment;", headers["Content-Disposition"])
             self.assertEqual(headers["Cache-Control"], "no-store")
             with ZipFile(BytesIO(body)) as archive:

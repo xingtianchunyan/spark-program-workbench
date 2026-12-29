@@ -1,0 +1,43 @@
+name: Workbench checks
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check tracked files
+        run: python tools/check_tracked.py
+      - name: Test dependencies
+        run: |
+          python -m pip install 'mcp==1.29.0' 'cryptography==50.0.0' 'playwright==1.62.0' 'jsonschema==4.26.0' 'websockets>=14,<17'
+          python -m playwright install --with-deps chromium
+          # Use the matching Chromium headless shell for offline popup tests.
+          shell_path="$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell -print -quit)"
+          test -n "$shell_path" && test -x "$shell_path" || exit 1
+          "$shell_path" --version
+          echo "SPARK_TEST_CHROMIUM=$shell_path" >> "$GITHUB_ENV"
+      - name: Wallet build and tests
+        working-directory: deploy/railway/wallet-auth
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          npm test
+      - name: Check JavaScript syntax
+        run: git ls-files -z '*.js' '*.mjs' | xargs -0 -n1 node --check
+      - name: Isolated modules, contracts and upgrade simulation
+        run: python tools/check_regression.py
+      - name: Standalone committee and storage checks
+        run: python tools/check_regression.py --detached

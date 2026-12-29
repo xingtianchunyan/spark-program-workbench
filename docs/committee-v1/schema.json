@@ -1,0 +1,1766 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Spark Committee v1 · success responses",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/tasks"
+    },
+    {
+      "$ref": "#/$defs/detail"
+    },
+    {
+      "$ref": "#/$defs/drafts"
+    },
+    {
+      "$ref": "#/$defs/scan"
+    }
+  ],
+  "$defs": {
+    "projectTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "round_number": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "project"
+        }
+      },
+      "required": [
+        "topic_id",
+        "week",
+        "round_number",
+        "type"
+      ]
+    },
+    "minutesTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "round_number": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "minutes"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "topic_id",
+        "week",
+        "round_number",
+        "type",
+        "key"
+      ]
+    },
+    "draftTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "draft"
+        },
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "draft_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "type",
+        "topic_id",
+        "draft_id"
+      ]
+    },
+    "matter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "review",
+            "payment",
+            "question",
+            "change"
+          ]
+        },
+        "status": {
+          "enum": [
+            "open",
+            "waiting",
+            "acknowledged"
+          ]
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_reply_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "funding_reply_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "excerpt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "status",
+        "floor",
+        "origin_floor",
+        "review_reply_floor",
+        "funding_reply_floor",
+        "excerpt"
+      ]
+    },
+    "taskFocus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "proposal",
+            "supplement",
+            "progress",
+            "acceptance"
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "excerpt": {
+          "type": "string"
+        },
+        "matters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/matter"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "stale",
+        "floor",
+        "excerpt",
+        "matters"
+      ]
+    },
+    "memberVote": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "vote"
+        },
+        "round_number": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vote_state": {
+          "enum": [
+            "none",
+            "commented",
+            "voted"
+          ]
+        },
+        "inherited": {
+          "type": "boolean"
+        },
+        "followup_deferred": {
+          "type": "boolean"
+        },
+        "focus": {
+          "$ref": "#/$defs/taskFocus"
+        },
+        "material_week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "continuation": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/projectTarget"
+        }
+      },
+      "required": [
+        "topic_id",
+        "week",
+        "title",
+        "status",
+        "next",
+        "kind",
+        "round_number",
+        "vote_state",
+        "inherited",
+        "followup_deferred",
+        "focus",
+        "material_week",
+        "continuation",
+        "target"
+      ]
+    },
+    "memberReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "review"
+        },
+        "target": {
+          "$ref": "#/$defs/draftTarget"
+        },
+        "review_round_number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "draft_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reply_number": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_state": {
+          "enum": [
+            "pending",
+            "reviewed",
+            "endorsed",
+            "expired"
+          ]
+        },
+        "wording_approved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "topic_id",
+        "week",
+        "title",
+        "status",
+        "next",
+        "kind",
+        "target",
+        "review_round_number",
+        "draft_id",
+        "reply_number",
+        "review_state",
+        "wording_approved"
+      ]
+    },
+    "memberTasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "v1"
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "can_vote": {
+          "type": "boolean"
+        },
+        "is_liaison": {
+          "const": false
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "vote": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/memberVote"
+              }
+            },
+            "review": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/memberReview"
+              }
+            },
+            "waiting": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/memberVote"
+                  },
+                  {
+                    "$ref": "#/$defs/memberReview"
+                  }
+                ]
+              }
+            },
+            "followup": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/memberVote"
+              },
+              "maxItems": 0
+            },
+            "reviewed": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/memberReview"
+              }
+            }
+          },
+          "required": [
+            "vote",
+            "review",
+            "waiting",
+            "followup",
+            "reviewed"
+          ]
+        }
+      },
+      "required": [
+        "contract",
+        "member",
+        "can_vote",
+        "is_liaison",
+        "week",
+        "tasks"
+      ]
+    },
+    "liaisonVote": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "vote"
+        },
+        "round_number": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vote_state": {
+          "enum": [
+            "none",
+            "commented",
+            "voted"
+          ]
+        },
+        "inherited": {
+          "type": "boolean"
+        },
+        "followup_deferred": {
+          "type": "boolean"
+        },
+        "focus": {
+          "$ref": "#/$defs/taskFocus"
+        },
+        "material_week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "continuation": {
+          "type": "string"
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "comment_only": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "followup_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "applicant",
+                "minutes",
+                "both",
+                "payment"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "meeting_deferred": {
+          "type": "boolean"
+        },
+        "minutes_reason": {
+          "type": "string"
+        },
+        "target": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/projectTarget"
+            },
+            {
+              "$ref": "#/$defs/minutesTarget"
+            }
+          ]
+        }
+      },
+      "required": [
+        "topic_id",
+        "week",
+        "title",
+        "status",
+        "next",
+        "kind",
+        "round_number",
+        "vote_state",
+        "inherited",
+        "followup_deferred",
+        "focus",
+        "material_week",
+        "continuation",
+        "missing",
+        "comment_only",
+        "followup_kind",
+        "meeting_deferred",
+        "minutes_reason",
+        "target"
+      ],
+      "if": {
+        "properties": {
+          "followup_kind": {
+            "enum": [
+              "minutes",
+              "both"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target": {
+            "$ref": "#/$defs/minutesTarget"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "target": {
+            "$ref": "#/$defs/projectTarget"
+          }
+        }
+      }
+    },
+    "liaisonReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "review"
+        },
+        "target": {
+          "$ref": "#/$defs/draftTarget"
+        },
+        "review_round_number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "draft_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reply_number": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_state": {
+          "enum": [
+            "pending",
+            "reviewed",
+            "endorsed",
+            "expired"
+          ]
+        },
+        "wording_approved": {
+          "type": "boolean"
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "automatic": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "topic_id",
+        "week",
+        "title",
+        "status",
+        "next",
+        "kind",
+        "target",
+        "review_round_number",
+        "draft_id",
+        "reply_number",
+        "review_state",
+        "wording_approved",
+        "missing",
+        "automatic"
+      ]
+    },
+    "liaisonTasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "v1"
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "can_vote": {
+          "type": "boolean"
+        },
+        "is_liaison": {
+          "const": true
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "vote": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/liaisonVote"
+              },
+              "maxItems": 0
+            },
+            "review": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/liaisonReview"
+              }
+            },
+            "waiting": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/liaisonVote"
+                  },
+                  {
+                    "$ref": "#/$defs/liaisonReview"
+                  }
+                ]
+              }
+            },
+            "followup": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/liaisonVote"
+              }
+            },
+            "reviewed": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/liaisonReview"
+              }
+            }
+          },
+          "required": [
+            "vote",
+            "review",
+            "waiting",
+            "followup",
+            "reviewed"
+          ]
+        }
+      },
+      "required": [
+        "contract",
+        "member",
+        "can_vote",
+        "is_liaison",
+        "week",
+        "tasks"
+      ]
+    },
+    "tasks": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/memberTasks"
+        },
+        {
+          "$ref": "#/$defs/liaisonTasks"
+        }
+      ]
+    },
+    "draft": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "reply_week": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reply_number": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_round_number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "viewer_status": {
+          "enum": [
+            "pending",
+            "reviewed",
+            "published"
+          ]
+        },
+        "review_state": {
+          "enum": [
+            "pending",
+            "reviewed",
+            "endorsed",
+            "expired"
+          ]
+        },
+        "wording_approved": {
+          "type": "boolean"
+        },
+        "review_due_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "publish_on": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publish_due": {
+          "type": "string"
+        },
+        "published_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "draft_id",
+        "topic_id",
+        "title",
+        "reply_week",
+        "reply_number",
+        "review_round_number",
+        "viewer_status",
+        "review_state",
+        "wording_approved",
+        "review_due_at",
+        "publish_on",
+        "publish_due",
+        "published_floor"
+      ]
+    },
+    "drafts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "v1"
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "can_vote": {
+          "type": "boolean"
+        },
+        "is_liaison": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "reviewed",
+            "published"
+          ]
+        },
+        "drafts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/draft"
+          }
+        }
+      },
+      "required": [
+        "contract",
+        "member",
+        "can_vote",
+        "is_liaison",
+        "status",
+        "drafts"
+      ]
+    },
+    "fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "enum": [
+            "previous_request",
+            "applicant_reply",
+            "proposal",
+            "budget_quote",
+            "supplement_status",
+            "new_material",
+            "current_request",
+            "acceptance_type",
+            "latest_post",
+            "deliverables",
+            "terms",
+            "checklist",
+            "followup",
+            "previous_payment",
+            "payment_request",
+            "grant",
+            "suggestion",
+            "reserved_ckb",
+            "paid_ckb",
+            "available_ckb",
+            "proof",
+            "archive",
+            "update_agreement"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "value",
+        "floor"
+      ]
+    },
+    "focus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "proposal",
+            "supplement",
+            "progress",
+            "acceptance"
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "scene": {
+          "type": "string"
+        },
+        "warning": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        },
+        "funds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "stale",
+        "scene",
+        "warning",
+        "items",
+        "funds"
+      ]
+    },
+    "proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tx": {
+          "type": "string",
+          "pattern": "^0x[0-9a-fA-F]{64}$"
+        },
+        "amount_ckb": {
+          "type": "string",
+          "pattern": "^[0-9]+(?:\\.[0-9]+)?$"
+        }
+      },
+      "required": [
+        "tx",
+        "amount_ckb"
+      ]
+    },
+    "funds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "grant_usd": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grant_ckb": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paid_ckb": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reserved_ckb": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "available_ckb": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approved_ckb": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "proofs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/proof"
+          }
+        },
+        "warning": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "grant_usd",
+        "grant_ckb",
+        "paid_ckb",
+        "reserved_ckb",
+        "available_ckb",
+        "approved_ckb",
+        "incomplete",
+        "proofs",
+        "warning"
+      ]
+    },
+    "reviewItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "review",
+            "payment",
+            "question",
+            "supplement",
+            "progress"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "reference",
+            "open",
+            "waiting",
+            "acknowledged",
+            "handled"
+          ]
+        },
+        "scene": {
+          "enum": [
+            "progress",
+            "milestone",
+            "final"
+          ]
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reply_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payment_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_reply_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "funding_reply_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "matters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "review": {
+              "enum": [
+                "open",
+                "waiting",
+                "acknowledged",
+                "handled"
+              ]
+            },
+            "payment": {
+              "enum": [
+                "open",
+                "waiting",
+                "acknowledged",
+                "handled"
+              ]
+            },
+            "question": {
+              "enum": [
+                "open",
+                "waiting",
+                "acknowledged",
+                "handled"
+              ]
+            },
+            "change": {
+              "enum": [
+                "open",
+                "waiting",
+                "acknowledged",
+                "handled"
+              ]
+            }
+          },
+          "required": []
+        }
+      },
+      "required": [
+        "kind",
+        "summary",
+        "resolution",
+        "status",
+        "scene",
+        "floor",
+        "origin_floor",
+        "reply_floor",
+        "payment_floor",
+        "review_reply_floor",
+        "funding_reply_floor",
+        "matters"
+      ]
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scene": {
+          "enum": [
+            "progress",
+            "milestone",
+            "final"
+          ]
+        },
+        "suggested_scene": {
+          "enum": [
+            "progress",
+            "milestone",
+            "final"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "warning": {
+          "type": "string"
+        },
+        "manual": {
+          "type": "boolean"
+        },
+        "needs_reply": {
+          "type": "boolean"
+        },
+        "waiting": {
+          "type": "boolean"
+        },
+        "payment_requested": {
+          "type": "boolean"
+        },
+        "request_floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "primary_summary": {
+          "type": "string"
+        },
+        "review_items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reviewItem"
+          }
+        }
+      },
+      "required": [
+        "scene",
+        "suggested_scene",
+        "reason",
+        "warning",
+        "manual",
+        "needs_reply",
+        "waiting",
+        "payment_requested",
+        "request_floor",
+        "request_hash",
+        "primary_summary",
+        "review_items"
+      ]
+    },
+    "opinion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "budget": {
+          "type": "string"
+        },
+        "budget_basis": {
+          "type": "string"
+        },
+        "review_scene": {
+          "type": "string"
+        },
+        "origin_week": {
+          "type": "string"
+        },
+        "counted_as": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "username",
+        "decision",
+        "note",
+        "budget",
+        "budget_basis",
+        "review_scene",
+        "origin_week",
+        "counted_as",
+        "updated_at"
+      ]
+    },
+    "historyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "week": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "week",
+        "outcome",
+        "text"
+      ]
+    },
+    "detail": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "v1"
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "can_vote": {
+          "type": "boolean"
+        },
+        "is_liaison": {
+          "type": "boolean"
+        },
+        "topic_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "bucket": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "update": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "warning": {
+          "type": "string"
+        },
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "material_week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "round_number": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "focus": {
+          "$ref": "#/$defs/focus"
+        },
+        "execution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/execution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "funds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/funds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "opinions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/opinion"
+          }
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/historyEntry"
+          }
+        }
+      },
+      "required": [
+        "contract",
+        "member",
+        "can_vote",
+        "is_liaison",
+        "topic_id",
+        "title",
+        "bucket",
+        "author",
+        "body",
+        "update",
+        "summary",
+        "warning",
+        "week",
+        "material_week",
+        "round_number",
+        "floor",
+        "archived",
+        "closed",
+        "focus",
+        "execution",
+        "funds",
+        "opinions",
+        "history"
+      ]
+    },
+    "scanStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "has_snapshot": {
+          "type": "boolean"
+        },
+        "snapshot_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "last_status": {
+          "enum": [
+            "never",
+            "ok",
+            "partial",
+            "failed"
+          ]
+        },
+        "last_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "manual",
+                "timeline",
+                "scheduler"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot_updated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_full_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_full_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "ok",
+                "partial",
+                "failed"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_full_snapshot_updated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schedule_reason": {
+          "enum": [
+            "ready",
+            "busy",
+            "no_client",
+            "outside_hours",
+            "cooldown"
+          ]
+        },
+        "next_eligible_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "client_online": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "has_snapshot",
+        "snapshot_at",
+        "running",
+        "last_status",
+        "last_source",
+        "snapshot_updated",
+        "last_full_at",
+        "last_full_status",
+        "last_full_snapshot_updated",
+        "schedule_reason",
+        "next_eligible_at",
+        "client_online"
+      ]
+    },
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "v1"
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "can_vote": {
+          "type": "boolean"
+        },
+        "is_liaison": {
+          "type": "boolean"
+        },
+        "scan": {
+          "$ref": "#/$defs/scanStatus"
+        }
+      },
+      "required": [
+        "contract",
+        "member",
+        "can_vote",
+        "is_liaison",
+        "scan"
+      ]
+    }
+  }
+}

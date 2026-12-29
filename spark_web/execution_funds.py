@@ -142,7 +142,7 @@ def confirmed_records(conn, topic, meetings=None):
         if row and saved.get("confirmed_by"):
             records[week, business_records.round_number(row.get("round"))] = row
     if meetings is None:
-        meetings = legacy.load_data().get("meetings", ())
+        meetings = legacy.decision_meetings(conn)
     for meeting in meetings:
         if meeting.get("automatic"):
             continue
@@ -323,7 +323,7 @@ def _ledger(conn, topic, week, round_number, meetings, timeline=None):
     topic = str(topic)
     current = week, normalize_round(round_number)
     if meetings is None:
-        meetings = legacy.load_data().get("meetings", ())
+        meetings = legacy.decision_meetings(conn)
     records = confirmed_records(conn, topic, meetings)
     warnings, errors, evidence = [], [], []
     if timeline is None:

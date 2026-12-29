@@ -229,7 +229,7 @@ def _review(row, board, can_review):
 
 def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=None):
     from . import legacy, timeline_history, tracking_funding, update_agreements
-    meetings = legacy.load_data().get("meetings", ()) if conn is not None else ()
+    meetings = legacy.decision_meetings(conn) if conn is not None else ()
     statuses = tracking._board_posts(board)[1] if board else {}
     projects = []
     for row in snapshot.get("projects") or []:

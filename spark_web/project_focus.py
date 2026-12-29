@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import re
 
-from . import execution_decisions, pending_timeout
+from . import execution_decisions, pending_timeout, request_language
 from .committee_writing import public_text
 
 _UNKNOWN = "待核对"
+_SCENES = {"proposal": "新案", "supplement": "补件", "progress": "在研", "acceptance": "验收"}
 _NUMBER = r"[0-9][0-9,]{0,18}(?:\.[0-9]{1,8})?"
 _UNIT = r"(?:美元|美金|USD[IT]?(?![A-Za-z])|CKB(?![A-Za-z])|[$＄])"
 _BUDGET = re.compile(
@@ -21,15 +22,42 @@ _BUDGET = re.compile(
 
 def _brief(value, size=190):
     text = " ".join(public_text(value).split()) if isinstance(value, str) else ""
-    return text[:size].rstrip() + "…" if len(text) > size else text
+    return request_language.amount_excerpt(request_language.display_excerpt(text), size + 1)
 
 
 def _floor(value):
     return int(value) if re.fullmatch("[1-9][0-9]{0,14}", str(value)) else None
 
 
-def _item(label, value, floor=None):
-    item = dict(label=label, value=value or _UNKNOWN)
+_LABELS = {
+    "previous_request": "上次要求",
+    "applicant_reply": "申请人后续发言",
+    "proposal": "提案",
+    "budget_quote": "申请预算原文",
+    "supplement_status": "补件进度",
+    "new_material": "新增材料",
+    "current_request": "本轮申请",
+    "acceptance_type": "验收类型",
+    "latest_post": "最新发言",
+    "deliverables": "交付材料（待验）",
+    "terms": "原始约定（待核）",
+    "checklist": "上次核对清单",
+    "followup": "跟进提示",
+    "previous_payment": "原请款",
+    "payment_request": "本次申请",
+    "grant": "批准总额",
+    "suggestion": "本次拟批",
+    "reserved_ckb": "已批未付",
+    "paid_ckb": "实际已付",
+    "available_ckb": "可用余额",
+    "proof": "付款凭证",
+    "archive": "历史记录",
+    "update_agreement": "更新约定",
+}
+
+
+def _item(key, value, floor=None):
+    item = dict(key=key, label=_LABELS[key], value=value or _UNKNOWN)
     if number := _floor(floor):
         item["floor"] = number
     return item
@@ -42,15 +70,15 @@ def _proposal(result, pending):
         asked = _floor(question.get("floor") or pending.get("request_floor"))
         floor = _floor(result.get("floor"))
         update = _brief(result.get("update")) if floor and floor > (asked or 1) else ""
-        items = [_item("上次要求", _brief(question.get("text")), asked),
-                 _item("申请人后续发言", update or ("等待申请人回复" if asked else _UNKNOWN),
+        items = [_item("previous_request", _brief(question.get("text")), asked),
+                 _item("applicant_reply", update or ("等待申请人回复" if asked else _UNKNOWN),
                        floor if update else None)]
-        return "补件", items
+        return "supplement", items
     # Show the applicant's wording, not a unit inferred from a bare number.
     text = " ".join(public_text(body).split())
     match = _BUDGET.search(text)
     amount = match.group() if match else "未定位明确金额，请核对原帖"
-    return "新案", [_item("提案", _brief(body), 1), _item("申请预算原文", amount, 1)]
+    return "proposal", [_item("proposal", _brief(body), 1), _item("budget_quote", amount, 1)]
 
 
 def _execution(result, context):
@@ -61,19 +89,19 @@ def _execution(result, context):
     scene = context.get("scene")
     summary = _brief(request.get("summary") or context.get("primary_summary"))
     if supplemental:
-        items = [_item("上次要求", _brief(context.get("follow_up")), request.get("reply_floor"))]
+        items = [_item("previous_request", _brief(context.get("follow_up")), request.get("reply_floor"))]
         if context.get("waiting"):
-            items.append(_item("补件进度", "等待申请人补充材料"))
+            items.append(_item("supplement_status", "等待申请人补充材料"))
         else:
-            items.append(_item("新增材料", summary, target))
-        label = "补件"
+            items.append(_item("new_material", summary, target))
+        label = "supplement"
     elif scene in ("milestone", "final"):
-        label = "验收"
-        items = [_item("本轮申请", summary, target),
-                 _item("验收类型", "最终验收" if scene == "final" else "阶段验收")]
+        label = "acceptance"
+        items = [_item("current_request", summary, target),
+                 _item("acceptance_type", "最终验收" if scene == "final" else "阶段验收")]
     else:
-        label = "在研"
-        items = [_item("最新发言", _brief(result.get("update")), result.get("floor"))]
+        label = "progress"
+        items = [_item("latest_post", _brief(result.get("update")), result.get("floor"))]
     if scene in ("milestone", "final"):
         # Preserve the source floor. Avoid presenting payment notices as deliverables.
         evidence = (context.get("evidence") or "").splitlines()
@@ -83,17 +111,17 @@ def _execution(result, context):
             if not match:
                 continue
             floor, kind, value = match.groups()
-            key = "交付材料（待验）" if kind.startswith("申请人") else "原始约定（待核）"
+            key = "deliverables" if kind.startswith("申请人") else "terms"
             if key in shown or (kind.startswith("申请人") and target and str(target) != floor):
                 continue
             shown.add(key)
             items.append(_item(key, _brief(value), floor))
-        if "交付材料（待验）" not in shown:
-            items.append(_item("交付材料（待验）", "请逐项核对申请原帖和交付链接", target))
+        if "deliverables" not in shown:
+            items.append(_item("deliverables", "请逐项核对申请原帖和交付链接", target))
         if checklist := _brief(context.get("checklist")):
-            items.append(_item("上次核对清单", checklist))
+            items.append(_item("checklist", checklist))
     if reason := _brief(context.get("reason")):
-        items.append(_item("跟进提示", reason, target))
+        items.append(_item("followup", reason, target))
     return label, items
 
 
@@ -125,12 +153,12 @@ def _payment_requests(context):
             # A supplement can carry forward a financial request from a prior floor.
             original = by_floor.get(str(request.get("origin_floor")), {})
             if original.get("matters", {}).get("payment"):
-                rows.append(_item("原请款", _brief(original.get("summary"), 320), original["floor"]))
-            rows.append(_item("本次申请", prefix + " · " + (_brief(request.get("summary"), 320) or _UNKNOWN),
+                rows.append(_item("previous_payment", _brief(original.get("summary"), 320), original["floor"]))
+            rows.append(_item("payment_request", prefix + " · " + (_brief(request.get("summary"), 320) or _UNKNOWN),
                               request.get("floor")))
     if not rows and context.get("payment_requested"):
-        rows.append(_item("本次申请", _brief(context.get("primary_summary")), context.get("request_floor")))
-    return rows or [_item("本次申请", "未识别到待处理请款，请核对原帖")]
+        rows.append(_item("payment_request", _brief(context.get("primary_summary")), context.get("request_floor")))
+    return rows or [_item("payment_request", "未识别到待处理请款，请核对原帖")]
 
 
 def _funds(result, context, ledger):
@@ -138,20 +166,20 @@ def _funds(result, context, ledger):
     match = re.fullmatch(r"https://talk[.]nervos[.]org/t/" + re.escape(result["topic_id"]) + r"/([0-9]+)", source)
     total = " / ".join(ledger[k] + " " + unit for k, unit in (("grant_usd", "USD"), ("grant_ckb", "CKB"))
                        if ledger.get(k))
-    rows = [_item("批准总额", total, match[1] if match else None), *_payment_requests(context),
-            _item("本次拟批", _suggestion(result, ledger))]
-    for label, field in (("已批未付", "reserved_ckb"), ("实际已付", "paid_ckb"), ("可用余额", "available_ckb")):
+    rows = [_item("grant", total, match[1] if match else None), *_payment_requests(context),
+            _item("suggestion", _suggestion(result, ledger))]
+    for field in ("reserved_ckb", "paid_ckb", "available_ckb"):
         value = ledger.get(field)
-        rows.append(_item(label, value + " CKB" if value and not ledger.get("incomplete") else _UNKNOWN))
+        rows.append(_item(field, value + " CKB" if value and not ledger.get("incomplete") else _UNKNOWN))
     proofs = ledger.get("proofs")
     if not proofs:
-        rows.append(_item("付款凭证", "未找到可展示的交易凭证"))
+        rows.append(_item("proof", "未找到可展示的交易凭证"))
     for proof in proofs or ():
-        rows.append(_item("付款凭证", proof["amount"] + " CKB · " + proof["tx"]))
+        rows.append(_item("proof", proof["amount"] + " CKB · " + proof["tx"]))
     return rows
 
 
-def build(conn, result, ledger, *, stale=False):
+def build(conn, result, ledger, *, stale=False, structured=False):
     topic = result["topic_id"]
     context = result.get("execution")
     warnings = []
@@ -160,18 +188,26 @@ def build(conn, result, ledger, *, stale=False):
         warnings.append("跟帖未完整获取，保留上次内容，请核对原帖")
     if context is not None:
         scene, items = _execution(result, context)
+        if structured and ledger.get("incomplete"):
+            ledger = dict(ledger, grant_usd="", grant_ckb="", approved_ckb="", proofs=[])
         funds = _funds(result, context, ledger)
         warnings.append(context.get("warning"))
     elif result["bucket"] == "in_progress":
-        scene, items = "在研", [_item("历史记录", "归档项目，请按对应周核对")]
+        scene, items = "progress", [_item("archive", "归档项目，请按对应周核对")]
     else:
         pending = (pending_timeout.read(conn, topic) if result["bucket"] == "pending"
                    and not result.get("archived") else {})
         scene, items = _proposal(result, pending)
         if pending.get("state") == "unknown":
             warnings.append("未能完整核实补件记录")
-    return dict(scene=scene, items=items, funds=funds,
-                warning=" · ".join(dict.fromkeys(filter(None, warnings))))
+    focus = dict(scene=_SCENES[scene], items=items, funds=funds,
+                 warning=" · ".join(dict.fromkeys(filter(None, warnings))))
+    if structured:
+        focus.update(code=scene, stale=bool(stale))
+    else:
+        for row in items + funds:
+            row.pop("key")
+    return focus
 
 
 def with_agreement(result):
@@ -184,4 +220,7 @@ def with_agreement(result):
     details = [public.get(key) for key in ("status_label", "original", "beijing", "notice")]
     if public.get("first_due"):
         details.append("首报 " + public["first_due"])
-    result["focus"]["items"].append(_item("更新约定", " · ".join(filter(None, details))))
+    row = _item("update_agreement", " · ".join(filter(None, details)))
+    if "code" not in result["focus"]:
+        row.pop("key")
+    result["focus"]["items"].append(row)

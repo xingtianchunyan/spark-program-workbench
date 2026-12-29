@@ -83,9 +83,18 @@ class MeetingRehearsal(unittest.TestCase):
         self.assertEqual(request("committee-tasks")["tasks"], panel["tasks"])
         focus = request("committee-tasks/detail?topic_id=" + str(panel["projects"][0]["topic_id"]))["focus"]
         self.assertTrue(focus["items"])
+        web = request("committee-tasks?contract=v1")
+        self.assertEqual(web["contract"], "v1")
+        self.assertEqual(web, request("review-panel?contract=v1", headers=extension))
+        self.assertEqual(request("committee-tasks/drafts?contract=v1")["drafts"], [])
+        topic = str(panel["projects"][0]["topic_id"])
+        self.assertEqual(request("review-panel/detail?topic_id=" + topic, headers=extension)["focus"], focus)
+        self.assertEqual(request("review-panel/detail?contract=v1&topic_id=" + topic, headers=extension),
+                         request("committee-tasks/detail?contract=v1&topic_id=" + topic))
         self.assertEqual(len(request("drafts?status=pending")["drafts"]), 0)
         for route, data, extra in (
             ("committee-tasks", None, extension),
+            ("committee-tasks/drafts?contract=v1", None, extension),
             ("workbench", None, {"Origin": "https://example.invalid"}),
             ("workbench", None, {"Host": "localhost:18765"}),
             ("review-panel", None, {"Origin": extension["Origin"]}),
@@ -119,6 +128,13 @@ class MeetingRehearsal(unittest.TestCase):
         page.goto(BASE + "/")
         find = page.locator
         expect(find(".mi-item")).to_have_count(4)
+
+        # Demo references should be legible without linking to real forum topics.
+        find("#nav [data-section=desk]").click()
+        expect(find(".ct-line .ct-id").first).to_be_visible()
+        expect(find(".ct-line .ct-evidence").first).to_contain_text("#")
+        expect(find(".ct-line .ct-evidence").first).to_be_visible()
+        expect(find(".ct-line a[href]")).to_have_count(0)
 
         def switch(member):
             with page.expect_navigation():

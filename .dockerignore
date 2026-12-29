@@ -22,3 +22,11 @@ spark_project_cache.json
 project_tracking.json
 chain_scan_cache.json
 project_wallets.json
+
+.personal-ai
+notion_workspace.json
+notion_preview.json
+spark_web/notion.py
+spark_web/notion_preview.py
+spark_web/notion_confirmation.py
+spark_web/workflows.py

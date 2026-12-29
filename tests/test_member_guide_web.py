@@ -57,6 +57,7 @@ class MemberGuideWeb(unittest.TestCase):
         page.route("**/*", serve)
         page.goto("https://workbench.invalid/")
         entry = page.get_by_role("button", name="新手教程", exact=True)
+        page.locator('#accountTools:not([open]) summary').click()
         entry.wait_for()
         bounds = entry.bounding_box()
         self.assertGreaterEqual(bounds["x"], 0)
@@ -99,6 +100,7 @@ class MemberGuideWeb(unittest.TestCase):
 
         data = self.session(minutes.HOST, "operator")
         page.reload()
+        page.locator('#accountTools:not([open]) summary').click()
         entry.wait_for()
         self.assertEqual(entry.get_attribute("data-new"), "true")
         entry.click()

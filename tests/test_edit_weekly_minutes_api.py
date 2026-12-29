@@ -74,16 +74,17 @@ class EditWeeklyMinutesApi(unittest.TestCase):
         self.assertEqual(f.rows(), rows)
         self.save.assert_not_called()
 
-    def test_member_may_edit_imports_but_cannot_override_automatic_rows(self):
+    def test_member_cannot_override_manual_or_automatic_rows(self):
         f = self.f
         f.vote("303")
         rows = f.rows()
         with f.store.transaction() as db:
             db.execute("UPDATE users SET forum_username=? WHERE username='operator'", (api.A,))
         self.assertEqual(f.call(EDIT, self.payload(rows["303"], note="不可覆盖自动汇总"))[0], 403)
-        self.edit(rows["202"], note="更正手动决议")
+        self.assertEqual(f.call(EDIT, self.payload(rows["202"], note="更正手动决议"))[0], 403)
+        self.save.assert_not_called()
         after = f.rows()
-        self.assertEqual(after["202"]["note"], "更正手动决议")
+        self.assertEqual(after["202"], rows["202"])
         self.assertEqual(after["303"], rows["303"])
 
     def test_automatic_row_rejects_reassignment_and_invalid_amounts(self):

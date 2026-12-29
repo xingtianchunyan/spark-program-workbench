@@ -36,6 +36,14 @@ def reply_coordinates(value):
     return match[1], int(match[2])
 
 
+def _public_reply(post, topic_id):
+    return (isinstance(post, dict) and str(post.get("topic_id", topic_id)) == str(topic_id)
+            and type(post.get("post_number")) is int and post["post_number"] >= 2
+            and re.fullmatch(r"[1-9][0-9]{0,17}", str(post.get("id", "")))
+            and post.get("post_type", 1) == 1
+            and not (post.get("hidden") or post.get("deleted_at") or post.get("user_deleted")))
+
+
 def _post_metadata(post, topic_id):
     # Resolve evidence on the server, including a cooked link's actual target
     # even when its visible label contains a different transaction hash.
@@ -58,7 +66,7 @@ def resolve_reply(url, expected_topic):
     if str(window.get("id")) != topic_id:
         raise ValueError("论坛返回的主题与预期不一致")
     for post in window.get("post_stream", {}).get("posts", []):
-        if post.get("post_number") == floor and post.get("id") and not post.get("deleted_at"):
+        if _public_reply(post, topic_id) and post["post_number"] == floor:
             from . import liaison_corpus
             liaison_corpus.ingest(topic_id, [post], known=True)
             return _post_metadata(post, topic_id)
@@ -131,7 +139,7 @@ def scan_publications(store, topic_loader, authors):
             posts = []
             history = Counter()
             for post in topic.get("post_stream", {}).get("posts", []):
-                if (not post.get("id") or post.get("post_number", 0) < 2 or post.get("deleted_at")
+                if (not _public_reply(post, topic_id)
                         or (post.get("username") or "").casefold() not in authors):
                     continue
                 # Count repeated wording before removing earlier weeks and

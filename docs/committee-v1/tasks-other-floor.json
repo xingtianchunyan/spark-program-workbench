@@ -1,0 +1,66 @@
+{
+  "contract": "v1",
+  "member": "liaison_demo",
+  "can_vote": false,
+  "is_liaison": true,
+  "week": "2026-12-16",
+  "tasks": {
+    "vote": [],
+    "review": [],
+    "waiting": [],
+    "followup": [
+      {
+        "topic_id": "900",
+        "title": "示例项目 · 阶段交付",
+        "week": "2026-12-16",
+        "kind": "vote",
+        "status": "请款待核对",
+        "next": "本轮表决已关闭，请核对尚未处理的请款",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-16",
+        "continuation": "",
+        "focus": {
+          "code": "acceptance",
+          "stale": false,
+          "floor": 5,
+          "excerpt": "请发放第二笔款",
+          "matters": [
+            {
+              "kind": "review",
+              "status": "open",
+              "floor": 6,
+              "origin_floor": null,
+              "review_reply_floor": null,
+              "funding_reply_floor": null,
+              "excerpt": "请对项目进行最终验收"
+            },
+            {
+              "kind": "payment",
+              "status": "open",
+              "floor": 5,
+              "origin_floor": null,
+              "review_reply_floor": null,
+              "funding_reply_floor": null,
+              "excerpt": "请发放第二笔款"
+            }
+          ]
+        },
+        "comment_only": [],
+        "followup_kind": "payment",
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "900",
+          "week": "2026-12-16",
+          "round_number": 1
+        },
+        "missing": []
+      }
+    ],
+    "reviewed": []
+  }
+}

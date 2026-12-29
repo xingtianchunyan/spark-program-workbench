@@ -141,6 +141,11 @@ def _applicant(event, items, active):
     kind = "payment" if "payment" in flags else "review" if scene != "progress" else "question"
     item = dict(floor=str(floor), summary=summary, scene=scene, kind=kind, status="open",
                 digest=event.get("digest", ""), updated=event.get("updated", ""), follow_up="")
+    if flags == {"question"} and not prior:
+        if event.get("retest"):
+            item.update(kind="supplement", retest=True)
+        elif event.get("subject"):
+            item["subject"] = event["subject"]
     if "payment" in flags:
         item.update(part=event.get("part", ""), receipt_eligible="question" not in flags)
     if prior:
@@ -216,6 +221,8 @@ def _reason(req):
             return "验收已有回复，请款仍待处理"
         if "review" in pending:
             return "请款已有处理记录，验收仍待处理"
+    if req.get("retest") and pending == {"question"}:
+        return "申请人已修复并请求复测"
     if req.get("origin_floor"):
         return "收到补充材料，请复核"
     if "change" in pending:
@@ -227,6 +234,19 @@ def _reason(req):
             return "申请人请求提前发放阶段款"
         return "申请人请求发放阶段款"
     return "申请阶段性交付评审" if req["scene"] == "milestone" else "申请人提出问题"
+
+
+def _direct_answer(event, active):
+    subject = event.get("topic_answer")
+    prior = active.get(event.get("reply_to"))
+    if (not subject or not prior or prior.get("subject") != subject or event.get("funding_notice")
+            or prior["status"] != "open" or _pending(prior) != {"question"} or not _predates(prior, event)):
+        return
+    if subject == "schedule":
+        _settle(prior, active, {"question"}, "已答复更新安排", reply_floor=str(event["floor"]))
+    elif subject == "promotion":
+        prior.update(status="acknowledged", reply_floor=str(event["floor"]), resolution="已回应推广请求，尚待跟进")
+        prior["matters"]["question"] = "acknowledged"
 
 
 def project(events, result, receipts):
@@ -246,6 +266,8 @@ def project(events, result, receipts):
                 _settle(item, active, _pending(item), choice, reply_floor=str(event["floor"]))
         elif choice in _DECISIONS:
             _decision(event, items, active, result)
+        elif event.get("topic_answer"):
+            _direct_answer(event, active)
         if event["floor"] in receipts:
             _payment(event, receipts[event["floor"]], items, active)
 
@@ -263,9 +285,22 @@ def project(events, result, receipts):
     waiting, scene = req["status"] == "waiting", req["scene"]
     # Legacy clients consume a single text field. Never bind this aggregate
     # to a new decision; use primary_summary with the selected floor/hash.
-    summary = "\n".join(f"#{r['floor']} {r['summary']}" for r in ordered if (r["status"] == "waiting") == waiting)
+    # Bound the legacy aggregate at a floor boundary. Slicing at character
+    # 1000 may turn the last amount into a different number.
+    lines = []
+    remaining = 1000
+    for row in ordered:
+        if (row["status"] == "waiting") != waiting:
+            continue
+        line = f"#{row['floor']} {row['summary']}"
+        if len(line) > remaining:
+            if remaining > 0:
+                lines.append("…")
+            break
+        lines.append(line)
+        remaining -= len(line) + 1
     result.update(scene=scene, suggested_scene=scene, reason=_reason(req), request_floor=req["floor"],
-                  request_summary=summary[:1000], primary_summary=req["summary"],
+                  request_summary="\n".join(lines), primary_summary=req["summary"],
                   request_updated_at=req["updated"], request_hash=req["digest"],
                   follow_up=req.get("follow_up", ""), payment_requested=req["payment_requested"],
                   requests=[dict(floor=r["floor"], summary=r["summary"], scene=r["scene"],

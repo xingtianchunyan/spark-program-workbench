@@ -1,0 +1,24 @@
+{
+  "contract": "v1",
+  "member": "voter_a",
+  "can_vote": true,
+  "is_liaison": false,
+  "status": "pending",
+  "drafts": [
+    {
+      "draft_id": 1,
+      "topic_id": "500",
+      "title": "Beta",
+      "reply_week": "2026-12-23",
+      "reply_number": 1,
+      "review_round_number": 1,
+      "viewer_status": "pending",
+      "review_state": "pending",
+      "wording_approved": true,
+      "review_due_at": "2027-01-03T16:47:02.556735+00:00",
+      "publish_on": null,
+      "publish_due": "",
+      "published_floor": null
+    }
+  ]
+}

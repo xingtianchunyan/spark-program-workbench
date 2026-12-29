@@ -1,0 +1,269 @@
+{
+  "contract": "v1",
+  "member": "liaison_demo",
+  "can_vote": false,
+  "is_liaison": true,
+  "week": "2026-12-23",
+  "tasks": {
+    "vote": [],
+    "review": [
+      {
+        "topic_id": "500",
+        "title": "Beta",
+        "week": "2026-12-23",
+        "kind": "review",
+        "status": "待审阅",
+        "next": "核对措辞并完成审阅",
+        "target": {
+          "type": "draft",
+          "topic_id": "500",
+          "draft_id": 1
+        },
+        "review_round_number": 1,
+        "draft_id": 1,
+        "reply_number": 1,
+        "review_state": "pending",
+        "wording_approved": false,
+        "automatic": [],
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      }
+    ],
+    "waiting": [
+      {
+        "topic_id": "800",
+        "title": "#800",
+        "week": "2026-12-23",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进未表决委员",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-23",
+        "continuation": "",
+        "focus": {
+          "code": "progress",
+          "stale": false,
+          "floor": null,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": null,
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "800",
+          "week": "2026-12-23",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      },
+      {
+        "topic_id": "500",
+        "title": "Beta",
+        "week": "2026-12-23",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进未表决委员",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-23",
+        "continuation": "",
+        "focus": {
+          "code": "supplement",
+          "stale": false,
+          "floor": null,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [
+          "voter_a"
+        ],
+        "followup_kind": null,
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "500",
+          "week": "2026-12-23",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      },
+      {
+        "topic_id": "600",
+        "title": "#600",
+        "week": "2026-12-23",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进未表决委员",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-23",
+        "continuation": "",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": null,
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "600",
+          "week": "2026-12-23",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      },
+      {
+        "topic_id": "400",
+        "title": "#400",
+        "week": "2026-12-23",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进未表决委员",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-23",
+        "continuation": "",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": null,
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "400",
+          "week": "2026-12-23",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      },
+      {
+        "topic_id": "300",
+        "title": "#300",
+        "week": "2026-12-23",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进未表决委员",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-23",
+        "continuation": "",
+        "focus": {
+          "code": "proposal",
+          "stale": false,
+          "floor": 1,
+          "excerpt": "",
+          "matters": []
+        },
+        "comment_only": [],
+        "followup_kind": null,
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "300",
+          "week": "2026-12-23",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      }
+    ],
+    "followup": [
+      {
+        "topic_id": "900",
+        "title": "Demo M1",
+        "week": "2026-12-23",
+        "kind": "vote",
+        "status": "未表态",
+        "next": "跟进 · 需回复",
+        "round_number": 1,
+        "vote_state": "none",
+        "inherited": false,
+        "followup_deferred": false,
+        "material_week": "2026-12-23",
+        "continuation": "",
+        "focus": {
+          "code": "acceptance",
+          "stale": false,
+          "floor": 7,
+          "excerpt": "请验收 M1 并拨付第二笔资金",
+          "matters": [
+            {
+              "kind": "payment",
+              "status": "open",
+              "floor": 7,
+              "origin_floor": null,
+              "review_reply_floor": 8,
+              "funding_reply_floor": null,
+              "excerpt": "请验收 M1 并拨付第二笔资金"
+            }
+          ]
+        },
+        "comment_only": [],
+        "followup_kind": "applicant",
+        "meeting_deferred": false,
+        "minutes_reason": "",
+        "target": {
+          "type": "project",
+          "topic_id": "900",
+          "week": "2026-12-23",
+          "round_number": 1
+        },
+        "missing": [
+          "voter_a",
+          "voter_b",
+          "voter_c"
+        ]
+      }
+    ],
+    "reviewed": []
+  }
+}

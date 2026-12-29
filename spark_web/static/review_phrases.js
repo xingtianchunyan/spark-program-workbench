@@ -7,6 +7,15 @@
   const openBtn = $('#reviewPhrases');
   if (!layer || !cardsBox || !openBtn) return;
 
+  // The height of the shared header and the wrapping toolbar can change independently.
+  const topbar = document.querySelector('.topbar'), toolbar = $('#phraseToolbar');
+  const resize = new ResizeObserver(() => {
+    layer.style.setProperty('--phrase-top', (topbar.offsetHeight + 8) + 'px');
+    layer.style.setProperty('--phrase-height', toolbar.offsetHeight + 'px');
+  });
+  resize.observe(topbar);
+  resize.observe(toolbar);
+
   let notes = [], shareAll = false, loaded = false, globalBusy = false;
   const cardBusy = new Set();
 

@@ -36,6 +36,7 @@ class ReviewJourneyTests(unittest.TestCase):
         draft_id = store.save_review_draft("101", "Example", "", "Reply", "Original")
         address = f"{workbench.base}/api/drafts/{draft_id}"
         original = store.review_document(draft_id)
+        page.click('#nav [data-section=reply]')
         page.locator('.nav-item[data-view="review"]').click()
         page.locator("#reviewEditMode").click()
         editor, delete = page.locator("#reviewDraft"), page.locator("#reviewDelete")
@@ -85,6 +86,7 @@ class ReviewJourneyTests(unittest.TestCase):
         workbench = self.open_workbench()
         store, page = workbench.fixture.store, workbench.page
         draft_id = store.save_review_draft("101", "Example", "", "Reply", "Text")
+        page.click('#nav [data-section=reply]')
         page.locator('.nav-item[data-view="review"]').click()
         page.locator("#reviewDelete").wait_for()
         reviewed = store.mark_review_draft(draft_id, "operator")
@@ -118,6 +120,7 @@ class ReviewJourneyTests(unittest.TestCase):
                 ("html", lambda route: route.fulfill(content_type="text/html", body="<html>Login</html>"))):
             with self.subTest(failure=failure):
                 draft_id = store.save_review_draft("101", failure, "", "Reply", "Text")
+                page.click('#nav [data-section=reply]')
                 page.locator('.nav-item[data-view="review"]').click()
                 page.locator("#reviewEditMode").click()
                 editor = page.locator("#reviewDraft")

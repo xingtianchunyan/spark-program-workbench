@@ -72,6 +72,12 @@ def page(items, offset, size=30):
 def save_agenda(conn, refreshed, snapshots):
     """Called inside the web app's agenda sync. Keep cache across Railway restarts."""
     if refreshed.get("updated_at"):
+        # Re-projecting the last full in-memory observation (on opening a
+        # meeting, for instance) must not undo a newer per-topic scan.
+        previous = conn.execute("SELECT value FROM meta WHERE key='mcp_board'").fetchone()
+        prior = json.loads(previous[0]) if previous else {}
+        if prior.get("topic_at") and prior.get("at") == refreshed["updated_at"]:
+            return
         visible = {str(r["post_id"]) for rows in (refreshed.get("items") or {}).values() for r in rows}
         data = {"at": refreshed["updated_at"], "visible": sorted(visible),
                 **mcp_history.persist(conn, refreshed, snapshots)}
@@ -160,6 +166,27 @@ def context(conn, topic, week, cache=None):
                 majority=snapshot.get("decision", "") if snapshot.get("confirmed_majority") else "")
 
 
+def focus_open_question(item, record):
+    """A later progress report is not the source of an earlier unanswered question."""
+    if ("followup_floor" not in item or record.get("phase") != "in_progress"
+            or not record.get("needs_reply") or record.get("reconcile_required")
+            or any(t in record.get("tasks", ()) for t in
+                   (business_records.RECONCILE_CONFIRM, business_records.RECONCILE_MATERIAL))):
+        return
+    evidence = record.get("execution") or {}
+    floor = str(evidence.get("request_floor", ""))
+    if (not evidence.get("needs_reply") or evidence.get("payment_requested")
+            or not re.fullmatch(r"[1-9][0-9]{0,8}", floor)):
+        return
+    # Preserve the latest-update navigation for payments, retests, supplements
+    # and legacy rows lacking a per-floor decision trail.
+    for entry in evidence.get("review_items") or ():
+        if (str(entry.get("floor")) == floor and entry.get("kind") == "question"
+                and entry.get("status") == "open" and entry.get("matters") == {"question": "open"}):
+            item["followup_floor"] = int(floor)
+            return
+
+
 def projects(conn, grant, agenda_only, mine, bucket, offset, *, followups=None, query="", ecosystem=False):
     cache = board(conn)
     result = {}
@@ -196,6 +223,7 @@ def projects(conn, grant, agenda_only, mine, bucket, offset, *, followups=None, 
             item.update(business_records.liaison_followup(record))
             if not item.get("followup_required"):
                 continue
+            focus_open_question(item, record)
         if (mine and not item["needs_vote"]) or (agenda_only and not item["on_agenda"]):
             continue
         result[topic] = item
@@ -224,7 +252,7 @@ DRAFT_FIELDS = ("id topic_id title template reply_week reply_number viewer_statu
 
 
 def progress(conn):
-    records = business_records.project(None, legacy.load_data().get("meetings") or [], connection=conn)
+    records = business_records.project(None, legacy.decision_meetings(conn), connection=conn)
     return {d["id"]: pick(d, "reasons notices count modified unresolved") for row in records for d in row["drafts"]}
 
 
@@ -495,7 +523,8 @@ def register_tools(register):
             text="", cached=False, truncated=False, next_offset=None, floor=1, warning="未缓存主帖正文")
         return dict(**obj, current_stage=cache["stages"].get(topic_id, obj["bucket"]),
                     proposal=main.pop("text"), proposal_info=main, history_source=meta,
-                    link="https://talk.nervos.org/t/"+topic_id, forum_snapshot_at=cache.get("at"),
+                    link="https://talk.nervos.org/t/"+topic_id,
+                    forum_snapshot_at=cache.get("topic_at", {}).get(topic_id, cache.get("at")),
                     latest=updates[-1] if updates and updates[-1]["floor"] > 1 else None, weekly=cache["summaries"].get(topic_id, []),
                     resolutions=minutes(conn, topic_id, obj["week"]), drafts=list_drafts(conn, grant, "all", topic_id))
 
@@ -574,8 +603,10 @@ def register_tools(register):
     @register
     def list_tasks(conn, grant, topic_id: str = "", offset: int = 0):
         """未完成任务的摘要，不含私人备注和链接。"""
+        from .config import NOTION_ENABLED
         rows = conn.execute("""SELECT id,topic_id,title,deadline FROM active_tasks WHERE done=0
-            AND (?='' OR topic_id=?) ORDER BY id DESC""", (topic_id, topic_id))
+            AND (? OR COALESCE(automation_step,'') NOT IN ('dashboard','fund_pool','project_list'))
+            AND (?='' OR topic_id=?) ORDER BY id DESC""", (int(NOTION_ENABLED), topic_id, topic_id))
         result = page([dict(r) for r in rows], offset)
         if not topic_id:
             ids = [r[0] for r in conn.execute(

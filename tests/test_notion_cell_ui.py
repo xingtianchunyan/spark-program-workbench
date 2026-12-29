@@ -24,6 +24,7 @@ class CellUI(unittest.TestCase):
         p.route('**/api/notion/preview-edit-plan', preview)
         p.route('**/api/notion/preview-edit', lambda r:(writes.append(r.request.post_data_json),
                                                        r.fulfill(json={"ok":True})))
+        p.click('#nav [data-section=more]')
         p.click('[data-view=notion]')
         p.evaluate("previewTabs=[{key:'demo',label:'示范表'}];renderPreviewTabs()")
         def answer(dialog):

@@ -34,6 +34,14 @@ class UnifiedMinutesApi(unittest.TestCase):
             agenda_rounds.sync(conn, WEEK, {topic: dict(title="Project " + topic, bucket="pending")
                                             for topic in ("101", "303", "404")}, [], server.utcnow())
 
+    def submit_offline(self, path, payload):
+        status, reply = self.call(path, payload)
+        self.assertEqual(status, 409, reply)
+        proof = dict(fingerprint=reply["minutes_confirmation"]["fingerprint"],
+                     source="线下会议记录", held_on="2026-12-15", participants=[A, B],
+                     reason="已核对两人确认的书面决议和金额")
+        return self.call(path, dict(payload, minutes_confirmation=proof))
+
     def vote(self, topic, decision="待定", note="请补充演示。", members=(A, B)):
         for name in members:
             self.store.save_meeting_opinion(topic, WEEK, name, decision, note)

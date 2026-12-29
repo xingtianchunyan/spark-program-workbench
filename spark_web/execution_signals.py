@@ -7,6 +7,7 @@ import hashlib
 import re
 
 from . import first_payment, funding_notices, lifecycle, project_tracking, report_periods, review_requests
+from . import request_language as language
 from .forum import clean_html
 from .meeting_agenda import BEIJING
 
@@ -81,11 +82,16 @@ _FINAL = re.compile(r"结项|尾款|最终验收|最终评审|剩余(?:全部)?(
                     r"\b(?:final (?:review|acceptance|delivery|deliverables?|payment|payout|installment|disbursement|funds?|tranche)|"
                     r"project (?:completion|closure|closeout)|(?:remaining|outstanding) (?:grant|funds?|funding|balance|payment)|request(?:ing)? (?:the )?balance)\b", re.I)
 _REVIEW = re.compile(r"评审|审查|验收|审核|复核|\breview\b|\bacceptance\b|\bapproval\b", re.I)
-_PAY = re.compile(r"请款|拨款|拨付|发放|放款|打款|资金|付款|支付|款项|尾款|中期款|\b(?:payment|payout|funds?|funding|"
+_PAY = re.compile(r"请款|拨款|拨付|发放|放款|打款|资金|付款|支付(?!模块|接口|通道|功能|系统|服务|场景|流程|协议|组件|工具|按钮|页面|\s*SDK)|"
+                  r"款项|尾款|中期款|\b(?:payment|payout|funds?|funding|"
                   r"disburs(?:e|ement)|instal{1,2}ment|tranche|(?:remaining|outstanding) (?:grant|balance))\b|"
-                  r"\brelease\s+(?:(?:the|next|remaining|final|another)\s+){0,2}\d+(?:\.\d+)?\s*[%％]", re.I)
+                  r"\b(?:release|pay|transfer)\s+(?:(?:the|next|remaining|final|another)\s+){0,2}"
+                  r"(?:\d+(?:[,，]\d{3})*(?:\.\d+)?\s*(?:[%％]|CKB\b|USD[IT]?\b)|(?:\$|CKB|USD[IT]?)\s*\d)", re.I)
 _PAY_REFERENCE = re.compile(r"(?:不|未|无需|暂缓|计划|准备|下周|将|已经?|此前|之前|上次|上周)(?:再|会)?请款|"
-                            r"请款(?:已|记录|历史|流程|地址)")
+                            r"请款(?:已|记录|历史|流程|地址)|(?:请勿|请不要|请先别|暂缓|上次已申请|此前已申请).{0,18}"
+                            r"(?:拨付|发放|支付|拨款|放款|打款|付款|款项|资金|请款)|"
+                            r"已(?:经)?(?:收到|到账|收款|支付|拨付|发放|打款)")
+_PREVIOUS_RECEIPT = re.compile(r"[(（](?:首款|上次|此前|之前|上一笔|第一笔|前一笔)[^()（）]{0,48}[)）]")
 _CHANGE = re.compile(r"延期|延长.{0,8}(?:期限|周期|日期|工期|时间)|(?:推迟|延后).{0,8}(?:交付|截止|验收)|"
                      r"(?:调整|变更|缩减|修改).{0,8}(?:范围|交付物|里程碑|预算|工期|截止日期)|"
                      r"(?:范围|交付物|里程碑|预算|工期).{0,6}(?:调整|变更)|"
@@ -152,35 +158,48 @@ def _intent(text, *, payment_parts=None):
     excerpts = []
     # URL query strings, GitHub issue titles and PR shorthand are not questions
     # or requests for payment.
-    prose = _QUERY.sub("", re.sub(r"https?://\S+|\bpull requests?\b", "", text, flags=re.I))
-    for clause in re.split(r"[。！!；;，,\n]|(?<=\.)\s+|(?<=[?？])(?=[^?？])|"
-                           r"\s+and\s+(?=(?:I |we )?(?:can|could|will|please|would like|request|provide feedback)\b)",
-                           prose, flags=re.I):
+    prose = _QUERY.sub("", re.sub(r"https?://\S+|\bpull requests?\b", "", language.prose(text), flags=re.I))
+    previous_review = False
+    for separator, clause in language.clauses(prose):
+        # A leading request may govern the adjacent, explicitly coordinated
+        # payment verb only. Reset even on an empty or negated intervening clause.
+        linked = previous_review and separator in (",", "，") and language.coordinated_payment(clause)
+        previous_review = False
         if not clause.strip() or _NEGATED.search(clause):
             continue
-        before = len(flags)
+        current = set()
         follow_up = _FOLLOW_UP.search(clause)
-        offer = _OFFER.search(clause)
-        if not (follow_up or offer or _FEEDBACK.search(clause)) and (_ASK.search(clause) or re.search(
+        if not (follow_up or _OFFER.search(clause) or _FEEDBACK.search(clause)) and (
+                linked or _ASK.search(clause) or re.search(
                 r"\b(?:review|payout|payment|disbursement|extension|scope change) request\b", clause, re.I)):
             if _CHANGE.search(clause):
-                flags.add("change")
+                current.add("change")
             if _FINAL.search(clause):
-                flags.add("final")
-            if _PAY.search(clause) and not _PAY_REFERENCE.search(clause):
-                flags.add("payment")
+                current.add("final")
+            # A parenthesized receipt for an earlier installment is not the
+            # status of the current request. Retain it in the verbatim excerpt.
+            payment_text = _PREVIOUS_RECEIPT.sub("", clause)
+            if _PAY.search(payment_text) and not _PAY_REFERENCE.search(payment_text):
+                current.add("payment")
                 if payment_parts is not None:
                     payment_parts.append(review_requests.requested_part(clause, post=prose))
             if _REVIEW.search(clause):
-                flags.add("review")
+                current.add("review")
         if _QUESTION.search(clause) or follow_up:
-            flags.add("question")
-        if len(flags) > before:
+            current.add("question")
+        if linked and "payment" in current:
+            excerpts[-1] += separator + clause.rstrip()
+        elif current - flags or "payment" in current or "review" in current:
             excerpts.append(clause.strip())
+        previous_review = "review" in current
+        flags.update(current)
     if "payment" in flags and re.search(r"(?:已完成(?:了)?(?:全部|所有)(?:项目|交付)|"
                                         r"completed (?:the project|all (?:the )?(?:milestones|deliverables)))", prose, re.I):
         flags.add("final")
-    return sorted(flags), " · ".join(excerpts)[:320]
+    if not flags and language.retest(prose):
+        flags.add("question")
+        excerpts.append(" ".join(text.split())[:230])
+    return sorted(flags), language.amount_excerpt(" · ".join(excerpts), 320)
 
 
 def _legacy_event(event):
@@ -256,15 +275,19 @@ def observe(posts, author, project, *, incomplete=False):
             if progress:
                 event["posted_at"] = str(post.get("created_at") or "")
             supplement = event["report_kind"] not in ("reference", "receipt", "promise") and bool(material)
-            event.update(flags=flags, intent_version=1, updated=post.get("updated_at") or post.get("created_at") or "",
+            event.update(flags=flags, intent_version=3, updated=post.get("updated_at") or post.get("created_at") or "",
                          courtesy=not flags and not progress and is_courtesy(text, post=post),
                          summary=excerpt or " ".join(text.split())[:230], supplement=supplement,
                          explicit_material=explicit)
+            if flags == ["question"]:
+                event.update(_context(text))
             if "payment" in flags:
                 event["part"] = parts[0] if len(parts) == 1 else ""
         elif user != author:
             event.update(notice_digest=request_digest(user + " " + text),
                          posted_at=str(post.get("created_at") or ""))
+            if event.get("reply_to") and (answer := language.answer(text)):
+                event["topic_answer"] = answer
             # Retain compact, topic-scoped committee evidence for notices which
             # predate draft tracking. Never scan an applicant's confirmation.
             if floor > 1 and (notice := funding_notices.extract(text)):
@@ -469,8 +492,78 @@ def _history(conn, topic, week):
         yield dict(floor=floor, date=str(_day(stamp) or ""), published_at=stamp, request_floor=target, **fields)
 
 
+def _context(text):
+    if language.retest(text):
+        return {"retest": True}
+    subject = language.subject(text)
+    return {"subject": subject} if subject else {}
+
+
+def _reassess(conn, topic, source):
+    """Project older evidence at read time. Never rewrite history or infer from a snippet alone."""
+    events = source.get("events", [])
+    if source.get("incomplete") or not any(e.get("intent_version") in (1, 2) for e in events):
+        return source
+    thread = _read(conn, "mcp_thread:" + str(topic))
+    observed = _day(source.get("observed"))
+    if (not observed or thread.get("complete") is not True or thread.get("source") != "agenda"
+            or str(thread.get("topic_id")) != str(topic) or _day(thread.get("as_of")) != observed):
+        return source
+    posts = {}
+    for p in thread.get("posts") or []:
+        if not isinstance(p, dict) or type(p.get("floor")) is not int or p["floor"] in posts:
+            return source
+        posts[p["floor"]] = p
+
+    def enrich(e):
+        p = posts.get(e["floor"], {})
+        text = p.get("text")
+        if not isinstance(text, str) or not text or p.get("truncated"):
+            return e
+        if not e.get("applicant"):
+            if (p.get("role") == "committee" and e.get("reply_to") and p.get("at")
+                    and p["at"] == e.get("posted_at") and (answer := language.answer(text))
+                    and any(request_digest(user.lower() + " " + text) == e.get("notice_digest")
+                            for user in project_tracking.COMMITTEE_USERS)):
+                return dict(e, topic_answer=answer)
+            return e
+        if (p.get("role") != "applicant" or not e.get("updated")
+                or e["updated"] != (p.get("updated_at") or p.get("at"))):
+            return e
+        # A truncated v2 excerpt cannot establish a requested amount. Re-read
+        # only the matching full post, without changing votes or saved evidence.
+        version = e.get("intent_version")
+        if (version in (1, 2) and request_digest(text) == e.get("digest")
+                and set(e.get("flags") or ()) & {"review", "payment"}):
+            parts = []
+            flags, summary = _intent(text, payment_parts=parts)
+            if "payment" in flags:
+                return dict(e, flags=sorted(set(e.get("flags") or []) | set(flags)),
+                            summary=summary, part=parts[0] if len(parts) == 1 else "")
+        if version != 1 or e.get("flags") not in ([], ["question"]):
+            return e
+        summary = e.get("summary")
+        compact = " ".join(text.split())
+        if not summary or summary not in compact:
+            return e
+        if e["flags"] and summary not in " ".join(language.prose(text).split()) and not _intent(text)[0]:
+            # Rendering can omit code and link targets. Require an exact matching
+            # excerpt in context and no other actionable question before dropping it.
+            return dict(e, flags=[], summary=compact[:230], supplement=True)
+        if request_digest(text) == e.get("digest"):
+            if e["flags"]:
+                return dict(e, **_context(text))
+            if language.retest(text) and _intent(text)[0] == ["question"]:
+                return dict(e, flags=["question"], retest=True)
+        return e
+
+    return dict(source, events=[enrich(e) for e in events])
+
+
 def _current(conn, topic, week, source, meetings):
     from .execution_funds import confirmed_records
+    if source.get("week") == week:
+        source = _reassess(conn, topic, source)
     publications = list(_history(conn, topic, week))
     receipts = review_requests.payments(conn, topic, source, meetings)
     result = evaluate(source, settings(conn, topic), now=_day(source["observed"]),
@@ -508,13 +601,14 @@ def describe(conn, topic, week, *, meetings=None):
     return _current(conn, topic, week, source, meetings)
 
 
-def capture(conn, week, refreshed, *, cards=None):
+def capture(conn, week, refreshed, *, cards=None, observations=None):
     """Retain quiet projects in the meeting, without reopening finished work."""
     from . import legacy
-    observations = legacy.execution_snapshot(refreshed)
+    if observations is None:
+        observations = legacy.execution_snapshot(refreshed)
     if not observations:
         return
-    meetings = legacy.load_data().get("meetings") or []
+    meetings = legacy.decision_meetings(conn)
     active = []
     visible = {str(r.get("post_id")): r for r in refreshed["items"].get("in_progress", [])}
     for topic, (card, observation) in observations.items():

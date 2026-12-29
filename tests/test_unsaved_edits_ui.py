@@ -87,6 +87,7 @@ class EditGuardUI(unittest.TestCase):
 
     def test_meeting_and_draft_are_independent_across_full_refresh(self):
         p = self.page
+        p.click('#nav [data-section=meeting]')
         p.click('[data-view=meetings]')
         p.click('#meetingEditor>summary')
         p.fill('.res-note', '正在编辑')
@@ -96,17 +97,18 @@ class EditGuardUI(unittest.TestCase):
         p.evaluate("load()")
         self.assertEqual(p.input_value('.res-note'), '正在编辑')
         self.assertEqual(p.evaluate('originalMeetingRevision()'), 'initial')
-        p.click('[data-view=draft]')
+        p.click('#nav [data-section=reply]')
         p.fill('#draftSupplement','我的补充')
         p.fill('#draftOutput','手工改稿')
         p.evaluate("load()")
         self.assertEqual(p.input_value('#draftOutput'), '手工改稿')
+        p.click('#nav [data-section=meeting]')
         p.click('[data-view=meetings]')
         p.once('dialog', lambda dialog:dialog.accept())
         p.click('#discardMeeting')
         self.assertEqual(p.input_value('.res-note'), '远端修改')
         self.protected()
-        p.click('[data-view=draft]')
+        p.click('#nav [data-section=reply]')
         p.once('dialog', lambda dialog:dialog.dismiss())
         p.click('#discardDraftInput')
         self.assertEqual(p.input_value('#draftSupplement'), '我的补充')
@@ -116,7 +118,7 @@ class EditGuardUI(unittest.TestCase):
 
     def test_generated_preview_switch_requires_consent_and_a_late_result_cannot_replace_typing(self):
         p = self.page
-        p.click('[data-view=draft]')
+        p.click('#nav [data-section=reply]')
         p.select_option('#draftProject', TOPICS[0])
         p.evaluate('generateDraft()')
         self.assertEqual(p.input_value('#draftOutput'), '自动生成的预览')
@@ -192,7 +194,7 @@ class EditGuardUI(unittest.TestCase):
 
     def test_repeated_click_failure_and_recovery_show_correct_snapshot_and_preserve_inputs(self):
         p=self.page
-        p.click('[data-view=draft]')
+        p.click('#nav [data-section=reply]')
         p.fill('#draftSupplement','本地输入')
         status=dict(last_success_at='2026-12-24T02:15:00+00:00',has_snapshot=True,last_status='partial',
                     running=False,last_error='标签读取超时',schedule=dict(reason='cooldown'))
@@ -225,7 +227,7 @@ class EditGuardUI(unittest.TestCase):
                    round_number=1,history=[],reviewers=[],other_reviews=[],approvals=[],comments=[])
         p.route('**/api/drafts?work=1',lambda route:route.fulfill(json={'drafts':[draft]}))
         p.route('**/api/drafts/item?*',lambda route:route.fulfill(json={'draft':draft,**draft}))
-        p.click('[data-view=draft]')
+        p.click('#nav [data-section=reply]')
         p.fill('#draftSupplement','保留')
         p.evaluate("""() => {
           window.receive=[];
@@ -271,6 +273,7 @@ class EditGuardUI(unittest.TestCase):
         self.data['jobs']=[dict(workflow='weekly',topic_id='345',status='needs_input',idempotency_key='demo',
                                 payload=dict(topic_id='345',progress='',post_number=9))]
         p.evaluate("load()")
+        p.click('#nav [data-section=more]')
         p.click('[data-view=notion]')
         row=p.locator('#projectJobs')
         self.assertEqual(row.locator('a').get_attribute('href'),'https://talk.nervos.org/t/345/9')
@@ -300,6 +303,7 @@ class EditGuardUI(unittest.TestCase):
             requests.append(route.request.post_data_json)
             route.fulfill(json=dict(enabled=True,last_day='2026-12-24',last_file='daily-2026-12-24.zip'))
         p.route('**/api/data/daily-backup',backup)
+        p.click('#nav [data-section=more]')
         p.click('[data-view=settings]')
         p.check('#dailyBackup')
         p.wait_for_function("document.querySelector('#dailyBackupStatus').textContent.includes('daily-2026-12-24.zip')")
@@ -310,6 +314,7 @@ class EditGuardUI(unittest.TestCase):
                 missing_columns={'ongoing_projects':['Topic ID']}))
         p.route('**/api/notion/inspect',inspect)
         p.route('**/api/notion/reconcile',lambda r:(requests.append('repair'),r.fulfill(json={})))
+        p.click('#nav [data-section=more]')
         p.click('[data-view=notion]')
         p.click('#inspectNotion')
         p.locator('#notionDifferences').wait_for()
@@ -332,6 +337,7 @@ class EditGuardUI(unittest.TestCase):
                                     targets=dict(action='<b>新建周报</b>')))
         p.route('**/api/notion/plan',preview)
         p.route('**/api/notion/weekly',lambda r:(writes.append(r.request.post_data_json),r.fulfill(json={})))
+        p.click('#nav [data-section=more]')
         p.click('[data-view=notion]')
         p.click('#projectJobs .load-job')
         p.click('#execute')

@@ -269,6 +269,7 @@ class WalletLoginEndpointTests(unittest.TestCase):
             status, workbench, _ = self.api("/api/workbench", cookie=session)
             self.assertEqual(status, 200)
             self.assertEqual(workbench["session"]["role"], "guest")
+            self.assertIs(workbench["config"]["notion_enabled"], False)
             self.assertEqual(set(workbench), {"board", "timeline", "config", "session"})
             expected = {"id": 12345, "title": "Public title", "url": "https://talk.nervos.org/t/12345"}
             self.assertEqual(workbench["board"]["classified"]["in_progress"], [expected])
@@ -278,6 +279,7 @@ class WalletLoginEndpointTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.api(path, cookie=session)[0], 401)
             csrf = login["csrf_token"]
+            self.assertEqual(self.api("/api/notion/test", {}, cookie=session, csrf=csrf)[0], 403)
             self.assertEqual(self.api("/api/refresh", {}, cookie=session, csrf=csrf)[0], 403)
             self.assertEqual(self.api("/api/tasks/1", cookie=session, csrf=csrf, method="DELETE")[0], 403)
             self.assertEqual(self.api("/api/logout", {}, cookie=session)[0], 403)

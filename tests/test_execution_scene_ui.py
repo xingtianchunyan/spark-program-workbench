@@ -281,6 +281,7 @@ class ExecutionWeekHTTP(unittest.TestCase):
             p.locator('.wm-'+key).fill(value)
         self.assertIn('预计本次新增批准 150000 CKB',p.locator('.execution-preview').inner_text())
         p.locator('.wm-save').click()
+        ui.confirm_offline_payment('150000')
         p.locator('.wm-dialog').wait_for(state='detached')
         stored=fixture.rows()['530']
         self.assertEqual((stored['payout_ckb'], stored['internal_note']), ('150000','PRIVATE'))

@@ -1,0 +1,14 @@
+{
+  "contract": "v1",
+  "member": "voter_b",
+  "can_vote": true,
+  "is_liaison": false,
+  "week": "2026-12-16",
+  "tasks": {
+    "vote": [],
+    "review": [],
+    "waiting": [],
+    "followup": [],
+    "reviewed": []
+  }
+}
