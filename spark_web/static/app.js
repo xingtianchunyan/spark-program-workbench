@@ -116,6 +116,7 @@ const demoViews=new Set(['overview','meeting-items','meetings','review','templat
 function availableView(name){
   if(isGuest()&&!guestViews.has(name))return false;
   if(name==='notion'&&state?.config?.notion_enabled===false)return false;
+  if(name==='funds')return !!globalThis.SparkFunds?.available();
   return true;
 }
 function visibleTab(tab){
@@ -164,6 +165,7 @@ function switchView(name,{snapshot=false}={}){
   syncWorkspaceNav(name);
   if(!snapshot&&['tasks','meetings','review'].includes(name)&&!isGuest())refreshRecords(name);
   if(name==='overview')globalThis.CommitteeTasks?.refresh();else globalThis.CommitteeTasks?.leave();
+  if(name==='funds')globalThis.SparkFunds?.refresh();else globalThis.SparkFunds?.leave();
   if(name==='audit')loadAudit();
   if(name==='meeting-items'){
     renderMeetingItems();
@@ -358,6 +360,7 @@ function render(){
   $('#connection').textContent=guest?'只读访问':detached?'独立运行':state.config.notion_configured?'Notion 手动确认':'Notion 待配置';
   globalThis.WritingReview?.bindSession();
   globalThis.CommitteeTasks?.refresh({records:state.records});
+  if($('#view-funds.active'))globalThis.SparkFunds?.refresh();
   renderAISettingsAccess();
   renderOverview();renderBoardTabs();renderBoard();renderTimeline();
   if(guest){
@@ -821,10 +824,10 @@ function fundingScaled(value){
   const [whole,decimal='']=value.split('.');
   return BigInt(whole+decimal.padEnd(8,'0'));
 }
-function openFunding(row){
+function openFunding(row,{readOnly=false}={}){
   if(isGuest()||trackingBusy||fundingEditor||!hasTrackingFunding(row))return;
   const dialog=$('#trackingFunding'),form=$('#fundingForm'),error=$('#fundingError');
-  const editable=canEditFunding(row), view=fundingDisplay(row), {version,notes=[],references=[]}=row.funding;
+  const editable=!readOnly&&canEditFunding(row), view=fundingDisplay(row), {version,notes=[],references=[]}=row.funding;
   const closed=paidOnly(trackingCategory(row)), resetOnly=!!row.funding.reset_only;
   const sourceName=state.config?.notion_enabled===false?'历史 Notion':'Notion';
   const fields=Object.entries(fundingFields).filter(([key])=>view[key]);
@@ -4481,6 +4484,7 @@ compactNav.addEventListener('change',()=>{accountTools.open=!compactNav.matches}
 $$('#nav .workspace-link').forEach(item=>item.onclick=()=>{
   const section=item.dataset.section;
   // Re-selecting a section must not move an editor. Desk always returns to the inbox.
+  if(section==='funds'&&item.classList.contains('active'))return globalThis.SparkFunds?.updateReminders?.();
   if(section!=='desk'&&item.classList.contains('active'))return;
   const tabs=$$('#sectionNav .nav-item').filter(tab=>tab.dataset.group===section&&visibleTab(tab));
   let target=tabs[0];

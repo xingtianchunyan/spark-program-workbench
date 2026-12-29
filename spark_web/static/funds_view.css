@@ -1,0 +1,71 @@
+#view-funds .panel{overflow-wrap:anywhere}
+#view-funds .fv-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+#view-funds .fv-heading button{color:var(--blue);border:none;background:none;padding:8px 0}
+#view-funds form{display:flex;gap:10px;margin:15px 0}
+#view-funds input{min-width:0;flex:1;font:inherit}
+#view-funds form button{white-space:nowrap}
+#view-funds .fv-result{font-variant-numeric:tabular-nums}
+#view-funds .fv-result .fv-heading{border-top:1px solid var(--line);padding-top:20px}
+#view-funds .fv-status{color:var(--success)}
+#view-funds .fv-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+#view-funds .fv-totals div{border-left:2px solid var(--accent);padding-left:14px}
+#view-funds dt,#view-funds p{font-size:13px;line-height:1.6;color:var(--muted)}
+#view-funds dd{font-size:19px;font-weight:600;margin:4px 0 0}
+#view-funds p{margin:8px 0}
+#view-funds .fv-alert{color:var(--amber)}
+#view-funds details{border-top:1px solid var(--line)}
+#view-funds summary{cursor:pointer;padding:14px 0;color:var(--blue)}
+#view-funds .fv-entry{padding:8px 14px;background:var(--panel2);border-radius:8px;margin-bottom:8px}
+#view-funds .fv-entry p{margin:3px 0 0}
+@media(max-width:700px){
+  #view-funds .fv-totals{grid-template-columns:1fr}
+  #view-funds form{flex-wrap:wrap}
+  #view-funds input{flex-basis:220px}
+}
+#view-funds .fv-links{display:flex;gap:8px 20px;flex-wrap:wrap}
+#view-funds .fv-links button:hover{text-decoration:underline;text-underline-offset:4px}
+#view-funds .fv-projects{min-width:0;table-layout:fixed;font-variant-numeric:tabular-nums}
+#view-funds .fv-projects th{position:static;letter-spacing:normal;font-size:13px}
+#view-funds .fv-projects thead th:first-child{width:30%}
+#view-funds .fv-projects thead th:last-child{width:172px}
+#view-funds .fv-projects td:last-child button+button{margin-left:8px}
+#view-funds .fv-tools{display:flex;align-items:center;flex-wrap:wrap;gap:2px 12px;color:var(--muted);font-size:13px;margin:0 0 10px}
+#view-funds .fv-tools button{padding:6px 0;border:none;background:none;color:var(--blue);font-size:inherit}
+#view-funds .fv-tools span:empty{display:none}
+#view-funds .fv-updates{display:flex;align-items:center;gap:10px;margin-left:auto}
+#view-funds .fv-updates button{flex:none}
+@media(max-width:700px){
+  #view-funds .fv-updates{margin-left:0}
+}
+#view-funds [hidden]{display:none!important}
+#view-funds .fv-result:not(:empty){padding:8px 0}
+#view-funds .fv-projects tbody th{font-size:14px;color:var(--text);background:transparent}
+#view-funds .fv-projects small{display:block;color:var(--muted);font-size:12px;font-weight:400;margin-top:3px}
+#view-funds .fv-projects small.fv-alert{color:var(--amber)}
+#view-funds .fv-projects small.fv-manual{color:var(--blue)}
+#view-funds .fv-projects :is(th,td){vertical-align:middle;padding:12px 10px}
+#view-funds .fv-projects thead :is(:nth-child(2),:nth-child(3)),#view-funds .fv-amount{text-align:right}
+#view-funds .fv-projects button{white-space:nowrap;border-radius:22px;font-size:13px;padding:7px 12px}
+#view-funds .fv-projects button[aria-expanded=true]{background:var(--accent-bg);color:var(--blue)}
+#view-funds .fv-projects button.fv-topic{
+  white-space:normal;text-align:left;background:none;border:0;color:var(--blue);font:inherit;padding:0
+}
+#view-funds .fv-topic:hover{text-decoration:underline;text-underline-offset:4px}
+@media(min-width:861px){
+  #view-funds .fv-projects :is(th,td):nth-child(4){padding-left:clamp(20px,3vw,46px)}
+}
+#view-funds .fv-detail .fv-heading{border:none;padding:0}
+#view-funds .fv-mobile-label{display:none}
+@media(max-width:860px){
+  #view-funds .fv-projects,#view-funds .fv-projects tbody{display:block}
+  #view-funds .fv-projects thead{display:none}
+  #view-funds .fv-projects tr{
+    display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;
+    padding:14px 0;border-top:1px solid var(--line)
+  }
+  #view-funds .fv-projects :is(td,th){padding:0;border:0}
+  #view-funds .fv-projects td:last-child{grid-column:2;grid-row:1}
+  #view-funds .fv-projects td:not(:last-child),#view-funds .fv-projects .fv-detail td{grid-column:1/-1}
+  #view-funds .fv-projects td:has(> .fv-no-reminder){display:none}
+  #view-funds .fv-mobile-label{display:block;float:left;color:var(--muted);font-size:13px;margin-right:12px}
+}
