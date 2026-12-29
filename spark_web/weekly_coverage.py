@@ -5,7 +5,7 @@ import json
 
 from .review_publication import reply_coordinates
 from .storage import checksum, weekly_span
-from .workflows import WorkflowInputError
+from .workflow_input import WorkflowInputError
 
 
 def revision(post):
