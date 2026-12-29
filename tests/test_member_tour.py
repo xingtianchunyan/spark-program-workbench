@@ -96,7 +96,7 @@ class MemberTour(unittest.TestCase):
           const feedback=()=>!q('#feedback').hidden;
           tap('[data-go=agenda]');
           const sections=[...root.querySelectorAll('#nav .workspace-link')];
-          check(sections.map(el=>el.dataset.section).join(',')==='desk,projects,meeting,reply,more','workspace order');
+          check(sections.map(el=>el.dataset.section).join(',')==='desk,projects,meeting,reply,funds,more','workspace order');
           check(sections.every(el=>el.getBoundingClientRect().right<=innerWidth),'workspace overflow');
           check(q('#sectionTitle').innerText==='工作台'&&q('#sectionNav [data-view=tasks]').innerText==='任务管理','desk labels');
           check(sections.every(el=>el.querySelector('svg path')),'missing workspace icon');
