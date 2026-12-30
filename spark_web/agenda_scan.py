@@ -15,6 +15,10 @@ class _KeepOriginal(Exception):
     """The previous material needs to stay in place for explicit review."""
 
 
+class _ProtectedRound(_KeepOriginal):
+    """The observation was received but an existing review protects its basis."""
+
+
 def _stamp(value):
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if not parsed.tzinfo:
@@ -77,7 +81,7 @@ def _guard(conn, key, week, info, data):
     if (_locked(conn, key, week, info)
             or any(k in info for k in ("execution_override", "execution_host", "deferred_fingerprint",
                                         "execution_ballots", "execution_scene", "carried_resolution"))):
-        raise _KeepOriginal("本轮已有处理记录，请单独核对")
+        raise _ProtectedRound("本轮已有处理记录，请单独核对")
     signal = refreshed["applicant_updates"][key]
     if info.get("body") and info["body"] != signal["body_hash"]:
         raise _KeepOriginal("主帖同时发生改变")
@@ -123,6 +127,15 @@ def _commit(conn, key, week, before, data):
         mcp_history.persist_topic(conn, key, stamp, history[key])
 
 
+def flag_review(result, key, before, after, reason):
+    items = result.setdefault("agenda_review", [])
+    for item in items:
+        if item["topic_id"] == key:
+            item.update(before=before, after=after, reason=reason)
+            return
+    items.append(dict(topic_id=key, before=before, after=after, reason=reason))
+
+
 def catch_up(store, board, topics, result, *, fetch, clock):
     """A Notion cursor may already reach the newest reply while the agenda lags."""
     week = meeting_agenda.week_start(clock())
@@ -158,7 +171,15 @@ def catch_up(store, board, topics, result, *, fetch, clock):
             with store.transaction() as conn, legacy._LOCK:
                 if board.get("snapshot_at") and legacy.load_cache().get("snapshot_at") != board["snapshot_at"]:
                     raise _KeepOriginal("看板已变化")
-                _commit(conn, key, week, info, data)
+                try:
+                    _commit(conn, key, week, info, data)
+                except _ProtectedRound:
+                    # Only the standalone scan has already committed the
+                    # complete intake. No ballot, round or panel is updated.
+                    if fetch is not None:
+                        raise
+                    flag_review(result, key, floor, latest, "已有处理记录，原评审依据已保留")
+                    continue
             legacy.merge_scanned_topic(key, *data)
             result.setdefault("agenda_updates", []).append(dict(topic_id=key, before=floor, after=latest))
         except _KeepOriginal as exc:

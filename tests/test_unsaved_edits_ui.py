@@ -192,6 +192,34 @@ class EditGuardUI(unittest.TestCase):
         self.protected(False)
         self.assertEqual(self.writes, [])
 
+    def test_review_and_public_floor_gaps_remain_visible_separately_from_real_errors(self):
+        from spark_web import forum_refresh
+        p = self.page
+        scan = dict(status='ok', snapshot_updated=True, errors=[],
+                    intake=[dict(topic_id='11421', gaps=[[2, 2]]), dict(topic_id='11308')],
+                    agenda_review=[dict(topic_id='11308', before=20, after=23, reason='PRIVATE')])
+        status = dict(last_success_at='2026-12-29T14:46:31Z', has_snapshot=True, last_status='ok',
+                      running=False, last_intake=forum_refresh._intake_summary(scan))
+        scan['refresh_status'] = self.data['refresh_status'] = status
+        p.route('**/api/refresh', lambda route: route.fulfill(json=scan))
+        p.evaluate('ForumScan.run(false)')
+        self.assertIn('待复核 1', p.inner_text('#scanSummary'))
+        self.assertNotIn('失败', p.inner_text('#scanSummary'))
+        self.assertEqual(p.get_attribute('#scanState', 'data-warning'), 'false')
+        for selector in ('#toast', '#scanInfo'):
+            text = p.text_content(selector)
+            self.assertIn('#11308（原依据第 20 楼，新材料第 23 楼）', text)
+            self.assertIn('#11421 第 2 楼', text)
+            self.assertNotIn('删除', text)
+            self.assertNotIn('PRIVATE', text)
+        scan.update(status='partial', errors=['论坛 10644: 楼层尾部不完整'])
+        status.update(last_status='partial', last_intake=forum_refresh._intake_summary(scan))
+        p.evaluate('ForumScan.run(false)')
+        self.assertIn('部分失败', p.inner_text('#scanSummary'))
+        self.assertIn('待复核 1', p.inner_text('#scanSummary'))
+        self.assertIn('楼层尾部不完整', p.text_content('#toast'))
+        self.assertIn('未完成 1 项 · #10644', p.text_content('#scanInfo'))
+
     def test_repeated_click_failure_and_recovery_show_correct_snapshot_and_preserve_inputs(self):
         p=self.page
         p.click('#nav [data-section=reply]')

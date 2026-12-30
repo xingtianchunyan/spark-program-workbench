@@ -12,6 +12,28 @@
     return state?.config?.notion_enabled===false?
       value.replaceAll('请核对任务和同步记录','请核对待办和审计记录'):value;
   }
+  // Same bounded summary for the initiating tab, other members and a later reload.
+  function intakeNotices(v){
+    if(!v)return [];
+    const lines=[];
+    if(v.error_count){
+      const topics=v.error_topics.map(id=>'#'+id).join('、');
+      lines.push('未完成 '+v.error_count+' 项'+(topics?' · '+topics:'')+'，请核对审计记录。');
+    }
+    if(v.review_count){
+      const subjects=v.reviews.map(r=>'#'+r.topic_id+(r.before&&r.after?
+        '（原依据第 '+r.before+' 楼，新材料第 '+r.after+' 楼）':'（原楼有变化）'));
+      lines.push('已采集待复核 '+v.review_count+' 个主题 · '+subjects.join('、')+
+        (v.review_count>subjects.length?' 等':'')+'。请在上会项目中核对。');
+    }
+    if(v.gap_count){
+      const subjects=v.gaps.map(r=>'#'+r.topic_id+' 第 '+
+        r.ranges.map(([a,b])=>a===b?a:a+'–'+b).join('、')+' 楼'+(r.count>r.ranges.length?'等':''));
+      lines.push('公开楼层缺号 '+v.gap_count+' 个主题 · '+subjects.join('、')+
+        (v.gap_count>subjects.length?' 等':'')+'。已采集全部可见帖子。');
+    }
+    return lines;
+  }
   function render(){
     const v=state?.refresh_status;
     const guest=!state?.session||isGuest();
@@ -30,12 +52,18 @@
     const title=offline?'连接中断':busy?'扫描中':({partial:'部分失败',failed:'扫描失败'})[v?.last_status];
     const when=last?'论坛快照 '+last:v?.has_snapshot?'已有快照，时间未知':'暂无完整扫描记录';
     box.dataset.warning=String(!!(offline||(!busy&&title)));
-    el('scanSummary').textContent=[title,when].filter(Boolean).join(' · ');
+    const intake=v?.last_intake;
+    const review=!offline&&!busy&&intake?.review_count?'待复核 '+intake.review_count:'';
+    el('scanSummary').textContent=[title,review,when].filter(Boolean).join(' · ');
     const lines=[when+'（北京时间）'];
     if(offline)lines.push('当前页面保留断线前的结果。恢复连接后请展开此处核对。');
     if(busy)lines.push('扫描进行中，完成前保留已有结果。');
     else if(v?.last_status==='failed'||v?.last_status==='partial'){
       lines.push((time(v.last_failure_at)||'最近一次')+' · '+(v.last_error||'部分步骤未完成，请核对扫描记录。'));
+    }
+    if(intake){
+      lines.push('最近提案扫描 '+time(intake.finished_at)+' · 采集主题 '+intake.captured+
+        ' · 上会材料更新 '+intake.updated,...intakeNotices(intake));
     }
     const why={busy:'正在扫描',no_client:'等待工作台网页在线',outside_hours:'当前不在扫描时段',
       cooldown:'等待下一次检查',ready:'已满足扫描条件'};
@@ -63,7 +91,8 @@
       offline=false;
       state.refresh_status=v;
       if(!v.running&&(finished||v.last_success_at!==previous))await load();
-      if(finished)toast(v.last_status==='ok'?'扫描已完成，工作台已更新。':'扫描已结束，部分结果未更新。请展开论坛快照查看。',v.last_status!=='ok');
+      if(finished)toast([v.last_status==='ok'?'扫描已完成，工作台已更新。':'扫描已结束，部分结果未更新。请展开论坛快照查看。',
+        ...intakeNotices(v.source==='timeline'?null:v.last_intake)].join('\n'),v.last_status!=='ok');
     }catch(error){
       if(ticket===generation){
         if(error.sessionChanged)toast(error.message,true);
@@ -82,6 +111,7 @@
     if(changed&&!timeline&&Array.isArray(v.intake)){
       lines.push('采集主题 '+v.intake.length+' · 上会材料更新 '+(v.agenda_updates||[]).length+
         ' · 新项目 '+(v.new_projects||[]).length+' · 状态迁移 '+(v.transitions||[]).length);
+      lines.push(...intakeNotices(v.refresh_status?.last_intake));
     }else if(changed&&!timeline){
       lines.push('新项目 '+(v.new_projects||[]).length+' · 周更 '+(v.weekly_updates||[]).length+
         ' · 状态迁移 '+(v.transitions||[]).length+' · 新任务 '+(v.auto_tasks||[]).length);

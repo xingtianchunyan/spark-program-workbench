@@ -63,6 +63,23 @@ def _record(row, at):
     return item
 
 
+def gaps(floors):
+    """Return bounded ranges, never allocate one entry per absent number."""
+    ordered = sorted(map(int, floors))
+    return [[a + 1, b - 1] for a, b in zip(ordered, ordered[1:]) if b > a + 1]
+
+
+def validate_snapshot(source):
+    """Old continuous archives remain valid. Never infer gaps from damaged storage."""
+    posts = source["posts"]
+    numbers = [_number(n) for n in posts]
+    if ("1" not in posts or any(str(int(n)) != n for n in posts)
+            or max(numbers) != source["highest"] or gaps(numbers) != source.get("gaps", [])
+            or len(posts) != source.get("visible_count", len(posts))
+            or len({_number(p["post_id"]) for p in posts.values()}) != len(posts)):
+        raise IntakeError("材料楼层缺失")
+
+
 def _collect(post, topic, key, at):
     if (not isinstance(topic, dict) or str(topic.get("id")) != key or topic.get("_fetch_error")
             or topic.get("_fetch_incomplete")):
@@ -86,11 +103,19 @@ def _collect(post, topic, key, at):
     if index is not None and (not isinstance(index, list) or len(index) != len(ids)
                               or {_number(post_id) for post_id in index} != ids):
         raise IntakeError("论坛帖子索引与实际楼层不一致")
-    for expected, actual in enumerate(sorted(rows), start=1):
-        if actual != expected:
-            raise IntakeError(f"缺少第 {expected} 楼，未推进采集进度")
-    if not rows or any(_number(obj.get(field) or 0, 0) > len(rows) for obj in (post, topic)
-                       for field in ("posts_count", "highest_post_number")):
+    if 1 not in rows:
+        raise IntakeError("缺少首帖，未推进采集进度")
+    highest = max(rows)
+    if highest != len(rows):
+        # A Discourse post number is not an index into the visible stream.
+        # Without the complete ID index we cannot distinguish a gap from a
+        # missing page, including a window beginning after a deleted reply.
+        counted = sum(p.get("post_type", 1) != 3 for p in stream["posts"])
+        if (index is None or _number(topic.get("posts_count") or 0, 0) not in (counted, len(rows))
+                or _number(topic.get("highest_post_number") or 0, 0) != highest):
+            raise IntakeError("楼层不连续且缺少完整索引，未推进采集进度")
+    if any(_number(obj.get("posts_count") or 0, 0) > len(rows)
+           or _number(obj.get("highest_post_number") or 0, 0) > highest for obj in (post, topic)):
         raise IntakeError("楼层尾部不完整")
     owner = post.get("original_poster_username") or post.get("author")
     if owner and not rows[1]["restricted"] and rows[1]["username"].casefold() != str(owner).casefold():
@@ -121,12 +146,16 @@ def capture(store, post, topic, stamp):
                 # Previously captured address text was masked. Preserve its original revision.
                 rows[n] = prior
         if before:
+            validate_snapshot(before)
             previous = _time(before["observed_at"])
             if previous > at or (previous == at and rows != old):
                 raise IntakeError("已有更新或同期不同的采集记录")
             if not old.keys() <= rows.keys():
                 raise IntakeError("缺少此前采集的楼层")
-        result = dict(topic_id=key, highest=len(rows), first_scan=not before,
+        shape = dict(highest=max(map(int, rows)))
+        if shape["highest"] != len(rows):
+            shape.update(gaps=gaps(rows), visible_count=len(rows))
+        result = dict(topic_id=key, **shape, first_scan=not before,
                       added=[], edited=[], restricted=[])
         for n, item in rows.items():
             prior = old.get(n)
@@ -147,7 +176,7 @@ def capture(store, post, topic, stamp):
                                                   ensure_ascii=False)))
             group = "restricted" if item["restricted"] else "edited" if prior else "added"
             result[group].append(int(n))
-        current = dict(topic_id=key, highest=len(rows), observed_at=at.isoformat(), posts=rows)
+        current = dict(topic_id=key, **shape, observed_at=at.isoformat(), posts=rows)
         if current != before:
             conn.execute("INSERT OR REPLACE INTO meta VALUES (?,?)",
                          (_KEY + key, json.dumps(current, ensure_ascii=False)))

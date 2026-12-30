@@ -116,7 +116,8 @@ class IndependentScan(unittest.TestCase):
         self.append("11218", 15, agenda.EXCERPT)
         self.append("11446", 6, agenda.EXCERPT)
         result = self.scan()
-        self.assertTrue(result["errors"])
+        self.assertFalse(result["errors"])
+        self.assertEqual(result["agenda_review"][0]["topic_id"], "11218")
         with self.store.read_snapshot() as conn:
             self.assertEqual(forum_intake.read(conn, "11218")["highest"], 15)
             self.assertEqual(agenda_rounds.read(conn, "11218", self.week), saved)
@@ -148,8 +149,8 @@ class IndependentScan(unittest.TestCase):
         second = self.scan()
         self.assertEqual(second["intake"][0]["edited"], [4])
         self.assertFalse(second["intake"][0]["added"])
-        self.assertEqual(second["status"], "partial")
-        self.assertTrue(any("10807" in error for error in second["errors"]))
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(second["agenda_review"][0]["topic_id"], "10807")
         self.assertFalse(self.scan()["intake"][0]["edited"])
         self.assertFalse(self.store.query("SELECT * FROM tasks"))
 
@@ -160,7 +161,8 @@ class IndependentScan(unittest.TestCase):
         before = self.store.query("SELECT * FROM review_drafts")
         self.append("11218", 15, agenda.EXCERPT)
         result = self.scan()
-        self.assertTrue(result["errors"])
+        self.assertFalse(result["errors"])
+        self.assertEqual(result["agenda_review"][0]["topic_id"], "11218")
         with self.store.read_snapshot() as conn:
             self.assertEqual(forum_intake.read(conn, "11218")["highest"], 15)
             self.assertEqual(agenda_rounds.read(conn, "11218", self.week)["floor"], 14)

@@ -58,7 +58,7 @@ def scan(store, board, result, proposal, fetch, clock):
                 if stage == "in_progress" and not record_project(store, key, post, stage, result):
                     continue
                 if info["edited"] or info["restricted"]:
-                    result["errors"].append(f"论坛 {key} 已采集，既有楼层发生变更或不可见，请核对原帖")
+                    agenda_scan.flag_review(result, key, None, None, "原楼已编辑或转为不可见，请核对原帖")
                 if stage == "in_progress":
                     acquired[key] = topic
             except forum_intake.IntakeError as exc:
