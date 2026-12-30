@@ -82,6 +82,37 @@ def release():
         _active.clear()
 
 
+def _intake_summary(result):
+    """Compact scan notices only. Never persist post text, review reasons or upstream errors."""
+    reviews, gaps = [], []
+    for item in result.get("agenda_review", ()):
+        topic = str(item["topic_id"])
+        if re.fullmatch(r"[1-9][0-9]{0,17}", topic):
+            row = dict(topic_id=topic)
+            for key in ("before", "after"):
+                floor = item.get(key)
+                if type(floor) is int and 0 < floor < 10**15:
+                    row[key] = floor
+            reviews.append(row)
+    for item in result["intake"]:
+        topic = str(item["topic_id"])
+        ranges = item.get("gaps")
+        if ranges and re.fullmatch(r"[1-9][0-9]{0,17}", topic):
+            sample = [[a, b] for a, b in ranges[:3] if type(a) is type(b) is int and 1 < a <= b < 10**15]
+            gaps.append(dict(topic_id=topic, ranges=sample, count=len(ranges)))
+    errors = result.get("errors", ())
+    failed = []
+    for error in errors:
+        match = re.match(r"(?:论坛|agenda|项目) ([1-9][0-9]{0,17})(?=[:： ])", str(error))
+        if match and match[1] not in failed:
+            failed.append(match[1])
+            if len(failed) == 3:
+                break
+    return dict(captured=len(result["intake"]), updated=len(result.get("agenda_updates", ())),
+                review_count=len(reviews), reviews=reviews[:3], gap_count=len(gaps), gaps=gaps[:3],
+                error_count=len(errors), error_topics=failed)
+
+
 def status(store, board, online, *, finished=False, structured=False):
     with _LOCK:
         active = {} if finished else _active.copy()
@@ -110,12 +141,17 @@ def status(store, board, online, *, finished=False, structured=False):
                     last_full_snapshot_updated=full.get("snapshot_updated"),
                     schedule_reason=timer["reason"], next_eligible_at=timer["next_eligible_at"] or None,
                     client_online=timer["client_online"])
+    full = saved.get("last_full_scan")
+    summary = {}
+    if (isinstance(full, dict) and _instant(full.get("finished_at")) and full.get("finished_at") == saved.get("last_full_at")
+            and isinstance(full.get("intake_summary"), dict)):
+        summary["last_intake"] = dict(full["intake_summary"], finished_at=full["finished_at"])
     return dict(running=bool(active), source=active.get("source", saved.get("source", "")),
                 started_at=active.get("started_at", saved.get("started_at", "")),
                 last_status=saved.get("last_status", "ok" if success else "never"),
                 last_success_at=success, last_failure_at=saved.get("last_failure_at", ""),
                 last_error=saved.get("last_error", ""), has_snapshot=has_snapshot,
-                schedule=schedule(saved.get("last_full_at"), online, bool(active)))
+                schedule=schedule(saved.get("last_full_at"), online, bool(active)), **summary)
 
 
 def record(store, result):
@@ -134,6 +170,8 @@ def record(store, result):
     if saved["source"] != "timeline":
         saved["last_full_at"] = finished
         saved["last_full_scan"] = dict(finished_at=finished, status=result["status"], snapshot_updated=updated)
+        if updated and isinstance(result.get("intake"), list):
+            saved["last_full_scan"]["intake_summary"] = _intake_summary(result)
     if result["status"] != "ok":
         saved.update(last_failure_at=finished, last_error=result["message"])
     store.set_meta(_HISTORY, json.dumps(saved, ensure_ascii=False))

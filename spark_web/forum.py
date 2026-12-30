@@ -105,7 +105,29 @@ def fetch_topic(topic_id: str) -> dict:
         total = int(topic.get("posts_count") or 0)
     except (TypeError, ValueError):
         total = 0
-    if total > len(by_id):
+    index = topic.get("post_stream", {}).get("stream")
+    # A window addressed by a missing floor may never return the missing IDs.
+    # Page indexed threads by the actual public IDs, checking the final union.
+    if (isinstance(index, list) and len(index) >= total and len(index) > len(by_id)
+            and all(type(i) is int and i > 0 for i in index) and len(set(index)) == len(index)):
+        missing = [i for i in index if i not in by_id]
+        for offset in range(0, len(missing), 20):
+            chunk = missing[offset:offset+20]
+            query = urllib.parse.urlencode({"post_ids[]": chunk}, doseq=True)
+            try:
+                value = _request_json(f"{TALK_ORIGIN}/t/{topic_id}/posts.json?{query}")
+                batch = value["post_stream"]["posts"]
+                if (len(batch) != len(chunk) or {p["id"] for p in batch} != set(chunk)
+                        or any(str(p.get("topic_id", topic_id)) != str(topic_id) for p in batch)):
+                    raise ValueError("主题索引与跟帖不一致")
+                by_id.update((p["id"], p) for p in batch)
+            except Exception as exc:
+                topic["_fetch_error"] = type(exc).__name__
+                break
+        if set(by_id) != set(index) or len(posts) != len({p["id"] for p in posts}):
+            topic["_fetch_incomplete"] = True
+        topic["post_stream"]["posts"] = sorted(by_id.values(), key=lambda p: p.get("post_number", 0))
+    elif total > len(by_id):
         step = 15  # 窗口约 20 楼，步长 15 保证相邻窗口有重叠
         number = total
         # Discourse windows overlap. Two consecutive windows without new posts
