@@ -126,3 +126,41 @@ class Intake(unittest.TestCase):
         for day in (2, 3):
             with self.assertRaises(intake.IntakeError):
                 self.collect(post(1), post(2), day=day)
+
+    def test_complete_index_can_skip_numbers_without_fabricating_a_tombstone(self):
+        def indexed(floors, **overrides):
+            rows = [post(i) for i in floors]
+            return dict(dict(post_stream=dict(stream=[r['id'] for r in rows], posts=rows),
+                             highest_post_number=max(floors), posts_count=len(rows)), **overrides)
+        details = indexed([1, 3, 7])
+        self.assertEqual(self.collect(**details)["gaps"], [[2, 2], [4, 6]])
+        self.assertEqual(self.current()["highest"], 7)
+        self.assertEqual(self.collect(**details)["added"], [])
+        before = self.dump()
+        for sample in (indexed([1, 7]), indexed([3, 7]), indexed([1, 3, 7], posts_count=4),
+                       indexed([1, 3, 7], highest_post_number=8), indexed([1, 3, 7], _fetch_incomplete=True)):
+            with self.assertRaises(intake.IntakeError):
+                self.collect(**sample, day=3)
+            self.assertEqual(before, self.dump())
+        changed = indexed([1, 3, 7])
+        changed["post_stream"]["stream"][1] = changed["post_stream"]["posts"][1]["id"] = 9000
+        with self.assertRaises(intake.IntakeError):
+            self.collect(**changed, day=3)
+        self.assertEqual(before, self.dump())
+        corrupt = self.current()
+        del corrupt["posts"]["3"]
+        with self.assertRaises(intake.IntakeError):
+            intake.validate_snapshot(corrupt)
+
+    def test_index_pagination_uses_post_ids_and_detects_missing_result(self):
+        from unittest.mock import patch
+        from spark_web import forum, liaison_corpus
+        for reply in ([post(5)], [], [post(3)]):
+            first = dict(id=777, posts_count=2, highest_post_number=5,
+                         post_stream=dict(posts=[post(1)], stream=[1001, 1005]))
+            second = {"post_stream": {"posts": reply}}
+            with patch.object(forum, "_request_json", side_effect=[first, second]) as get, \
+                    patch.object(liaison_corpus, "ingest"):
+                result = forum.fetch_topic("777")
+                self.assertIn("post_ids%5B%5D=1005", get.call_args.args[0])
+            self.assertEqual(bool(result.get("_fetch_incomplete")), reply != [post(5)])
