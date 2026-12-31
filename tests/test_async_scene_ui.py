@@ -196,3 +196,27 @@ class AsyncSceneUI(unittest.TestCase):
         self.assertTrue(page.locator('.mi-vote-budget').is_hidden())
         self.assertFalse(page.evaluate('meetingOpinionEdits.size'))
         self.assertEqual(len(self.posts), 2)
+
+    def test_previous_opinion_is_visible_but_copy_only_stages_the_note(self):
+        # Same sequence as CellCat #20 -> #23, with an isolated member editor.
+        member = 'zz_tovarishch'
+        note = '模拟留言，等待核实 M4'
+        prior = dict(username=member, updated_at='2026-12-29T06:22:56Z',
+                     decision='提醒更新', note=note, needs_review=True, basis=dict(floor=20))
+        self.payload.update(username=member, can_vote=True, material='second', execution=review('final'),
+                            number=5, period_reviewers=1, pending_reviewers=[member],
+                            materials=dict(latest_floor=23, basis_floor=23),
+                            period_reviews=[dict(number=4, reason='调整事项', items=[prior])])
+        self.payload.pop('scene_edit')
+        self.open()
+        page = self.page
+        block = page.locator('.mi-period')
+        block.filter(has_text='原依据 #20').wait_for()
+        self.assertIn('1 人待复核', block.inner_text())
+        self.assertIn(note, block.inner_text())
+        self.assertNotIn(note, page.locator('.mi-opinion-list').inner_text())
+        block.locator('button').click()
+        self.assertEqual(page.locator('.mi-own-opinion').input_value(), note)
+        self.assertFalse(page.locator('.mi-opinion-buttons [aria-pressed=true]').count())
+        self.assertIn('尚未提交', page.locator('.mi-opinion-status').inner_text())
+        self.assertEqual(self.posts, [])

@@ -30,12 +30,20 @@ def _ballots(tasks, cards, opinions, member, week, *, structured=False):
             voter for voter in meeting_agenda.VOTING_MEMBERS
             if by_member.get(voter, {}).get("decision") not in meeting_agenda.OPINION_GROUP
             or (card.get("warning") and by_member[voter].get("origin_week")))
+        additional = card.get("matter_pending", ())
+        if additional:
+            missing = sorted(set(missing).union(additional))
+            if member in additional:
+                card["own_status"] = "事项待核对"
         row = dict(topic_id=topic, title=card["title"], kind="vote", status=card["own_status"],
                    week=card.get("review_week") or week, number=card.get("number"))
         if structured:
             row.update(vote_state="voted" if voted else "commented" if own.get("note") else "none",
                        inherited=bool(own.get("origin_week")),
                        followup_deferred=bool(liaison and card.get("followup_deferred")))
+            if additional:
+                row["independent_pending"] = True
+        progress = card.get("matter_progress", ())
         if liaison:
             row["missing"] = missing
             if structured:
@@ -45,14 +53,19 @@ def _ballots(tasks, cards, opinions, member, week, *, structured=False):
                     row["followup_kind"] = "applicant"
             if card.get("followup_required"):
                 label = "已暂缓，仅跟进" if card.get("followup_deferred") else "跟进"
-                row["next"] = " · ".join(filter(None, (label, card.get("followup_reason"))))
+                row["next"] = " · ".join(filter(None, (label, card.get("followup_reason"), *progress)))
                 tasks["followup"].append(row)
                 continue
         if member in missing:
-            row["next"] = "核对材料后重新表决" if voted else "核对材料并表决"
+            row["next"] = ("查看项目详情中的材料与其他评审事项" if member in additional
+                           else "核对材料后重新表决" if voted else "核对材料并表决")
+            if progress:
+                row["next"] += " · " + " · ".join(progress)
             tasks["vote"].append(row)
         elif missing:
             row["next"] = "等待其他委员表决" if not liaison else "跟进未表决委员"
+            if progress:
+                row["next"] += " · " + " · ".join(progress)
             tasks["waiting"].append(row)
 
 

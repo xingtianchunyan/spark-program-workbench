@@ -333,6 +333,12 @@ def project(store, meetings, pre_reviews=(), tracking=None, *, connection=None, 
                 row["outcome"] = op["decision"]
                 row["history"].append(dict(at=max(i["updated_at"] for i in items),
                                            outcome=op["decision"], opinions=op["items"], summary=""))
+            from . import review_materials
+            if (not row.get("confirmed_by") and not row.get("formal") and
+                    review_materials.suspended(conn, key[1], key[0])):
+                row.update(outcome="", majority="", votes={}, leaning_votes={}, requires_discussion=True,
+                           warning="申请人材料有变化，原意见待复核")
+                outcomes[key] = ""
         pending = defaultdict(list)
         for c in conn.execute("""SELECT draft_id,id,updated_at,handled_at FROM review_draft_comments
                 WHERE deleted_at IS NULL AND applied_text IS NULL AND superseded_by IS NULL

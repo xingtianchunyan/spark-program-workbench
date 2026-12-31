@@ -30,9 +30,12 @@
     else parent.append(miFloorLink(topic,floor,label));
   }
   function safe() {
+    // A stored opinion survives an in-tab jump. Keep every other editor's guard.
+    const edits=window.SparkEdits;
+    const blocked=edits?.hasUnsaved(true)||(document.documentElement.dataset.sparkUnsaved==='1'&&!edits?.hasUnsaved());
     return !window.SparkMeeting?.joinedHere?.() && !window.SparkMeeting?.locked?.() &&
-      !window.SparkMinutes?.editing?.() && !window.SparkEdits?.hasUnsaved() && !document.querySelector('dialog[open]') &&
-      !reviewBusy && !reviewDirty() && document.documentElement.dataset.sparkUnsaved!=='1';
+      !window.SparkMinutes?.editing?.() && !blocked && !document.querySelector('dialog[open]') &&
+      !reviewBusy && !reviewDirty();
   }
   const detailPath=topic=>'/api/committee-tasks/detail?contract=v1&topic_id='+topic;
   const moved='目标已变化，请更新待办。';
@@ -204,6 +207,7 @@
     const info=node(row,'div','','ct-info');
     const label=node(info,'div','','ct-title');
     node(label,'strong',r.title||'#'+r.topic_id);
+    if (!draft) OpinionDrafts.mark(label,r.topic_id,r.week||week,r.round_number);
     if (r.week&&r.week!==week) node(label,'span','归属周 '+r.week,'ct-note');
     if (!draft&&r.round_number>1) node(label,'span','第 '+r.round_number+' 轮表决','ct-note');
     if (draft) {

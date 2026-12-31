@@ -46,7 +46,7 @@
     return opinion === panel && !panel.value.closed;
   }
   function eligible(panel) {
-    if (!attached(panel) || panel.editor.disabled || !panel.editor.getClientRects().length) return false;
+    if (!attached(panel) || panel.editor.disabled || panel.editor.readOnly || !panel.editor.getClientRects().length) return false;
     if (panel.kind === 'comment') return true;
     if (byId('reviewCommentDialog').open) return false;
     if (!meeting?.active) return true;

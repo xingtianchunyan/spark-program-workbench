@@ -74,6 +74,14 @@ def describe(conn, topic, week, info, opinions, *, execution=None, pending_quiet
         if optional:
             item.update(review_optional=True, agenda_label="等待更新" if evidence.get("waiting") else "无需回复",
                         agenda_hint=evidence.get("reason") or "可在会上讨论或由主持人跳过。")
+        # A direct question still needs liaison follow-up. Keep the discussion
+        # open without requiring an unsolicited three-person ballot.
+        if (evidence.get("scene") == "progress" and evidence.get("needs_reply")
+                and not evidence.get("manual") and not info.get("warning")
+                and not any(row.get("decision") for row in opinions or ())
+                and any(r.get("floor") == evidence.get("request_floor") and r.get("kind") == "question"
+                        and r.get("matters") == {"question": "open"} for r in evidence.get("review_items", ()))):
+            item.update(review_optional=True, agenda_label="待回应", agenda_hint="请跟进申请人问题，可主动发表意见。")
         if _new_grant(conn, topic, week, evidence):
             item.update(agenda_label="立项跟进", agenda_hint=CHECK_GRANT)
     return item

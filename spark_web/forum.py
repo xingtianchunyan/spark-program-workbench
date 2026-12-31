@@ -96,7 +96,7 @@ def _request_json(url: str, *, method: str = "GET", payload: dict | None = None,
         raise RuntimeError(f"Nervos Talk HTTP {exc.code}: {message[:500]}") from exc
 
 
-def fetch_topic(topic_id: str) -> dict:
+def fetch_topic(topic_id: str, *, ingest=True) -> dict:
     """获取主题 JSON；帖子数超过首窗口时自动合并后续窗口，保证 posts 全量。"""
     topic = _request_json(f"{TALK_ORIGIN}/t/{topic_id}.json")
     posts = list(topic.get("post_stream", {}).get("posts", []))
@@ -147,7 +147,7 @@ def fetch_topic(topic_id: str) -> dict:
             topic["_fetch_incomplete"] = True
         topic.setdefault("post_stream", {})["posts"] = sorted(
             by_id.values(), key=lambda p: p.get("post_number", 0))
-    if str(topic.get("id")) == str(topic_id):
+    if ingest and str(topic.get("id")) == str(topic_id):
         from . import liaison_corpus
         liaison_corpus.ingest(topic_id, topic.get("post_stream", {}).get("posts", []),
                               category_id=topic.get("category_id"))

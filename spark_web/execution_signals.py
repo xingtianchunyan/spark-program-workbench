@@ -82,7 +82,7 @@ _FINAL = re.compile(r"结项|尾款|最终验收|最终评审|剩余(?:全部)?(
                     r"\b(?:final (?:review|acceptance|delivery|deliverables?|payment|payout|installment|disbursement|funds?|tranche)|"
                     r"project (?:completion|closure|closeout)|(?:remaining|outstanding) (?:grant|funds?|funding|balance|payment)|request(?:ing)? (?:the )?balance)\b", re.I)
 _REVIEW = re.compile(r"评审|审查|验收|审核|复核|\breview\b|\bacceptance\b|\bapproval\b", re.I)
-_PAY = re.compile(r"请款|拨款|拨付|发放|放款|打款|资金|付款|支付(?!模块|接口|通道|功能|系统|服务|场景|流程|协议|组件|工具|按钮|页面|\s*SDK)|"
+_PAY = re.compile(r"请款|拨款|拨付|发放|放款|打款|资金|付款|支付(?!请求|模块|接口|通道|功能|系统|服务|场景|流程|协议|组件|工具|按钮|页面|\s*SDK)|"
                   r"款项|尾款|中期款|\b(?:payment|payout|funds?|funding|"
                   r"disburs(?:e|ement)|instal{1,2}ment|tranche|(?:remaining|outstanding) (?:grant|balance))\b|"
                   r"\b(?:release|pay|transfer)\s+(?:(?:the|next|remaining|final|another)\s+){0,2}"
@@ -92,6 +92,12 @@ _PAY_REFERENCE = re.compile(r"(?:不|未|无需|暂缓|计划|准备|下周|将|
                             r"(?:拨付|发放|支付|拨款|放款|打款|付款|款项|资金|请款)|"
                             r"已(?:经)?(?:收到|到账|收款|支付|拨付|发放|打款)")
 _PREVIOUS_RECEIPT = re.compile(r"[(（](?:首款|上次|此前|之前|上一笔|第一笔|前一笔)[^()（）]{0,48}[)）]")
+# "the original $1,600 request" is the object of a comparison, even when
+# "funding" appears elsewhere in the sentence. Keep independent action verbs
+# (e.g. "please process my previous funding request") and the original excerpt.
+_PAST_REQUEST = re.compile(
+    r"\b(?:original|previous|prior|earlier)\s+"
+    r"(?:(?:[$＄]?\d[\d.,]*|USD[IT]?|CKB|grant|funding|payment|payout)\s+){0,3}request\b", re.I)
 _CHANGE = re.compile(r"延期|延长.{0,8}(?:期限|周期|日期|工期|时间)|(?:推迟|延后).{0,8}(?:交付|截止|验收)|"
                      r"(?:调整|变更|缩减|修改).{0,8}(?:范围|交付物|里程碑|预算|工期|截止日期)|"
                      r"(?:范围|交付物|里程碑|预算|工期).{0,6}(?:调整|变更)|"
@@ -128,9 +134,15 @@ _RECEIPT = re.compile(r"收款地址|钱包地址|已收(?:款|到)|确认收到
                       r"received (?:the |your )?(?:payment|funds?|transfer)|wallet address|ckb1[a-z0-9]{20,}", re.I)
 _COURTESY = re.compile(r"(?:(?:收到|好的|了解|明白)(?:了)?\s*)?(?:非常|十分)?(?:谢谢|感谢)"
                        r"(?:大家|各位委员|各位|委员会|您|你)?(?:的?(?:支持|回复|反馈|帮助|解答)|了)?|"
+                       r"(?:thanks|thank you) i appreciate it|"
                        r"(?:thanks?|thank you|great|got it|noted|ok(?:ay)?|好的|收到|明白|了解)"
                        r"(?: (?:so much|very much|again|all|everyone|team|for (?:the |your )?(?:update|reply|feedback|support|clarification))|"
                        r"了|明白了|知道了)?", re.I)
+# Ignore only Talk's own inline emoji markup, never attachments or ordinary images.
+_TALK_EMOJI = re.compile(
+    r'<img src="https://talk\.nervos\.org/images/emoji/[\w+-]+/[\w+-]+\.png(?:\?v=\d+)?"'
+    r'(?: title=":[\w+-]+:")? class="emoji"(?: alt=":[\w+-]+:")?'
+    r'(?: loading="lazy")?(?: width="\d+" height="\d+")?\s*/?>')
 _ASK_INFO = re.compile(r"补充(?:说明|材料|证据)|请.{0,16}(?:澄清|提供|说明|补件|补交)|"
                        r"\b(?:please|could you|need you to).{0,32}(?:clarify|provide|share|explain|submit)\b", re.I)
 _REMIND = re.compile(r"提醒.{0,20}更新|催更|请.{0,18}(?:更新|汇报进度)|"
@@ -143,9 +155,53 @@ _SCOPE = re.compile(r"同意.{0,12}(?:调整|变更|缩减|新增)|确认.{0,10}
                     r"(?:approv(?:e|ed)|agreed?).{0,24}(?:adjustment|change|revised scope|reduction)", re.I)
 
 
+# A progress update can quote user prompts or contain terminal escape
+# sequences. Remove those examples before splitting at a question mark.
+_QUOTE = r'["“「『][^"”」』\n]{1,200}["”」』]'
+_EXAMPLE = re.compile(
+    r'(?:用户(?:提问|问|询问)|(?:Bot|机器人)(?:会)?(?:主动)?反问|示例|例如|(?:the )?user (?:asks?|asked))'
+    r'[ \t:：*]*' + _QUOTE + r'(?:[ \t]*(?:或|or)[ \t]*' + _QUOTE + r'){0,3}', re.I)
+_ANSI = re.compile(r'(?:\\x1[bB]|\x1b)\[\?\d+[hl]')
+_LESSON = re.compile(r'\b(?:learning path|technical decisions?|tutorial|lessons?|chapter)\b', re.I)
+_TITLE = re.compile(r'^[ \t]*\d+(?:\.\d+)*\.?[ \t]+(?:why|what|who|how)\b[^?\n]{1,124}\?[ \t]*$', re.I | re.M)
+_ADDRESSED = re.compile(
+    r'请问|请教|您|你们|贵方|能否(?:请|帮)|'
+    r'\b(?:you|your|committee|I|we|please|grant|payout|payment|review)\b|@[\w.-]+', re.I)
+_NARRATIVE = re.compile(
+    r'(?:验证|测试|检测|研究|探索|检查|观察|解决|示例|演示|展示|记录|文档(?:中|增加|说明)|教程|分析|介绍|描述|总结|学习|'
+    r'评估|讨论|解释|实现|修复|调试|排查|讲解|原理|核实了).{0,48}(?:能否|如何|是否可以|何时|什么时候)|'
+    r'^(?:测试用例|示例|自测|技术问题|测试问题|用例|FAQ|Example|Test case)\s*[:：]', re.I)
+_PROCESS = re.compile(
+    r'(?:能否|如何|是否可以|何时|什么时候).{0,24}(?:提交|申请|联系|回复|确认|提供|安排|到账|发放|审批|复核|'
+    r'验收|拨付|评审|拨款|收到|延期|调整|补交|补充|领取|参加)|'
+    r'(?:委员|评审|申请|补件|验收|拨款|款项|请款|付款|尾款).{0,16}(?:何时|什么时候|是否可以|能否|如何)')
+
+
+def _asks_question(clause, follow_up):
+    if follow_up and follow_up[0] not in ("何时", "什么时候"):
+        return True
+    if not follow_up and not _QUESTION.search(clause):
+        return False
+    if re.search(r"请问|请教|能否请|请委员|想(?:问|确认|了解)", clause):
+        return True
+    if _NARRATIVE.search(clause):
+        return False
+    # A bare "how" or "whether" often describes a technical choice. Keep
+    # process and timing requests even in the absence of punctuation.
+    return "?" in clause or "？" in clause or bool(_PROCESS.search(clause) or _ADDRESSED.search(clause))
+
+
+def _without_examples(text):
+    text = _ANSI.sub("", _EXAMPLE.sub("\n", text))
+    if _LESSON.search(text):
+        text = _TITLE.sub(lambda m: m[0] if _ADDRESSED.search(m[0]) else "\n", text)
+    return text
+
+
 def is_courtesy(text, post=None):
     """A whole acknowledgement only. Rich material may have been stripped by applicant_text."""
     raw = (post or {}).get("cooked") or (post or {}).get("raw") or ""
+    raw = _TALK_EMOJI.sub("", raw)
     if (re.search(r"<(?:pre|code|img|video|audio|a)\b|upload://|`", raw, re.I)
             or re.search(r"[/`<>\[\]#?？]|https?:|upload:", text, re.I)):
         return False
@@ -159,6 +215,7 @@ def _intent(text, *, payment_parts=None):
     # URL query strings, GitHub issue titles and PR shorthand are not questions
     # or requests for payment.
     prose = _QUERY.sub("", re.sub(r"https?://\S+|\bpull requests?\b", "", language.prose(text), flags=re.I))
+    prose = _without_examples(prose)
     previous_review = False
     for separator, clause in language.clauses(prose):
         # A leading request may govern the adjacent, explicitly coordinated
@@ -169,9 +226,15 @@ def _intent(text, *, payment_parts=None):
             continue
         current = set()
         follow_up = _FOLLOW_UP.search(clause)
+        question = _asks_question(clause, follow_up)
+        actions = _PAST_REQUEST.sub("", clause)
+        if not question:
+            # "测试支付请求能否转发" has neither a grant request nor an
+            # imperative. Keep any separate "请验收" or "请拨付" actionable.
+            actions = actions.replace("能否", "").replace("支付请求", "")
         if not (follow_up or _OFFER.search(clause) or _FEEDBACK.search(clause)) and (
-                linked or _ASK.search(clause) or re.search(
-                r"\b(?:review|payout|payment|disbursement|extension|scope change) request\b", clause, re.I)):
+                linked or _ASK.search(actions) or re.search(
+                r"\b(?:review|payout|payment|disbursement|extension|scope change) request\b", actions, re.I)):
             if _CHANGE.search(clause):
                 current.add("change")
             if _FINAL.search(clause):
@@ -185,7 +248,7 @@ def _intent(text, *, payment_parts=None):
                     payment_parts.append(review_requests.requested_part(clause, post=prose))
             if _REVIEW.search(clause):
                 current.add("review")
-        if _QUESTION.search(clause) or follow_up:
+        if question:
             current.add("question")
         if linked and "payment" in current:
             excerpts[-1] += separator + clause.rstrip()
@@ -245,6 +308,7 @@ def _first_transfer_date(text, posted):
 
 def observe(posts, author, project, *, incomplete=False):
     """Keep compact facts from *all* floors so replies beyond the last five survive."""
+    from . import review_impact
     events = []
     for post in sorted(posts, key=lambda p: p["post_number"]):
         floor = post["post_number"]
@@ -261,6 +325,7 @@ def observe(posts, author, project, *, incomplete=False):
             event["reply_to"] = reply
         if user == author:
             event["digest"] = request_digest(text)
+            event["delivery_digest"] = review_impact.delivery(text)
         if floor != 1 and user == author:
             parts = []
             flags, excerpt = _intent(text, payment_parts=parts)
@@ -275,7 +340,12 @@ def observe(posts, author, project, *, incomplete=False):
             if progress:
                 event["posted_at"] = str(post.get("created_at") or "")
             supplement = event["report_kind"] not in ("reference", "receipt", "promise") and bool(material)
-            event.update(flags=flags, intent_version=3, updated=post.get("updated_at") or post.get("created_at") or "",
+            # The bare word "report" in a heading is not a proof of delivery.
+            if supplement and event["report_kind"] == "report" and not explicit:
+                event["routine_heading"] = all(
+                    not _EVIDENCE.search(re.sub(r"\bweekly (?:progress )?report\b|每周报告|周报告", "", line, flags=re.I))
+                    and "://" not in line for line in material)
+            event.update(flags=flags, intent_version=4, updated=post.get("updated_at") or post.get("created_at") or "",
                          courtesy=not flags and not progress and is_courtesy(text, post=post),
                          summary=excerpt or " ".join(text.split())[:230], supplement=supplement,
                          explicit_material=explicit)
@@ -419,7 +489,7 @@ def _timing(events, tracking, policy, now, result, observed_at=None):
                       request_hash=last["digest"], request_updated_at=last["updated"])
 
 
-def _review(events, result, receipts=None):
+def _review(events, result, receipts=None, *, question_marks=None):
     """Show the evidence and track requests only within the approved project."""
     evidence, agreed, relevant = [], [], []
     approval_floor = max((e["floor"] for e in events if e.get("approval")), default=1)
@@ -435,10 +505,10 @@ def _review(events, result, receipts=None):
         if floor > approval_floor:
             relevant.append(_legacy_event(event))
     result["evidence"] = "\n".join(agreed[-8:] + evidence[:4] + evidence[4:][-12:])
-    review_requests.project(relevant, result, receipts or {})
+    review_requests.project(relevant, result, receipts or {}, question_marks=question_marks)
 
 
-def evaluate(source, policy, *, now, publications=(), receipts=None):
+def evaluate(source, policy, *, now, publications=(), receipts=None, question_marks=None):
     """Evaluate only as of a successful fetch. No reminder based on stale cache."""
     result = dict(scene="progress", suggested_scene="progress", reason="本周无需主动回复",
                   recommendation="暂无沟通", reminder_level="", request_floor="", request_summary="",
@@ -462,7 +532,7 @@ def evaluate(source, policy, *, now, publications=(), receipts=None):
             result.update(reason="普通进展，未申请评审或拨款", request_floor=str(ordinary["floor"]),
                           request_summary=ordinary["summary"], request_hash=ordinary["digest"],
                           request_updated_at=ordinary["updated"])
-    _review(events, result, None if source.get("incomplete") else receipts)
+    _review(events, result, None if source.get("incomplete") else receipts, question_marks=question_marks)
     for key, label in (("acceptance_criteria", "验收约定"), ("repository_url", "仓库"), ("demo_url", "演示")):
         if tracking.get(key):
             result["evidence"] = (result["evidence"] + f"\n{label} · {str(tracking[key])[:420]}").strip()
@@ -499,10 +569,35 @@ def _context(text):
     return {"subject": subject} if subject else {}
 
 
+def _has_review(conn, topic, source, floor, kind):
+    """Do not move an existing ballot by changing the classifier at read time."""
+    # With two open requests an untargeted decision cannot settle either.
+    # Removing one candidate could otherwise silently redirect that decision.
+    if any(e["floor"] > floor and e.get("decision") in review_requests._DECISIONS
+           and not (e.get("request_floor") or e.get("reply_to")) for e in source["events"]):
+        return True
+    week = source.get("week")
+    if not week:
+        return False
+    from . import agenda_rounds, review_matters
+    if conn.execute("""SELECT 1 FROM review_drafts WHERE topic_id=?
+                       AND (reply_week=? OR published_floor>?) LIMIT 1""", (topic, week, floor)).fetchone():
+        return True
+    info = agenda_rounds.read(conn, topic, week)
+    targets = info.get("execution_targets", {})
+    if any(not targets.get(actor) or str(targets[actor]) == str(floor)
+           for actor in info.get("execution_ballots", {})):
+        return True
+    saved = _read(conn, review_matters.PREFIX + f"{week}:{topic}")
+    return f"{floor}/{kind}" in saved.get("subjects", {})
+
+
 def _reassess(conn, topic, source):
     """Project older evidence at read time. Never rewrite history or infer from a snippet alone."""
     events = source.get("events", [])
-    if source.get("incomplete") or not any(e.get("intent_version") in (1, 2) for e in events):
+    legacy = any(e.get("intent_version") in (1, 2) for e in events)
+    if source.get("incomplete") or not (legacy or any(
+            e.get("intent_version") == 3 and e.get("flags") in (["question"], ["payment"]) for e in events)):
         return source
     thread = _read(conn, "mcp_thread:" + str(topic))
     observed = _day(source.get("observed"))
@@ -518,10 +613,10 @@ def _reassess(conn, topic, source):
     def enrich(e):
         p = posts.get(e["floor"], {})
         text = p.get("text")
-        if not isinstance(text, str) or not text or p.get("truncated"):
+        if not isinstance(text, str) or not text or p.get("truncated") or p.get("partial"):
             return e
         if not e.get("applicant"):
-            if (p.get("role") == "committee" and e.get("reply_to") and p.get("at")
+            if (legacy and p.get("role") == "committee" and e.get("reply_to") and p.get("at")
                     and p["at"] == e.get("posted_at") and (answer := language.answer(text))
                     and any(request_digest(user.lower() + " " + text) == e.get("notice_digest")
                             for user in project_tracking.COMMITTEE_USERS)):
@@ -530,9 +625,18 @@ def _reassess(conn, topic, source):
         if (p.get("role") != "applicant" or not e.get("updated")
                 or e["updated"] != (p.get("updated_at") or p.get("at"))):
             return e
+        version = e.get("intent_version")
+        if version == 3 and (e.get("flags") == ["question"] or (
+                e.get("flags") == ["payment"] and _PAST_REQUEST.search(text))):
+            # Demand the full original, no existing review against this floor,
+            # and no remaining ask. Never clear one part of a mixed request.
+            if (request_digest(text) == e.get("digest") and not _intent(text)[0]
+                    and not _has_review(conn, topic, source, e["floor"], e["flags"][0])):
+                revised = dict(e, flags=[], summary=" ".join(text.split())[:230])
+                revised.pop("part", None)
+                return revised
         # A truncated v2 excerpt cannot establish a requested amount. Re-read
         # only the matching full post, without changing votes or saved evidence.
-        version = e.get("intent_version")
         if (version in (1, 2) and request_digest(text) == e.get("digest")
                 and set(e.get("flags") or ()) & {"review", "payment"}):
             parts = []
@@ -562,12 +666,14 @@ def _reassess(conn, topic, source):
 
 def _current(conn, topic, week, source, meetings):
     from .execution_funds import confirmed_records
+    from . import review_questions
     if source.get("week") == week:
         source = _reassess(conn, topic, source)
     publications = list(_history(conn, topic, week))
     receipts = review_requests.payments(conn, topic, source, meetings)
     result = evaluate(source, settings(conn, topic), now=_day(source["observed"]),
-                      publications=publications, receipts=receipts)
+                      publications=publications, receipts=receipts,
+                      question_marks=_read(conn, review_questions.PREFIX + str(topic)))
     if result["requests"]:
         # Reuse the previously confirmed verification basis. A saved resolution
         # alone cannot stand in for actually asking the applicant for materials.
@@ -603,7 +709,7 @@ def describe(conn, topic, week, *, meetings=None):
 
 def capture(conn, week, refreshed, *, cards=None, observations=None):
     """Retain quiet projects in the meeting, without reopening finished work."""
-    from . import legacy
+    from . import legacy, review_impact
     if observations is None:
         observations = legacy.execution_snapshot(refreshed)
     if not observations:
@@ -633,6 +739,7 @@ def capture(conn, week, refreshed, *, cards=None, observations=None):
                 cards[topic].update(execution_materials={
                     str(e["floor"]): e["digest"] for e in source["events"]
                     if e.get("applicant") and not e.get("courtesy")},
+                    execution_impact=review_impact.overview(source["events"]),
                     execution_terminal=bool(summary.get("terminal")))
         if source != previous:
             _save(conn, key, source)

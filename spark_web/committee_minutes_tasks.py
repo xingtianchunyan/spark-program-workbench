@@ -19,7 +19,7 @@ def suppress_deferred(tasks, *, rounds, opinions, week, conn):
     current-week rounds map, in contrast, does not include those older rounds.
     """
     def deferred(task):
-        if task["kind"] != "vote":
+        if task["kind"] != "vote" or task.get("independent_pending"):
             return False
         owner, topic, number = _key(task)
         info = rounds.get(topic, {}) if owner == week else agenda_rounds.read(conn, topic, owner)

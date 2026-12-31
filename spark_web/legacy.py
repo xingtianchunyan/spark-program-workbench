@@ -2216,11 +2216,15 @@ def meeting_items_refresh(*, on_ready=None) -> dict:
 def _refresh_known_posts() -> dict:
     """获取完整的进行中和 Pending 名单，单独判断每个项目是否需要沟通。"""
     from . import weekly_roster
-    global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT, _TOPIC_SNAPSHOT, _MEETING_ITEMS
     classified = (load_cache() or {}).get("classified") or {}
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     previous = weekly_roster.current_agenda(meeting_agenda.week_start(now), _MEETING_ITEMS)
     refreshed, snapshots, observations, history = collect_known_posts(classified, fetch_topic_posts, now, previous)
+    return publish_meeting_items(refreshed, snapshots, observations, history)
+
+
+def publish_meeting_items(refreshed, snapshots, observations, history):
+    global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT, _TOPIC_SNAPSHOT, _MEETING_ITEMS
     _APPLICANT_SNAPSHOT = snapshots
     _EXECUTION_SNAPSHOT = (refreshed["applicant_updates"], observations)
     _TOPIC_SNAPSHOT = (refreshed["applicant_updates"], history)
@@ -2228,9 +2232,8 @@ def _refresh_known_posts() -> dict:
     return dict(_MEETING_ITEMS)
 
 
-def collect_known_posts(classified, read_posts, now, previous):
-    """Build one observation without publishing any in-memory or persistent state."""
-    from . import committee_agenda, execution_signals, mcp_access
+def meeting_sources(classified):
+    from . import committee_agenda
     stages = committee_agenda.stages(classified)
     all_posts = [(key, post) for key in _MEETING_STATUS_BUCKETS for post in classified.get(key, [])
                  if stages.get(str(post.get("id"))) == key]
@@ -2244,6 +2247,13 @@ def collect_known_posts(classified, read_posts, now, previous):
         if str(post.get("id")) not in with_status
     )
 
+    return all_posts
+
+
+def collect_known_posts(classified, read_posts, now, previous):
+    """Build one observation without publishing any in-memory or persistent state."""
+    from . import execution_signals, mcp_access
+    all_posts = meeting_sources(classified)
     applicant_updates = {}
     snapshots = {}
     history = {}
@@ -2412,7 +2422,7 @@ def collect_known_posts(classified, read_posts, now, previous):
     return refreshed, snapshots, observations, history
 
 
-def merge_scanned_topic(topic, refreshed, snapshots, observations, history):
+def merge_scanned_topic(topic, refreshed, snapshots, observations, history, *, allow_insert=False):
     """Replace only this topic in a warm roster. Leave a cold roster cold."""
     global _APPLICANT_SNAPSHOT, _EXECUTION_SNAPSHOT, _TOPIC_SNAPSHOT, _MEETING_ITEMS
     old = _MEETING_ITEMS
@@ -2420,24 +2430,33 @@ def merge_scanned_topic(topic, refreshed, snapshots, observations, history):
     if not old.get("updated_at") or not weekly_roster.current_agenda(
             meeting_agenda.week_start(refreshed["updated_at"]), old):
         return
-    fresh = refreshed["items"]["in_progress"]
-    if not fresh:
-        return
+    bucket = refreshed["applicant_updates"][topic]["bucket"]
+    fresh = refreshed["items"][bucket]
     items = dict(old["items"])
-    rows = list(items.get("in_progress", []))
+    rows = list(items.get(bucket, []))
     for i, row in enumerate(rows):
         if str(row.get("post_id")) == topic:
-            rows[i] = fresh[0]
+            rows[i:i + 1] = fresh
             break
     else:
-        return
-    items["in_progress"] = rows
+        if bucket == "in_progress" and not allow_insert:
+            return
+        rows.extend(fresh)
+    items[bucket] = rows
     updates = {**old.get("applicant_updates", {}), **refreshed["applicant_updates"]}
     floors = {**old.get("author_floors", {}), **refreshed["author_floors"]}
     _APPLICANT_SNAPSHOT = {**_APPLICANT_SNAPSHOT, **snapshots}
     _EXECUTION_SNAPSHOT = (updates, {**execution_snapshot(old), **observations})
     _TOPIC_SNAPSHOT = (updates, {**topic_snapshot(old), **history})
-    _MEETING_ITEMS = dict(old, items=items, applicant_updates=updates, author_floors=floors)
+    pending = {**old.get("pending_observations", {}), **refreshed.get("pending_observations", {})}
+    recovered = {}
+    if topic in old.get("failed_topics", ()):
+        remaining = [key for key in old["failed_topics"] if key != topic]
+        recovered = dict(failed_topics=remaining, status="partial" if remaining else "ok",
+                         message=f"{len(remaining)} 个项目跟帖未完整获取，请稍后重试。" if remaining else "")
+    _MEETING_ITEMS = dict(old, items=items, applicant_updates=updates, author_floors=floors,
+                          topic_at={**old.get("topic_at", {}), topic: refreshed["updated_at"]},
+                          pending_observations=pending, **recovered)
 
 
 def meeting_items_get(*, refresh_if_empty: bool = True) -> dict:

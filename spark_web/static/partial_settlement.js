@@ -5,8 +5,8 @@
   const decision='部分通过并结项';
   const labels={total:'累计核定',add:'本次补发',cut:'不再发放',legacy:'旧建议 · 金额口径待核'};
   const amountRE=/^(?:(USD|\$)\s*)?(\d{1,9}(?:\.\d{1,2})?)\s*(USD|[%％])?$/i;
-  function parse(value,n){
-    if(!new RegExp('^\\d{1,21}(?:\\.\\d{1,'+n+'})?$').test(String(value??'')))return null;
+  function parse(value,n,limit=21){
+    if(!new RegExp('^\\d{1,'+limit+'}(?:\\.\\d{1,'+n+'})?$').test(String(value??'')))return null;
     const [whole,part='']=String(value).split('.');
     return BigInt(whole+part.padEnd(n,'0'));
   }
@@ -14,9 +14,33 @@
     const digits=String(x).padStart(n+1,'0');
     return digits.slice(0,-n)+('.'+digits.slice(-n)).replace(/0+$/,'').replace(/\.$/,'');
   }
-  function ckb(x){
-    const [whole,part]=fmt(x,8).split('.');
-    return BigInt(whole).toLocaleString('en-US')+(part?'.'+part:'')+' CKB';
+  function formatted(value,currency){
+    const [whole,part]=value.split('.');
+    return BigInt(whole).toLocaleString('en-US')+(part?'.'+part:'')+' '+currency;
+  }
+  const ckb=x=>formatted(fmt(x,8),'CKB');
+  // Keep optional payment advice aligned with payment_advice.fields, including
+  // grouped input. Zero is a valid ledger quantity, but not a payment proposal.
+  function normalizeAmount(raw,currency){
+    const scale=currency==='CKB'?8:currency==='USD'?2:0;
+    const match=String(raw??'').trim().replace(/，/g,',').match(/^(0|[1-9]\d{0,23}|[1-9]\d{0,2}(?:,\d{3}){1,7})(?:\.(\d{1,8}))?$/);
+    if(!scale||!match||(match[2]||'').length>scale)return null;
+    const fraction=(match[2]||'').replace(/0+$/,'');
+    return match[1].replace(/,/g,'')+(fraction?'.'+fraction:'');
+  }
+  function formatAmount(raw,currency){
+    const value=normalizeAmount(raw,currency);
+    return value===null?'待核':formatted(value,currency);
+  }
+  function paymentHint(funds,raw='',currency=''){
+    const units=(value,unit='CKB')=>parse(normalizeAmount(value,unit),unit==='CKB'?8:2,24);
+    const grant=units(funds?.grant_ckb),paid=units(funds?.paid_ckb),reserved=units(funds?.reserved_ckb);
+    if(!grant||paid===null||reserved===null||paid+reserved>grant)return {balance:'待核',warning:''};
+    const available=grant-paid-reserved,amount=units(raw,currency),usd=units(funds.grant_usd,'USD');
+    const exceeds=amount&&(currency==='USD'?usd&&(amount>usd||grant*amount/usd>available):amount>available);
+    const warning=exceeds?
+      (currency==='USD'?'按立项比例折算后，':'')+'建议金额超过可用余额，请核对。仍可提交建议。':'';
+    return {balance:ckb(available),warning};
   }
   const nearest=(value,divisor)=>(2n*value+divisor)/(2n*divisor);
   function quote(funds,basis,raw){
@@ -44,10 +68,30 @@
     return {...result,add,total:old+add,cut:left-add,grant,budget:basis==='add'?raw:fmt(add),
       approximate,ratio,canSwitch:!ratio||(!approximate&&s*add/g===grant)};
   }
+  // A ballot proposes an increment. Only a partial settlement must leave a remainder.
+  function proposalHint(funds,raw,choice){
+    const q=quote(funds||{},'add','');
+    if(q.missing)return {text:'立项或历史款项待核，暂时无法核算余额。'};
+    const input=String(raw??'').trim();
+    if(q.error)return input?{text:'余额待核',error:q.error}:{text:q.error};
+    const balance='可用余额 '+ckb(q.available);
+    if(!input)return {text:balance};
+    const match=input.match(amountRE);
+    if(!match||match[1]&&match[3])return {text:balance,error:'请填美元金额或立项总额的百分比，最多两位小数。'};
+    const amount=parse(match[2],2), denominator=/[%％]$/.test(input)?10000n:q.g;
+    const grant=q.s*amount/denominator;
+    if(!grant)return {text:balance,error:'本次建议须至少为 0.00000001 CKB。'};
+    const text='本次建议 '+ckb(grant)+' · '+balance;
+    if(amount>denominator||grant>q.available)return {text,error:'本次建议超过可用余额，请核对已付和已批未付的款项。'};
+    if(grant===q.available&&(choice===decision||choice==='关停并部分拨款'))
+      return {text,error:'这会用完全部余额，正式决议不接受全额作为部分拨款。请调低金额或核对表态。'};
+    return {text};
+  }
   function label(item){
     if(!item?.budget)return '';
-    if(item.decision!==decision)return '建议 '+item.budget;
-    return (labels[item.budget_basis]||labels.legacy)+' '+item.budget+(/^\d+(\.\d+)?$/.test(item.budget)?' USD':'');
+    const units=/^\d+(\.\d+)?$/.test(item.budget)?' USD':'';
+    const title=item.decision===decision?labels[item.budget_basis]||labels.legacy:'建议';
+    return title+' '+item.budget+units;
   }
   function node(tag,cls,text){
     const e=document.createElement(tag); e.className=cls;
@@ -174,5 +218,5 @@
     reset(false);
     return {refresh,reset,showCondition,basis,read,proposal,condition};
   }
-  globalThis.PartialSettlement=Object.freeze({quote,editor,label,decision});
+  globalThis.PartialSettlement=Object.freeze({quote,proposalHint,paymentHint,normalizeAmount,formatAmount,editor,label,decision});
 })();

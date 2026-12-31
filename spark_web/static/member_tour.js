@@ -458,6 +458,7 @@ screen.addEventListener('click',e=>{
  if(target.closest('a,button'))e.preventDefault();
  if(mode||folded)return;
  if(target.closest('#memberGuide,.tour-launch'))return menu();
+ if(target.closest('.mi-opinion-jump button')&&!main.closest('.execution-card'))return point(main,true);
  if(target.closest('#accountTools > summary')&&step.target==='#extensionStoreOpen'){
    e.preventDefault();point(main,true);return;
  }
@@ -585,6 +586,7 @@ function agenda(ctx) {
           </div>
         </div>
         <div id="miDetailBody" ${open?'data-topic="9001" data-quick="true" data-pre-review="false"':''}>${open?`
+          <div class="mi-opinion-jump"><button type="button">写意见</button></div>
           <p class="muted">分类：In-Progress · 作者：firefly</p>
           <div class="mi-agreement-slot" hidden></div>
           <p class="mi-update"><a>申请人更新 #8</a> ${question}</p>
@@ -592,16 +594,18 @@ function agenda(ctx) {
           <section class="mi-opinions">${card(old,preview)}
             <div class="panel-head"><h3>委员会快速评审</h3><button type="button" class="mi-reload-opinions">刷新意见</button></div>
             <p class="muted mi-opinion-week">${week} · 第 ${old?1:2} 轮 · 供委员参考</p>
+            <div class="mi-editor-head"><strong>${old?'阶段性交付评审':'日常项目跟进'} · #8</strong><span>项目 #9001 · ${week} · 第 ${old?1:2} 轮</span></div>
+            <label class="mi-note-field">我的具体意见<textarea rows="3" maxlength="4000" class="mi-own-opinion">${done?people[1][3]:''}</textarea></label>
             <p class="mi-preview-hint" ${preview?'':'hidden'}>联络员本地预览，不计票、不保存。只有「提交留言」会发送具体意见。</p>
             <div class="mi-opinion-buttons">${choices.map((label,n)=>`<button type="button" aria-pressed="${selected&&(!done||!preview)&&n===2}">${label}</button>`).join('')}</div>
             <div class="mi-choice" ${selected&&(!done||!preview)?'':'hidden'}><label class="inline-check" hidden><input type="checkbox" class="check mi-lean"><span></span></label><strong aria-live="polite">${preview?'模拟表态 · ':'本票计为'}回应问题</strong></div>
             <label hidden>建议拨款（选填，比例按立项总额）<input class="mi-vote-budget" disabled></label>
             <div class="actions mi-preview-actions" ${preview?'':'hidden'}><button type="button" class="mi-preview-submit" ${selected&&!done?'':'disabled'}>提交评审</button><span class="muted mi-preview-status" role="status"></span></div>
-            <label>我的具体意见<textarea rows="3" maxlength="4000" class="mi-own-opinion">${done?people[1][3]:''}</textarea></label>
             <div class="actions"><button type="button" class="primary mi-save-opinion${preview?' mi-submit-note':''}" ${selected?'':'disabled'}>${submit}</button>
-              ${preview?'<button type="button">开启新一轮评审</button>':''}<span class="muted mi-opinion-status" role="status">${done?'已提交':selected&&!preview?'尚未提交':step===2&&preview?'已切换至「日常项目跟进」':''}</span></div>
+              <span class="muted mi-opinion-status" role="status">${done?'已提交':selected&&!preview?'尚未提交':step===2&&preview?'已切换至「日常项目跟进」':''}</span></div>
             <p class="mi-tally muted" ${old?'hidden':''}>已提交 · 回应问题 ${count} 票 ｜ ${majority?'多数意见 · 回应问题':'未达两票'}</p>
             <ul class="mi-opinion-list" aria-label="委员意见">${reviews}</ul>${old?'':'<details class="mi-rounds"><summary>历次快速评审 · 1 轮</summary><p class="pre-wrap">第 1 轮 · 联络员调整评审事项：日常跟进</p></details>'}
+            ${preview?'<button type="button" class="mi-restart">开启新一轮评审</button>':''}
           </section>`:'<p class="muted">单击左侧条目查看详情，双击直接打开帖子</p>'}</div>
       </aside></div></div>`;
   }
@@ -609,9 +613,9 @@ function agenda(ctx) {
     {body:draw(0),target:'#mi-in_progress .mi-item[data-topic="9001"]',title:'单击「萤火地图」',tip:'在 In-Progress 栏找到它。单击看详情，双击会打开原帖。异步评审直接在详情里完成。',wrong:{'#liveEnter':'异步评审不用进入会议模式。单击项目名即可。','.mi-item':'这次练习跟进「萤火地图」，请看 In-Progress 栏。'}},
     {body:draw(1),target:'.mi-opinions .execution-card',title:'先核对上方的评审事项',tip:preview?'第 8 楼只问结果放哪里、是否需要录屏。当前却选了阶段性交付评审，先在上方纠正事项。':'第 8 楼问的是测试结果放哪里、是否需要录屏。上方却显示阶段性交付评审。遇到这种情况，先请联络员调整。',read:true,beforeSwitch:true},
     ...(preview?[{body:draw(1),target:'.mi-scene-edit select',choose:'日常项目跟进',action:'.mi-scene-edit button',title:'联络员切换评审事项',tip:'在详情上方选「日常项目跟进」，点旁边的「切换事项」。确认后所有委员进入第 2 轮，原有意见会归档。',liaisonOnly:true,confirm:week+' · 项目 #9001\n切换为「日常项目跟进」并开启第 2 轮？\n所有委员将同步切换。',wrong:{'.mi-opinion-buttons button':'这里是个人表态。请在上方「本次评审事项」处调整。','.mi-scene-edit button':'先在左边的下拉框选「日常项目跟进」。'}}]:[]),
-    {body:draw(2),target:'.mi-opinion-week',title:'往下找到「委员会快速评审」',tip:preview?'第 2 轮已开启。上方的事项决定所有人的评审选项，这里的按钮仅供联络员预览。':'回到委员视角。核对 12 月 16 日至 22 日第 2 轮，下面已换成日常跟进选项，这里才是个人表态区。',read:true},
-    {body:draw(2),target:'.mi-opinion-buttons button:nth-child(3)',title:preview?'预览「回应问题」':'选择「回应问题」',tip:preview?'核对 12 月 16 日至 22 日第 2 轮。联络员可以试选，但模拟表态不计票。':'先核对上方的评审期和轮次。选中后仍需提交，申请人暂时看不到委员意见。',wrong:{'.mi-opinion-buttons button':'申请人希望委员会回答具体问题，请选「回应问题」。'}},
-    {body:draw(3),target:'.mi-own-opinion',input:'.mi-own-opinion',sample,action:'.mi-save-opinion',title:`填写理由，点「${submit}」`,tip:preview?'写下建议和理由，点输入框下的「提交留言」。上方「提交评审」只在本地预览。':'选中后仍显示「尚未提交」。练习中请写明结果发在哪里、录屏是否必需以及理由。',wrong:{'.mi-preview-submit':'这里仅预览。请使用输入框下面的「提交留言」。'}},
+    {body:draw(2),target:'.mi-opinion-week',title:'核对「委员会快速评审」的事项和轮次',tip:preview?'第 2 轮已开启。上方的事项决定所有人的评审选项，这里的按钮仅供联络员预览。':'点详情顶部的「写意见」可直接到这里。核对 12 月 16 日至 22 日第 2 轮，事项已换成日常项目跟进。',read:true},
+    {body:draw(2),target:'.mi-opinion-buttons button:nth-child(3)',title:preview?'预览「回应问题」':'选择「回应问题」',tip:preview?'核对 12 月 16 日至 22 日第 2 轮。联络员可以试选，但模拟表态不计票。':'平时可以先写意见，也可以先选表态。这次练习先选「回应问题」，提交后才计票。',wrong:{'.mi-opinion-buttons button':'申请人希望委员会回答具体问题，请选「回应问题」。'}},
+    {body:draw(3),target:'.mi-own-opinion',input:'.mi-own-opinion',sample,action:'.mi-save-opinion',title:`填写理由，点「${submit}」`,tip:preview?'写下建议和理由，点「提交留言」。「提交评审」只在本地预览。':'选中后仍显示「尚未提交」。练习中请写明结果发在哪里、录屏是否必需以及理由。',wrong:{'.mi-preview-submit':'这里仅预览。请使用「提交留言」。'}},
     {body:draw(4),target:'.mi-opinion-list li:last-child',title:'找到带「（我）」的记录',tip:preview?'核对自己的留言。上方仍是 1 票，联络员留言不计票。':'核对自己的表态和理由。上方票数反映委员意见，最终决议请到对应期的会议纪要查看。',read:true}
   ];
 }

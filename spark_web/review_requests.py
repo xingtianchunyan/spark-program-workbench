@@ -249,7 +249,7 @@ def _direct_answer(event, active):
         prior["matters"]["question"] = "acknowledged"
 
 
-def project(events, result, receipts):
+def project(events, result, receipts, *, question_marks=None):
     """Keep the action target separate from the newest-first transcript."""
     active, items = {}, {}
     finished = ""
@@ -271,6 +271,9 @@ def project(events, result, receipts):
         if event["floor"] in receipts:
             _payment(event, receipts[event["floor"]], items, active)
 
+    if question_marks:
+        from . import review_questions
+        review_questions.project(events, items, active, question_marks)
     result["review_items"] = [{k: items[f][k] for k in _PUBLIC if k in items[f]} for f in sorted(items, reverse=True)]
     if finished:
         result.update(reason="此前已发布 · " + finished, quiet=True, waiting=False, terminal=True,

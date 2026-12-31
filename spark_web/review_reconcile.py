@@ -312,11 +312,13 @@ def _preview(conn, later, current, records, *, window=False):
         "SELECT week,topic_id,data FROM agenda_rounds WHERE week IN (?,?)", periods)}
     active = links(conn)
     live = calendar.live_week(conn, "") in periods
+    events = [calendar.get(conn, calendar.EVENT + w) for w in periods]
     routes = calendar.routes(conn, later)
     due = set(calendar.get(conn, calendar.EVENT+owner).get("due", ())) if window else set()
     items, checks = [], {}
     topics = {t for w,t in rows.keys() | rounds.keys() | originals.keys() if t}
     for topic in sorted(topics):
+        finished = any(calendar.closed_for(event, topic) for event in events)
         pair = calendar.get(conn, _key(topic, later))
         infos, displayed, flags = [], [], []
         for w in periods:
@@ -376,7 +378,11 @@ def _preview(conn, later, current, records, *, window=False):
                 reason += " 归并后记录已变化，不能直接撤销。"
         elif required:
             reason += " 原决议和金额将保留，复核之前暂停起草。"
-        revision = checksum([context, state, pair, displayed, live, material_at, mode])
+        if finished:
+            if not linked:
+                state, reason = "保留分期", "已结束的评审期不能再归并表态，请从本期继续未完成事项。"
+            unchanged = False
+        revision = checksum([context, state, pair, displayed, live, finished, material_at, mode])
         title = next((r.get("title") for r in reversed(infos) if r.get("title")),None) or next(
             (rows[(w,topic)]["project"] for w in periods if (w,topic) in rows), "#"+topic)
         item = dict(topic_id=topic,title=title,revision=revision,state=state,reason=reason,

@@ -87,6 +87,11 @@ def pending(conn, topic, week):
     return any(card["topic_id"] == topic for card in upcoming)
 
 
+def focus_floor(info, execution):
+    """The adopted request wins over the last applicant post."""
+    return int((execution or {}).get("request_floor") or info.get("floor") or 1)
+
+
 def _view(conn, member, week, session, host_seen, now):
     from .storage import checksum
 
@@ -135,6 +140,7 @@ def _view(conn, member, week, session, host_seen, now):
         data = pending_timeout.read(conn, topic)
         if data.get("state") == "overdue" and not next(pending_timeout.recorded(conn, topic, data), None):
             view["current"].update(timeout_hint=pending_timeout.hint(data), timeout_basis=data["key"])
+    view["current"]["focus_floor"] = focus_floor(info, view["current"].get("execution"))
     # A stale dialog cannot confirm new votes or acknowledge a newly busy member.
     view["token"] = checksum([session["session_id"], session["revision"], topic, info, opinions,
                               closed, view["busy"], view["current"]])

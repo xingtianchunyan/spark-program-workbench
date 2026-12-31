@@ -215,7 +215,12 @@ def settled(conn, topic, week):
     if agenda_rounds.closed(conn, topic, week, info):
         return True
     snapshot = _snapshot(conn, topic, week)
-    current = _current(info, snapshot, latest(conn, topic, week))
+    from . import review_materials
+    saved = latest(conn, topic, week)
+    if (not (saved and json.loads(saved["opinions"]).get("confirmed_by"))
+            and review_materials.suspended(conn, topic, week)):
+        return False
+    current = _current(info, snapshot, saved)
     if current:
         return current["decision"] != execution_decisions.INTERIM
     if not snapshot or info.get("warning"):
@@ -257,7 +262,8 @@ def defer(conn, topic, week, *, only_with_opinions=False):
 def confirm(conn, topic, week, member, data, now):
     """Called under the live meeting's write transaction and host/revision guard."""
     meeting_agenda.opinion_key(topic, week)
-    from . import review_reconcile
+    from . import review_reconcile, review_materials
+    review_materials.guard(conn, topic, week)
     review_reconcile.guard(conn,topic,week,resolution=True)
     info = agenda_rounds.read(conn, topic, week)
     if not info or agenda_rounds.closed(conn, topic, week, info):
@@ -344,7 +350,7 @@ def uses_published_votes(saved, post):
 
 
 def by_week(conn, week=None, *, published=None):
-    from . import review_reconcile
+    from . import review_reconcile, review_materials
     associations = review_reconcile.links(conn)
     groups = {}
     if published is None:
@@ -363,6 +369,8 @@ def by_week(conn, week=None, *, published=None):
         if linked and row["week"] == linked["later"]:
             continue
         value = _active(info, saved)
+        if value and not saved.get("confirmed_by") and review_materials.suspended(conn, row["topic_id"], row["week"]):
+            continue
         if value:
             groups.setdefault(row["week"], []).append(value)
     return groups
