@@ -304,6 +304,35 @@ class CommitteeWeb(unittest.TestCase):
         self.assertIn('新案', self.p.text_content('.ct-focus'))
         self.assertCountEqual(self.urls, ['/api/business-records', '/api/committee-tasks/detail'])
 
+    def test_saved_opinion_can_be_reopened_from_tasks_but_a_failed_backup_still_blocks_navigation(self):
+        p = self.p
+        target = dict(topic_id='118', week=WEEK, round_number=2)
+        row = dict(**target, kind='vote', title='A', target=dict(type='project', **target))
+        self.responses['/api/committee-tasks/detail'] = dict(**target, contract='v1', member=self.member,
+                                                             focus=dict(code='proposal', scene='新案', items=[]))
+        self.responses['/api/meeting-items/opinions'] = dict(topic_id='118', username=self.member, number=2,
+                                                            week=WEEK, material='v1', items=[], votes={}, bucket='pending')
+        self.show_task(row)
+        p.evaluate("document.querySelector('.ct-line').onclick()")
+        note = p.locator('.mi-own-opinion')
+        note.fill('还在核对的意见')
+        p.evaluate("switchView('overview')")
+        self.show_task(row)
+        self.assertTrue(p.locator('.ct-line .mi-draft-marker').is_visible())
+        p.evaluate("document.querySelector('.ct-line').onclick()")
+        p.locator('#view-meeting-items.active .mi-own-opinion:enabled').wait_for()
+        self.assertEqual(note.input_value(), '还在核对的意见')
+        p.evaluate("setMiFocus('all')")
+        self.assertTrue(p.locator('.mi-item .mi-draft-marker').is_visible())
+        p.evaluate("()=>{Storage.prototype.setItem=()=>{throw new DOMException('QuotaExceededError')}}")
+        note.fill('未能暂存的意见')
+        p.evaluate("switchView('overview')")
+        self.show_task(row)
+        p.evaluate("document.querySelector('.ct-line').onclick()")
+        self.assertTrue(p.locator('#view-overview.active').is_visible())
+        self.assertIn('请先保留', p.inner_text('#toast'))
+        self.assertEqual(note.input_value(), '未能暂存的意见')
+
     def payment_fixture(self):
         target = dict(topic_id='118', week=WEEK, round_number=2)
         focus = dict(matters=[dict(kind='payment', floor=f, status='open', review_reply_floor=r)
