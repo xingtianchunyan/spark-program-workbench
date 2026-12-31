@@ -2,11 +2,13 @@
 
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException
+import hashlib
 import json
 import os
 import pwd
 import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import stat
@@ -15,6 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 from threading import Event
+from zipfile import ZipFile, ZipInfo
 
 
 APP_PORT = 8765
@@ -32,6 +35,139 @@ def deployment_settings() -> tuple[Path, str]:
     if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535 or int(port) in (APP_PORT, 8766):
         raise SystemExit("Set PORT to the Railway proxy port (for example 8080).")
     return volume / "state", domain
+
+
+_PILOT_SNAPSHOT = "pre-review-174-175.zip"
+_DATABASE = "spark_workbench.db"
+_BUSINESS_JSON = ("spark_task_data.json", "project_tracking.json",
+                  "spark_project_cache.json", "spark_pre_review_reference.json")
+
+
+def _volume_files(volume, skip):
+    """Walk the quiescent mount by descriptor. Never follow application-owned links."""
+    device = volume.stat().st_dev
+
+    def fail(error):
+        raise error
+
+    for root, directories, files, fd in os.fwalk(volume, onerror=fail, follow_symlinks=False):
+        relative = Path(root).relative_to(volume)
+        if not relative.parts:
+            directories[:] = [name for name in directories if name not in skip]
+        for name in directories + files:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            folder = name in directories
+            if st.st_dev != device or not (stat.S_ISDIR if folder else stat.S_ISREG)(st.st_mode):
+                raise ValueError("Unsupported volume entry")
+            yield "data/" + (relative / name).as_posix() + ("/" if folder else ""), fd, name, st
+
+
+def _verify_pilot_copy(archive):
+    """Open only a disposable DB copy. SQLite can replay its WAL without changing the backup."""
+    with ZipFile(archive) as saved:
+        digests = json.loads(saved.read("sha256.json"))
+        if len(saved.namelist()) != len(digests) + 1 or set(saved.namelist()) != set(digests) | {"sha256.json"}:
+            raise ValueError("Incomplete archive")
+        for key, expected in digests.items():
+            with saved.open(key) as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                    raise ValueError("Copy mismatch")
+        for name in _BUSINESS_JSON:
+            obj = json.loads(saved.read("data/state/" + name).decode("utf-8-sig"))
+            if not isinstance(obj, dict):
+                raise ValueError("Invalid business JSON")
+        if "data/state/.spark_task_data.json.meeting-pending" in digests:
+            raise ValueError("Pending journal")
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / _DATABASE
+            for suffix in ("", "-wal", "-journal"):
+                key = "data/state/" + _DATABASE + suffix
+                if not suffix or key in digests:
+                    with saved.open(key) as src, (Path(tmp) / (_DATABASE + suffix)).open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("PRAGMA trusted_schema=OFF")
+                conn.execute("PRAGMA query_only=ON")
+                if (conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                        or conn.execute("PRAGMA foreign_key_check").fetchone()):
+                    raise ValueError("Invalid database")
+                for table in ("projects", "tasks", "meeting_opinions", "review_drafts", "agenda_rounds"):
+                    conn.execute("SELECT 1 FROM " + table + " LIMIT 1")
+                if conn.execute("SELECT 1 FROM live_meeting LIMIT 1").fetchone():
+                    raise ValueError("Meeting in progress")
+        return len(digests)
+
+
+def preserve_pilot(state):
+    """One local upgrade checkpoint, outside the business export. Not off-volume disaster recovery."""
+    volume = state.parent
+    target = volume / _PILOT_SNAPSHOT
+    stage = "mount"
+    try:
+        if volume.is_symlink() or state.is_symlink() or (state / _DATABASE).is_symlink():
+            raise ValueError("Invalid path")
+        if not (state / _DATABASE).exists() and not os.path.lexists(target):
+            return  # Fresh installation. No previous workbench database.
+        if not (state / _DATABASE).is_file() or (volume == Path("/data") and os.geteuid() != 0):
+            raise ValueError("Invalid mount")
+        stage = "existing checkpoint"
+        if os.path.lexists(target):
+            st = target.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+                raise ValueError("Invalid checkpoint")
+            count = _verify_pilot_copy(target)
+            print(f"Retained verified pilot checkpoint ({count} entries)", flush=True)
+            return
+        stage = "inventory"
+        with tempfile.TemporaryDirectory(dir=volume, prefix=".pilot-prepare-") as tmp:
+            skip = {"lost+found", Path(tmp).name}
+            def inventory():
+                return {key: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+                        for key, _, _, s in _volume_files(volume, skip)}
+            before = inventory()
+            stage = "capacity"
+            size = sum(v[2] + 512 for v in before.values())
+            if shutil.disk_usage(volume).free < size + 16 * 1024**2:
+                raise OSError("Insufficient reserve")
+            stage = "copy"
+            archive = Path(tmp) / "sealed.zip"
+            hashes = {}
+            with archive.open("xb") as out:
+                os.fchmod(out.fileno(), 0o600)
+                with ZipFile(out, "w") as saved:
+                    for key, fd, name, st in _volume_files(volume, skip):
+                        info = ZipInfo(key)
+                        info.external_attr = st.st_mode << 16
+                        info.file_size = st.st_size
+                        digest = hashlib.sha256()
+                        with saved.open(info, "w") as dst:
+                            if not key.endswith("/"):
+                                raw = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                                with os.fdopen(raw, "rb") as f:
+                                    if not os.path.samestat(st, os.fstat(raw)):
+                                        raise ValueError("Source changed")
+                                    while chunk := f.read(1024**2):
+                                        digest.update(chunk)
+                                        dst.write(chunk)
+                        hashes[key] = digest.hexdigest()
+                    saved.writestr("sha256.json", json.dumps(hashes, sort_keys=True))
+                out.flush()
+                os.fsync(out.fileno())
+            stage = "integrity and meeting status"
+            count = _verify_pilot_copy(archive)
+            stage = "source consistency"
+            if before != inventory() or set(before) != set(hashes):
+                raise ValueError("Volume changed")
+            stage = "publication"
+            os.link(archive, target)
+            directory = os.open(volume, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        print(f"Verified pre-review pilot checkpoint ({count} entries)", flush=True)
+    except Exception as error:
+        raise SystemExit(f"Pilot checkpoint failed at {stage} ({type(error).__name__}). Startup stopped.") from None
 
 
 def prepare_state(state: Path, user) -> None:
@@ -199,6 +335,7 @@ def main() -> int:
     os.umask(0o077)
     state, domain = deployment_settings()
     user = pwd.getpwnam("www-data") if os.geteuid() == 0 else None
+    preserve_pilot(state)
     prepare_state(state, user)
     preserve_tracking(state)
     preserve_tasks(state)
@@ -208,6 +345,9 @@ def main() -> int:
                    "SPARK_NOTION_MODE": "off", "SPARK_NOTION_AUTO_EXECUTE": "0",
                    "NOTION_TOKEN": "", "RAILWAY_PUBLIC_DOMAIN": domain}
     permissions = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []} if user else {}
+    # No historical timeline correction is part of this release.
+    for flag in ("SPARK_TIMELINE_FIX_2371", "SPARK_TIMELINE_FIX_2372"):
+        environment.pop(flag, None)
     run_timeline_job(state, environment, permissions)
     stopped = Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
