@@ -85,7 +85,21 @@ def prior_publication(conn, topic, week):
 
 def merge(info, rows):
     keyed = {i["username"]:i for i in info.get("inherited", [])}
-    keyed.update((r["username"],dict(r)) for r in rows if r["updated_at"] >= info.get("since",""))
+    boundary = info.get("archived_at_boundary", {})
+    for row in rows:
+        name = row["username"]
+        if row["updated_at"] < info.get("since", "") or row["updated_at"] == boundary.get(name):
+            continue
+        item = dict(row)
+        basis = info.get("opinion_bases", {}).get(name, {})
+        origin = basis.get("origin_week")
+        # A local note can overlay a frozen ballot only while that very
+        # ballot is still in scope (a late publication can remove it).
+        if origin and keyed.get(name, {}).get("origin_week") == origin:
+            item.update(decision=keyed[name]["decision"], origin_week=origin)
+        if item["decision"] and basis.get("decision_at"):
+            item["decision_at"] = basis["decision_at"]
+        keyed[name] = item
     for name, details in info.get("execution_ballots", {}).items():
         if name in keyed:
             keyed[name].update(details)
@@ -116,12 +130,71 @@ def weekly(conn, week):
     return weekly_context(conn, week)[0]
 
 
+def record_basis(conn, topic, week, info, username, note_only):
+    """Freeze what the server offered. Never infer a read receipt from a note."""
+    from .review_calendar import material
+    prior = next((item for item in effective(conn, topic, week) if item["username"] == username), None) if note_only else None
+    if not info:
+        return prior
+    info.get("archived_at_boundary", {}).pop(username, None)
+    if not prior:
+        info.setdefault("opinion_bases", {})[username] = dict(
+            floor=info.get("floor"), version=material(info),
+            request_floor=info.get("execution_targets", {}).get(username, ""))
+    elif prior.get("decision"):
+        basis = info.setdefault("opinion_bases", {}).setdefault(username, {})
+        basis.setdefault("decision_at", prior.get("decision_at", prior["updated_at"]))
+        if prior.get("origin_week"):
+            basis["origin_week"] = prior["origin_week"]
+    write(conn, topic, week, info)
+    return prior
+
+
+def period_reviews(info, items):
+    """Read projection only. Never add previous opinions to effective votes."""
+    reviewers = {r["username"] for r in items if not r.get("origin_week")}
+    covered = {r["username"] for r in items if r.get("decision") and not r.get("origin_week")}
+    pending = {r["username"] for r in items if r.get("decision") and r.get("origin_week")
+               and info.get("warning") and not info.get("closed")}
+    history = []
+    for old in reversed(info.get("past", [])):
+        rows = []
+        for item in opinion_items(old["items"]):
+            name = item["username"]
+            previous = bool(item.get("origin_week"))
+            if not previous:
+                reviewers.add(name)
+            needs = bool(not previous and name not in covered and not info.get("closed")
+                         and old.get("bucket") == info.get("bucket") and item.get("decision"))
+            if needs:
+                pending.add(name)
+            if not previous and item.get("decision"):
+                covered.add(name)
+            rows.append(dict(item, needs_review=needs,
+                             basis=old.get("opinion_bases", {}).get(name)))
+        if rows:
+            history.append(dict(number=old["number"], floor=old.get("floor"),
+                                reason=old.get("reason", ""), items=rows))
+    return dict(period_reviews=history, period_reviewers=len(reviewers),
+                pending_reviewers=sorted(pending), opinion_bases=info.get("opinion_bases", {}))
+
+
 def archive(conn, topic, week, info, now, reason):
     items = opinion_items(effective(conn,topic,week))
     past = list(info.get("past",[]))
     if items:
         past.append(dict(bucket=info.get("bucket"),items=items,ended=now,reason=reason,
+                         opinion_bases=info.get("opinion_bases", {}),
                          number=info["number"],floor=info.get("floor")))
+    info.pop("opinion_bases", None)
+    # Timestamps can tie (or a server clock can move backwards). Keep the
+    # old physical rows for history, but never count them in the new round.
+    boundary = dict(conn.execute("""SELECT username,updated_at FROM meeting_opinions
+                                    WHERE topic_id=? AND week=? AND updated_at>=?""", (topic, week, now)))
+    if boundary:
+        info["archived_at_boundary"] = boundary
+    else:
+        info.pop("archived_at_boundary", None)
     info.pop("carried_resolution", None)
     info.pop("deferred_fingerprint", None)
     for key in ("execution_scene", "execution_override", "execution_ballots", "execution_host",
@@ -139,7 +212,7 @@ def archive(conn, topic, week, info, now, reason):
 
 def sync(conn, week, cards, pre, now):
     """Synchronize only known agenda cards. A project absent from a weekly report is not withdrawn."""
-    from . import business_records, weekly_minutes, review_reconcile
+    from . import business_records, weekly_minutes, review_reconcile, review_calendar
 
     associations = review_reconcile.links(conn)
     previous = {}
@@ -152,7 +225,10 @@ def sync(conn, week, cards, pre, now):
     for w,topic in known:
         if w < week:
             legacy[topic] = max(w,legacy.get(topic,""))
+    period = review_calendar.get(conn, review_calendar.EVENT + week)
     for topic, card in cards.items():
+        if review_calendar.closed_for(period, topic):
+            continue
         bucket = card["bucket"]
         if bucket not in BUCKETS or not topic.isdigit():
             continue
@@ -216,6 +292,14 @@ def sync(conn, week, cards, pre, now):
                     reason = "申请人修改主帖"
                 elif not changed:
                     reason = ""
+                elif bucket == "in_progress" and card.get("execution_impact"):
+                    from . import review_impact
+                    if not review_impact.requires_review(info, card["execution_impact"], changed):
+                        reason = ""
+                    else:
+                        reason = ("申请人修改主帖" if 1 in changed else
+                                  f"申请人修订第 {changed[-1]} 楼" if changed[-1] <= baseline else
+                                  f"申请人新增第 {changed[-1]} 楼")
                 elif 1 in changed:
                     reason = "申请人修改主帖"
                 elif changed[-1] <= baseline:
@@ -224,6 +308,8 @@ def sync(conn, week, cards, pre, now):
                     reason = f"申请人新增第 {changed[-1]} 楼"
             if bucket == "in_progress" and card.get("execution_terminal"):
                 reason = ""
+            if bucket == "in_progress" and card.get("execution_impact") is not None:
+                info["execution_impact"] = card["execution_impact"]
             info[material_key] = materials
         linked = associations.get((week, topic), {})
         if reason and (bucket in ("pending","in_progress") or linked.get("later") == week):

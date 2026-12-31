@@ -6,11 +6,13 @@ from . import review_calendar as calendar, weekly_minutes, weekly_roster
 from .storage import ReviewConflict, checksum
 
 
-def _has_resolution(conn, topic, week, number, meetings):
+def _has_resolution(conn, topic, week, number, meetings, *, refresh=False):
     latest = weekly_minutes.latest(conn, topic, week)
     if latest:
         saved = json.loads(latest["opinions"])
-        if saved.get("confirmed_by") or saved.get("resolution"):
+        # An automatic, unconfirmed reminder cannot veto the applicant's new evidence.
+        automatic_notice = refresh and (saved.get("resolution") or {}).get("decision") in execution_scenes.COMMUNICATION
+        if saved.get("confirmed_by") or (saved.get("resolution") and not automatic_notice):
             return True
     return any(
         row.get("decision") and business_records.meeting_topic(row) == topic

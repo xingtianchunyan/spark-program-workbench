@@ -4,6 +4,7 @@ One current record per topic. Superseded evidence is archived once per revision
 inside the same SQLite transaction. Never expose the archive through the current
 view, especially after a post becomes hidden or is removed.
 """
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 
@@ -11,6 +12,7 @@ from .forum import clean_html
 from .storage import checksum
 
 _KEY = "forum_intake:"
+REVIEW_FAILURE = "review_fetch_failure:"
 
 
 class IntakeError(ValueError):
@@ -130,12 +132,35 @@ def read(conn, topic_id):
     return json.loads(row[0]) if row else {}
 
 
-def capture(store, post, topic, stamp):
+def _review_evidence(topic, rows):
+    """Hash the same non-quoted text and link targets used by agenda rounds.
+
+    A digest of the redacted display text cannot identify a changed link.
+    Keep these derived hints outside the archived post and its revision ID.
+    """
+    from . import execution_signals, review_impact
+    owner = rows["1"].get("username", "").casefold()
+    applicants = []
+    for post in topic["post_stream"]["posts"]:
+        floor = int(post["post_number"])
+        item = rows[str(floor)]
+        if not owner or item["restricted"] or item["username"].casefold() != owner:
+            continue
+        applicants.append(dict(post, username=owner, post_number=floor))
+    events = execution_signals.observe(applicants, owner, {})["events"]
+    impact = review_impact.overview(events)
+    return dict(latest=max((e["floor"] for e in events), default=0),
+                materials={str(e["floor"]): e["digest"] for e in events if not e.get("courtesy")},
+                delivery={n: data["delivery"] for n, data in impact.items()}, impact=impact)
+
+
+def capture(store, post, topic, stamp, *, connection=None):
     """Persist one fetched topic without interpreting, publishing or marking it handled."""
     key = str(_number(post.get("id")))
     at = _time(stamp)
     rows = _collect(post, topic, key, at)
-    with store.transaction() as conn:
+    evidence = _review_evidence(topic, rows)
+    with (store.transaction() if connection is None else nullcontext(connection)) as conn:
         before = read(conn, key)
         old = before.get("posts", {})
         for n, item in rows.items():
@@ -176,8 +201,10 @@ def capture(store, post, topic, stamp):
                                                   ensure_ascii=False)))
             group = "restricted" if item["restricted"] else "edited" if prior else "added"
             result[group].append(int(n))
-        current = dict(topic_id=key, **shape, observed_at=at.isoformat(), posts=rows)
+        current = dict(topic_id=key, **shape, observed_at=at.isoformat(), posts=rows,
+                       review=evidence)
         if current != before:
             conn.execute("INSERT OR REPLACE INTO meta VALUES (?,?)",
                          (_KEY + key, json.dumps(current, ensure_ascii=False)))
+        conn.execute("DELETE FROM meta WHERE key=?", (REVIEW_FAILURE + key,))
     return result

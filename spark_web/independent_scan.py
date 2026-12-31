@@ -1,7 +1,7 @@
 """Full board scan without external workflow queues or legacy Notion cursors."""
 import re
 
-from . import agenda_scan, committee_agenda, forum_intake
+from . import agenda_scan, committee_agenda, forum_intake, review_materials
 from .storage import utcnow
 
 
@@ -52,8 +52,15 @@ def scan(store, board, result, proposal, fetch, clock):
                                      post.get("title", ""), re.I):
                         record_project(store, key, post, stage, result)
                     continue
-                topic = fetch(key)
-                info = forum_intake.capture(store, post, topic, clock())
+                try:
+                    topic = fetch(key)
+                    info = forum_intake.capture(store, post, topic, clock())
+                except forum_intake.IntakeError as exc:
+                    review_materials.record_failure(store, key, clock(), f"核对论坛材料失败，{exc}")
+                    raise
+                except Exception as exc:
+                    review_materials.record_failure(store, key, clock(), f"论坛采集失败 ({type(exc).__name__})，请重试")
+                    raise
                 result["intake"].append(info)
                 if stage == "in_progress" and not record_project(store, key, post, stage, result):
                     continue

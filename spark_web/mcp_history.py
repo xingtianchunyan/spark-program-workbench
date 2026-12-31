@@ -78,10 +78,11 @@ def persist(conn, refreshed, previews):
                 continue
             obj = _legacy(topic, stamp, items)
             conn.execute("INSERT OR IGNORE INTO meta VALUES (?,?)", (KEY + topic, json.dumps(obj, ensure_ascii=False)))
+    times = refreshed.get("topic_at", {})
     for topic, posts in full.items():
         if topic not in failed and re.fullmatch(r"[1-9][0-9]{0,14}", topic):
-            _store_thread(conn, topic, at, posts)
-    return dict(failed_topics=sorted(failed), observed=sorted(full))
+            _store_thread(conn, topic, times.get(topic, at), posts)
+    return dict(failed_topics=sorted(failed), observed=sorted(full), **({"topic_at": times} if times else {}))
 
 
 def _legacy(topic, at, items):

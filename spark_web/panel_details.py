@@ -55,15 +55,23 @@ def remember_posts(conn, refreshed, *, snapshots=None):
         return
     if snapshots is None:
         snapshots = legacy.applicant_snapshot()
+    # A failed topic can be represented by its previous card so that the page
+    # stays usable. Never stamp that old card as a newer observation.
+    from . import forum_intake, review_calendar
+    failed = set(refreshed.get("failed_topics", ()))
+    for topic in failed:
+        review_calendar.put(conn, forum_intake.REVIEW_FAILURE + topic,
+                            dict(at=stamp, reason="跟帖未完整获取，请更新本项目重试"))
     for topic, signal in (refreshed.get("applicant_updates") or {}).items():
-        if signal.get("bucket") not in _BUCKETS or not _TOPIC.fullmatch(topic):
+        if topic in failed or signal.get("bucket") not in _BUCKETS or not _TOPIC.fullmatch(topic):
             continue
         floor = signal.get("latest_op_floor")
         posts = {post["floor"]: post["text"][:24000] for post in snapshots.get(topic, ())
                  if post.get("floor") in (1, floor)}
         if not posts.get(1) or floor not in posts:
             continue
-        value = dict(at=stamp, floor=floor, body=posts[1], update=posts[floor] if floor != 1 else "",
+        observed = refreshed.get("topic_at", {}).get(topic, stamp)
+        value = dict(at=observed, floor=floor, body=posts[1], update=posts[floor] if floor != 1 else "",
                      body_hash=signal.get("body_hash"), latest_hash=signal.get("latest_hash"))
         conn.execute("INSERT OR REPLACE INTO meta VALUES(?,?)",
                      ("panel_posts:" + topic, json.dumps(value, ensure_ascii=False)))

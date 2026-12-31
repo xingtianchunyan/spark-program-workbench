@@ -107,12 +107,12 @@ def observe(posts, members, *, incomplete=False, now=None):
     return result
 
 
-def capture(conn, refreshed):
+def capture(conn, refreshed, *, partial=False):
     if "pending_observations" not in refreshed:
         return
     # A complete refresh also withdraws evidence for topics that left Pending.
     observed = {str(topic) for topic in refreshed["pending_observations"]}
-    previous = conn.execute("SELECT key FROM meta WHERE key GLOB ?", (_PREFIX + "*",)).fetchall()
+    previous = () if partial else conn.execute("SELECT key FROM meta WHERE key GLOB ?", (_PREFIX + "*",)).fetchall()
     for row in previous:
         if row[0][len(_PREFIX):] not in observed:
             conn.execute("DELETE FROM meta WHERE key=?", (row[0],))
