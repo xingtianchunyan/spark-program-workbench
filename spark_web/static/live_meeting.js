@@ -142,8 +142,10 @@
     if(open&&link.checked)openTalk(id);
   }
   function openTalk(id){
-    const url=topicURL(id);
-    if(!url)return;
+    const base=topicURL(id);
+    if(!base)return;
+    const floor=room?.current?.topic_id===String(id)?room.current.focus_floor:0;
+    const url=(!miFollowAvailable||miWindowScoped)&&Number.isSafeInteger(floor)&&floor>1?base+'/'+floor:base;
     blocked=false;
     try{
       if(miFollowAvailable)talkFollowMessage('open-topic',{url,reuse:true});
@@ -201,10 +203,14 @@
     }
     if(discussing()){
       const same=wasTalking&&previous?.current?.topic_id===room.current.topic_id&&
-        previous.current.number===room.current.number&&previous.current.execution?.scene===room.current.execution?.scene;
+        previous.current.number===room.current.number&&previous.current.execution?.scene===room.current.execution?.scene&&
+        previous.current.focus_floor===room.current.focus_floor&&
+        previous.current.execution?.request_hash===room.current.execution?.request_hash;
       if(!same){
         if(wasTalking&&pendingOpinion(previous))warned='上一项有尚未提交的意见，已保留在原项目。';
-        retireDialog(decisionDialog);updateMiFollow();displayCard(room,!wasTalking||previous.current.topic_id!==room.current.topic_id);
+        retireDialog(decisionDialog);updateMiFollow();
+        displayCard(room,!wasTalking||previous.current.topic_id!==room.current.topic_id||
+          previous.current.focus_floor!==room.current.focus_floor);
       }else if(previous.token!==room.token&&JSON.stringify(previous.opinions)!==JSON.stringify(room.opinions)&&
           !busy()&&!miDetailBody.contains(miDetailBody.ownerDocument.activeElement)){
         const refresh=miDetailBody.querySelector('.mi-reload-opinions');
