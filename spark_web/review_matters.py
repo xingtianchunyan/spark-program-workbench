@@ -237,7 +237,9 @@ def view(conn, topic, week, info, execution, actor, liaison, now, *, voter):
             # Neither those earlier votes nor a coordinator's merge casts a vote.
             merged.extend(dict(r, needs_review=True) for r in opinions)
             row["items"] = meeting_agenda.opinion_items(info["items"])
-        effective = {r["username"]: r["updated_at"] for r in row["items"]
+        bases = info.get("opinion_bases", {}) if primary else {}
+        effective = {r["username"]: bases.get(r["username"], {}).get(
+                         "decision_at", r.get("decision_at", r["updated_at"])) for r in row["items"]
                      if r.get("decision") and not r.get("needs_review")}
         for r in merged:
             r["needs_review"] = (effective.get(r["username"], "") <= r.get("merged_at", r["updated_at"]))
@@ -324,8 +326,13 @@ def _discover(store, topic, week, actor, data, fetch, clock):
 
 def submit(store, topic, week, actor, liaison, data, *, voter, fetch, clock):
     action = data.get("action")
-    fields = dict(discover=set(), propose={"kind", "floor"}, vote={"id", "decision", "note"},
+    note_only = action == "vote" and "decision" not in data
+    if note_only and payment_advice.FIELDS.intersection(data):
+        raise ValueError("仅修改留言时请勿同时更改建议金额")
+    fields = dict(discover=set(), propose={"kind", "floor"}, vote={"id", "note"},
                   merge={"id", "target"})
+    if not note_only:
+        fields["vote"].add("decision")
     fields.update({name: {"floor"} for name in review_questions.ACTIONS})
     if payment_advice.FIELDS.intersection(data):
         fields["vote"].update(payment_advice.FIELDS)
@@ -347,7 +354,7 @@ def submit(store, topic, week, actor, liaison, data, *, voter, fetch, clock):
     if ((action in ("discover", "propose") and not voter)
             or (action == "merge" and not liaison)
             or (action == "vote" and not voter and (
-                not liaison or data["decision"] or "suggested_amount" in data))):
+                not liaison or data.get("decision") or "suggested_amount" in data))):
         raise PermissionError("请使用本人有权限的评审身份")
     if action == "discover":
         return _discover(store, topic, week, actor, data, fetch, clock)
@@ -384,14 +391,25 @@ def submit(store, topic, week, actor, liaison, data, *, voter, fetch, clock):
                                              created_at=now, created_by=actor, revisions=[]))
             saved.update(merged_into=target, merged_by=actor, merged_at=now)
         if action == "vote":
-            decision, note = data["decision"], data["note"].strip()
+            decision, note = data.get("decision", ""), data["note"].strip()
             if (len(data["note"]) > meeting_agenda.OPINION_LIMIT or not (decision or note)
                     or (decision and decision not in row["choices"])):
                 raise ValueError("请核对本事项的意见和表态")
-            amounts = payment_advice.fields(data, row, actor)
-            saved["revisions"].append(dict(username=actor, decision=decision, note=note, **amounts,
-                                           updated_at=now, digest=digest, version=data["version"]))
-            if decision:
+            if note_only:
+                # Preserve only this member's own original ballot. Editing a note
+                # must not approve changed evidence, an inherited vote or a merge.
+                prior = next((r for r in reversed(saved["revisions"]) if r["username"] == actor), {})
+                decision = prior.get("decision", "")
+                digest = prior.get("digest", digest)
+                amounts = {k: prior[k] for k in payment_advice.FIELDS if k in prior}
+            else:
+                amounts = payment_advice.fields(data, row, actor)
+            revision = dict(username=actor, decision=decision, note=note, **amounts,
+                            updated_at=now, digest=digest, version=data["version"])
+            if note_only and decision:
+                revision["decision_at"] = prior.get("decision_at", prior["updated_at"])
+            saved["revisions"].append(revision)
+            if decision and not note_only:
                 from . import review_thread
                 review_thread.remember(conn, topic, week, actor, key, now)
         cal.put(conn, _key(week, topic), state)
