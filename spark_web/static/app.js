@@ -525,6 +525,7 @@ function renderBoard(){
     updateBoardPreReviewTools();
   });
   if(!isGuest())$$('#boardGrid .card').forEach(card=>{
+    window.SparkLifecycle?.boardButton(card);
     let clickTimer;
     card.onclick=event=>{
       if(event.target.closest('input,button,a,select,label'))return;
@@ -678,7 +679,41 @@ function trackingOutcome(id){
   }
   return trackedOutcomes.get(String(id));
 }
-function trackingCategory(row){const id=String(row.topic_id),c=boardClassified();if(relatedPostTarget(id)||row.current_status==='申请人有话说')return '申请人有话说';const outcome=trackingOutcome(id);if(outcome?.status)return outcome.status;for(const [bucket,label] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],['completion','Completion'],['closure','Closure'],['rejection','Rejection']])if((c[bucket]||[]).some(post=>String(post.id)===id))return label;if((c.spark_program?.pre_review||[]).some(post=>String(post.id)===id))return 'Pre-review';return row.current_status||'Unknown'}
+function trackingStageCheck(row){
+  return typeof row?.stage_check?.effective==='string'?row.stage_check:null;
+}
+function trackingCategory(row){
+  const check=trackingStageCheck(row);
+  // An explicitly unknown stage is also authoritative. Only old responses use local evidence.
+  if(check)return check.related?'申请人有话说':check.effective||'Unknown';
+  const id=String(row.topic_id),c=boardClassified();
+  if(relatedPostTarget(id)||row.current_status==='申请人有话说')return '申请人有话说';
+  const outcome=trackingOutcome(id);
+  if(outcome?.status)return outcome.status;
+  for(const [bucket,label] of [['in_progress','In-Progress'],['pending','Pending'],['submitted','Submitted'],
+      ['completion','Completion'],['closure','Closure'],['rejection','Rejection']]){
+    if((c[bucket]||[]).some(post=>String(post.id)===id))return label;
+  }
+  if((c.spark_program?.pre_review||[]).some(post=>String(post.id)===id))return 'Pre-review';
+  return row.current_status||'Unknown';
+}
+function trackingStageName(stage){
+  const names={'In-Progress':'在研',Completion:'已结项',Closure:'已关停',Rejection:'已拒绝'};
+  return Object.hasOwn(names,stage)?names[stage]:stage||'无记录';
+}
+function trackingStageNotice(row){
+  const check=trackingStageCheck(row);
+  if(!check?.needs_review)return '';
+  return `阶段待核 · 看板 ${trackingStageName(check.board)} / 时间线 ${trackingStageName(check.tracked)}`;
+}
+function trackingDecisionLabel(row){
+  const check=trackingStageCheck(row), outcome=trackingOutcome(row.topic_id);
+  if(!check)return outcome?.label;
+  if(check.related)return '';
+  if(check.decision)return outcome?.status===check.decision?outcome.label:trackingStageName(check.decision);
+  // Keep non-terminal meeting notes. A stale local terminal result is not a decision.
+  return outcome?.status?'':outcome?.label;
+}
 function trackingLink(url,label){return /^https?:\/\//i.test(url||'')?`<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(label)}</a>`:'—'}
 // Match the reply parser without changing the stored Talk title or a manually set name.
 function replyTitleParts(raw){
@@ -1153,14 +1188,15 @@ function canEditTracking(){
   return ['operator','approver','administrator'].includes(state.session?.role);
 }
 function canReviewTracking(row){
-  return canEditTracking()&&state.project_tracking?.can_review===true&&row?.current_status!=='申请人有话说';
+  return canEditTracking()&&state.project_tracking?.can_review===true&&row?.current_status!=='申请人有话说'
+    &&!trackingStageCheck(row)?.related;
 }
 function trackingDifferences(row){
   const review=row.review, fields=review?.fields||[];
   const pending=fields.filter(f=>f.status==='pending').length;
   const deferred=fields.filter(f=>f.status==='deferred').length;
   const agreement=row.update_agreement?.status;
-  return {pending,deferred,issues:review?.issues?.length||pending||deferred||agreement==='conflict',
+  return {pending,deferred,issues:review?.issues?.length||pending||deferred||agreement==='conflict'||!!trackingStageCheck(row)?.needs_review,
     history:review?.history?.length||row.agreement_review?.history?.length,
     agreement:agreement&&agreement!=='confirmed',agreementConflict:agreement==='conflict'};
 }
@@ -1210,7 +1246,8 @@ function trackingHistorical(row){
   </div>`;
 }
 function trackingRow(row){
-  const status=trackingCategory(row), decision=trackingOutcome(row.topic_id)?.label;
+  const status=trackingCategory(row), decision=trackingDecisionLabel(row);
+  const stageNotice=trackingStageNotice(row);
   const event=historicalEvent(row.historical);
   const {pending,deferred,issues,history}=trackingDifferences(row);
   const label=pending?`待核对 ${pending}`:deferred?`暂缓 ${deferred}`:issues?'查看差异':history?'已复核':'查看详情';
@@ -1223,6 +1260,7 @@ function trackingRow(row){
     ${dates}
     <td class="tracking-schedule">${status==='In-Progress'?trackingUpdates(row):''}</td>
     <td>${tag(status)}<small>${decision?'上会 · '+esc(decision):status==='申请人有话说'?'关联 '+esc(relatedPostTarget(row.topic_id)||row.related_status||'未指定状态'):''}</small>
+      ${stageNotice?`<small class="tracking-alert">${esc(stageNotice)}</small>`:''}
       ${event?`<small>${esc(event)}</small>`:''}</td>
     <td>${esc(row.last_activity||'—')}<small>${esc(trackingProposalDate(row)||'—')}</small></td>
     <td class="tracking-money">${trackingAmounts(row,status)}</td>
@@ -1309,7 +1347,7 @@ function exportTracking(){
       const dates=fields?.map(field=>({...field,evidence:field.evidence?.map(item=>
         ['manual','reviewed'].includes(item.kind)?{kind:item.kind,label:item.label,value:item.value}:item)}));
       return {topic_id:row.topic_id,name:row.name,proposal_url:row.proposal_url,category:trackingCategory(row),
-        meeting_decision:trackingOutcome(row.topic_id)?.label,talk_tags:trackingTalkTags(row),
+        meeting_decision:trackingDecisionLabel(row),talk_tags:trackingTalkTags(row),
         current_status:row.current_status,update_agreement:agreementExport(row.update_agreement),
         funding:hasTrackingFunding(row)?fundingDisplay(row):undefined,
         review:{issues,fields:dates,signals,board_status,last_reviewed_at}};
@@ -1382,7 +1420,8 @@ function trackingFundingDetail(row){
 }
 function openTrackingDetail(row,notice='',focusAgreement=false){
   const signals=visibleTrackingSignals(row);
-  const review=row.review||{}, issues=review.issues||[];
+  const review=row.review||{}, check=trackingStageCheck(row), stageNotice=trackingStageNotice(row);
+  const issues=[...new Set([...(review.issues||[]),...(check?.reasons||[])])];
   const tags=trackingTalkTags(row).join(' · ')||'无记录';
   const stages=(row.stages||[]).filter(e=>e.post_number);
   const name=`#${row.topic_id} ${row.name||'未命名项目'}`;
@@ -1392,10 +1431,11 @@ function openTrackingDetail(row,notice='',focusAgreement=false){
     ${notice?`<p class="tracking-success" role="status">${esc(notice)}</p>`:''}
     <p class="muted">${trackingLink(row.proposal_url,'查看提案 ↗')} · ${esc(row.applicant||'申请人不详')} ·
       ${canReviewTracking(row)?'逐项复核':'只读'} · 第 ${esc(review.round||1)} 轮 · 人工复核 ${trackingWhen(review.last_reviewed_at)}（北京）</p>
+    ${stageNotice?`<p class="tracking-alert">${esc(stageNotice)} · 当前展示 ${esc(trackingStageName(check.effective))}</p>`:''}
     <div class="tracking-sources">
-      <div>上会内部决议<strong>${esc(trackingOutcome(row.topic_id)?.label||'无确认记录')}</strong></div>
+      <div>${check?.decision?'正式阶段决议':'上会内部决议'}<strong>${esc(trackingDecisionLabel(row)||'无确认记录')}</strong></div>
       <div>Talk 标签<strong>${esc(tags)}</strong></div>
-      <div>看板分类<strong>${esc(review.board_status||'无记录')}</strong></div>
+      <div>看板分类<strong>${esc(check?.board||review.board_status||'无记录')}</strong></div>
       <div>跟踪阶段<strong>${esc(row.current_status||'无记录')}</strong></div>
       <div>历史识别（仅供参考）<strong>${esc(stages.at(-1)?.status||'无楼层依据')}</strong></div>
     </div>
@@ -1412,6 +1452,7 @@ function openTrackingDetail(row,notice='',focusAgreement=false){
     const button=event.target.closest('button[data-action]');
     if(button&&canReviewTracking(row))confirmTrackingAction(row,button.dataset);
   };
+  window.SparkLifecycle?.mount($('#trackingDetailBody'),row.topic_id);
   if(row.update_agreement)renderTrackingAgreement(row,focusAgreement);
   if(!dialog.open)dialog.showModal();
   dialog.scrollTop=0;
@@ -2618,7 +2659,7 @@ function showDraftContext(context){
 }
 function appendReplyBrief(container,brief){
   if(!brief)return;
-  const labels={observation:'观察或核验',requirement:'已确认的请求',suggestion:'可选建议',assistance:'可提供的协助',
+  const labels={minute:'本轮原文',observation:'观察或核验',requirement:'已确认的请求',suggestion:'可选建议',assistance:'可提供的协助',
     arrangement:'委员会安排',reason:'评审理由',unclear:'性质待核对'};
   const panel=document.createElement('details'),summary=document.createElement('summary');
   panel.className='liaison-style reply-brief';
@@ -5259,10 +5300,6 @@ function renderMeetingOpinions(pane,topicId,week){
     if(unchanged&&!note.trim()&&!confirmEmptyNote(section.ownerDocument))return;
     const noteOnly=unchanged&&!confirming&&Boolean(note.trim());
     const extra=noteOnly?{}:{decision};
-    // A legacy client also sends the selected vote when editing a note.
-    // Only an explicit action in this editor may supersede an inherited vote.
-    if(!noteOnly&&canVote&&prior?.origin_week&&context.carried_confirmation_required===true)
-      extra.confirm_carried=true;
     if(!noteOnly&&canVote&&context.execution?.scene&&!context.execution.legacy){
       Object.assign(extra,{review_scene:context.execution.scene,budget:proposed()});
     }

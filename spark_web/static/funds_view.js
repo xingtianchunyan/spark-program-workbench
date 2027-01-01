@@ -35,6 +35,15 @@
     return el;
   }
   const topicId=id=>validTopic.test(id)&&(typeof id==='string'||Number.isSafeInteger(id))?String(id):'';
+  const summaryStates={known:'立项金额有据可查',not_applicable:'未立项 · 不适用',unknown:'批准金额待核',conflict:'资金依据冲突 · 待核'};
+  const summaryLabels={requested:'原申请额',approved:'立项批准额',settlement:'结项核定上限',
+    deposit:'多签入金',announced:'公示拨款',paid:'申请人实收',approved_unpaid:'已批未付',unused:'未使用额度',returned:'已退回'};
+  function summaryItem(summary,key){
+    const item=summary[key]||{};
+    if(summary.state==='not_applicable'&&key!=='requested'&&!item.display)return {...item,display:'未立项 · 不适用'};
+    if(summary.state==='conflict'&&key==='approved')return {...item,conflict:true};
+    return item;
+  }
   function projects(payments){
     const names=new Map();
     function include(id,title){
@@ -57,14 +66,22 @@
       const id=topicId(p.topic_id);
       if(!id)continue;
       include(id,p.name);
-      const status=trackingCategory(p);
-      if(!hasTrackingFunding(p,status))continue;
+      const status=trackingCategory(p), funded=hasTrackingFunding(p,status);
+      const stageNotice=trackingStageNotice(p);
+      const summary=Object.hasOwn(summaryStates,p.funds_summary?.state)?p.funds_summary:null;
+      if(!(status==='In-Progress'||paidOnly(status))||!(summary||funded||stageNotice))continue;
       const row=rows.get(id)||{weeks:[]};
-      // Match the tracking page's own projection, including closed rounds and manual values.
-      row.amounts=fundingDisplay(p);
-      row.project=p;
+      // A summary is authoritative even when a field is unknown. Only older responses
+      // use the tracking editor's projection, which omits the grant after closure.
+      if(summary||funded){
+        row.amounts=summary?{round_id:topicId(summary.round_id),approved:summaryItem(summary,'approved'),
+          paid:summaryItem(summary,'paid')}:fundingDisplay(p);
+        row.project=p;
+        row.summary=summary;
+      }
       row.closed=paidOnly(status);
-      row.stage={'In-Progress':'在研',Completion:'已结项',Closure:'已关停'}[status];
+      row.stage=trackingStageName(status);
+      row.stageNotice=stageNotice;
       rows.set(id,row);
     }
     return {names,rows};
@@ -74,14 +91,53 @@
   // Preserve decimal text, including amounts too precise for a JS Number.
   const money=(x,unit='CKB')=>x==null||x===''?'待核':
     String(x).replace(/^-?\d+/,n=>n.replace(/\B(?=(\d{3})+$)/g,','))+' '+value(unit);
+  function showAmount(cell,item){
+    if(!item){add(cell,'span','—');return}
+    const note=cell.tagName==='DD'?'p':'small';
+    const missing=item.conflict?'冲突 · 待核':'待核';
+    add(cell,'span',item.display==='不适用'?'未见立项 · 不适用':item.display||missing,item.display?'':'fv-alert');
+    if(item.extra)add(cell,note,item.extra);
+    if(item.manual)add(cell,note,'手填','fv-manual');
+    if(item.conflict&&item.display)add(cell,note,missing,'fv-alert');
+  }
   function amountCell(tr,label,item){
     const cell=add(tr,'td',null,'fv-amount');
     add(cell,'span',label,'fv-mobile-label');
-    if(!item){add(cell,'span','—');return}
-    add(cell,'span',item.display==='不适用'?'未见立项 · 不适用':item.display||'待核',item.display?'':'fv-alert');
-    if(item.extra)add(cell,'small',item.extra);
-    if(item.manual)add(cell,'small','手填','fv-manual');
-    if(item.conflict&&item.display)add(cell,'small','待核','fv-alert');
+    showAmount(cell,item);
+  }
+  function showSummary(panel,project,summary,current){
+    const dialog=add(panel,'dialog',null,'comment-dialog fv-summary');
+    dialog.setAttribute('aria-labelledby','fv-summary-title');
+    dialog.onclose=()=>dialog.remove();
+    const head=add(dialog,'div',null,'fv-heading');
+    add(head,'h3','资金来源 · #'+project.topic_id+' '+trackingShortTitle(project.name)).id='fv-summary-title';
+    add(head,'button','关闭').onclick=()=>dialog.close();
+    const round=topicId(summary.round_id);
+    add(dialog,'p',['只读',round?'资助轮 #'+round:'',summaryStates[summary.state]].filter(Boolean).join(' · '));
+    if(summary.ledger==='not_imported')add(dialog,'p','尚未导入离线台账，缺少的交易记录不按零计算。');
+    for(const reason of summary.reasons||[])add(dialog,'p',reason,'fv-alert');
+    const amounts=add(dialog,'dl',null,'fv-totals');
+    for(const [key,label] of Object.entries(summaryLabels)){
+      const item=summaryItem(summary,key), pair=add(amounts,'div');
+      add(pair,'dt',label);
+      const amount=add(pair,'dd');
+      showAmount(amount,item);
+      if(item.source)add(amount,'p',item.source);
+    }
+    add(dialog,'p','已批未付以正式分期决定为准。未使用额度不代表应付款。待核表示依据不足或有差异，0 表示有明确的零值记录。');
+    const links=(summary.references||[]).map(ref=>fundingReference(project,ref,ref.label||'原文')).filter(Boolean);
+    const {tx_hash:hash,output_index:index}=summary.receipt||{};
+    if(typeof hash==='string'&&/^0x[0-9a-f]{64}$/.test(hash)&&Number.isSafeInteger(index)&&index>=0){
+      links.push(trackingLink('https://explorer.nervos.org/en/transaction/'+hash,'CKB 收款输出 #'+index+' ↗'));
+    }
+    if(links.length)add(dialog,'p').innerHTML=links.join(' · ');
+    if(hasTrackingFunding(project)){
+      add(dialog,'button','查看原跟踪记录及凭证').onclick=()=>{
+        dialog.close();
+        if(current())openFunding(project,{readOnly:true});
+      };
+    }
+    dialog.showModal();
   }
   function projectTable(panel,rows,names,lookup,track,showSource){
     if(!rows.size){
@@ -92,22 +148,23 @@
     const head=table.createTHead().insertRow();
     for(const label of ['项目','批准','已发放','付款提醒','核对'])add(head,'th',label).scope='col';
     const body=table.createTBody(), buttons=new Map();
-    for(const [id,{weeks,amounts,stage,project}] of rows){
+    for(const [id,{weeks,amounts,stage,stageNotice,project,summary}] of rows){
       const tr=body.insertRow(), title=add(tr,'th');
       title.scope='row';
       const name=names.get(id)||'未命名项目';
-      if(amounts){
+      if(amounts||stageNotice){
         const link=add(title,'button',name+' ›','fv-topic');
         link.setAttribute('aria-label','查看项目跟踪 '+name+' #'+id);
         link.onclick=()=>track(id);
       }else add(title,'strong',name);
       add(title,'small',['#'+id,stage].filter(Boolean).join(' · '));
+      if(stageNotice)add(title,'small',stageNotice,'fv-alert');
       if(amounts?.round_id&&amounts.round_id!==id)add(title,'small','与 #'+amounts.round_id+' 同轮，共用发放记录');
       amountCell(tr,'批准',amounts?amounts.approved:{});
       amountCell(tr,'已发放',amounts?.paid||{});
       const reminders=add(tr,'td');
-      if(weeks.length){
-        add(reminders,'span','付款待跟进','fv-alert');
+      if(summary?.review_payment||weeks.length){
+        add(reminders,'span',summary?.review_payment?'先核对实收与执行记录，勿重复付款':'付款待跟进','fv-alert');
         for(const week of weeks)if(week)add(reminders,'small',week+' 周');
       }else add(reminders,'span','—','fv-no-reminder');
       const cell=add(tr,'td');
@@ -115,7 +172,7 @@
         const source=add(cell,'button','看来源');
         source.setAttribute('aria-label','看来源 '+name+' #'+id);
         source.setAttribute('aria-haspopup','dialog');
-        source.onclick=()=>showSource(project);
+        source.onclick=()=>showSource(project,summary);
       }
       const button=add(cell,'button','查台账');
       button.setAttribute('aria-label','查台账 '+name+' #'+id);
@@ -131,7 +188,7 @@
     add(heading,'span',states[data.state],data.state==='matched_offline'?'fv-status':'fv-alert');
     if(data.group!==data.topic_id)add(out,'p','本主题与 #'+data.group+' 属于同一资助轮，共用以下核对结果。');
     if(data.state==='not_imported'){
-      add(out,'p','尚未导入离线台账。此处暂时无法核对凭证，列表金额仍以项目跟踪为准。');
+      add(out,'p','尚未导入离线台账。此处暂时无法核对凭证，可通过「看来源」查阅项目跟踪依据。');
       return;
     }
     if(data.review.length)add(out,'p',data.review.map(k=>Object.hasOwn(issues,k)?issues[k]:'其他依据待核').join('、'),'fv-alert');
@@ -210,7 +267,7 @@
         anchor.closest('section').scrollIntoView({block:'center'});
       };
     }
-    add(panel,'p','金额来自项目跟踪，可查看来源。「待核」表示依据不足或有差异。付款提醒仅供核对，不代表欠款。');
+    add(panel,'p','批准列展示同轮立项总额。点「看来源」核对公示、实收和已批未付。「待核」表示依据不足或有差异。付款提醒不代表欠款。');
     const failed=!!state.project_tracking?.import_errors?.length;
     if(failed)add(panel,'p',state.project_tracking.projects?.length?
       '部分项目跟踪记录未能导入，金额可能不完整。':'项目跟踪记录读取失败，请核对数据文件。','fv-alert');
@@ -321,8 +378,10 @@
       if(open)tools.after(out);
       list.replaceChildren();
       ({names,rows}=projects(kept.payments));
-      buttons=projectTable(list,rows,names,lookup,track,project=>{
-        if(current())openFunding(project,{readOnly:true});
+      buttons=projectTable(list,rows,names,lookup,track,(project,summary)=>{
+        if(!current())return;
+        if(summary)showSummary(panel,project,summary,current);
+        else openFunding(project,{readOnly:true});
       });
       filter();
       if(open){
