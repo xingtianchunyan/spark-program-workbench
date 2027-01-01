@@ -37,7 +37,7 @@ def deployment_settings() -> tuple[Path, str]:
     return volume / "state", domain
 
 
-_PILOT_SNAPSHOT = "pre-review-174-175.zip"
+_PILOT_SNAPSHOT = "pre-review-main-187.zip"
 _DATABASE = "spark_workbench.db"
 _BUSINESS_JSON = ("spark_task_data.json", "project_tracking.json",
                   "spark_project_cache.json", "spark_pre_review_reference.json")
@@ -165,7 +165,7 @@ def preserve_pilot(state):
                 os.fsync(directory)
             finally:
                 os.close(directory)
-        print(f"Verified pre-review pilot checkpoint ({count} entries)", flush=True)
+        print(f"Verified pre-review main-187 pilot checkpoint ({count} entries)", flush=True)
     except Exception as error:
         raise SystemExit(f"Pilot checkpoint failed at {stage} ({type(error).__name__}). Startup stopped.") from None
 
