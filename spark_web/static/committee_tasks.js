@@ -114,7 +114,7 @@
     slot.focus({preventScroll:true});
     slot.scrollIntoView({block:'nearest'});
   }
-  async function open(row,key,v1,currentSession,host,line){
+  async function open(row,key,v1,currentSession,host,line,read){
     clearPayment();
     if (!currentSession()) return toast('身份已变化，请刷新工作台。',true);
     if (!safe()) return toast('请先保留未保存的内容、完成弹窗操作或退出会议跟随。',true);
@@ -164,6 +164,7 @@
       if (!detail) return toast('当前项目不可用，请核对上会项目。',true);
       if (!miDetailWindow) setMiFocus('detail');
       showMiDetail(detail.item,detail.label,detail.weekly,cardDetail);
+      if (read&&key==='vote'&&!host&&!miDetailWindow) window.SparkReader?.openNext(topic,row.week);
       if (!miDetailWindow) miDetailSlot.scrollIntoView({block:'nearest'});
     } catch(e) { if (current()) toast(e.status===404?moved:e.message,true); }
   }
@@ -247,7 +248,7 @@
       if (target?.closest('a,.ct-id,.ct-reference')) return;
       const selection=window.getSelection();
       if (target&&!target.closest('button')&&selection&&!selection.isCollapsed&&selection.containsNode(row,true)) return;
-      return open(r,key,v1,currentSession,host,row);
+      return open(r,key,v1,currentSession,host,row,target===btn);
     };
   }
 

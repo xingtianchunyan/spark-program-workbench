@@ -287,6 +287,34 @@ class CommitteeWeb(unittest.TestCase):
             self.assertIn('更新待办', self.p.inner_text('#toast'))
             row[field] = original
 
+    def test_only_explicit_review_opens_the_reader_after_home_task_validation(self):
+        target = dict(topic_id='118', week=WEEK, round_number=2)
+        row = dict(**target, kind='vote', title='A', target=dict(type='project', **target))
+        tasks = dict(vote=[row], review=[], waiting=[], followup=[], reviewed=[])
+        self.responses['/api/committee-tasks'] = dict(contract='v1', tasks=tasks, member=self.member,
+                                                      can_vote=True, is_liaison=False, week=WEEK)
+        detail = dict(**target, contract='v1', member=self.member, focus=dict(code='proposal', scene='新案', items=[]))
+        self.responses['/api/committee-tasks/detail'] = detail
+        self.p.evaluate('''()=>{
+          renderMeetingOpinions=()=>{};
+          window.expanded=[];
+          window.SparkReader={close(){},detach(){},openNext:(...args)=>expanded.push(args)};
+          return CommitteeTasks.refresh();
+        }''')
+        self.p.locator('.ct-line').first.wait_for()
+        self.p.evaluate("document.querySelector('.ct-line').onclick()")
+        self.assertEqual(self.p.evaluate("document.querySelector('.view.active').id"), 'view-meeting-items')
+        self.assertEqual(self.p.evaluate('expanded'), [])
+        self.p.evaluate("()=>{switchView('overview');return CommitteeTasks.refresh()}")
+        self.p.locator('.ct-action').first.wait_for()
+        click = "document.querySelector('.ct-line').onclick({target:document.querySelector('.ct-action')})"
+        detail['round_number'] = 3
+        self.p.evaluate(click)
+        self.assertEqual(self.p.evaluate('expanded'), [])
+        detail['round_number'] = 2
+        self.p.evaluate(click)
+        self.assertEqual(self.p.evaluate('expanded'), [['118', WEEK]])
+
     def test_project_revalidates_round_and_uses_one_detail_without_sync(self):
         self.p.evaluate("() => {renderMeetingOpinions=()=>{};}")
         self.show_task(dict(kind='vote', topic_id='118', week=WEEK, round_number=2, title='A',

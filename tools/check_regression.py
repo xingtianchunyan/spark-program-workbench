@@ -28,7 +28,7 @@ DETACHED = (
     "meeting_integrity", "minutes_authority", "personal_ai", "committee_tasks_frontend",
     "live_meeting", "review_queue_identity",
     "cellcat_replay", "ballot_provenance", "week_material_baseline", "safe_material_refresh",
-    "matters_replay", "matter_note_integration", "review_topic_refresh", "review_matters_ui", "payment_advice",
+    "matters_replay", "matter_note_integration", "history_drafts", "review_topic_refresh", "review_matters_ui", "payment_advice",
     "question_marks", "request_context", "review_cutover", "opinion_budget",
     "opinion_editor_ui", "opinion_draft_safety_ui", "review_pilot",
     "review_focus", "review_thread", "review_evidence",
@@ -45,7 +45,7 @@ ARCHIVE_FIXTURES = frozenset({
 })
 
 
-_REPLAY = {
+_REPLAY = {"history_drafts", "personal_ai",
     "cellcat_replay", "ballot_provenance", "week_material_baseline", "safe_material_refresh",
     "matters_replay", "matter_note_integration", "review_topic_refresh", "review_matters_ui", "payment_advice",
     "question_marks", "request_context", "review_cutover", "opinion_budget",

@@ -129,6 +129,7 @@
         controls();
       },
       onDirty(value){checking=value},
+      onHistory(row, round){openHistoryDraft(week, row, round)},
       async onEdit(row, fields){
         const result=await post('/api/weekly-minutes/edit',{week:week.week,...identity(row),...fields});
         selected.delete(row.key);results.delete(row.key);
@@ -253,6 +254,122 @@
   $('#weeklyReview').onclick=()=>{
     reviewWeek=activeWeek;reviewCategory='';reviewQueueMode='pending';return openReviewQueue();
   };
+
+  // The original opinion stays in its own round. Only the host's reviewed text
+  // may enter a new draft, and the model is optional, even after a 401.
+  async function openHistoryDraft(week,row,fromRound){
+    if(!canEditMinutes()||!canDraftMinutes()||busy||dirty||checking)return;
+    const owner=state.session, path='/api/weekly-minutes/history-draft';
+    const anchor={week:week.week,topic_id:row.topic_id,...identity(row)};
+    const request=async payload=>{
+      checkSessionIdentity(owner,state?.session,path);
+      if(currentWeek()?.week!==week.week)throw Error('已切换周次，请返回原期重新核对。');
+      const result=await api(path,{method:'POST',body:JSON.stringify({...anchor,...payload})},false);
+      checkSessionIdentity(owner,state?.session,path);
+      return result;
+    };
+    checking=true;
+    let data;
+    try{
+      data=await request({action:'list'});
+      if(currentWeek()?.week!==week.week)throw Error('已切换周次，请返回原期重新核对。');
+    }catch(error){checking=false;toast(error.message,true);return}
+    const node=(tag,parent,cls,text)=>{
+      const item=document.createElement(tag);
+      if(cls)item.className=cls;
+      if(text)item.textContent=text;
+      parent.append(item);return item;
+    };
+    const dialog=node('dialog',document.body,'wm-dialog wm-history-draft');
+    dialog.setAttribute('aria-label','历史意见起草');
+    node('h3',dialog,'','历史意见起草');
+    const panel=node('div',dialog,'wm-dialog-body');
+    node('div',panel,'wm-meta',week.week+' 期 · 第 '+row.round+' 轮 · '+row.project);
+    node('p',panel,'wm-hint',row.reminder_conflict ? row.reason : '历史意见只提供写作参考，不重新计票，不改变决议。');
+    const picker=node('select',node('label',panel,'','选择历史意见'));
+    picker.add(new Option('请选择一条意见',''));
+    for(const {ref} of data.sources){
+      const floor=ref.floor?' · 记录在 #'+ref.floor:'';
+      const stamp=ref.at&&Number.isFinite(Date.parse(ref.at)) ? new Date(ref.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+' 北京时间':'';
+      picker.add(new Option('第 '+ref.round+' 轮 · '+ref.author+floor+' · '+stamp,ref.id));
+    }
+    const evidence=node('details',panel,'wm-history');
+    node('summary',evidence,'','查看原意见（已过滤内部备注）');
+    const source=node('div',evidence,'wm-text');
+    const text=node('textarea',node('label',panel,'','补件回复正文（可编辑）'));
+    text.rows=9;text.maxLength=16000;
+    text.placeholder='选择意见后在本地生成初稿，请逐项核对事实、链接和措辞。';
+    const link=node('input',node('label',panel,'','关联本轮「待补充说明」决议'));
+    link.type='checkbox';link.parentElement.hidden=!data.can_link;
+    const mode=node('div',panel,'wm-meta');
+    const scope=()=>{mode.textContent=link.checked?'归入原期本轮补件决议，保存后进入审阅队列。':
+      '独立沟通稿 · 保留原期决议和待办，不占用正式起草名额。'};
+    scope();
+    const foot=node('div',dialog,'wm-footer');
+    const check=node('input',node('label',foot,'','已核对正文可公开，未包含内部意见或未确认的结论'));
+    check.type='checkbox';check.parentElement.prepend(check);link.parentElement.prepend(link);
+    const hint=node('div',foot,'wm-hint');hint.setAttribute('role','status');
+    const controls=node('div',foot,'wm-actions');
+    const cancel=node('button',controls,'','取消');
+    const polish=node('button',controls,'','AI 润色正文');
+    const save=node('button',controls,'primary','保存并入队');
+    let active='',saved=false,working=false,modified=false;
+    function redraw(){
+      picker.disabled=link.disabled=check.disabled=cancel.disabled=working;
+      text.readOnly=working||!active;
+      save.disabled=polish.disabled=working||!active||!text.value.trim()||!check.checked;
+    }
+    function choose(){
+      if(modified&&!confirm('切换意见会替换当前正文，确定继续？')){picker.value=active;return}
+      active=picker.value;
+      const match=data.sources.find(s=>s.ref.id===active);
+      source.textContent=match?.text||'';
+      evidence.hidden=!match;
+      text.value=match?'感谢提交项目材料。为便于继续核对，请补充或说明以下事项。\n\n'+
+        match.points+'\n\n请在原帖回复，方便我们继续评审。':'';
+      check.checked=modified=false;hint.textContent='';redraw();
+    }
+    picker.onchange=choose;
+    const matching=data.sources.filter(s=>String(s.ref.round)===String(fromRound));
+    if(matching.length===1)picker.value=matching[0].ref.id;
+    choose();
+    text.oninput=()=>{modified=true;check.checked=false;redraw()};
+    check.onchange=redraw;
+    link.onchange=()=>{scope();check.checked=false;redraw()};
+    dialog.oncancel=event=>{
+      if(working||(modified&&!confirm('放弃未保存的补件草稿？')))event.preventDefault();
+    };
+    dialog.onclose=()=>{checking=false;dialog.remove()};
+    cancel.onclick=()=>{if(!modified||confirm('放弃未保存的补件草稿？'))dialog.close()};
+    async function submit(action){
+      if(working||!active||!check.checked||saved)return;
+      if(action==='polish'&&!confirm('只把上方正文发给当前 AI 服务润色。请确认没有内部信息。'))return;
+      working=true;redraw();
+      hint.textContent=action==='polish'?'正在润色…':'正在保存…';
+      try{
+        const payload={action,source_id:active,content:text.value,checked:true};
+        if(action==='save')payload.link=link.checked;
+        const result=await request(payload);
+        if(action==='polish'){
+          text.value=result.content;modified=true;check.checked=false;
+          hint.textContent='请重新核对润色结果。未保存、未发布。';return;
+        }
+        saved=true;
+        if(result.linked)selected.delete(row.key);
+        results.delete(row.key);
+        dialog.close();
+        const msg=result.linked?'补件稿已进入审阅队列。':'独立沟通稿已入队，原决议和待办保留。';
+        message.textContent=msg;toast(msg);
+        await refreshRecords('meetings');await loadReviewBadge();
+      }catch(error){
+        if(saved)toast('稿件已保存，请刷新审阅队列。',true);
+        else hint.textContent=error.message+(action==='polish'?' 原文已保留，可直接保存并入队。':'');
+      }finally{working=false;redraw()}
+    }
+    polish.onclick=()=>submit('polish');
+    save.onclick=()=>submit('save');
+    dialog.showModal();
+  }
 
   async function draftOne(week,row,options){
     const selection={week:week.week,minutes_selection:[identity(row)]};

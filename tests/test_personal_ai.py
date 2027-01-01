@@ -1,10 +1,14 @@
 """Member-owned AI settings and request routing, using disposable wallet sessions and fake keys."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 import json
 import threading
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import test_ai_settings_permissions as shared
+from test_cellcat_replay import source_posts
 import test_unified_minutes_ui as ui
 from spark_web import legacy, personal_ai, server
 
@@ -158,6 +162,65 @@ class PersonalAI(PersonalFixture):
             call.assert_called_once()
             self.assertEqual(call.call_args.args[2], "fake-private-key")
         self.assertTrue(self.state("operator")["personal_ai"]["enabled"])
+
+    def test_provider_401_is_scoped_and_does_not_end_any_committee_session(self):
+        with self.app.store.transaction() as db:
+            db.execute("UPDATE users SET role='operator'")
+        team = "fixture-shared-token"
+        self.assertEqual(self.save(dict(provider="kimi", api_key=" Bearer " + team))[0], 200)
+        post = source_posts()[-1]["cooked"]
+        self.assertEqual(len(server.WALLET_BINDINGS), 4)
+        for role, member in server.WALLET_BINDINGS.items():
+            with self.subTest(member=member):
+                own = member in ("xingtianchunyan", "hanssen")
+                token = "fixture-personal-" + role if own else team
+                if own:
+                    self.assertEqual(self.update(dict(self.mine, api_key=" bEaReR  " + token), role=role)[0], 200)
+                err = HTTPError("https://invalid.test", 401, token, {}, BytesIO(post.encode()))
+                with patch("urllib.request.urlopen", side_effect=err) as send, redirect_stderr(StringIO()) as logs:
+                    status, result = self.app.call({"text": post}, path=TRANSLATE, role=role)
+                self.assertEqual(status, 500)
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args[0].get_header("Authorization"), "Bearer " + token)
+                for expected in ("(401)", "Silicon Flow" if own else "Kimi",
+                                 "我的 AI 服务" if own else "共用 AI 服务", "无需重新登录工作台"):
+                    self.assertIn(expected, result["error"])
+                text = json.dumps([result, self.app.store.audit_events()], ensure_ascii=False) + logs.getvalue()
+                self.assertNotIn(token, text)
+                self.assertNotIn("M4 结项验收", text)
+                self.assertEqual(self.state(role)["effective_ai"]["scope"], "personal" if own else "shared")
+
+    def test_existing_prefixed_key_render_and_echo_guard_without_resaving(self):
+        key = "fixture-old-token"
+        self.env.write_text('SPARK_KIMI_API_KEY=" Authorization: Bearer Bearer ' + key + ' "\n')
+        before = self.snapshot()
+        plan = dict(provider="kimi", model="fixture", template_name="进展 · 首次更新提醒",
+                    is_pre_review=False, draft_context={}, stages=[{"prompt": source_posts()[-1]["cooked"]}])
+        with patch("urllib.request.urlopen", side_effect=HTTPError("test", 401, key, {}, BytesIO())) as send:
+            with self.assertRaisesRegex(RuntimeError, "Kimi.*401.*共用 AI 服务") as rejected:
+                server._render_draft(plan)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0].get_header("Authorization"), "Bearer " + key)
+        self.assertNotIn(key, str(rejected.exception))
+        self.assertEqual(before, self.snapshot())
+        for response, success in (("ok", True), (key, False)):
+            body = json.dumps({"choices": [{"message": {"content": response}}]}).encode()
+            with patch("urllib.request.urlopen", return_value=BytesIO(body)):
+                content, error = legacy.tracker_module().call_ai_api("kimi", "Bearer " + key, "test")
+            self.assertEqual(content, "ok" if success else None)
+            self.assertEqual(bool(error), not success)
+            self.assertNotIn(key, str(error))
+
+    def test_invalid_headers_rejected_before_storage_or_network(self):
+        before = self.snapshot()
+        with patch("urllib.request.urlopen") as send:
+            for key in ("Bearer ", "Bearer  Bearer", "bad key", "one\nsecond", "Authorization:"):
+                self.assertEqual(self.save(dict(self.payload, api_key=key))[0], 400)
+                self.assertEqual(self.update(dict(self.mine, api_key=key))[0], 400)
+                self.assertIsNone(legacy.tracker_module().call_ai_api("kimi", key, "test")[0])
+            send.assert_not_called()
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse(self.state("operator")["personal_ai"]["has_key"])
 
 
 class PersonalAIUI(PersonalFixture):

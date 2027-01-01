@@ -1,0 +1,186 @@
+/* Keep the list mounted, including its selected column and scroll containers. */
+.mi-expand-review{color:var(--blue);border-color:var(--accent-line);background:var(--accent-bg)}
+.mi-floating-detail .mi-expand-review,.live-running .mi-expand-review{display:none}
+.shell:has(#view-meeting-items.active .mi-reader){height:100dvh}
+.shell:has(#view-meeting-items.active .mi-reader) main{padding:0 18px 12px;overflow:auto}
+#view-meeting-items:has(.mi-reader)>:not(#miLayout),
+#miLayout:has(.mi-reader) .mi-lists,#miDetail:has(.mi-reader)>:not(#miDetailBody),
+#miDetailBody:has(.mi-reader)>:not(.mi-reader){display:none}
+#miLayout:has(.mi-reader){grid-template-columns:minmax(0,1fr);grid-template-rows:100%;min-height:420px;height:auto;flex:1}
+#miLayout:has(.mi-reader) #miDetail{max-height:none;overflow:hidden;border:none;padding:0;background:none}
+#miDetailBody:has(.mi-reader){height:100%;container-type:inline-size}
+.mi-reader{
+  height:100%;display:flex;flex-direction:column;min-width:0;--reading-size:15px;
+  --reading-pad:16px;line-height:1.6;font-size:14px;text-align:left
+}
+.mi-reader [hidden]{display:none!important}
+.mi-reader :is(button,select,input,textarea){max-width:100%;min-width:0}
+.mi-reader :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.mi-reader button{font-size:13px}
+.mi-reader-top,.mi-read-tools,.mi-read-tabs,.mi-read-bar,.mi-read-byline{
+  display:flex;align-items:center;gap:8px;min-width:0
+}
+.mi-reader-top{gap:10px;padding:5px 0 9px;flex:none}
+.mi-reader-heading{flex:1;min-width:0}
+.mi-reader-heading h2{font-size:17px;line-height:1.4;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mi-reader-period,.mi-read-byline,.mi-reader .muted,.mi-reader-source p,.mi-read-changes{font-size:13px;color:var(--muted)}
+.mi-reader-top button{min-height:36px;padding:6px 10px;white-space:nowrap}
+.mi-reader-todo{
+  display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;flex:none;
+  padding:2px 3px;margin:0 0 7px;max-height:84px;overflow:auto;scrollbar-width:thin
+}
+.mi-reader-todo button span{white-space:nowrap}
+.mi-reader-todo button{display:flex;align-items:center;gap:8px;padding:5px 11px;background:var(--panel);text-align:left}
+.mi-reader-todo button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-bg)}
+.mi-reader-skip:not(:focus){position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%)}
+.mi-reader-todo strong{font-weight:600;color:var(--text)}
+.mi-reader-todo span{font-size:13px;color:var(--muted)}
+.mi-reader-todo .mi-read-open{color:var(--amber)}
+.mi-reader-later{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;padding:6px 10px;border-left:3px solid var(--amber);background:var(--panel2);font-size:13px}
+.mi-reader-later strong{color:var(--text)}
+.mi-reader-later .mi-reader-cites{color:var(--amber)}
+.mi-reader h3.mi-read-pinned{display:flex;justify-content:space-between;gap:8px;color:var(--text)}
+.mi-reader h3.mi-read-pinned :is(a,button){flex:none;white-space:nowrap}
+.mi-reader-article button+a{margin-left:10px}
+.mi-reader-basis details.mi-reader-source{margin:0;border-top:1px solid var(--line)}
+.mi-reader-basis .mi-reader-source summary{color:var(--text);font-size:13px;line-height:1.6}
+/* The 30-second check and a running meeting stay visible while reading. */
+#miDetailBody:has(.mi-reader){display:flex;flex-direction:column}
+#miDetailBody:has(.mi-reader)>.mi-reader{flex:1;min-height:0}
+#miDetailBody:has(.mi-reader)>.mi-focus-changed{display:block;flex:none;margin:0 0 6px;color:var(--amber);font-size:13px}
+#view-meeting-items:has(.mi-reader)>:has(>.live-on:not([hidden]) #liveEnter){display:flex;margin:0 0 6px}
+#view-meeting-items:has(.mi-reader)>:has(>.live-on)>:not(.live-entry){display:none}
+.shell:has(#view-meeting-items.active .mi-reader) .topbar{display:none}
+.shell:has(#view-meeting-items.active .mi-reader) main{padding-top:12px}
+.mi-reader-prompt{padding:0 0 9px;color:var(--blue);font-weight:550;font-size:14px}
+.mi-reader-prompt::before{content:"";display:inline-block;width:7px;height:7px;background:var(--accent);margin:0 9px 2px 2px}
+.mi-reader :is(.mi-reader-size,.mi-read-tabs button)[aria-pressed=true]{
+  color:var(--text);background:var(--accent-bg);border-color:var(--accent-line)
+}
+.mi-read-tabs{display:none}
+.mi-read-grid{
+  flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,28fr) minmax(0,42fr) minmax(320px,30fr);
+  gap:12px;grid-template-rows:100%
+}
+.mi-read-col{display:flex;flex-direction:column;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
+.mi-read-col>h3{margin:0;font-size:14px;padding:6px var(--reading-pad);border-bottom:1px solid var(--line)}
+.mi-read-col>div{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px var(--reading-pad);scrollbar-width:thin}
+.mi-reader-material h3,.mi-reader-basis h3{
+  margin:20px 0 6px;border-top:1px solid var(--line);padding-top:14px;font-size:15px;color:var(--blue)
+}
+.mi-reader-basis h3:first-child{margin-top:0;border:none;padding-top:0}
+.mi-read-byline{flex-wrap:wrap;gap:3px 10px}
+.mi-read-byline strong{font-size:14px;color:var(--text)}
+.mi-read-byline a{margin-left:auto}
+.mi-read-byline .mi-read-warning{flex-basis:100%}
+.mi-reader-basis p,.mi-reader-material p{margin:6px 0 10px}
+.mi-read-warning{color:var(--amber);font-size:13px}
+.mi-reader-source+.mi-reader-source{margin-top:14px}
+.mi-reader-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--reading-size);line-height:1.83}
+.mi-read-large{--reading-size:18px}
+.mi-reader-article{outline:none}
+.mi-reader-article mark{color:var(--accent-ink);background:var(--amber)}
+.mi-reader-article select{margin-bottom:10px}
+.mi-read-related{margin:10px 0;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.mi-read-related .mi-reader-text{color:#e0e1e6;font-size:calc(var(--reading-size) - 1px)}
+.mi-reader :is(summary,.mi-read-link){color:var(--blue);cursor:pointer}
+.mi-reader .mi-read-link{border:none;background:none;padding:2px 3px;font-weight:550;white-space:normal;text-align:left}
+.mi-reader :is(summary,.mi-read-link):hover{text-decoration:underline}
+.mi-reader summary{padding:6px 0}
+.mi-reader details{margin:5px 0}
+.mi-read-bar{
+  align-items:baseline;justify-content:space-between;font-size:13px;flex-wrap:wrap;gap:4px 8px;
+  position:sticky;top:-12px;z-index:1;background:var(--panel);padding:7px 0;margin-top:-7px;border-bottom:1px solid var(--line)
+}
+.mi-reader-material{container-type:size}
+.mi-reader .mi-read-sections{width:90px;padding:5px 4px;font-size:13px;margin-left:auto}
+.mi-read-bar:has(.mi-directory[open]) :is(.mi-read-sections,.mi-reader-home){display:none}
+.mi-directory[open]>div:last-child{max-height:50cqh;overflow:auto;overscroll-behavior:contain}
+.mi-directory .mi-read-tools{margin:0 0 5px}
+.mi-reader .mi-directory summary{padding:4px 0}
+.mi-read-changes[open]{max-height:34cqh;overflow:auto}
+.mi-reader .mi-read-changes{padding-top:3px}
+.mi-read-bar .mi-directory{margin:0;flex:1}
+.mi-directory[open]{flex-basis:100%}
+.mi-reader-home{padding:5px 9px}
+.mi-reader-home:disabled{display:none}
+.mi-read-tools{margin-top:6px}
+.mi-read-tools input{flex:1}
+.mi-read-tools select{width:auto}
+.mi-reader .mi-read-row{
+  display:block;width:100%;text-align:left;padding:9px 6px;background:none;
+  white-space:normal;border:0;border-radius:0;border-bottom:1px solid var(--line)
+}
+.mi-reader .mi-read-row:hover{background:var(--panel2)}
+.mi-read-row strong{color:var(--blue);display:block;margin-bottom:2px}
+.mi-read-row span{font-weight:400;overflow-wrap:anywhere}
+.mi-reader .mi-read-more{margin:10px 0;width:100%}
+.mi-reader .mi-read-changes{margin:0 0 12px}
+.mi-read-changes summary{color:var(--muted)}
+.mi-read-changes[open] summary{color:var(--blue)}
+.mi-reader-write .mi-opinions{display:flex;flex-direction:column;border:0;margin:0;padding:0}
+.mi-reader-write .mi-opinions> *{flex-shrink:0;min-width:0}
+.mi-reader-write .mi-opinions>.panel-head .mi-reload-opinions,.mi-reader-write .mi-opinions>.panel-head h3{display:none}
+.mi-reader-write .mi-opinions>:is(.panel-head,.mi-period,.mi-rounds,.mi-matters,.execution-card,.mi-opinion-week){order:3}
+.mi-reader-write .mi-opinions>.mi-opinion-week{order:2}
+.mi-reader-write .mi-editor-head{margin:0 0 8px;padding-top:0;border:none;order:-2}
+.mi-reader-write .mi-current-vote{order:-1;margin:0 0 8px}
+.mi-reader-write .mi-opinions>.mi-period.mi-check-needed{order:-1;margin:0 0 8px}
+.mi-reader-write .mi-editor-head span{display:none}
+.mi-reader-write :is(button,summary,.mi-editor-meta,.mi-current-vote){font-size:13px}
+.mi-reader :is(button,summary,.mi-read-link){min-height:24px}
+.mi-reader .mi-read-actions{margin:0 0 6px;border-bottom:1px solid var(--line)}
+.mi-reader .mi-read-actions>div{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:8px}
+.mi-reader .mi-read-status:empty{display:none}
+.mi-reader .mi-read-status{color:var(--amber);font-size:13px}
+.mi-reader .mi-read-history{margin:0 0 6px}
+.mi-reader .mi-read-history summary,.mi-reader .mi-read-history p{font-size:13px;overflow-wrap:anywhere}
+.mi-reader-write .mi-note-field textarea{min-height:125px}
+.mi-reader-inline form>label{display:block;margin-bottom:8px}
+.mi-reader-inline form>label select{display:block;width:100%}
+.mi-reader-inline [role=alert]{color:var(--amber)}
+.mi-reader-write .mi-editor-meta{margin:4px 0 8px}
+.mi-reader-write .mi-opinion-list{padding-left:0}
+.mi-reader-write .mi-opinion-list li{list-style:none}
+.mi-reader-write .mi-matter-dialog .actions{display:flex;gap:6px;flex-wrap:wrap}
+@container (max-width:1020px){
+  .mi-read-grid{grid-template-columns:minmax(0,1.28fr) minmax(302px,1fr)}
+  .mi-read-tabs{display:flex;margin-bottom:9px}
+  .mi-read-tabs button{padding:5px 15px}
+  .mi-read-tabs button[data-tab="write"],.mi-reader[data-read="basis"] .mi-read-col[data-tab="material"],
+  .mi-reader[data-read="material"] .mi-read-col[data-tab="basis"]{display:none}
+  .mi-reader{--reading-pad:12px}
+}
+@container (max-width:700px){
+  .mi-read-grid{grid-template-columns:100%}
+  .mi-reader .mi-read-tabs button[data-tab]{display:block;flex:1;padding:6px 2px}
+  .mi-reader[data-tab="write"] .mi-read-col:not([data-tab="write"]),
+  .mi-reader:not([data-tab="write"]) .mi-read-col[data-tab="write"],.mi-read-col>h3{display:none}
+  .mi-reader-top{flex-wrap:wrap;gap:6px}
+  .mi-reader-heading{order:-1;flex-basis:100%}
+  .mi-reader-heading h2{font-size:15px}
+  .mi-reader-top button{flex:1;padding:5px 8px}
+  .mi-reader-todo{max-height:80px}
+  .mi-reader-todo button{padding:4px 8px}
+  .mi-reader-prompt{font-size:13px;padding:0 0 8px}
+  .mi-reader .mi-read-col>div{padding:10px}
+}
+@media(max-width:760px){
+  .shell:has(#view-meeting-items.active .mi-reader) main{padding:0 10px 10px}
+  #miLayout:has(.mi-reader){min-height:515px}
+}
+@media(max-height:590px){
+  #miLayout:has(.mi-reader){min-height:455px}
+  .mi-reader-top{padding:0 0 4px}
+  .mi-reader-heading{display:flex;align-items:baseline;gap:4px}
+  .mi-reader-heading h2{flex:1;min-width:0}
+  .mi-reader-period{font-size:12px}
+  .mi-reader-todo{max-height:45px;margin-bottom:4px;flex-wrap:nowrap}
+  .mi-reader-todo button{flex:none}
+  .mi-reader-prompt{padding-bottom:4px}
+  .mi-read-tabs{margin-bottom:4px}
+  .mi-reader .mi-read-col>div{padding:10px}
+  .mi-reader .mi-read-bar{top:-10px;padding:3px 0;margin-top:-3px}
+}
+/* In the reader this sits in the project actions, not right under the submission. */
+.mi-reader .mi-restart:not([hidden]){display:none}

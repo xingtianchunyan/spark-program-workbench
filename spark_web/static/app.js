@@ -160,6 +160,7 @@ function switchView(name,{snapshot=false}={}){
   if(!availableView(name)||!document.getElementById('view-'+name))return false;
   const current=$('.view.active');
   if(current?.id==='view-review'&&name!=='review'&&!mayLeaveReview())return false;
+  if(name!=='meeting-items')globalThis.SparkReader?.close(false);
   if(current?.id!=='view-'+name)viewRevision++;
   $$('.view').forEach(x=>x.classList.toggle('active',x.id===`view-${name}`));
   syncWorkspaceNav(name);
@@ -3334,6 +3335,7 @@ function updateMiFollow(){
     (miFollowToggle.checked?'等待切换到 Talk 帖子':'已暂停跟随'):'安装或更新扩展后刷新工作台';
   if(miFollowAvailable)talkFollowMessage('subscribe',{enabled:miFollowingTalk()});
   if(!miFollowingTalk())miFollowTopic=null;
+  globalThis.SparkReviewFocus?.schedule();
   renderMiFloorLinks();
 }
 miFollowToggle.onchange=()=>{updateMiFollow();followReviewDraft()};
@@ -3372,6 +3374,7 @@ window.addEventListener('message',event=>{
   if(topic!=null&&(!topic||typeof topic.topicId!=='string'||!/^[1-9]\d{0,14}$/.test(topic.topicId)||
       typeof topic.floor!=='string'||!/^[1-9]\d{0,14}$/.test(topic.floor)))return;
   miFollowTopic=topic||null;
+  globalThis.SparkReviewFocus?.schedule();
   applyMiFollowTopic();
   if(!miFollowTopic)followReviewDraft();
 });
@@ -3425,6 +3428,7 @@ function renderMiFloorLinks(){
   miDetailFloors.hidden=!floors.length;
 }
 function showMiTopicHeader(title,url,floors=[]){
+  globalThis.SparkReader?.detach();
   miDetailDetached.querySelector('.mi-opinion-status')?.remove();
   miDetailTitle.textContent=title;
   miDetailHeader.hidden=!title&&!miDetailWindow;
@@ -3437,7 +3441,7 @@ function showMiTopicHeader(title,url,floors=[]){
 function showMissingCard(key,title,url,message){
   if(miDetailSelection===key)return;
   miDetailSelection=key;
-  for(const key of ['topic','preReview','quick','fromReview'])delete miDetailBody.dataset[key];
+  for(const key of ['topic','preReview','quick','fromReview','reviewOptional'])delete miDetailBody.dataset[key];
   showMiTopicHeader(title,url);
   miDetailBody.textContent=message;
   miDetailPanel.scrollTop=0;
@@ -3559,6 +3563,7 @@ function closeMiDetailWindow(){
 async function openMiDetailWindow(){
   if(miDetailWindow){closeMiDetailWindow();return}
   if(miDetailFloat.disabled)return;
+  globalThis.SparkReader?.close(false);
   reviewFloat.disabled=miDetailFloat.disabled=true;
   setMiDetailWindowStatus('');
   const usePictureInPicture=miPreferPictureInPicture;
@@ -3583,6 +3588,7 @@ async function openMiDetailWindow(){
     const scrollTop=miDetailPanel.scrollTop;
     miDetailWindow=child;
     child.addEventListener('pagehide',()=>restoreMiDetailWindow(child),{once:true});
+    child.addEventListener('focus',()=>globalThis.SparkReviewFocus?.reconnect());
     childDocument.body.append(miDetailPanel);
     miDetailPanel.scrollTop=scrollTop;
     miDetailDetached.hidden=false;
@@ -4089,6 +4095,7 @@ function showPreviousDrafts(root,value,topic,week,primaryId,reuse,restoreMatter)
       const line=[...root.querySelectorAll('.mi-matter')].find(el=>el.dataset.matter===item.id);
       if(line&&!OpinionDrafts.get(OpinionDrafts.key(value.username,topic,week,value.number,subject))){
         shortcut=doc.createElement('button');shortcut.type='button';
+        shortcut.className='mi-recover-matter';
         shortcut.textContent='恢复本项草稿（第 '+round+' 轮）';
         shortcut.onclick=use.onclick;
         line.append(' ',shortcut);
@@ -4250,17 +4257,27 @@ function matterEditor(form,choice,item,own,id,target,topic,week,number,choose,fu
       if(choice)choice.disabled=stale;
       advice?.disable(stale);
       form.querySelector('[type=submit]').disabled=stale;
-      const close=doc.createElement('button');
-      close.type='button';close.textContent='暂存并关闭';
-      close.onclick=()=>dialog.close();
-      close.className='mi-keep-close';dialog.dataset.autosave='1';
-      form.querySelector('.actions .primary').before(close);
-      if(draft)SparkEdits.stage(dialog);
+      if(dialog.matches('dialog')){
+        const close=doc.createElement('button');
+        close.type='button';close.textContent='暂存并关闭';
+        close.onclick=()=>dialog.close();
+        close.className='mi-keep-close';dialog.dataset.autosave='1';
+        form.querySelector('.actions .primary').before(close);
+        if(draft)SparkEdits.stage(dialog);
+      }
       update();
     }
   };
 }
 
+// pending_reviewers also includes independent matters, such as a payment on the same floor.
+function pendingPrimaryReview(value){
+  if(value.closed||value.period_closed)return;
+  for(const round of value.period_reviews||[]){
+    const item=round.items.find(row=>row.username===value.username&&row.needs_review&&row.decision);
+    if(item)return {number:round.number,item};
+  }
+}
 function renderMeetingOpinions(pane,topicId,week){
   let key,draftId,subject,target,compose,prior,reusedRound,stored=true,unknown=false;
   const session={...state?.session};
@@ -4322,6 +4339,8 @@ function renderMeetingOpinions(pane,topicId,week){
     '<ul class="mi-opinion-list" aria-label="委员意见"></ul>';
   pane.append(section);
   const editor=section.querySelector('.mi-own-opinion'),reload=section.querySelector('.mi-reload-opinions');
+  let openMatter;
+  const reader=globalThis.SparkReader?.bind(pane,section,topicId,week,(item,host)=>openMatter?.(item,host));
   const save=section.querySelector('.mi-save-opinion'),status=section.querySelector('.mi-opinion-status');
   const discard=section.querySelector('.mi-discard-opinion');
   const restore=section.querySelector('.mi-restore-opinion'),keep=section.querySelector('.mi-keep-opinion');
@@ -4348,11 +4367,13 @@ function renderMeetingOpinions(pane,topicId,week){
   const stale=()=>moved()||editBase.material!==saved.material||Boolean(editBase.requiresVote)!==Boolean(saved.requiresVote);
   const sameVote=(a,b)=>a.decision===b.decision&&a.budget===b.budget&&a.basis===b.basis;
   const matchesSaved=edit=>edit.note.trim()===saved.note.trim()&&sameVote(edit,saved);
+  let checkPending=false;
+  const needsMaterials=value=>value.suspended||value.materials?.pending===true||checkPending;
   // The server keeps the effective vote, inherited or not, on a note-only update.
   const sameBallot=()=>!requiresVote&&(!canVote||sameVote(saved,{
     decision:ownDecision,budget:proposed(),basis:proposed()?partial?.basis()||'':''
   }));
-  function setStatus(message=''){
+  function setStatus(message='',nearActions=false){
     // The sidebar checks this exact text before navigating away, even during a request.
     SparkEdits.sync();
     const dirty=meetingOpinionEdits.has(key);
@@ -4361,6 +4382,7 @@ function renderMeetingOpinions(pane,topicId,week){
     status.textContent=dirty?'尚未提交':message;
     if(miDetailWindow)syncDetachedOpinionStatus();
     notice.textContent=(dirty&&message)||conflict;
+    reader?.status(message||conflict,nearActions);
     notice.hidden=!notice.textContent;
   }
   discard.onclick=restore.onclick=()=>{
@@ -4456,10 +4478,11 @@ function renderMeetingOpinions(pane,topicId,week){
     ownDecision=lean.checked?rules.options[base].choice:base;stageBallot();
   };
   function controls(){
+    reader?.lock(busy,loaded);
     reload.disabled=busy;editor.disabled=busy||!loaded||context.closed;
     editor.readOnly=Boolean(context.period_closed||unknown);
     sceneControls?.(editor.disabled);
-    const blocked=Boolean(conflict)||stale()||context.materials?.pending===true||context.suspended||editor.readOnly;
+    const blocked=Boolean(conflict)||stale()||needsMaterials(context)||editor.readOnly;
     restart.disabled=busy||!loaded||blocked;
     comparison.hidden=!stale()||Boolean(conflict);
     keep.hidden=editBase.scene!==saved.scene;
@@ -4579,6 +4602,7 @@ function renderMeetingOpinions(pane,topicId,week){
       if(m.observed_at)line.append(' · 采集于 '+fmtDate(m.observed_at));
       if(m.reason)line.append(' · '+m.reason);
       const checked=value.topic_check;
+      if(m.pending||m.awaiting_sync||checked&&checked.outcome!=='updated')box.classList.add('mi-check-needed');
       const legacy=!Object.hasOwn(value,'can_check_topic')&&value.can_refresh_topic;
       if((value.can_check_topic||legacy)&&!value.closed&&!value.archived&&!value.period_closed&&
          pane.dataset.quick!=='false'&&!globalThis.SparkMeeting?.locked()){
@@ -4586,9 +4610,9 @@ function renderMeetingOpinions(pane,topicId,week){
           sameSessionIdentity(session,state.session)&&!globalThis.SparkMeeting?.locked();
         // Pending materials block submission. A draft that is already safe in
         // this tab must not also block the check that unlocks the editor.
-        const keepDraft=legacy||value.suspended||value.materials?.pending;
+        const keepDraft=()=>legacy||needsMaterials(value)||Boolean(conflict);
         const editing=()=>!OpinionDrafts.stored()||globalThis.SparkVoice?.busy()||
-          (meetingOpinionEdits.has(key)?!keepDraft||!stored:editor.value!==saved.note)||
+          (meetingOpinionEdits.has(key)?!keepDraft()||!stored:editor.value!==saved.note)||
           section.querySelector('.sv-polish:disabled,.sv-result:not([hidden])')||
           section.ownerDocument.querySelector('.mi-matter-dialog[open]');
         const action=(label,adopt)=>{
@@ -4597,7 +4621,7 @@ function renderMeetingOpinions(pane,topicId,week){
           button.onclick=async()=>{
             if(busy)return;
             if(!current())return setStatus('项目或身份已变化，请重新打开项目。');
-            if(editing())return setStatus('有未提交内容，请先保留输入并核对意见。');
+            if(editing())return setStatus('有未提交内容，请先保留输入并核对意见。',true);
             if(adopt&&!section.ownerDocument.defaultView.confirm(reviewWeekLabel(week)+' · 项目 #'+topicId+
                 '，确认采用本项目材料？依据变化可能影响其他委员计票，原意见保留，相关表态需本人复核。'+
                 (meetingOpinionEdits.has(key)?'草稿保留在本标签页，更新后请核对材料和表态。':'')))return;
@@ -4633,6 +4657,11 @@ function renderMeetingOpinions(pane,topicId,week){
         }
       }
       box.append(line);
+    }
+    if(value.execution?.reminder_conflict){
+      const hint=doc.createElement('p');hint.className='wm-hint';
+      hint.textContent=value.execution.reminder_conflict;
+      box.append(hint);
     }
     if(value.period_closed||value.suspended){
       const hint=doc.createElement('p');hint.className='wm-hint';
@@ -4674,6 +4703,7 @@ function renderMeetingOpinions(pane,topicId,week){
   // additional matter is submitted separately against its own revision.
   const supportsMatter=item=>['progress','milestone','final','payment','extension','scope','question'].includes(item.kind);
   function showMatters(value,anchor){
+    openMatter=null;
     const old=section.querySelector('.mi-matters'),expanded=old?.open;
     old?.remove();
     const data=value.matters;
@@ -4756,7 +4786,9 @@ function renderMeetingOpinions(pane,topicId,week){
       const supported=supportsMatter(item);
       if(!supported&&!item.primary)row.append(' · 暂不支持此事项，请刷新后核对。');
       if(writable&&supported&&!item.primary&&!item.read_only){
-        if(data.can_vote||data.can_comment)action(row,data.can_vote?'评审此项':'对此项留言',()=>edit('vote',item));
+        if(data.can_vote||data.can_comment)action(row,data.can_vote?'评审此项':'对此项留言',()=>{
+          if(!reader?.choose(item.id))edit('vote',item);
+        });
         if(data.can_merge&&item.merge_targets?.length)action(row,'预览归并',()=>edit('merge',item));
       }
       box.append(row);
@@ -4778,7 +4810,12 @@ function renderMeetingOpinions(pane,topicId,week){
     }
     if(writable&&data.can_propose&&data.floors?.length)action(box,'补充评审事项',()=>edit('propose'));
 
-    return writable&&(data.can_vote||data.can_comment)?restoreMatter:null;
+    if(!writable||!(data.can_vote||data.can_comment))return null;
+    openMatter=(item,host)=>{
+      if(context===value&&!item.primary&&!item.read_only&&supportsMatter(item)&&!globalThis.SparkMeeting?.locked())
+        return edit('vote',item,host);
+    };
+    return restoreMatter;
 
     // A new primary round does not necessarily change an independent matter.
     // Move an exact-version draft only at the author's request, never across subjects.
@@ -4791,16 +4828,16 @@ function renderMeetingOpinions(pane,topicId,week){
       const moved=OpinionDrafts.set(next,draft);
       if(moved)OpinionDrafts.set(id,null);
       box.open=true;
-      edit('vote',item);
+      if(!reader?.choose(item.id))edit('vote',item);
       return moved;
     }
-    function edit(type,item){
+    function edit(type,item,host){
       const doc=section.ownerDocument;
-      const dialog=doc.createElement('dialog'),form=doc.createElement('form');
-      dialog.className='comment-dialog live-dialog mi-matter-dialog';
+      const dialog=doc.createElement(host?'div':'dialog'),form=doc.createElement('form');
+      dialog.className=host?'mi-matter-dialog mi-reader-inline':'comment-dialog live-dialog mi-matter-dialog';
       const title=type==='propose'?'补充评审事项':type==='merge'?'预览归并':'评审此项';
       dialog.setAttribute('aria-label',title);
-      dialog.innerHTML='<h3>'+title+'</h3>';
+      if(!host)dialog.innerHTML='<h3>'+title+'</h3>';
       if(type!=='vote')dialog.append(reviewWeekLabel(week)+' · 项目 #'+topicId+(item?' · '+label(item):''));
       dialog.append(form);
       const choose=(text,options,optional=false)=>{
@@ -4837,11 +4874,14 @@ function renderMeetingOpinions(pane,topicId,week){
       form.insertAdjacentHTML('beforeend','<p role="alert"></p><div class="actions">'+
         '<button type="button" class="live-cancel">取消</button><button class="primary" type="submit">'+
         (type==='merge'?'确认归并':type==='propose'?'添加事项':'提交本项意见')+'</button></div>');
-      form.querySelector('.live-cancel').onclick=()=>{writing?.discard();dialog.close()};
+      form.querySelector('.live-cancel').onclick=()=>{
+        if(host&&!doc.defaultView.confirm('丢弃本事项未提交的草稿？'))return;
+        writing?.discard();
+        if(host)reader.resetEditor();else dialog.close();
+      };
       if(writing)form.querySelector('.live-cancel').textContent='丢弃草稿';
       dialog.oncancel=event=>{if(busy)event.preventDefault()};
-      dialog.onclose=()=>{
-        dialog.remove();
+      const refreshMarker=()=>{
         if(writing){
           const row=[...box.querySelectorAll('.mi-matter')].find(row=>row.dataset.matter===item.id);
           if(row)markDraft(item,row);
@@ -4849,7 +4889,7 @@ function renderMeetingOpinions(pane,topicId,week){
       };
       form.onsubmit=event=>{
         event.preventDefault();
-        if(form.querySelector('[type=submit]').disabled)return;
+        if(!form.isConnected||form.querySelector('[type=submit]').disabled)return;
         const request=payload();
         if(!request)return;
         if(type==='vote'&&!request.decision&&!request.note.trim()){
@@ -4862,6 +4902,13 @@ function renderMeetingOpinions(pane,topicId,week){
         if(request.suggested_amount===''&&!doc.defaultView.confirm('撤回本人原建议金额并提交本次意见？'))return;
         submit(request,dialog);
       };
+      const restoreFocus=globalThis.SparkReviewFocus?.select(item?.id||'');
+      if(host){
+        host.append(dialog);
+        writing.init(dialog);
+        return ()=>{restoreFocus?.();refreshMarker()};
+      }
+      dialog.onclose=()=>{dialog.remove();restoreFocus?.();refreshMarker()};
       doc.body.append(dialog);dialog.showModal();
       writing?.init(dialog);
     }
@@ -4870,6 +4917,11 @@ function renderMeetingOpinions(pane,topicId,week){
       let stopped=false;
       const warn=(message,stop=false)=>{
         if(!dialog)return setStatus(message);
+        if(!dialog.isConnected){
+          if(sameSessionIdentity(session,state?.session))
+            toast('项目 #'+topicId+' 的事项尚未确认提交。草稿已保留，请回到原项目刷新意见。',true);
+          return;
+        }
         dialog.querySelector('[role=alert]').textContent=message;
         if(stop){stopped=true;dialog.querySelector('[type=submit]').disabled=true}
       };
@@ -4891,17 +4943,20 @@ function renderMeetingOpinions(pane,topicId,week){
         const voted=request.action==='vote'&&data.items.find(item=>item.id===request.id);
         const submitted=voted&&result.matters?.items?.find(item=>item.id===request.id);
         if(ownReview(submitted))OpinionDrafts.set(draftKey(voted),null);
-        dialog?.close();show(result,revision);
+        dialog?.close?.();show(result,revision);
         if(submitted){
           const row=[...section.querySelectorAll('.mi-matter')].find(row=>row.dataset.matter===voted.id);
-          if(row)opinionReceipt(row,label(voted),ownReview(voted),ownReview(submitted));
+          const receipt=reader?.receiptFor(voted.id)||row;
+          if(receipt)opinionReceipt(receipt,label(voted),ownReview(voted),ownReview(submitted));
+          reader?.next(receipt?.querySelector('.mi-opinion-receipt'));
         }
-        setStatus({propose:'已补充事项，请单独评审',vote:'本项意见已提交',merge:'已归并，原票未转投',discover:'已核对申请人楼层',
+        setStatus(voted?label(voted)+' 的意见已提交':{propose:'已补充事项，请单独评审',merge:'已归并，原票未转投',discover:'已核对申请人楼层',
           dismiss_question:'已标记问题误报，可撤销',restore_question:'已恢复问题提醒'}[request.action]);
         refreshRecords('meeting-items');
       }catch(error){
         const stale=error.sessionChanged||[401,403,409].includes(error.status);
-        warn(submitError(error,request.action==='vote'&&dialog),stale);
+        if(stale&&dialog?.matches('.mi-reader-inline')&&dialog.isConnected)reader?.failed(error);
+        warn(submitError(error,request.action==='vote'&&dialog?.matches('dialog')),stale);
       }finally{
         fields.forEach(field=>field.disabled=stopped&&field.type==='submit');
         busy=false;controls();
@@ -4910,17 +4965,28 @@ function renderMeetingOpinions(pane,topicId,week){
   }
   function showHistory(value){
     section.querySelector('.mi-rounds')?.remove();
+    section.querySelector('.mi-last-own')?.remove();
     if(!['pending','in_progress'].includes(value.bucket))return;
-    const rounds=new Map();
+    const rounds=new Map(),current=new Map();
     for(const r of state?.records||[]){
       if(r.topic_id!==topicId||r.week>week)continue;
       for(const old of r.past_rounds||[]){
-        if(old.bucket===value.bucket)rounds.set(old.number,old);
+        if(old.bucket===value.bucket){
+          rounds.set(old.number,old);
+          if(r.week===week&&old.number<value.number)current.set(old.number,old);
+        }
       }
       if(r.phase===value.bucket&&r.round_number<value.number&&r.opinions?.length&&!rounds.has(r.round_number))
         rounds.set(r.round_number,{items:r.opinions,floor:r.current_floor,reason:reviewWeekLabel(r.week)});
     }
     if(!rounds.size)return;
+    // My own words from the last round belong next to the editor, not below the page.
+    const own=[...current].sort((a,b)=>b[0]-a[0]).map(([n,old])=>[n,old.items.find(i=>i.username===value.username)]).find(r=>r[1]);
+    if(own&&!value.items?.some(i=>i.username===value.username)&&!pendingPrimaryReview(value)){
+      const line=document.createElement('p'),note=own[1].note||'';line.className='mi-last-own muted pre-wrap';
+      line.textContent='你在第 '+own[0]+' 轮的意见 · '+voteLabel(own[1],'仅留言')+(note?'\n'+note.slice(0,160)+(note.length>160?'…':''):'');
+      section.querySelector('.mi-current-vote').before(line);
+    }
     const history=document.createElement('details'),summary=document.createElement('summary');
     history.className='mi-rounds';summary.textContent='历次快速评审 · '+rounds.size+' 轮';
     history.append(summary);
@@ -4943,11 +5009,17 @@ function renderMeetingOpinions(pane,topicId,week){
     section.dataset.materialVersion=value.materials?.version||'';
     section.dataset.round=String(value.number);
     section.dataset.scene=value.execution?.scene||value.bucket||'';
+    globalThis.SparkReviewFocus?.reviewed(section);
     if(key&&context.number!==value.number)meetingOpinionEdits.delete(key);
     key=JSON.stringify([value.username,week,topicId,value.number]);
     const quick=['pending','in_progress'].includes(value.bucket);
     section.querySelector('h3').textContent=quick?'委员会快速评审':'委员会会前意见';
     showHistory(value);
+    // Reloading opinions alone does not adopt a preview. Keep only the hold
+    // for this editor and basis, never the preview text or its approval token.
+    checkPending=value.topic_check?value.topic_check.outcome==='review':
+      checkPending&&value.username===context.username&&value.number===context.number&&
+      value.materials?.basis_floor===context.materials?.basis_floor&&value.materials?.version===context.materials?.version;
     context=value;restart.hidden=value.period_closed||!value.can_restart||globalThis.SparkMeeting?.locked();
     const weekLine=section.querySelector('.mi-opinion-week');
     weekLine.replaceChildren();
@@ -5012,8 +5084,9 @@ function renderMeetingOpinions(pane,topicId,week){
     jump.lastChild.hidden=!others;
     jump.lastChild.textContent='其他事项 · '+others+(globalThis.SparkMeeting?.locked()?'（会后评审）':'');
     const current=section.querySelector('.mi-current-vote');
-    const pendingMaterials=value.suspended||value.materials?.pending;
+    const pendingMaterials=needsMaterials(value);
     const mustReview=requiresVote||own?.needs_review;
+    const previous=!own?.decision&&pendingPrimaryReview(value);
     current.textContent=unknown?'暂不支持此评审场景，请刷新后核对。':
       pendingMaterials&&!value.period_closed&&!value.closed?
         '主事项材料待核对。可以先写，更新材料后再提交。'+(own?.decision&&value.suspended?'你的原票暂不计入。':'')+
@@ -5024,6 +5097,8 @@ function renderMeetingOpinions(pane,topicId,week){
               '请在上方点「检查本项目更新」。'):
           !Object.hasOwn(value,'can_check_topic')&&value.can_refresh_topic&&value.materials?'请在上方点「更新本项目材料」。':
           '可在会议页点「更新已知项目的跟帖」批量更新，或请联络员更新。完成后点「刷新意见」核对。'):
+      previous?(own?.note?'留言已提交，':'')+'本项待你复核。第 '+previous.number+' 轮你选择了「'+
+        voteLabel(previous.item)+'」，旧票不计入本轮。请核对材料后重新表态。'+(previous.item.note?'\n当时的留言：'+previous.item.note:''):
       own?(mustReview?'原票待复核 · ':own.origin_week?'沿用 '+reviewWeekLabel(own.origin_week)+' · ':'已提交 · ')+
         voteLabel(own,'仅留言')+(requiresVote?'。请核对材料后重新表态，补留言不能代替复核。':
           own.decision&&own.origin_week&&!mustReview?'。只补留言会保留这个表态。':''):'';
@@ -5069,7 +5144,9 @@ function renderMeetingOpinions(pane,topicId,week){
     globalThis.SparkVoice?.attachOpinion({section,editor,topicId,week,key,value:value.period_closed?{...value,closed:true}:value});
     renderBallot();
     tally.hidden=!Object.keys(value.votes||{}).length;
-    tally.textContent='已提交 · '+tallyLabel(value)+(value.majority?' ｜ 多数意见 · '+value.majority:
+    const carried=value.items.some(row=>row.origin_week&&row.decision);
+    const tallySource=carried?(value.warning&&!value.closed?'票数含待复核的沿用票':'票数含沿用票'):'已提交';
+    tally.textContent=tallySource+' · '+tallyLabel(value)+(value.majority?' ｜ 多数意见 · '+value.majority:
       Object.keys(value.votes||{}).length>1?' ｜ 待讨论':' ｜ 未达两票');
     list.replaceChildren();
     for(const item of value.items){
@@ -5087,6 +5164,7 @@ function renderMeetingOpinions(pane,topicId,week){
       empty.textContent=value.period_reviews?.length||value.matters?.items?.length?'主事项尚无新意见':'暂无委员意见';
       list.append(empty);
     }
+    reader?.update(value);
   };
   async function loadOpinions(){
     busy=true;setStatus('读取中…');controls();
@@ -5094,9 +5172,13 @@ function renderMeetingOpinions(pane,topicId,week){
       const revision=agreementSlot?.dataset.revision;
       const query=new URLSearchParams({topic_id:topicId,week});
       const value=await api('/api/meeting-items/opinions?'+query);
-      if(meetingOpinionEdits.has(key)&&(value.closed||value.number!==context.number||value.username!==context.username)){
+      if(!sameSessionIdentity(session,state.session)||context.username&&value.username!==context.username||
+          session.committee_member===true&&value.username!==forumMember(session)){
+        throw Object.assign(Error('登录身份已变化，请先复制未提交的文字，再刷新工作台。'),{sessionChanged:true});
+      }
+      if(meetingOpinionEdits.has(key)&&(value.closed||value.number!==context.number)){
         if(!section.isConnected)return;
-        const reason=value.closed?'本轮已发布':value.username!==context.username?'登录身份已变化':'评审轮次已变化';
+        const reason=value.closed?'本轮已发布':'评审轮次已变化';
         if(!section.ownerDocument.defaultView.confirm(reason+'。原草稿仅在原账号下保留，可在编辑框上方查看，表态需重选。现在刷新？')){
           conflict=reason+'。请先复制未提交的内容，再刷新意见。';
           setStatus();
@@ -5108,7 +5190,7 @@ function renderMeetingOpinions(pane,topicId,week){
       if(context.number&&context.number!==value.number)await refreshRecords('meeting-items');
       show(value,revision);
       loaded=true;setStatus();
-    }catch(error){loaded=false;setStatus(error.message)}
+    }catch(error){loaded=false;setStatus(error.message);reader?.failed(error)}
     finally{busy=false;controls()}
   }
   async function saveOpinion(){
@@ -5156,9 +5238,14 @@ function renderMeetingOpinions(pane,topicId,week){
         setStatus(meetingOpinionEdits.has(key)?'':'已提交');
         opinionReceipt(save.parentElement,target,before,prior);
         const receipt=save.parentElement.querySelector('.mi-opinion-receipt');
-        if(receipt&&!jump.lastChild.hidden&&!globalThis.SparkMeeting?.locked()){
+        if(receipt&&noteOnly&&!prior?.needs_review&&
+           (prior?.origin_week&&value.warning||!prior?.decision&&pendingPrimaryReview(value)))
+          receipt.append(' · 本项仍待你复核');
+        if(receipt&&!reader?.next(receipt)&&!jump.lastChild.hidden&&!globalThis.SparkMeeting?.locked()){
           const next=receipt.ownerDocument.createElement('button');
-          next.type='button';next.textContent='查看其他事项';next.onclick=()=>jump.lastChild.click();
+          next.type='button';next.textContent='查看其他事项';next.onclick=()=>{
+            if(!reader?.choose())jump.lastChild.click();
+          };
           receipt.append(' ',next);
         }
       }
@@ -5213,7 +5300,9 @@ function showMiDetail(item,label,weekly,taskDetail){
   pane.replaceChildren();
   const preReview=label===MEETING_BUCKET_LABELS.pre_review,topicId=item.post_id||item.topic_id;
   pane.dataset.topic=String(topicId);
+  globalThis.SparkReviewFocus?.attach(String(topicId),miDetailWeek(item));
   pane.dataset.fromReview=String(Boolean(item.fromReview));
+  pane.dataset.reviewOptional=String(Boolean(item.review_optional??recordFor(topicId,miDetailWeek(item))?.review_optional));
   setMiDetailWindowStatus('');
   pane.dataset.quick=String(!item.archived&&!item.fromReview);
   pane.dataset.preReview=String(preReview);

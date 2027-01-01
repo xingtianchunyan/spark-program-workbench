@@ -1426,6 +1426,15 @@
       if (!prior && options.canEdit && row.confirmable && !row.reopen_required) {
         action.append(button('wm-confirm', '核对', () => confirmDialog(row, context, options)));
       }
+      const target = row.past_round ? rows.find(other => other.topic_id === row.topic_id && !other.past_round) : row;
+      if (options.canEdit && options.canDraft && options.onHistory && target?.history_available &&
+          (!row.past_round || context.items.some(item => item.note))) {
+        const use = button('wm-use-history',row.past_round ? '选用意见' : '历史意见起草',
+          () => options.onHistory(target, row.past_round ? row.round : ''));
+        use.title = '选择同一项目的历史意见拟补件稿，原票和计票不变';
+        use.setAttribute('aria-haspopup','dialog');
+        action.append(use);
+      }
       for (const control of action.children) control.disabled = busy;
       grid.append(select, project, decision, note, status, action);
       article.append(grid);

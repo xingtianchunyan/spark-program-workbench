@@ -811,8 +811,17 @@ def save_data(data):
 
 def call_ai_api(provider, api_key, prompt, model=None, timeout=90):
     """调用 AI API 生成回复。支持 Kimi 和 Silicon Flow。"""
+    from spark_web import personal_ai
+    if provider not in ("siliconflow", "kimi"):
+        return None, "请选择有效的 AI 服务商"
     if not api_key:
         return None, "API Key 未设置"
+    # Existing configurations may already include a header. Also check the
+    # normalized token (without the prefix) when rejecting a provider echo.
+    try:
+        api_key = personal_ai.normalize_api_key(api_key)
+    except ValueError as exc:
+        return None, str(exc)
     
     if provider == "siliconflow":
         base_url = "https://api.siliconflow.cn/v1/chat/completions"
@@ -851,6 +860,11 @@ def call_ai_api(provider, api_key, prompt, model=None, timeout=90):
         return content, None
     except urllib.error.HTTPError as e:
         # Provider error bodies can contain the API key. Never persist or display them.
+        if e.code == 401:
+            service = "Kimi" if provider == "kimi" else "Silicon Flow"
+            section = "我的 AI 服务" if personal_ai.credentials() else "共用 AI 服务"
+            return None, (f"{service} AI 认证失败 (401)。请到「更多 → 设置 → {section}」核对该服务商的密钥。"
+                          "无需重新登录工作台。")
         return None, f"API 错误 ({e.code})，请检查当前密钥、模型与额度"
     except (TimeoutError, socket.timeout):
         return None, (f"请求超时（{timeout} 秒无响应）。AI 生成较慢，"

@@ -1,5 +1,26 @@
 """Connect observed forum events and locked grants to a single active round."""
+import re
+
 from . import agenda_rounds, execution_decisions, execution_scenes
+
+
+_TALK_FLOOR = re.compile(
+    r"https?://talk\.nervos\.org/t/(?:[^/\s?#]+/)?([0-9]{1,15})/([0-9]{1,15})(?![a-z0-9_-])", re.I)
+
+
+def _unverified_link(conn, topic, basis, note):
+    """An explicit link can prompt a check, not adopt a post or retarget a vote."""
+    floors = [n for key, n in _TALK_FLOOR.findall(note) if key == str(topic) and basis and int(n) > basis]
+    if not floors:
+        return
+    from . import forum_intake
+    posts = forum_intake.read(conn, topic).get("posts", {})
+    owner = posts.get("1", {}).get("username", "").casefold()
+    for floor in floors:
+        # A verified committee reply or community comment is not a new applicant submission.
+        author = posts.get(floor, {}).get("username", "").casefold()
+        if not owner or not author or author == owner:
+            return floor
 
 
 def _target_warning(info, signal):
@@ -51,6 +72,10 @@ def describe(conn, topic, week, *, meetings=None, overview=None, current_week=No
                   scenes=execution_scenes.SCENES, choices=execution_scenes.SCENES[scene],
                   warning=" · ".join(filter(None, [signal.get("warning"), funds.get("warning"),
                                                    _target_warning(info, signal)])))
+    # The generic warning also controls grant editing. Keep this ballot check separate.
+    if scene == "progress" and suggested in ("final", "milestone") and result.get("request_floor"):
+        kind = "最终" if suggested == "final" else "阶段"
+        result["reminder_conflict"] = f"第 {result['request_floor']} 楼有{kind}验收申请，与日常催更不一致，请核对评审事项"
     # Keep the saved review scene for history, without reopening a published final decision.
     if signal.get("terminal"):
         result.update(quiet=True, needs_reply=False, waiting=False, recommendation="")
@@ -97,7 +122,7 @@ def set_scene(conn, topic, week, info, scene, actor, now, *, asynchronous=False)
     return info["number"]
 
 
-def vote(conn, topic, week, info, username, decision, scene, budget, budget_basis=""):
+def vote(conn, topic, week, info, username, decision, scene, budget, budget_basis="", *, note=""):
     from .storage import ReviewConflict
     if not isinstance(scene, str) or not isinstance(budget, str):
         raise ValueError("请核对本次事项和金额")
@@ -118,6 +143,13 @@ def vote(conn, topic, week, info, username, decision, scene, budget, budget_basi
         raise ReviewConflict("本轮已有旧版表态，请由主持人确认评审事项后重新表决")
     if scene != current["scene"]:
         raise ReviewConflict("评审事项已变化，请刷新后再提交")
+    if scene == "progress" and decision == "提醒更新":
+        if conflict := current.get("reminder_conflict"):
+            raise ReviewConflict(conflict + "。未提交，原表态保留。")
+        basis = info.get("floor")
+        if floor := _unverified_link(conn, topic, basis, note):
+            raise ReviewConflict(f"评审依据为第 {basis} 楼，意见引用第 {floor} 楼。"
+                                 "请先检查本项目更新并核对评审事项。未提交，原表态保留。")
     if decision and decision not in execution_scenes.SCENES[scene]:
         raise ValueError("表态与本次评审事项不一致")
     if budget and (decision not in ("通过评审", "关停并部分拨款", "部分通过并结项")
