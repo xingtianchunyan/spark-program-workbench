@@ -77,6 +77,7 @@
   function draw(){
     const active=joinedHere(), host=isHost(), talk=discussing();
     entry.hidden=!!active;strip.hidden=!active;mini.hidden=!active;
+    entry.classList.toggle('live-on',Boolean(room?.active));
     enter.disabled=opening||unbound||!signedIn()||(!room&&!warned);
     text(enter,!room?'会议模式':room.active?(room.host===room.member?'继续主持':'加入会议'):'会议模式');
     auto.parentElement.hidden=room?.member!==liaison||room?.active;
@@ -684,7 +685,7 @@
   });
   window.addEventListener('pagehide',()=>{clearTimeout(timer);epoch++});
   window.addEventListener('pageshow',()=>schedule(0));
-  enter.onclick=enterMeeting;
+  enter.onclick=()=>{globalThis.SparkReader?.close(false);enterMeeting()};
   function opinionGuard(topic,week,number,own){
     if(!discussing())return {};
     if(room.week!==week||String(room.current.topic_id)!==topic||room.current.number!==number)
