@@ -17,23 +17,30 @@ ROOT = Path(__file__).resolve().parents[1]
 # This additional profile verifies the standalone runtime and its compatibility
 # with existing committee workflows. Always run the complete default suite too.
 DETACHED = (
+    "evidence_reviews", "evidence_store", "evidence_links", "evidence_business",
+    "receipt_retry", "treasury_review", "treasury_html", "treasury_attribution",
+    "source_archive", "source_chain", "source_compare", "source_facts", "source_talk", "source_payments",
     "independent_continuity", "fund_ledger", "ledger_proof", "ledger_import",
     "fund_delta", "fund_dispositions", "fund_increment", "execution_receipts",
     "history_reconciliation", "history_store", "fund_registry", "fund_review", "fund_review_http",
-    "fund_query", "fund_query_http",
+    "fund_query", "fund_query_http", "history_query", "history_query_http",
     "standalone_core", "standalone_launcher", "standalone_tasks", "tracking_review_http",
     "terminal_followup", "execution_minutes_v230", "detached_runtime", "notion_off_scan", "forum_intake", "decision_store",
     "decision_audit", "backup_recovery", "mcp_timeline", "committee_contract",
     "committee_payment_followup", "meeting_demo", "review_publication",
     "meeting_integrity", "minutes_authority", "personal_ai", "committee_tasks_frontend",
     "personal_ai_routing", "ai_connections", "ai_providers_ui", "ai_settings_permissions", "ai_transport",
-    "live_meeting", "review_queue_identity", "review_compare_ui", "review_references_ui", "review_reader_ui",
-    "cellcat_replay", "ballot_provenance", "week_material_baseline", "safe_material_refresh",
-    "matters_replay", "matter_note_integration", "history_drafts", "review_topic_refresh", "review_matters_ui", "payment_advice",
-    "question_marks", "request_context", "review_cutover", "opinion_budget",
-    "opinion_editor_ui", "opinion_draft_safety_ui", "review_pilot",
-    "review_focus", "review_thread", "review_evidence",
-    "reference_text", "review_references", "review_cross_week",
+    "live_meeting", "review_queue_identity", "clarification_api", "decision_guard",
+    "cellcat_replay", "ballot_provenance", "week_material_baseline", "safe_material_refresh", "matters_replay", "matter_note_integration", "history_drafts", "pr2_contract", "review_cross_week", "review_format", "review_format_http", "review_clauses", "request_rehearsal", "review_topic_refresh",
+    "stage_consistency", "stage_consistency_ui",
+    "grant_history", "funds_summary", "public_receipts", "funds_summary_ui", "history_coverage",
+    "lifecycle_migration", "lifecycle_reviews", "lifecycle_replay", "project_lifecycle", "project_lifecycle_ui",
+    "review_focus", "review_focus_ui", "mcp_review_focus",
+    "review_deadlines", "review_matters_ui", "talk_follow_ui",
+    "increment_journal", "increment_sources", "increment_timeline", "increment_wallet",
+    "increment_tasks", "increment_outcomes",
+    "evidence_increment", "review_evidence", "review_opening", "reference_text", "review_references",
+    "review_thread", "question_marks", "request_context", "payment_advice",
 )
 
 
@@ -47,14 +54,10 @@ ARCHIVE_FIXTURES = frozenset({
 })
 
 
-_REPLAY = {"ai_transport", "ai_connections", "ai_providers_ui", "history_drafts", "personal_ai",
-    "cellcat_replay", "ballot_provenance", "week_material_baseline", "safe_material_refresh",
-    "matters_replay", "matter_note_integration", "review_topic_refresh", "review_matters_ui", "payment_advice",
-    "question_marks", "request_context", "review_cutover", "opinion_budget",
-    "opinion_editor_ui", "opinion_draft_safety_ui", "review_pilot",
-    "review_focus", "review_thread", "review_evidence",
-    "reference_text", "review_references", "review_cross_week",
-}
+_REPLAY = {"clarification_api", "ai_transport", "ai_connections", "ai_providers_ui", "history_drafts", "personal_ai", "cellcat_replay", "ballot_provenance", "week_material_baseline", "safe_material_refresh", "matters_replay", "matter_note_integration", "pr2_contract", "review_cross_week", "review_format", "review_format_http", "review_clauses", "request_rehearsal", "mcp_review_focus", "review_thread", "review_focus",
+           "lifecycle_replay", "question_marks", "payment_advice", "stage_consistency",
+           "reference_text", "review_references", "review_evidence", "evidence_increment",
+           "increment_sources", "increment_journal", "increment_timeline", "increment_tasks", "increment_outcomes"}
 
 
 def _windows(public_sources, folder):
@@ -62,8 +65,12 @@ def _windows(public_sources, folder):
     from tools import source_archive, source_talk
     archive = source_archive.Archive(public_sources / "talk", offline=True)
     env = {}
-    for name, topic, floor in (("CELLCAT", 11308, 23), ("TRANFR", 10644, 30),
+    for name, topic, floor in (("CELLCAT", 11308, 23), ("TRANFR", 10644, 30), ("CORVEN", 10807, 48),
                                ("SAIL", 10562, 34), ("PAYMOD", 11421, 7), ("SEEDSONG", 10997, 21)):
+        # Pre-Corven archives still run the embedded public example.
+        if name == "CORVEN" and not any(row["url"] == f"{source_talk.TALK_ORIGIN}/t/{topic}.json"
+                                         for row in archive.manifest()):
+            continue
         data = source_talk.collect(archive.fetch, topic)
         posts = [p for p in data["post_stream"]["posts"] if p["post_number"] <= floor]
         if data["issues"] or not posts or posts[-1]["post_number"] != floor:
@@ -82,9 +89,13 @@ def run(path, *, detached=False, public_sources=None, windows=None):
                if k in os.environ}
         env.update(SPARK_DATA_DIR=temp, PYTHONDONTWRITEBYTECODE="1",
                    PYTHONPATH=os.pathsep.join(map(str, (ROOT, ROOT / "tests"))))
+        if public_sources is not None and path.stem in {
+                "test_source_chain", "test_increment_wallet", "test_increment_outcomes",
+                "test_treasury_attribution", "test_evidence_store"}:
+            env["SPARK_CHAIN_ARCHIVE"] = str(public_sources.resolve() / "chain")
         if windows and path.stem.removeprefix("test_") in _REPLAY:
             env.update(windows)
-        if path.stem == "test_review_evidence" and public_sources is not None:
+        if path.stem in {"test_review_evidence", "test_review_opening"} and public_sources is not None:
             env["SPARK_PUBLIC_ARCHIVE"] = str(public_sources.resolve())
         if detached:
             env["SPARK_NOTION_MODE"] = "off"
@@ -114,7 +125,7 @@ def run(path, *, detached=False, public_sources=None, windows=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--detached", action="store_true", help="Run the additional Notion-off profile")
-    parser.add_argument("--public-sources", type=Path, help="Include frozen Talk captures in offline replays")
+    parser.add_argument("--public-sources", type=Path, help="Include frozen Talk and chain captures in offline replays")
     parser.add_argument("--workers", choices=range(1,5), default=4, type=int)
     args = parser.parse_args()
     if args.detached:
