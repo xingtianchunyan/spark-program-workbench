@@ -65,7 +65,11 @@ class Calendar(TestCase):
         self.assertEqual(self.change('restore', 1)['meeting_week'], B)
 
     def test_cancel_keeps_original_owner_and_rejects_wrong_target(self):
-        self.change('cancel')
+        self.enterContext(patch.object(mcp_tools, 'utcnow', side_effect=lambda: self.when))
+        period = self.change('cancel')['periods'][0]
+        request = dict(week=A, action='preview_window', revision=period['revision'],
+                       start=B+'T00:00', end=B+'T23:59')
+        self.call(URL, dict(request, action='window', fingerprint=self.call(URL, request)['fingerprint']))
         self.call('/api/live-meeting', dict(action='start'), code=409)
         self.app.store.save_meeting_opinion('11041', A, 'zz_tovarishch', '通过', '周二')
         self.when = WED
@@ -152,7 +156,8 @@ class Calendar(TestCase):
         self.when = WED
         self.snapshot['items']['pre_review'] = []
         first = self.sync()['items']['pre_review']
-        self.assertEqual((first[0]['post_id'],first[0].get('review_week')), ('11500',A))
+        self.assertEqual((first[0]['post_id'],first[0].get('review_week', B)), ('11500',B))
+        self.assertEqual(first[0]['previous_week'], A)
 
     def test_submit_after_midnight_retains_week_without_an_intervening_page_reload(self):
         with self.app.store.read_snapshot() as conn:

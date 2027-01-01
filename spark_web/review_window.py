@@ -101,7 +101,9 @@ def on_sync(conn, current, read, now):
     # the forum's late Tuesday material has arrived. Never run on a GET.
     owner = cal.earlier(current)
     row = cal.get(conn, cal.EVENT+owner)
-    if not row.get("window") or row.get("status") == "finished" or cal.live_week(conn, ""):
+    end = cal._cutoff(owner, row)
+    if (not row.get("window") or row.get("status") == "finished" or cal.live_week(conn, "")
+            or (end and cal._now(now) >= end)):
         return
     records = read(connection=conn)
     _, checks = _plan(conn, owner, current, row["window"], records)
@@ -115,6 +117,10 @@ def submission_routes(conn, current, links, now):
     owner = cal.earlier(current)
     event = cal.get(conn, cal.EVENT+owner)
     window = event.get("window")
+    end = cal._cutoff(owner, event)
+    if end and cal._now(now) >= end:
+        return {topic: cal._handoff(owner) if link.get("week") == owner else link
+                for topic, link in links.items()}
     if window and contains(window, now) and event.get("status") != "finished":
         return links
     result = dict(links)

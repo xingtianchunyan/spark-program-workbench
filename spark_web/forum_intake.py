@@ -206,5 +206,9 @@ def capture(store, post, topic, stamp, *, connection=None):
         if current != before:
             conn.execute("INSERT OR REPLACE INTO meta VALUES (?,?)",
                          (_KEY + key, json.dumps(current, ensure_ascii=False)))
+        from . import review_format_store
+        for raw in topic["post_stream"]["posts"]:
+            n = str(_number(raw["post_number"]))
+            review_format_store.save(conn, key, n, rows[n], raw)
         conn.execute("DELETE FROM meta WHERE key=?", (REVIEW_FAILURE + key,))
     return result

@@ -64,7 +64,8 @@ class ReasonGuidanceTests(unittest.TestCase):
         legacy.load_data()["templates"] = {name: {"template": "示例", "structure": structure}}
         scene.row("final", "待补充说明", checklist="尚未演示首次打开体验。")
         prompt = scene.f.generate()["stages"][0]["prompt"]
-        self.assertIn("[[point]]", prompt)
+        self.assertIn("尚未演示首次打开体验", prompt)
+        self.assertNotIn("[[point]]", prompt)
         self.assertIn("说明每次复现路径", prompt)
         self.assertNotIn("最多三条", prompt)
 

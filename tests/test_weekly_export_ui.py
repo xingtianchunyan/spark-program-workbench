@@ -125,7 +125,9 @@ class WeeklyExportPage(unittest.TestCase):
     def test_read_error_prevents_stale_file_and_allows_retry(self):
         p = self.page
         p.route("**/api/business-records", lambda r: r.fulfill(status=503, json={"error": "暂时不可用"}), times=1)
-        self.export.click()
+        with p.expect_response("**/api/business-records") as failed:
+            self.export.click()
+        self.assertEqual(failed.value.status, 503)
         p.locator("#toast", has_text="整周纪要导出失败").wait_for()
         self.assertFalse(self.downloads)
         self.assertTrue(self.export.is_enabled())

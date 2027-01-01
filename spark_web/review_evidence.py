@@ -30,6 +30,43 @@ _DELIVERY = {
 }
 
 
+# Human-selected anchors in the two reviewed deliveries above. Never search a
+# different version for similar wording. These are navigation hints, not new
+# acceptance conditions or amendments. No text is copied into the response.
+_ANCHORS = {
+    ("10644", "6f85534a23581089d12376b1ed4119268949f7d5d65bea3ff637fa39505c9bc6"): {
+        "84a56a8b8f0db8648a2b1e36ce5ffccf61a4edde1959f639fe26a6a49f1502f8": ("frontend", "SDK"),
+    },
+    ("10562", "3165d77ade59ff2b55e91020ec29eddef2e17382f82e5974671ecc085a2aa73a"): {
+        "a7564648900be05b58af17b3bbed803e7a3aa3b7f33bfd2ceb972f12a77dfd27": ("批准你的延期申请",),
+        "da586b8a5a800f9b14b2c1fb2c030dd46788d8052dc841b08e749c07368c07e0": ("希望能邀请你补充面向非技术社区成员的文档",),
+    },
+}
+
+
+def _anchors(result, rows, material):
+    pins = _ANCHORS.get((result["topic_id"], material), {})
+    for item in result["items"]:
+        if (item["kind"] not in ("prior_requirement", "effective_change")
+                or item["status"] != "已核实" or item["topic_id"] != result["topic_id"]):
+            continue
+        row = rows.get(item["floor"], {})
+        if (row.get("restricted", True) or row.get("revision") != item["revision"]
+                or row.get("post_id") != item["post_id"]):
+            continue
+        for phrase in pins.get(item["revision"], ()):
+            text = row.get("text", "")
+            if text.count(phrase) != 1:
+                continue
+            start = text.index(phrase)
+            end = start + len(phrase)
+            origin = item["relationship_id"]
+            yield dict(clause_id=checksum(["spark.clause.v1", origin, start, end]), relationship_id=origin,
+                       kind=item["kind"], status="待核实", topic_id=item["topic_id"], floor=item["floor"],
+                       post_id=item["post_id"], revision=item["revision"], link=item["link"],
+                       start=start, end=end, subject=result["resolved_subject"], target_revision=material)
+
+
 def _archive(conn, topic):
     """Apply the thread's access policy even to a sibling language or announcement."""
     source = forum_intake.read(conn, topic)
@@ -102,7 +139,7 @@ def build(conn, topic, args, meta, rows):
     anchor = int((floor if sep else info.get("floor")) or 0)
     result = dict(schema="spark.review.evidence.v1", topic_id=topic, week=week, subject=subject,
                   resolved_subject=selected, round_number=number, grant_round=group,
-                  target_floor=anchor or None, items=[], missing=list(_KINDS))
+                  target_floor=anchor or None, items=[], missing=list(_KINDS), clause_candidates=[])
     if not number or not anchor:
         return result
 
@@ -202,4 +239,6 @@ def build(conn, topic, args, meta, rows):
     if anchor > 1:
         add("lead", topic, 1, "首帖", posts.get("1", {}), status="待核实",
             reason="仅供对照，不能推断为立项当日原文")
+    if bound:
+        result["clause_candidates"] = list(_anchors(result, rows, target["revision"]))
     return result

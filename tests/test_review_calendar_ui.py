@@ -124,6 +124,7 @@ class CalendarUI(unittest.TestCase):
         self.assertIn("仍可继续提交本期意见", dialog.inner_text())
         self.submit(dialog, "确认取消会议", "cancel")
         self.assertIn("会议临时取消 · 异步评审继续", self.bar.inner_text())
+        self.assertIn("自动结束时间", self.bar.inner_text())
         self.assertIn("重新安排", self.bar.inner_text())
         self.submit(self.open_action("恢复例会时间"), "确认恢复", "restore")
         self.assertIn("2026-12-21 16:45 北京时间", self.bar.inner_text())
@@ -173,6 +174,14 @@ class CalendarUI(unittest.TestCase):
         self.assertEqual(self.page.evaluate("updates"), [])
         self.assertNotIn("本期评审已结束", self.bar.inner_text())
         self.assertEqual(self.errors, [])
+
+    def test_automatic_end_is_distinguishable_from_an_early_finish(self):
+        with self.store.transaction() as conn:
+            review_calendar.finish(conn, WEEK, "2027-01-01T00:00:00+08:00", ["101"], automatic=True)
+        self.load()
+        self.assertIn("已按截止时间自动结束", self.bar.inner_text())
+        self.assertNotIn("结束本期评审", self.bar.inner_text())
+        self.assertFalse(self.calls)
 
 
 if __name__ == "__main__":

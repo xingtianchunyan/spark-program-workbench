@@ -437,7 +437,7 @@ def include_period(period, items, matters):
     period.update(period_reviewers=len(participants), pending_reviewers=sorted(pending))
 
 
-def pending_members(conn, topic, week, info, execution, *, progress=None):
+def pending_members(conn, topic, week, info, execution, *, progress=None, by_subject=None):
     """Group open subjects into one existing project task per member."""
     pending = set()
     if (execution.get("terminal") or info.get("closed") or info.get("prior_publication")
@@ -461,6 +461,8 @@ def pending_members(conn, topic, week, info, execution, *, progress=None):
         voted = {r["username"] for r in _reviewers(saved, digest) if r["decision"] and not r["needs_review"]}
         missing = meeting_agenda.VOTING_MEMBERS - voted
         pending.update(missing)
+        if by_subject is not None:
+            by_subject[key] = sorted(missing)
         if progress is not None and missing:
             total = len(meeting_agenda.VOTING_MEMBERS)
             progress.append(f"#{row['floor']} {row['label']} {total-len(missing)}/{total}")

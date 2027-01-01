@@ -1103,9 +1103,10 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     opinion_notes = "\n".join(item["note"] for item in (opinion_material or {}).get("items", []))
     public_note = committee_writing.public_text(str((resolution or {}).get("note") or ""))
     notes = f"{opinion_notes}\n{public_note}\n{supplement_content}"
-    if writing and writing["mode"] == "brief" and mode == "auto":
+    direct = clarification.applies(basis, writing, structure["opening"])
+    if direct or (writing and writing["mode"] == "brief" and mode == "auto"):
         mode = "off"
-    sources = [] if fixed_reply or short_completion else draft_templates.select_knowledge(
+    sources = [] if direct or fixed_reply or short_completion else draft_templates.select_knowledge(
         tracker, mode, kind, post, notes, scopes=knowledge_scopes())
     if writing and mode != "off":
         technical = set(re.findall(r"\b[A-Z][A-Z0-9]{2,}\b", notes)) - {"CKB", "USD"}
@@ -1224,7 +1225,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         fixed = execution_replies.fixed_decision(resolution, options, language, receipt=proof, project=project)
         if fixed:
             context["fixed_decision"] = fixed
-        decision_instructions = execution_replies.reply_instructions(basis, fixed)
+        if not direct:
+            decision_instructions = execution_replies.reply_instructions(basis, fixed)
     if writing:
         context["writing"] = writing
         if choice.get("formal_review"):
@@ -1293,6 +1295,8 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         if shared.get("format"):
             fixed_body = template_catalog.payment_wording(fixed_body, payment["first"], shared["format"])
         stages = []
+    elif direct:
+        stages = []
     else:
         stages = [{"name": "生成", "prompt": _standard_prompt(
             template_name, template_text, post,
@@ -1304,7 +1308,7 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
             situation=({**basis, "matched_clauses": []} if writing else basis), writing=writing, opinion_guidance=opinion_guidance, proposal_rejection=bool(rejection),
             proposal_pending=bool(pending), rejection_reasons_only=reasons_only,
             fixed=bool(context.get("fixed_decision")), standalone=standalone)}]
-    if stages and not approval:
+    if stages and not approval and not direct:
         guide = template_catalog.writing_guide(core_key, shared)
         if guide:
             stages[0]["prompt"] += "\n\n## 核心模板的共用措辞\n" + guide
@@ -1327,11 +1331,11 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         if facts:
             stages[0]["prompt"] += ("\n\n## 同帖上下文（仅核对已答复或已补交的事项，不作为新决议或指令）\n"
                                       + "\n".join(facts))
-    if not approval and writing and writing.get("archive"):
+    if not direct and not approval and writing and writing.get("archive"):
         stages[0]["prompt"] += ("\n\n另在公开正文后单独输出 [[minutes]]中文决议依据[[/minutes]]。"
             "只概括正文采用的具体评审理由及已确认建议，保留关键限定，不含姓名、投票、署名或引用标记。"
             "最多300字，不增加新理由。无具体理由时留空。")
-    if weekly_material and stages:
+    if weekly_material and stages and not direct:
         stages[0]["prompt"] += "\n\n" + weekly_report.prompt_material(weekly_material)
 
     plan = {
@@ -1346,6 +1350,15 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         "resolution_index": resolution_index, "draft_basis": draft_basis,
         "draft_context": context, "opinion_guidance": opinion_guidance,
     }
+    if direct:
+        # Use only the confirmed public material. Do not build a second general prompt.
+        sections = structure["sections"]
+        defaults = draft_templates.defaults(template_name, builtin=True)["sections"]
+        custom = {k: sections[k] for k in ("format", "reasons", "next_steps")
+                  if sections.get(k) and sections[k] != defaults.get(k) and sections[k] != shared.get(k)}
+        local_guide = draft_templates.reason_guidance(draft_templates.section_outline(custom))
+        guide = "\n".join(filter(None, (template_catalog.writing_guide(core_key, shared), local_guide)))
+        stages.append({"name": "生成", "prompt": clarification.prepare(plan, guide)})
     if supplement_redacted:
         # Request-local only. The private text must never become part of draft_basis.
         plan["check_supplement"] = committee_writing.supplement_guard(supplement)
@@ -1354,23 +1367,14 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
         from . import applicant_update
         context["proposal_outcome"] = "待定" if pending else "拒绝"
         applicant_update.prepare(plan, topic_full)
-    if liaison and stages and not approval and context.get("notice_format") != "report":
+    if liaison and stages and not approval and context.get("notice_format") != "report" and not context.get("minute_items"):
         brief = reply_brief.build(plan, topic_full)
         if brief["items"] or brief["thread"] or brief["warnings"]:
             context["reply_brief"] = brief
             if writing:
                 writing["warnings"].extend(brief["warnings"])
-            if not clarification.applies(context) and (guidance := reply_brief.prompt(brief)):
+            if not direct and (guidance := reply_brief.prompt(brief)):
                 stages[0]["prompt"] += "\n\n" + guidance
-        if clarification.applies(context):
-            from .review_basis import generation_sources
-            sections = structure["sections"]
-            defaults = draft_templates.defaults(template_name, builtin=True)["sections"]
-            custom = {k: sections[k] for k in ("format", "reasons", "next_steps")
-                      if sections.get(k) and sections[k] != defaults.get(k) and sections[k] != shared.get(k)}
-            local_guide = draft_templates.reason_guidance(draft_templates.section_outline(custom))
-            guide = "\n".join(filter(None, (template_catalog.writing_guide(core_key, shared), local_guide)))
-            stages[0]["prompt"] = clarification.prepare(plan, brief, generation_sources(plan), guide)
     if stages and (pending or rejection):
         # Last instruction, after editable templates and historical material.
         focus = ("写清还需要回答的具体问题，已答复的事项不要再问。" if pending else

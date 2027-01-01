@@ -502,7 +502,7 @@ def register_tools(register):
 
     @register
     def get_project(conn, grant, topic_id: str):
-        """核对项目、评审、最新进展、周报、决议和草稿。proposal 为概览，用 read_topic_post 读取全文。顶层 version 仅用于准备表决。"""
+        """核对项目、评审、最新进展、周报、决议和草稿。用 get_review_focus 定位事项，read_topic_post 读取原帖。顶层 version 仅用于准备表决。"""
         mcp_history.require(grant)
         cache = board(conn)
         obj = context(conn, topic_id, current(), cache)
@@ -527,6 +527,35 @@ def register_tools(register):
                     forum_snapshot_at=cache.get("topic_at", {}).get(topic_id, cache.get("at")),
                     latest=updates[-1] if updates and updates[-1]["floor"] > 1 else None, weekly=cache["summaries"].get(topic_id, []),
                     resolutions=minutes(conn, topic_id, obj["week"]), drafts=list_drafts(conn, grant, "all", topic_id))
+
+    @register
+    def get_review_focus(conn, grant, topic_id: str, week: str = "", floor: int | None = None,
+                         subject: str = "", version: str = ""):
+        """只读定位本人的评审事项。week 为材料周内日期，默认本周。先查 subjects，再用其中的 id 选择 subject。可指定原帖 floor。version 只复核同一定位，不可用于表决或续读正文。can_vote 仅表示委员身份，不能据此写入或切换跟随。"""
+        from . import review_focus
+        mcp_history.require(grant)
+        # A valid, previously issued read grant can outlive a role change.
+        # Recheck the web focus endpoint's committee policy in this snapshot.
+        account = conn.execute("""SELECT forum_username FROM users WHERE username=? AND enabled=1
+                                  AND role IN ('operator','approver','administrator')""",
+                               (grant.get("owner"),)).fetchone()
+        if not account or auth.identity(account[0]) != grant["member"]:
+            raise PermissionError("仅限有工作台权限的委员会成员定位评审事项")
+        if not isinstance(version, str) or version and not re.fullmatch("[0-9a-f]{64}", version):
+            raise ValueError("请核对定位版本")
+        try:
+            focus = review_focus.locate(conn, topic_id, mcp_weekly.normalize_week(week),
+                                        member=grant["member"], floor=floor, subject=subject)
+        except LookupError:
+            raise ValueError("未收录该项目或评审事项，请核对主题与材料周") from None
+        if version and version != focus["version"]:
+            raise ValueError("定位依据已变化，请不带 version 重新读取")
+        result = pick(focus, "schema topic_id week floor subject version material_version updated_at role can_vote "
+                             "primary_floor floor_verified period_closed basis_floor latest_floor number scene "
+                             "pending complete pause_reason url")
+        result["subjects"] = [pick(row, "id floor kind label") for row in focus["subjects"]]
+        result["meeting"] = pick(focus["meeting"], "active host topic_id week floor revision phase")
+        return result
 
     @register
     def applicant_updates(conn, grant, topic_id: str):

@@ -104,9 +104,11 @@ class SceneReplyTests(unittest.TestCase):
         post = self.f.topic["post_stream"]["posts"][1]
         post["cooked"] += '<blockquote>UNRELATED</blockquote><a href="https://example.org/v1">Demo</a>'
         self.row("milestone", "待补充说明", request_hash=request_digest(applicant_text(post)))
-        prompt = str(self.f.generate()["stages"])
-        self.assertIn("https://example.org/v1", prompt)
-        self.assertNotIn("UNRELATED", prompt)
+        plan = self.f.generate()
+        original = plan["draft_context"]["materials"]["applicant_reply"]["text"]
+        self.assertIn("https://example.org/v1", original)
+        self.assertNotIn("UNRELATED", original)
+        self.assertNotIn("https://example.org/v1", str(plan["stages"]))
         post["cooked"] = post["cooked"].replace("/v1", "/v2")
         self.assertEqual(self.f.preview()["action"], "blocked")
         del self.f.topic["post_stream"]["posts"][1]

@@ -1,7 +1,7 @@
 """Compare one member's actual earlier ballot with the current visible Talk
 archive. Neither endpoint establishes that anything was read or adopted.
 """
-from . import (agenda_rounds, forum_intake, meeting_agenda, mcp_access,
+from . import (agenda_rounds, forum_intake, meeting_agenda, mcp_access, project_lifecycle,
                review_calendar as calendar, review_matters, review_reconcile, review_thread)
 from .storage import checksum
 
@@ -116,7 +116,7 @@ def _diff(conn, topic, versions, rows):
             if (not post or post.get("restricted", True) or post.get("post_id") != row["post_id"]
                     or post.get("revision") != old):
                 return None
-            review_thread._check_post(post)
+            project_lifecycle._check_post(post)
             changes["edited"].append(floor)
     return changes
 

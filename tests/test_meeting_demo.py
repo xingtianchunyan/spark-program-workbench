@@ -89,6 +89,7 @@ class MeetingRehearsal(unittest.TestCase):
         self.assertEqual(request("committee-tasks/drafts?contract=v1")["drafts"], [])
         topic = str(panel["projects"][0]["topic_id"])
         location = "meeting-items/focus?topic_id=" + topic + "&week=" + panel["week"]
+        self.assertEqual(panel["focus_schema"], "spark.review.focus.v1")
         self.assertEqual(request(location), request(location, headers=extension))
         self.assertEqual(request(location)["topic_id"], topic)
         self.assertEqual(request("review-panel/detail?topic_id=" + topic, headers=extension)["focus"], focus)

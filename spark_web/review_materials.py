@@ -202,6 +202,36 @@ class _ReviewNeeded(Exception):
     """Exit the transaction without publishing a candidate observation."""
 
 
+def _preview(topic, week, actor, snapshot, revision, floors, *, batch):
+    """An inline excerpt, not an archive or a reusable token to read a post."""
+    from . import mcp_access, review_thread
+    if actor not in mcp_access.MEMBERS or not floors or snapshot["topic_id"] != topic:
+        return None
+    posts = snapshot["posts"]
+    owner = posts.get("1", {}).get("username", "").casefold()
+    if not owner or owner in mcp_access.MEMBERS:
+        return None
+    rows = []
+    # A batch returns at most one short sample per seat. Recheck one topic
+    # for the longer view. The client must discard it when the context changes.
+    limit, size = (1, 512) if batch else (3, 4096)
+    for n in sorted(set(floors), reverse=True):
+        post = posts.get(str(n), {})
+        if (post.get("restricted", True) or post.get("username", "").casefold() != owner
+                or snapshot["review"]["materials"].get(str(n)) is None):
+            continue
+        row = review_thread._post(topic, n, post, owner)
+        row.update(text=row["text"][:size], partial=len(row["text"]) > size)
+        rows.append(row)
+        if len(rows) == limit:
+            break
+    if not rows:
+        return None
+    return dict(topic_id=topic, week=week, check_version=revision, adopted=False, can_reference=False,
+                observed_at=snapshot["observed_at"], text_format="redacted_plain_text",
+                posts=rows, omitted=len(set(floors)) - len(rows))
+
+
 def _affected(conn, topic, week, bucket, before, snapshot):
     # The delivery digest deliberately ignores some payment-only edits.
     # A committee refresh must check the unmasked applicant evidence too.
@@ -221,7 +251,7 @@ def _affected(conn, topic, week, bucket, before, snapshot):
     return []
 
 
-def _inspect(store, topic, week, actor, fetch, clock, *, check, version=None):
+def _inspect(store, topic, week, actor, fetch, clock, *, check, version=None, batch=False):
     """Run the actual adoption in a transaction. Roll it back if confirmation is needed."""
     meeting_agenda.opinion_key(topic, week)
     with store.read_snapshot() as conn:
@@ -263,8 +293,12 @@ def _inspect(store, topic, week, actor, fetch, clock, *, check, version=None):
                 week=week, before=before.get("floor"), after=result["basis_floor"], version=result["version"]))
     except _ReviewNeeded:
         reason = "缺少可靠的材料参照" if floors is None else "更新可能影响评审"
-        return dict(outcome="review", version=revision, changed_floors=floors or [],
-                    message=reason + "，原材料和计票保留，需联络员核对后采用"), None
+        result = dict(outcome="review", version=revision, changed_floors=floors or [],
+                      message=reason + "，原材料和计票保留，需联络员核对后采用")
+        preview = _preview(topic, week, actor, snapshot, revision, floors, batch=batch)
+        if preview:
+            result["preview"] = preview
+        return result, None
     except (agenda_scan._KeepOriginal, forum_intake.IntakeError) as exc:
         reason = "核对论坛材料失败，" + str(exc)
         if not check:
@@ -301,7 +335,7 @@ def check_all(store, week, actor, *, fetch, clock, on_ready):
             if not committee_agenda.TOPIC.fullmatch(topic) or topic in checks:
                 continue
             try:
-                result, data = _inspect(store, topic, week, actor, fetch, clock, check=True)
+                result, data = _inspect(store, topic, week, actor, fetch, clock, check=True, batch=True)
             except ReviewConflict as exc:
                 result, data = dict(outcome="failed", changed_floors=[], message=str(exc)), None
             checks[topic] = result

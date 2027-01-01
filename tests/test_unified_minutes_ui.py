@@ -48,8 +48,12 @@ class WeeklyPage(unittest.TestCase):
         p.set_default_timeout(5000)
         p.goto(self.base)
         p.locator('#meetingList button[data-week]').wait_for(state='attached')
-        p.click('#nav [data-section=meeting]')
-        p.locator('.nav-item[data-view=meetings]').click()
+        # Both views refresh the same endpoint used for export. A row can
+        # render from cached state before either navigation read is done.
+        with p.expect_response('**/api/business-records'):
+            p.click('#nav [data-section=meeting]')
+        with p.expect_response('**/api/business-records'):
+            p.locator('.nav-item[data-view=meetings]').click()
         p.locator('.wm-row').first.wait_for()
 
     def capture(self, request):
@@ -439,3 +443,86 @@ class WeeklyPage(unittest.TestCase):
         saved = self.fixture.store.query('SELECT topic_id FROM review_drafts')
         self.assertCountEqual([r['topic_id'] for r in saved], ['202','303'])
         self.assertEqual(len(self.fixture.app.ai_calls), 2)
+
+    def test_server_confirms_draft_without_claiming_authorship_after_lost_receipt(self):
+        p = self.page
+        row = self.row('Beta')
+        row.locator('.wm-select').check()
+
+        def drop_receipt(route):
+            self.assertTrue(route.fetch().ok)
+            route.abort()
+
+        p.route('**/api/ai/draft', drop_receipt, times=1)
+        p.click('#weeklyGenerate')
+        summary = p.locator('#weeklyMessage', has_text='已有草稿 1 项，无需重试')
+        summary.wait_for()
+        self.assertNotIn('回执未确认', summary.inner_text())
+        self.assertTrue(row.locator('.wm-select').is_disabled())
+        self.assertEqual(len(self.fixture.store.query('SELECT id FROM review_drafts')), 1)
+
+    def test_dropped_receipt_and_failed_refresh_never_repeat_a_saved_draft(self):
+        p = self.page
+        self.row('Beta').locator('.wm-select').check()
+        self.row('Project 303').locator('.wm-select').check()
+
+        def drop_receipt(route):
+            self.assertTrue(route.fetch().ok)  # Real HTTP handler has committed.
+            route.abort()
+
+        p.route('**/api/ai/draft', drop_receipt, times=1)
+        p.route('**/api/business-records', lambda route: route.abort(), times=1)
+        p.click('#weeklyGenerate')
+        summary = p.locator('#weeklyMessage', has_text='1 项回执未确认')
+        summary.wait_for()
+        self.assertIn('已进入审阅队列 1 项 · 失败 0 项', summary.inner_text())
+        p.evaluate('renderMeetings(true)')  # Redrawing stale data is not reconciliation.
+        self.assertEqual(p.locator('.wm-state', has_text='结果待核对').count(), 1)
+        for name in ('Beta', 'Project 303'):
+            self.assertTrue(self.row(name).locator('.wm-select').is_disabled())
+        self.assertTrue(p.is_disabled('#weeklyGenerate'))
+        p.click('#weeklyRefresh')
+        for name in ('Beta', 'Project 303'):
+            self.row(name).locator('.wm-state', has_text='已起草').wait_for()
+            self.assertTrue(self.row(name).locator('.wm-select').is_disabled())
+        self.assertEqual(p.locator('.wm-state', has_text='起草失败').count(), 0)
+        self.assertEqual(len(self.fixture.app.ai_calls), 2)
+        self.assertEqual(len(self.fixture.store.query('SELECT id FROM review_drafts')), 2)
+
+    def test_validation_error_survives_refresh_until_another_writer_saves(self):
+        p = self.page
+        row = self.row('Beta')
+        row.locator('.wm-select').check()
+        reason = '请核对本轮意见，正文未覆盖全部事项。'
+        p.route('**/api/ai/draft', lambda route: route.fulfill(status=400, json={'error':reason}), times=1)
+        p.click('#weeklyGenerate')
+        p.locator('#weeklyMessage', has_text='失败 1 项').wait_for()
+        p.evaluate("refreshRecords('meetings')")
+        self.assertIn(reason, row.inner_text())
+        self.assertTrue(row.locator('.wm-select').is_checked())
+        self.fixture.store.save_review_draft('202', 'Beta', 'https://talk.nervos.org/t/202', 'reply',
+                                             'Another writer', reply_week=api.WEEK)
+        p.click('#weeklyGenerate')
+        row.locator('.wm-state', has_text='已起草').wait_for()
+        self.assertNotIn('起草失败', row.inner_text())
+        self.assertTrue(row.locator('.wm-select').is_disabled())
+        self.assertIn('已进入审阅队列 0 项', p.inner_text('#weeklyMessage'))
+        self.assertEqual(self.fixture.app.ai_calls, [])
+        self.assertEqual([d['draft_content'] for d in self.fixture.store.query(
+            'SELECT draft_content FROM review_drafts')], ['Another writer'])
+
+    def test_account_switch_during_plan_stops_the_entire_batch(self):
+        p = self.page
+        p.click('#weeklyAll')
+
+        def switch_member(route):
+            response = route.fetch()
+            p.evaluate("state.session.forum_username='hanssen'")
+            route.fulfill(response=response)
+
+        p.route('**/api/ai/meeting-drafts/plan', switch_member, times=1)
+        p.click('#weeklyGenerate')
+        p.locator('#weeklyMessage', has_text='已停止批量起草').wait_for()
+        self.assertEqual([path for path, _ in self.calls], [api.PLAN])
+        self.assertEqual(p.locator('.wm-select:checked').count(), 0)
+        self.assertFalse(self.fixture.store.query('SELECT id FROM review_drafts'))

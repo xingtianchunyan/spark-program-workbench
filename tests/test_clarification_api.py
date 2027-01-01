@@ -184,3 +184,108 @@ class ClarificationApi(unittest.TestCase):
         with patch.object(self.app.tracker, "call_ai_api", return_value=(
                 "[[point]] The final review is still pending.\n[[basis:D]]", None)):
             self.assertEqual(self.app.call("/api/ai/draft", self.payload)[0], 400)
+
+
+class MinutesReplyReplay(unittest.TestCase):
+    """Public Talk windows, synthetic deliberation, four isolated logins and no provider."""
+    def setUp(self):
+        import json
+        import os
+        import test_cellcat_replay as cell
+        from spark_web import server
+        self.f = cell.CellCatReplay()
+        self.addCleanup(self.f.doCleanups)
+        self.f.setUp()
+        self.app = self.f.app
+        self.members = (cell.HOST, cell.ZZ, cell.HANS, cell.YIXIU)
+        self.topics = {}
+        self.app.meeting.update(date="2026-12-29", resolutions=[])
+        self.app.data["meetings"] = [self.app.meeting]
+        for name, topic, author, floor, excerpt, note in (
+                ("Corven", 10807, "lestonEth", 48, "Corven IDE Spark Program Final Report",
+                 "请补充：\n1. 补齐 Fiber 工具与两个模板的源码和文档。\n2. 修复切换节点的状态显示并演示。\n3. 说明额外的经费需求，附支出凭据。"),
+                ("Seedsong", 10997, "Officeyutong", 21, "已修复，请检查",
+                 "待核对：\n1. 请作者演示 JoyID 铸造和播放。\n2. 汇总试听情况。委员会也可以协助转发。\n3. 正式提交报告。")):
+            path = os.getenv("SPARK_" + name.upper() + "_TOPIC")
+            posts = (json.loads(Path(path).read_text("utf8"))["post_stream"]["posts"] if path else
+                     [dict(post_number=i, username=author, cooked=body) for i, body in [(1, name), (floor, excerpt)]])
+            self.assertEqual((posts[-1]["post_number"], posts[-1]["username"]), (floor, author))
+            self.topics[str(topic)] = dict(id=topic, title=name, tags=["In-Progress"], post_stream=dict(posts=posts))
+            self.app.meeting["resolutions"].append(dict(
+                project=name, decision="待补充说明", weekly_phase="in_progress", review_scene="milestone",
+                main_post_url=f"https://talk.nervos.org/t/{topic}", request_floor=str(floor),
+                request_summary="核对演示", note=note+"\n内部备注：PRIVATE_SAMPLE", funding_action="defer"))
+        for obj, key, fn in (
+                (server.legacy, "fetch_topic", lambda k: self.topics[str(k)]),
+                (server.legacy, "parse_post_from_topic", lambda t: dict(title=t["title"], content="EXCLUDED_POST",
+                                                                       author=t["post_stream"]["posts"][0]["username"])),
+                (server.legacy.project_tracking, "stage_history", lambda *_: []),
+                (server.legacy.draft_templates, "select_knowledge", AssertionError("Unexpected retrieval")),
+                (server.legacy, "_standard_prompt", AssertionError("Unexpected general prompt"))):
+            self.enterContext(patch.object(obj, key, side_effect=fn))
+        self.enterContext(patch.object(liaison_corpus.config, "DATA_DIR", Path(self.app.tmp.name)))
+
+    def generate(self, index, answer, code=200):
+        row = self.app.plan()["items"][index]
+        with patch.object(self.app.tracker, "call_ai_api", return_value=(answer, None)) as model:
+            response = self.f.call(self.members[0], "/api/ai/draft", self.app.draft_payload(row), code=code)
+        model.assert_called_once()
+        prompt = model.call_args.args[2]
+        public = self.app.meeting["resolutions"][index]["note"].split("\n内部备注")[0]
+        self.assertEqual(prompt.count(public), 1)
+        self.assertNotRegex(prompt, r"PRIVATE_SAMPLE|EXCLUDED_POST|\[\[|multi-hop|已修复，请检查")
+        return response
+
+    def test_same_authority_and_materials_in_three_reviewers_views(self):
+        originals = copy.deepcopy(self.app.meeting)
+        for i, body in enumerate((
+                "1. Please share the Fiber tool, both templates and instructions.\n"
+                "2. Please fix the node switch and show a full demo.\n3. Please document the extra costs and share receipts.",
+                "Could you show the JoyID mint and playback?\n\nPlease report the listening test results. "
+                "We can help circulate the invitation.\n\nPlease submit the final report.")):
+            result = self.generate(i, body)
+            for reviewer in self.members[1:]:
+                saved = self.f.call(reviewer, f"/api/drafts/item?id={result['draft_id']}&proposal=0")
+                self.assertEqual(saved["draft_content"], result["content"])
+                self.assertNotIn("PRIVATE_SAMPLE", saved["draft_content"])
+                self.assertEqual(saved["draft_content"].count("Best,"), 1)
+                evidence = saved["basis"]["paragraph_evidence"]["paragraphs"]
+                self.assertEqual([p["source_ids"] for p in evidence if p["text"][:1].isdigit()],
+                                 [["N2"], ["N3"], ["N4"]])
+        self.assertEqual(self.app.meeting, originals)
+        self.assertEqual(len(self.app.store.review_drafts()), 2)
+
+    def test_chinese_reply_preserves_plain_text_and_uses_local_status(self):
+        templates = api.server.legacy.merged_templates()
+        template = self.app.plan()["items"][1]["template"]
+        templates[template]["structure"]["opening"] = "zh"
+        with patch.object(api.server.legacy, "merged_templates", return_value=templates):
+            result = self.generate(1, "1、请演示 JoyID 铸造和播放。\n2、请汇总试听情况。委员会可以协助转发。\n3、请正式提交报告。")
+        self.assertIn("用中文", result["prompt"])
+        self.assertEqual(result["content"].count("评审结束前"), 1)
+        self.assertIn("2. 请汇总试听情况。委员会可以协助转发。", result["content"])
+
+    def test_translation_variation_only_warns_and_checks_do_not_expose_private_notes(self):
+        self.app.meeting["resolutions"][0].update(
+            note="1. 请提交 App 首次启动失败的录屏。\n2. 附带日志。",
+            checklist="已复测。\n内部备注：PRIVATE_SAMPLE")
+        result = self.generate(0, "Please record the initial launch failure.\n\nPlease attach the log.")
+        brief = result["draft_context"]["reply_brief"]
+        self.assertIn("第 1 项", brief["warnings"][0])
+        self.assertNotIn("PRIVATE_SAMPLE", str(brief))
+        self.assertIn("已复测。", str(brief))
+
+    def test_incomplete_duplicate_unsupported_and_extra_requests_do_not_queue(self):
+        for body in ("How would Omni Lock work?", "1. Fiber\n2. Switch\n2. Cost",
+                     "1. Fiber\n2. Switch\n3. Switch",
+                     "1. Fiber\n2. Switch\n3. Cost\n4. New requirement",
+                     "1. Fiber\n2. Switch\n3. We can coordinate with a third party.",
+                     "1. Fiber\n2. Switch\n3. Costs\n[[basis:F]]"):
+            with self.subTest(body=body):
+                self.assertIn("项", self.generate(0, body, 400)["error"])
+        self.assertFalse(self.app.store.review_drafts())
+        audit = self.app.store.query("SELECT details_json FROM audit_events WHERE action='ai_draft_failed'")
+        self.assertTrue(audit)
+        for row in audit:
+            self.assertIn("validation", row["details_json"])
+            self.assertNotIn("PRIVATE_SAMPLE", row["details_json"])

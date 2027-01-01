@@ -81,6 +81,11 @@ def _supporting(posts, topic, notices):
         if not any(signals.request_digest(a) == notice["recipient_key"]
                    for a in chain.ADDRESS_RE.findall(signals.applicant_text(recipient))):
             continue
+        # At close-out the old In-Progress snapshot may predate an edit.
+        # Apply the same recipient check as an ongoing refresh, using only
+        # addresses published before the original notice, not the report.
+        if key not in HISTORY.get(topic, {}) and not _recipient(posts, floor):
+            continue
         tx = notice["payment"]["tx_hash"]
         result[tx] = dict(tx_hash=tx, topic_id=topic, floor=floor, chain="ckb", unit="CKB",
                           value=proof["amount"], block=proof["block"], outputs=proof["outputs"], match=True)
@@ -89,6 +94,7 @@ def _supporting(posts, topic, notices):
 
 def capture(posts, topic, status, title="", prior=None, *, notices=None, rpc=None):
     """Called on complete forum fetches only. No raw posts or addresses are retained."""
+    from . import receipt_retry
     from .payout_reports import scan
 
     by_floor = {int(p.get("post_number") or 0): p for p in posts}
@@ -108,13 +114,15 @@ def capture(posts, topic, status, title="", prior=None, *, notices=None, rpc=Non
     recipient = _recipient(by_floor, report["floor"])
     fingerprint = signals.request_digest(recipient) if recipient else ""
     previous = prior or {}
-    reuse = (fingerprint and previous.get("recipient_key") == fingerprint
-             and previous.get("digest") == report["digest"] and previous.get("status") == status)
+    resume = (fingerprint and previous.get("recipient_key") == fingerprint
+              and previous.get("topic_id") == topic and previous.get("status") == status
+              and previous.get("floor") == report["floor"])
+    reuse = resume and previous.get("digest") == report["digest"]
     cached = {p["tx_hash"]: p for p in previous.get("payments", [])
               if p.get("value") and p["floor"] == report["floor"]} if reuse else {}
     ethereum = set(report.get("ethereum_hashes", ()))
     payments = []
-    attempts = 0
+    pending = {}
     for tx in dict.fromkeys(report["hashes"]):
         if tx in ethereum:
             # USDT was exceptional. Only independently reviewed historical
@@ -127,12 +135,12 @@ def capture(posts, topic, status, title="", prior=None, *, notices=None, rpc=Non
             continue
         item = dict(tx_hash=tx, topic_id=topic, floor=report["floor"], chain="ckb")
         payments.append(item)
-        if not recipient or attempts >= 4:
-            continue
-        attempts += 1
+        if recipient:
+            pending[tx] = item
+    for item in receipt_retry.batch(topic, status, pending, resume=resume):
         try:
             rpc = rpc or chain.ChainRPC(url=chain.DEFAULT_RPC_URL, retries=1, timeout=4)
-            proof = tracking_chain.verify(rpc, tx, recipient)
+            proof = tracking_chain.verify(rpc, item["tx_hash"], recipient)
         except (chain.ChainError, OSError, ValueError, KeyError, TypeError):
             continue
         item.update(unit="CKB", value=proof["amount"], block=proof["block"],

@@ -85,7 +85,8 @@
   let activeWeek='',busy=false,checking=false,exporting='',editorId='';
   const currentWeek=()=>state?.weeks?.find(w=>w.week===activeWeek);
   const mainRows=week=>week.rows.filter(row=>!MinutesTable.isPrior(row));
-  const eligible=row=>row.selectable&&!MinutesTable.isPrior(row)&&results.get(row.key)?.status!=='success';
+  const eligible=row=>row.selectable&&!MinutesTable.isPrior(row)&&
+    !['success','unknown'].includes(results.get(row.key)?.status);
   const identity=row=>({key:row.key,revision:row.revision});
   const meetingById=id=>(state.meetings||[]).find(m=>String(m.id)===String(id));
 
@@ -176,7 +177,7 @@
   function render(preserve=false,requested=''){
     const weeks=state.weeks;
     const byId=weeks.find(w=>w.meeting_ids.includes(String(currentMeeting)));
-    const week=weeks.find(w=>w.week===requested)||byId||currentWeek()||weeks[0];
+    const week=weeks.find(w=>w.week===requested)||(busy&&currentWeek())||byId||currentWeek()||weeks[0];
     if(dirty&&editorId&&String(currentMeeting)===editorId&&
         (!byId||byId.week!==activeWeek||!meetingById(editorId))){
       renderMeetingActions(busy);
@@ -211,11 +212,17 @@
       btn.append(heading,document.createElement('br'),detail);
       btn.onclick=()=>chooseWeek(w);list.append(btn);
     }
-    // A successful creation stays disabled while refreshing. A subsequent
-    // explicit deletion in the review queue makes the item selectable again.
+    // A redraw is not a read-back. Only a fresh server row can resolve a
+    // missing receipt or re-enable a draft explicitly deleted in the queue.
     for(const row of week.rows){
       const previous=results.get(row.key);
-      if(MinutesTable.isPrior(row)||(previous?.status==='success'&&(!row.selectable||!busy)))results.delete(row.key);
+      if(!previous?.row||previous.row===row)continue;
+      if(!row.selectable||MinutesTable.isPrior(row))results.delete(row.key);
+      else if(previous.row.revision!==row.revision){
+        results.set(row.key,{row,message:'起草依据已变化，请刷新核对后重新勾选。'});
+      }else if(previous.status==='unknown'){
+        results.set(row.key,{row,status:'error',message:previous.detail+' · 暂未查到本期草稿，请核对后重试。'});
+      }else if(previous.status==='success'&&!busy)results.delete(row.key);
     }
     const before=selected.size;
     const revisions=new Map(week.rows.filter(eligible).map(row=>[row.key,row.revision]));
@@ -374,7 +381,7 @@
     dialog.showModal();
   }
 
-  async function draftOne(week,row,options){
+  async function draftOne(week,row,options,isCurrent){
     const selection={week:week.week,minutes_selection:[identity(row)]};
     const plan=await post('/api/ai/meeting-drafts/plan',{
       meeting_id:row.meeting_id,template:AUTO_ROLE_TEMPLATE,...selection
@@ -388,10 +395,21 @@
     if(String(item.topic_id)!==row.topic_id)throw new Error('主帖与勾选项不一致');
     const payload={...meetingDraftPayload(item,options,plan),...selection};
     if(MinutesTable.isFinalCompletion(row))payload.notice_format='short';
-    const result=await requestReplyDraft(payload);
-    if(!result)return null;
-    if(!result.content||!result.draft_id)throw new Error('未生成可入队草稿');
-    return result;
+    if(!isCurrent())return null;
+    try{
+      const result=await requestReplyDraft(payload,isCurrent);
+      if(result===null)return null;
+      const basis=result?.draft_basis;
+      if(!result?.content?.trim()||!result.draft_id||String(result.topic_id)!==row.topic_id||
+         basis?.meeting_id!==row.meeting_id||basis?.resolution_index!==row.resolution_index)
+        throw new Error('未收到匹配的入队回执');
+      return result;
+    }catch(error){
+      // The plan never writes. Once generation starts a dropped response
+      // alone cannot tell us whether the transaction committed.
+      error.unknown=!error.status||error.status>=500;
+      throw error;
+    }
   }
 
   generateButton.onclick=async()=>{
@@ -400,6 +418,7 @@
       toast('另有起草任务进行中，请稍后再试。');return;
     }
     const week=currentWeek(),options=draftGenerationOptions();
+    const session=captureReadSession(),isCurrent=()=>session()&&canDraftMinutes()&&activeWeek===week.week;
     // A temporary model chosen in the single-post editor must not override
     // the saved configuration for the weekly batch.
     delete options.provider;
@@ -408,26 +427,52 @@
     if(!rows.length)return;
     busy=meetingDraftBusy=true;window.SparkEdits?.sync();renderMeetingDraftPlan();
     let done=0,failed=0,cancelled=0;
+    const uncertain=[];
     try{
       // Plan each checked source separately. One stale item must not block the remaining week.
       for(const [i,row] of rows.entries()){
         message.textContent='正在生成 '+(i+1)+' / '+rows.length+' · '+row.project;
         results.set(row.key,{status:'working',message:'生成中'});draw();
         try{
-          const draft=await draftOne(week,row,options);
+          const draft=await draftOne(week,row,options,isCurrent);
           if(draft){
             done++;selected.delete(row.key);
-            results.set(row.key,{status:'success',message:MinutesTable.isFinalCompletion(row)?'结项短回复已入队':'已入队'});
+            results.set(row.key,{row,status:'success',message:MinutesTable.isFinalCompletion(row)?'结项短回复已入队':'已入队'});
           }else{
-            cancelled++;results.set(row.key,{status:'cancelled',message:'已取消'});
+            cancelled++;results.set(row.key,{row,status:'cancelled',message:'已取消'});
           }
         }catch(error){
-          failed++;results.set(row.key,{status:'error',message:error.message||'起草失败'});
+          if(error.sessionChanged||error.status===401||error.status===403){
+            results.delete(row.key);throw error;
+          }
+          const detail=error.message||'起草失败';
+          if(error.unknown){
+            uncertain.push(row.key);
+            results.set(row.key,{row,status:'unknown',detail,message:detail+' · 请刷新纪要核对是否入队。'});
+          }else{
+            failed++;results.set(row.key,{row,status:'error',message:detail});
+          }
         }
+        if(!isCurrent())throw Error('登录身份或周次已变化');
       }
       await refreshRecords('meetings');
-      message.textContent='已进入审阅队列 '+done+' 项 · 失败 '+failed+' 项 · 取消 '+cancelled+' 项';
-      if(done)await loadReviewBadge();
+      if(!isCurrent())throw Error('登录身份或周次已变化');
+      let pending=0,found=0;
+      for(const key of uncertain){
+        if(results.get(key)?.status==='error'){failed++;continue}
+        selected.delete(key);
+        // The new draft may belong to another writer. Do not claim it as our success.
+        if(currentWeek().rows.some(row=>row.key===key&&row.status==='已起草'))found++;
+        else pending++;
+      }
+      message.textContent='已进入审阅队列 '+done+' 项 · 失败 '+failed+' 项 · 取消 '+cancelled+' 项'+
+        (found?' · 另查到本期已有草稿 '+found+' 项，无需重试。':'')+
+        (pending?' · '+pending+' 项回执未确认，请核对审阅队列。':'');
+      if(done||found||pending)await loadReviewBadge();
+    }catch(error){
+      selected.clear();
+      if(error.sessionChanged||!isCurrent())results.clear();
+      message.textContent=error.message+' · 已停止批量起草，请刷新后核对审阅队列。';
     }finally{
       busy=meetingDraftBusy=false;window.SparkEdits?.sync();draw();renderMeetingDraftPlan();
     }

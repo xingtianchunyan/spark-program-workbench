@@ -80,7 +80,11 @@ def query(conn, grant, topic_id="", offset=0, version=""):
     if not all(re.fullmatch(r"[1-9][0-9]{0,17}", str(r["topic_id"])) for r in rows):
         raise ValueError("时间线主题编号异常，已停止查询")
     statuses = board_statuses()
-    key = snapshot_version(state, statuses)
+    from .stage_consistency import Checks
+    meetings = legacy.decision_meetings(conn)
+    checks = Checks(conn, meetings, statuses)
+    projections = {str(r["topic_id"]): checks.check(str(r["topic_id"]), r) for r in rows}
+    key = review._key([snapshot_version(state, statuses), projections, meetings])
     if version and version != key:
         raise ValueError("时间线或看板已变化，请从第一页重新核对")
     completed = [str(r["topic_id"]) for r in rows if r.get("current_status") == "Completion"
@@ -89,12 +93,12 @@ def query(conn, grant, topic_id="", offset=0, version=""):
     if topic_id:
         rows = [r for r in rows if str(r["topic_id"]) == topic_id]
     from . import tracking_funding
-    meetings = legacy.decision_meetings(conn)
     stop = offset + PAGE
     items = []
     for row in rows[offset:stop]:
         status = statuses.get(str(row["topic_id"]), "")
         item = _project(row, status)
+        item["stage_check"] = projections[str(row["topic_id"])]
         view = tracking_funding.presentation(row, status, conn=conn, meetings=meetings,
                                               projects=state["projects"])
         if view:

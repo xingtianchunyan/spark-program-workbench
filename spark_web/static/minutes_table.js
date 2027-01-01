@@ -1351,7 +1351,7 @@
       select.type = 'checkbox';
       select.dataset.key = row.key;
       select.setAttribute('aria-label', '勾选起草 · ' + row.project);
-      const eligible = !prior && options.canDraft && row.selectable && result?.status !== 'success';
+      const eligible = !prior && options.canDraft && row.selectable && !['success','unknown'].includes(result?.status);
       const busy = options.busy || result?.status === 'working';
       select.disabled = busy || !eligible;
       select.checked = eligible && options.selected.has(row.key);
@@ -1388,7 +1388,7 @@
       const note = el('div', 'wm-summary', summary || '—');
       note.title = summary || '';
       const status = el('div', 'wm-state');
-      const progress = {working:'起草中', success:'已起草', error:'起草失败'}[result?.status];
+      const progress = {working:'起草中', success:'已起草', error:'起草失败', unknown:'结果待核对'}[result?.status];
       const color = result?.status === 'error' || row.publication_warning ? 'wm-hint' : row.selectable ? 'wm-ready' :
         row.confirmable || row.needs_reply ? 'wm-hint' : '';
       status.append(el('strong', color, progress || row.status));

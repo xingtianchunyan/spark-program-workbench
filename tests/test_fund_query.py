@@ -69,6 +69,63 @@ class Query(unittest.TestCase):
         self.assertIsNone(self.query("topic_id=9863")["unassigned"])
         self.assertFalse(all_rows["policy"]["payment_authorized"] or all_rows["policy"]["posting_allowed"])
 
+    def test_allocation_totals_are_per_round_filtered_and_page_independent(self):
+        store = storage.Store(self.store.path.parent / "allocation.db")
+        records = example()
+        batch = next(r["body"] for r in records if r["kind"] == "review_batch")
+        batch["unregistered_wallets"] = 2
+        one = next(r["body"] for r in records if r["kind"] == "review_project")
+        one.update(funding=dict(count=2, ckb="222400", usdi="600", token_capacity_ckb="142"),
+                   refund=dict(count=2, ckb="177812.99983755", usdi="480", token_capacity_ckb="142"))
+        records.append(dict(ref="review/project/2", kind="review_project", topic="2",
+                            body=dict(funding=dict(count=2, ckb="0.00000001", usdi="0.000001"),
+                                      refund=dict(count=2, ckb="1", usdi="121"))))
+        with store.transaction() as conn:
+            revision = fund_ledger.stage(conn, records, "tester")
+        with store.read_snapshot() as conn:
+            conn.execute("PRAGMA query_only=ON")
+
+            def totals(raw):
+                return fund_query.query(conn, raw, alerts=False)["allocation_totals"]
+
+            all_rows = totals("limit=1")
+            self.assertEqual(all_rows, dict(
+                funding=dict(count=4, ckb="222400.00000001", usdi="600.000001"),
+                refund=dict(count=4, ckb="177813.99983755", usdi="601"),
+                net=dict(ckb="44586.00016246", usdi="-0.999999"),
+                coverage=dict(filtered_rounds=3, included_rounds=2, batch_unregistered_wallets=2)))
+            self.assertEqual(totals("limit=1&offset=2&revision=" + revision), all_rows)
+            self.assertEqual(totals("topic_id=9733"), totals("q=first"))
+            self.assertEqual(totals("attention=yes")["funding"], dict(ckb="222400", usdi="600", count=2))
+            self.assertEqual(totals("attention=no")["net"], dict(ckb="-0.99999999", usdi="-120.999999"))
+            self.assertIsNone(totals("topic_id=11"))
+            self.assertIsNone(totals("q=no-match"))
+            self.assertNotIn("allocation_totals", fund_query.query(conn, "", alerts=True))
+
+    def test_allocation_totals_skip_incomplete_pairs_and_preserve_explicit_zero(self):
+        self.assertIsNone(self.query()["allocation_totals"])  # paid alone is not funding
+        empty = dict(count=0, ckb="0", usdi="0.000000")
+        known = dict(observed=dict(funding=empty, refund=empty))
+        value = dict(count=1, ckb="1000000000.00000001", usdi="0")
+        invalid = [None, {}, "invalid", dict(count=1, ckb="2"), dict(value, ckb="1.000000001"),
+                   dict(value, usdi="0.0000001"), dict(value, usdi=None), dict(value, ckb=0.2),
+                   dict(value, ckb="1e5"), dict(value, ckb="-1"), dict(value, ckb="NaN"),
+                   dict(value, count=True), dict(value, count=-1), dict(value, count=0)]
+        rows = [dict(observed=dict(funding=value, refund=bad)) for bad in invalid]
+        self.assertIsNone(fund_query._allocation_totals(rows, {}))
+        subtotal = fund_query._allocation_totals(rows + [known], {})
+        self.assertEqual(subtotal["funding"], dict(count=0, ckb="0", usdi="0"))
+        self.assertEqual(subtotal["coverage"], dict(filtered_rounds=len(rows)+1, included_rounds=1,
+                                                     batch_unregistered_wallets=None))
+
+    def test_allocation_totals_do_not_round_large_values(self):
+        row = dict(observed=dict(funding=dict(count=2, ckb="1000000000.00000001",
+                                              usdi="99999999999999999999999999999.999999"),
+                                 refund=dict(count=0, ckb="0", usdi="0")))
+        result = fund_query._allocation_totals([row, row], {"unregistered_wallets": False})
+        self.assertEqual(result["net"], dict(ckb="2000000000.00000002", usdi="199999999999999999999999999999.999998"))
+        self.assertIsNone(result["coverage"]["batch_unregistered_wallets"])
+
     def test_distinct_alerts_per_output_and_stable_pages(self):
         whole = self.query("tx_hash=0x"+"AB"*32, alerts=True)
         self.assertEqual(whole["total"], 4)
@@ -127,5 +184,7 @@ class Query(unittest.TestCase):
                     data = fund_query.query(conn, "", alerts=alerts)
                     self.assertEqual(data["state"], "ready" if batch else "not_imported")
                     self.assertEqual(data["counts"] is None, not batch)
+                    if not alerts:
+                        self.assertIsNone(data["allocation_totals"])
                     if batch:
                         self.assertEqual(data["counts"]["open"], 0)

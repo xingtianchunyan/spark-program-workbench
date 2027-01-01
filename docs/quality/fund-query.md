@@ -33,3 +33,32 @@ observed 的 grant_ckb 是登记的参考立项额，balance_ckb 是样本中地
 **alerts** 的 scope 可选 all、assigned、unassigned。unassigned 不能与项目号或名称同时使用。可按 code 精确筛选，也可用含 0x 的完整交易哈希 tx_hash 查询。code 取值及默认提示见 [LABELS](../../spark_web/fund_query.py)。每条保留源主题、交易哈希和输出序号，个别字段可空。按争议、待核、已核排序，同级按 code 和 issue_id 固定排序。一个交易可有多条提示。
 
 status 默认 attention，即 open 和 disputed。也可取 open、disputed、confirmed 或 all。counts 统计同一范围内切换状态前的数量，by_code 与 total 统计状态筛选后的数量，均不受分页影响。confirmed 仍能回查，重新打开后恢复提醒。新批次不得沿用旧 issue_id。
+
+## 资金分配小计
+
+在现有只读 `GET /api/funds/overview` 增加 `allocation_totals`。先按轮次归并，再应用 `topic_id`、`q` 和 `attention` 筛选，最后计算小计并分页。只复用同一快照中的观察数据，不增加网络请求、写入或权限。验证时对照整批与分页、重复主题、混合币种、旧批次缺项和无效金额。
+
+| 字段 | 范围 |
+|---|---|
+| `funding`、`refund` | 主钱包拨入项目多签、项目多签退回主钱包。各含 `count` 输出个数和 `ckb`、`usdi` 两个十进制文本。一次交易可产生多个输出。 |
+| `net` | 每种资产分别用拨入减退回，`ckb` 和 `usdi` 可为负值。不换算币种。 |
+| `coverage.filtered_rounds` | 当前筛选命中的全部轮次数，等于 `total`。 |
+| `coverage.included_rounds` | 拨入和退回两侧均有有效输出数和两项金额的轮次数。缺项或无效的轮次整体排除。 |
+| `coverage.batch_unregistered_wallets` | 整个离线批次未登记的钱包数量，与筛选和分页无关。没有可靠计数时为 `null`。 |
+
+未导入、没有匹配轮次或所有轮次均缺少完整数据时，`allocation_totals` 为 `null`。有明确的零值才能显示零。已核 CKB 和 USDI 分别按 8 位和 6 位小数转为整数求和。只汇总已归属轮次的拨入与退回，不计手续费、代币承载容量、批准金额、对申请人实付、个人垫付或兑换。即使所有筛选轮次都已纳入，也不能据此断言主钱包全量交易已覆盖。
+
+界面可标为「已登记项目分配小计」，同时列出纳入轮次数及筛选轮次数。每页返回同一份小计，翻页时不要重复累加。旧服务未提供该字段时保持原有展示。`/api/funds/alerts` 保持原有响应。
+
+合成样例中的已付记录缺少入金和退款资料，故小计仍为空。若筛选出 3 轮，只有 1 轮确认入金 697,834 CKB、退款 199.99985318 CKB，则接口片段如下。净调拨包含费用，与已核实实付 697,634 CKB 分开显示。概览读取已登记批次，不会自动载入离线候选或改变详情卡。
+
+```json
+{
+  "allocation_totals": {
+    "funding": {"count": 1, "ckb": "697834", "usdi": "0"},
+    "refund": {"count": 1, "ckb": "199.99985318", "usdi": "0"},
+    "net": {"ckb": "697634.00014682", "usdi": "0"},
+    "coverage": {"filtered_rounds": 3, "included_rounds": 1, "batch_unregistered_wallets": null}
+  }
+}
+```

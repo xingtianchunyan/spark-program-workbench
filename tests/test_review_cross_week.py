@@ -4,7 +4,7 @@ import unittest
 
 import test_ballot_provenance as prior
 import test_matters_replay as matters
-from spark_web import forum_intake, review_calendar, review_matters, review_thread
+from spark_web import forum_intake, review_calendar, review_matters, review_thread, server
 
 
 HOST, A, B, C = matters.HOST, matters.A, matters.B, matters.C
@@ -127,11 +127,7 @@ class IndependentHistory(unittest.TestCase):
         m.f.when = "2026-12-31T15:59:59+00:00"
         m.ballot(B, matters.subject(m.view(B), "milestone"), "通过评审", "模拟补评")
         m.f.when = "2026-12-31T16:00:00+00:00"
-        # Pilot periods end only when the liaison explicitly confirms the handoff.
-        preview = m.f.call(HOST, matters.CALENDAR)["periods"][1]
-        self.assertEqual((preview["week"], preview["status"]), (prior.cell.WEEK, "cancelled"))
-        m.f.call(HOST, matters.CALENDAR, dict(action="finish", week=prior.cell.WEEK,
-                                              revision=preview["revision"], work_version=preview["work_version"]))
+        self.assertEqual(server._close_due_reviews(), [prior.cell.WEEK])
         m.refresh_week()
         url = URL + "&week=" + matters.NEXT + "&compare=previous"
         for who in m.f.sessions:

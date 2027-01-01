@@ -54,12 +54,12 @@ def capture(posts, author, topic, prior=None, *, rpc=None):
     """Index completed refreshes only. Bind each committed output to a published notice
     and the applicant's address at the time. Never call the network on page reads.
     """
-    from . import chain, execution_signals as signals, settlement, tracking_chain
+    from . import chain, execution_signals as signals, receipt_retry, settlement, tracking_chain
 
     notices, recipients = {}, {}
     history = HISTORY.get(topic, {})
     previous = history if prior is None else prior
-    attempts = 0
+    pending = {}
     for post in sorted(posts, key=lambda p: int(p.get("post_number") or 0)):
         floor = int(post.get("post_number") or 0)
         user = str(post.get("username") or "").lower()
@@ -80,8 +80,11 @@ def capture(posts, author, topic, prior=None, *, rpc=None):
             if cached.get("grant") and not cached.get("payment"):
                 notices[key] = cached
                 continue
-            if cached.get("chain") and any(n == cached["recipient_floor"] and
-                    signals.request_digest(addr) == cached["recipient_key"] for addr, n in recipients.items()):
+            # Reviewed historical proofs bind one specific public floor. Automated
+            # proofs additionally require the recipient to remain unambiguous.
+            if (cached.get("chain") and (key in history or len(recipients) == 1) and
+                    any(n == cached["recipient_floor"] and signals.request_digest(addr) == cached["recipient_key"]
+                        for addr, n in recipients.items())):
                 notices[key] = cached
                 continue
         facts = funding_notices.extract(text)
@@ -104,21 +107,27 @@ def capture(posts, author, topic, prior=None, *, rpc=None):
             if len(pct) == 1 and 0 < Decimal(pct[0]) <= 100:
                 payment["percent"] = _number(pct[0])
         # Ambiguous addresses, edits and unavailable nodes require human review.
-        if len(recipients) != 1 or attempts >= 4 or key in history:
+        if len(recipients) != 1 or key in history:
             continue
         address, number = next(iter(recipients.items()))
         wallets = set(chain.ADDRESS_RE.findall(text))
         if len(wallets) > 1 or (wallets and not re.search("多签|multi[ -]?sig", text, re.I)):
             continue
-        attempts += 1
+        # Bind the address visible at this floor, not the last one in the topic.
+        pending[key, digest, number, signals.request_digest(address)] = (
+            facts, address, number, next(iter(wallets), ""))
+    for facts, address, number, sender in receipt_retry.batch(
+            topic, "In-Progress", pending, resume=prior is not None):
         try:
             rpc = rpc or chain.ChainRPC(url=chain.DEFAULT_RPC_URL, retries=1, timeout=4)
-            proof = tracking_chain.verify(rpc, payment["tx_hash"], address, next(iter(wallets), ""))
+            proof = tracking_chain.verify(rpc, facts["payment"]["tx_hash"], address, sender)
         except (chain.ChainError, OSError, ValueError, KeyError, TypeError):
             continue
         facts.update(chain=proof, recipient_key=signals.request_digest(address), recipient_floor=number)
-    for key in previous:
-        if key not in notices or (previous[key].get("chain") and not notices[key].get("chain")):
+    for key, old in previous.items():
+        # Repeating a failed refresh is not a resolution of a revoked proof.
+        unresolved = old.get("chain") or (old.get("recheck") and old.get("payment"))
+        if key not in notices or (unresolved and not notices[key].get("chain")):
             notices.setdefault(key, {})["recheck"] = True
     return notices
 

@@ -154,7 +154,7 @@ class AsyncScene(TestCase):
 
     def test_continuation_switch_keeps_the_original_week_and_new_round(self):
         before = self.request()
-        self.f.change("cancel")
+        self.f.change("reschedule", planned="2026-12-23T17:00")
         self.f.when = fixture.WED
         card = self.f.sync()["items"]["in_progress"][0]
         self.assertEqual(card["review_week"], A)

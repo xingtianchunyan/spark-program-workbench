@@ -3,8 +3,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-import review_read_replay as replay
-from spark_web import forum_intake, mcp_history, review_calendar, review_materials
+import test_lifecycle_replay as replay
+from spark_web import forum_intake, mcp_history, review_calendar, review_materials, server
 
 HOST, A, B, C = replay.HOST, replay.A, replay.B, replay.C
 URL = "/api/meeting-items/thread?topic_id=11308"
@@ -13,7 +13,7 @@ BASE = URL + "&week=2026-12-23"
 
 class ReadThread(unittest.TestCase):
     def setUp(self):
-        run = replay.ReadReplay()
+        run = replay.LifecycleReplay()
         self.addCleanup(run.doCleanups)
         run.setUp()
         self.f, self.m = run.f, run.m
@@ -28,7 +28,7 @@ class ReadThread(unittest.TestCase):
 
     def test_four_members_page_complete_text_without_writes_or_fetches(self):
         self.f.call(HOST, replay.cell.REFRESH, replay.cell.SUBJECT)
-        self.enterContext(patch.object(review_calendar, "finish", side_effect=AssertionError("write on read")))
+        self.enterContext(patch.object(server, "_close_due_reviews", side_effect=AssertionError("write on read")))
         before = self.snapshot()
         for who in (HOST, A, B, C):
             first = self.f.call(who, BASE + "&limit=20")
@@ -159,17 +159,3 @@ class ReadThread(unittest.TestCase):
             db.execute("UPDATE users SET role='viewer' WHERE forum_username=?", (A,))
         self.f.call(A, BASE, code=403)
         self.assertEqual(self.f.app.call(BASE, authenticated=False)[0], 401)
-
-    def test_pilot_read_contract_never_silently_discards_a_citation(self):
-        self.capture(8)
-        prior = self.snapshot()
-        for member in (HOST, A, B, C):
-            page = self.f.call(member, BASE)
-            self.assertIn("evidence", page)
-            self.assertEqual(page["reference_capabilities"]["schema"], "spark.review.references.v1")
-            self.f.call(member, BASE + "&reference_revision=" + "a" * 64, code=404)
-            for path in (replay.cell.OPINIONS, "/api/meeting-items/matters"):
-                for field in ("references", "reference_context", "reference_confirmations"):
-                    self.f.call(member, path, dict(topic_id="11308", week="2026-12-23",
-                                note="不可丢弃引用", **{field: []}), code=400)
-        self.assertEqual(prior, self.snapshot())

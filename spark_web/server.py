@@ -409,24 +409,19 @@ def _render_draft(plan):
         content = plan["fixed_body"]
     else:
         prompt = plan["stages"][0]["prompt"]
-        if not approval:
-            if plan["draft_context"].get("clarification_body"):
-                # This prompt already has a complete, ordered source list. The decision
-                # is rendered separately and must never become the model's opening line.
-                prompt += ("\n\n用空行分段，每段末另起一行写 [[basis:编号1,编号2]]，只写该段实际使用的依据编号。"
-                           "例如某段只依据第一条核验记录时用 [[basis:V1]]。不要输出其他内容。")
-            else:
-                # The evidence panel keeps D, the prose writer gets only supporting sources.
-                controlled = plan["draft_context"].get("proposal_outcome")
-                prompt = review_basis.annotate_prompt(prompt, {k: v for k, v in sources.items()
-                                                               if not (controlled and k == "D")})
+        if not approval and not plan["draft_context"].get("clarification_body"):
+            controlled = plan["draft_context"].get("proposal_outcome")
+            prompt = review_basis.annotate_prompt(prompt, {k: v for k, v in sources.items()
+                                                          if not (controlled and k == "D")})
         if plan.get("check_supplement"):
             plan["check_supplement"](prompt)
+        plan["_draft_stage"] = "provider"
         content, error = _call_ai("reply_draft", provider, api_key, prompt, plan["model"], timeout=timeout)
         if error:
             raise RuntimeError(error)
         if (not content or not content.strip()) and not plan.get("proposal_rejection"):
             raise RuntimeError("AI 返回空草稿")
+    plan["_draft_stage"] = "validation"
     if not approval:
         content = business_records.take_minutes(plan, content or "")
     if not plan.get("interim_text"):
@@ -855,7 +850,8 @@ def _tracking_view(snapshot, session, board=None, *, connection=None):
     with (STORE.read_snapshot() if connection is None else nullcontext(connection)) as conn:
         return tracking_review.preview(snapshot, legacy.load_cache() if board is None else board,
                                        can_review=session["role"] in {"operator", "administrator"},
-                                       conn=conn, week=_meeting_week(None))
+                                       conn=conn, week=_meeting_week(None),
+                                       include_funds=_committee_access(session) and session.get("auth_method") != "demo")
 
 
 def _display_agreements(conn, cards, week, *, board=None, snapshot=None):
@@ -1287,6 +1283,7 @@ def _sync_scanned_agenda(board, agenda_topics, result):
 
 
 def _sync_agenda(refreshed):
+    _close_due_reviews()
     week = _meeting_week(None)
     source = _agenda_sources(week, refreshed)
     refreshed = source.cached
@@ -1497,7 +1494,8 @@ def _review_panel(session, *, structured=False):
         row["bucket"] = visible.get(topic, {}).get("bucket") or source.stages.get(topic, row["bucket"])
     return dict(member=member, can_vote=_meeting_opinion_can_vote(session), week=week,
                 csrf_token=session["csrf_token"], projects=cards, meeting_topics=topics, build_version=BUILD_VERSION,
-                detail_projects=directory, calendar=calendar, refresh_status=refresh_status(), tasks=tasks)
+                focus_schema="spark.review.focus.v1", detail_projects=directory, calendar=calendar,
+                refresh_status=refresh_status(), tasks=tasks)
 
 
 def _proposal_detail(session, topic, *, structured=False):
@@ -1562,6 +1560,21 @@ def _has_live_page():
 def refresh_status(board=None, *, finished=False):
     return forum_refresh.status(STORE, legacy.load_cache() if board is None else board,
                                 _has_live_page(), finished=finished)
+
+
+def _close_due_reviews():
+    if not _RECOVERY_REQUIRED:
+        return review_calendar.close_due(STORE, utcnow(), _records)
+
+
+def review_deadline_loop():
+    """Independent of browser heartbeats, forum connectivity and scan duration."""
+    while True:
+        time.sleep(30)
+        try:
+            _close_due_reviews()
+        except Exception:
+            traceback.print_exc()
 
 
 def scheduled_refresh_loop() -> None:
@@ -2131,9 +2144,11 @@ def _disabled_integration(path):
         or (not path.startswith("/api/") and is_notion_page_path(path)))
 
 
+_FUND_READ_PATHS = ("/api/funds/overview", "/api/funds/alerts")
 _REVIEW_FOCUS = "/api/meeting-items/focus"
 _REVIEW_THREAD = "/api/meeting-items/thread"
-_FUND_READ_PATHS = ("/api/funds/overview", "/api/funds/alerts")
+_LIFECYCLE = "/api/projects/lifecycle"
+_HISTORY_READ_PATHS = (_LIFECYCLE, "/api/history/projects", "/api/history/unassigned")
 
 
 def _fund_review_payload(raw):
@@ -2476,6 +2491,39 @@ class Handler(BaseHTTPRequestHandler):
         if not supplied or not secrets.compare_digest(supplied, session["csrf_token"]):
             raise PermissionError("CSRF 校验失败")
 
+    def _serve_history(self, parsed):
+        from . import history_query
+        session = self._session()
+        if not session or self._guest_session():
+            self.json(401, {"error": "请先登录工作台"})
+            return
+        if not _committee_access(session):
+            self.json(403, {"error": "仅限委员会成员查阅历史资料"})
+            return
+        if parsed.params or parsed.fragment:
+            self.json(400, {"error": "历史资料查询参数无效"})
+            return
+        try:
+            with STORE.read_snapshot() as conn:
+                conn.execute("PRAGMA query_only=ON")
+                if parsed.path == _LIFECYCLE:
+                    from . import project_lifecycle
+                    try:
+                        result = project_lifecycle.query(conn, parsed.query)
+                    except project_lifecycle.Unknown:
+                        self.json(404, {"error": "未找到该项目档案"})
+                        return
+                else:
+                    result = history_query.query(conn, parsed.query, unassigned=parsed.path.endswith("/unassigned"))
+        except history_query.Conflict as exc:
+            self.json(409, {"error": str(exc)})
+        except history_query.Invalid as exc:
+            self.json(400, {"error": str(exc)})
+        except (ValueError, KeyError, TypeError, sqlite3.Error, RecursionError):
+            self.json(503, {"error": "历史资料校验失败，请核对备份", "recovery_required": True})
+        else:
+            self.json(200, result)
+
     def _serve_fund_reviews(self, parsed, *, write=False):
         from . import fund_review
         try:
@@ -2675,6 +2723,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.json(200, _tracking_view(project_tracking.load(), session))
             return
+        if path in _HISTORY_READ_PATHS:
+            return self._serve_history(parsed)
         if path == "/api/funds/reviews" or path in _FUND_READ_PATHS:
             return self._serve_fund_reviews(parsed)
         if path == "/api/funds/ledger":
@@ -3179,6 +3229,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in (_REVIEW_FOCUS, _REVIEW_THREAD):
             self.json(405, {"error": "整帖查询仅支持 GET" if path == _REVIEW_THREAD else "项目定位仅支持 GET"})
             return
+        if path in _HISTORY_READ_PATHS:
+            self.json(405, {"error": "历史资料查询仅支持 GET"})
+            return
         if path in _FUND_READ_PATHS:
             self.json(405, {"error": "资金查询仅支持 GET"})
             return
@@ -3255,6 +3308,8 @@ class Handler(BaseHTTPRequestHandler):
             self.require_csrf(session)
             request_context.enter_context(personal_ai.request_scope(STORE.path.parent, _personal_ai_member(session)))
             request_context.enter_context(legacy.shared_ai_scope())
+            if path.startswith(("/api/meeting-", "/api/review-", "/api/weekly-minutes/", "/api/live-meeting", "/api/refresh")):
+                _close_due_reviews()
             if path == "/api/meeting-items/matters":
                 data = self.body_json(max_bytes=24000)
                 if not isinstance(data, dict):
@@ -3781,6 +3836,7 @@ class Handler(BaseHTTPRequestHandler):
                 standalone = meeting_drafts.standalone_request(data)
                 data.pop("minutes_batch", None)
                 data.pop("minutes_phase", None)
+                plan = {}
                 forum_username = session.get("forum_username")
                 try:
                     if data.get("weekly_pre_review") or data.get("pre_review_decision_id"):
@@ -3851,6 +3907,7 @@ class Handler(BaseHTTPRequestHandler):
 
                     _check_legacy_invitation(plan, week)
                     prompt, content = _render_draft(plan)
+                    plan["_draft_stage"] = "recheck"
                     _check_legacy_invitation(plan, week)
                     if evidence is not None and evidence != _opinion_source(topic_id, week).version():
                         raise ReviewConflict("生成期间正式纪要已变化，请先重新核对本轮结论")
@@ -3877,10 +3934,12 @@ class Handler(BaseHTTPRequestHandler):
                         self.json(200, {"content": content, "prompt": prompt, "replacement": replacement,
                                         "topic_id": topic_id, "draft_context": plan["draft_context"]})
                         return
+                    plan["_draft_stage"] = "save"
                     draft_id = _cache_review_draft(plan, content, week=week, target=target,
                                                    minutes_guard=guard, manual_new=manual_destination)
                     if not draft_id:
                         raise RuntimeError("草稿未进入审阅队列")
+                    plan["_draft_stage"] = "receipt"
                     STORE.audit(session["username"], "ai_draft_generated", str(data.get("topic_url") or ""),
                                 audit_details(draft_id=draft_id))
                     self.json(200, {"content": content, "prompt": prompt,
@@ -3903,11 +3962,14 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 except Exception as exc:
                     if data.get("meeting_id"):
+                        # Only server-selected identifiers and a failure category go to runtime logs.
+                        status = {"stage": plan.get("_draft_stage", "prepare"), "error_type": type(exc).__name__,
+                                  "topic_id": plan.get("topic_id"), "resolution_index": plan.get("resolution_index")}
+                        print("spark_draft_failure " + json.dumps(status), flush=True)
                         STORE.audit(session["username"], "ai_draft_failed", str(data.get("topic_url") or ""),
-                                    {"meeting_id": str(data.get("meeting_id") or ""),
+                                    {**status, "meeting_id": str(data["meeting_id"]),
                                      "resolution_index": data.get("resolution_index"),
-                                     "template": str(data.get("template") or ""),
-                                     "error_type": type(exc).__name__})
+                                     "template": str(data.get("template") or "")})
                     raise
             if path == "/api/ai/translate":
                 data = self.body_json()
@@ -4647,6 +4709,8 @@ def main() -> None:
     if args.auto_shutdown:
         threading.Thread(target=auto_shutdown_monitor, args=(server,), daemon=True).start()
     if not _RECOVERY_REQUIRED:
+        _close_due_reviews()
+        threading.Thread(target=review_deadline_loop, daemon=True).start()
         threading.Thread(target=backups.run_schedule, args=(STORE, DATA_DIR, legacy.knowledge_root), daemon=True).start()
         threading.Thread(target=scheduled_refresh_loop, daemon=True).start()
         threading.Thread(target=publication_scan_loop, daemon=True).start()
