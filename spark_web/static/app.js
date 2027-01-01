@@ -5300,6 +5300,10 @@ function renderMeetingOpinions(pane,topicId,week){
     if(unchanged&&!note.trim()&&!confirmEmptyNote(section.ownerDocument))return;
     const noteOnly=unchanged&&!confirming&&Boolean(note.trim());
     const extra=noteOnly?{}:{decision};
+    // A legacy client also sends the selected vote when editing a note.
+    // Only an explicit action in this editor may supersede an inherited vote.
+    if(!noteOnly&&canVote&&prior?.origin_week&&context.carried_confirmation_required===true)
+      extra.confirm_carried=true;
     if(!noteOnly&&canVote&&context.execution?.scene&&!context.execution.legacy){
       Object.assign(extra,{review_scene:context.execution.scene,budget:proposed()});
     }
