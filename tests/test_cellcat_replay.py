@@ -224,6 +224,67 @@ class CellCatReplay(unittest.TestCase):
         self.check_original(self.view(HANS), True)
         self.assertFalse(self.store.query("SELECT * FROM sync_jobs"))
 
+    def test_newer_panel_clock_cannot_hide_a_captured_application(self):
+        self.old_vote()
+        stale = self.view(HANS)
+        self.when = "2026-12-29T09:10:00+00:00"
+        forum_intake.capture(self.store, legacy.load_cache()["classified"]["in_progress"][0], self.topic, self.when)
+        with self.store.transaction() as conn:
+            panel = server.review_calendar.get(conn, "panel_posts:" + TOPIC)
+            self.assertEqual(panel["floor"], 20)
+            server.review_calendar.put(conn, "panel_posts:" + TOPIC,
+                                       dict(panel, at="2026-12-29T09:11:00+00:00"))
+        for who in self.sessions:
+            seen = self.view(who)
+            materials = seen["materials"]
+            self.assertEqual((materials["basis_floor"], materials["latest_floor"]), (20, 23))
+            self.assertEqual(materials["changed_floors"], [23])
+            self.assertIn("第 20 楼", materials["reason"])
+            self.assertIn("第 23 楼", materials["reason"])
+            self.assertEqual(seen["items"], stale["items"])
+        self.vote(HANS, stale, "提醒更新", "不能覆盖新材料", 409)
+        self.fetch.assert_not_called()
+        self.when = "2026-12-29T09:12:00+00:00"
+        self.call(HOST, REFRESH, SUBJECT)
+        current = self.view(YIXIU)
+        self.assertFalse(current["materials"]["pending"])
+        self.assertEqual(current["execution"]["scene"], "final")
+        self.check_original(current, True)
+
+    def test_reminder_with_newer_talk_link_requires_check_without_retargeting(self):
+        old = self.view(ZZ)
+        for link in ("https://talk.nervos.org/t/11308/23", "https://talk.nervos.org/t/cellcat/11308/23?u=zz"):
+            error = self.vote(ZZ, old, "提醒更新", "请核对 " + link, 409)["error"]
+            self.assertIn("第 20 楼", error)
+            self.assertIn("第 23 楼", error)
+        self.assertFalse(self.view(HOST)["items"])
+        self.fetch.assert_not_called()
+        # A committee reply after the last applicant floor has been verified.
+        stream = self.topic["post_stream"]
+        first = dict(self.topic, posts_count=22, highest_post_number=22,
+                     post_stream=dict(posts=stream["posts"][:-1], stream=stream["stream"][:-1]))
+        forum_intake.capture(self.store, legacy.load_cache()["classified"]["in_progress"][0], first, self.when)
+        note = "https://talk.nervos.org/t/11308/20 https://talk.nervos.org/t/10644/30 https://talk.nervos.org/t/11308/22"
+        current = self.vote(ZZ, self.view(ZZ), "提醒更新", note)
+        self.call(ZZ, OPINIONS, dict(**SUBJECT, number=current["number"], material=current["material"], note=link))
+        seen = self.view(YIXIU)
+        self.assertEqual((seen["floor"], seen["votes"]), (20, {"提醒更新": 1}))
+        self.assertEqual(seen["items"][0]["note"], link)
+
+    def test_reminder_conflicting_with_known_final_application_is_not_submitted(self):
+        self.when = "2026-12-29T09:10:00+00:00"
+        self.call(HOST, REFRESH, SUBJECT)
+        host = self.view(HOST)
+        self.assertEqual(host["execution"]["scene"], "final")
+        self.call(HOST, "/api/meeting-items/scene", dict(**SUBJECT, number=host["number"],
+                  token=host["scene_edit"]["token"], review_scene="progress"))
+        current = self.view(ZZ)
+        self.assertIn("第 23 楼有最终验收申请", current["execution"]["reminder_conflict"])
+        self.assertNotIn("日常催更", current["execution"]["warning"])
+        self.assertIn("核对评审事项", self.vote(ZZ, current, "提醒更新", "请跟进", 409)["error"])
+        self.assertFalse(self.view(HANS)["votes"])
+        self.vote(ZZ, current, "暂无沟通", "待核对")
+
     def test_correction_at_identical_clock_tick_cannot_reactivate_the_old_vote(self):
         self.old_vote()
         host = self.view(HOST)

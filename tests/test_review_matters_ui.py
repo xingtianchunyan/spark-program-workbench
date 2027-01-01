@@ -111,12 +111,37 @@ class ReviewMattersUI(unittest.TestCase):
         self.click("检查本项目更新")
         period = self.p.locator(".mi-period").filter(has_text=self.change["message"])
         self.assertEqual(period.get_by_text("#23", exact=True).get_attribute("href"), "https://talk.nervos.org/t/11308/23")
-        self.assertFalse(self.p.get_by_text("采用本项目材料").count())
+        self.assertFalse(self.p.get_by_role("button", name="采用本项目材料", exact=True).count())
         self.assertEqual(self.posts, [dict(topic_id="11308", week="2026-12-23")])
+
+        editor.fill("待核对第 23 楼")
+        self.p.locator(".mi-opinion-buttons").get_by_role("button", name="提醒更新", exact=True).click()
+        self.assertTrue(self.p.locator(".mi-save-opinion").is_disabled())
+        self.assertEqual(editor.input_value(), "待核对第 23 楼")
+        self.assertIn("请联络员核对并采用材料", self.p.locator(".mi-current-vote").inner_text())
+        self.click("刷新意见")
+        self.p.locator(".mi-own-opinion:enabled").wait_for()
+        self.assertTrue(self.p.locator(".mi-save-opinion").is_disabled())
+        self.assertEqual(editor.input_value(), "待核对第 23 楼")
+
+    def test_material_conflict_allows_check_with_a_saved_local_draft(self):
+        self.material_check("zz_tovarishch")
+        editor = self.p.locator(".mi-own-opinion")
+        text = "请核对 https://talk.nervos.org/t/11308/23"
+        editor.fill(text)
+        self.p.locator(".mi-opinion-buttons").get_by_role("button", name="提醒更新", exact=True).click()
+        self.p.route("**/api/meeting-items/opinions", lambda route:
+                     route.fulfill(status=409, json=dict(error="请先检查本项目更新并核对评审事项")))
+        self.p.locator(".mi-save-opinion").click()
+        self.p.locator(".mi-opinion-notice", has_text="请先检查本项目更新").wait_for()
+        self.click("检查本项目更新")
+        self.p.locator(".mi-period", has_text=self.change["message"]).wait_for()
+        self.assertEqual(editor.input_value(), text)
+        self.assertTrue(self.p.locator(".mi-save-opinion").is_disabled())
 
     def test_liaison_must_confirm_the_checked_version(self):
         self.material_check(live.LIAISON)
-        self.assertFalse(self.p.get_by_text("采用本项目材料").count())
+        self.assertFalse(self.p.get_by_role("button", name="采用本项目材料", exact=True).count())
         self.click("检查本项目更新")
         prompts = []
         self.p.once("dialog", lambda d: (prompts.append(d.message), d.dismiss()))
@@ -133,7 +158,7 @@ class ReviewMattersUI(unittest.TestCase):
     def test_mismatched_session_or_stale_result_cannot_adopt(self):
         self.material_check(live.LIAISON)
         self.click("检查本项目更新")
-        self.p.get_by_text("采用本项目材料").wait_for()
+        self.p.get_by_role("button", name="采用本项目材料", exact=True).wait_for()
         self.p.evaluate("state.session.forum_username='hanssen'")
         self.click("采用本项目材料")
         self.assertEqual(len(self.posts), 1)
@@ -143,7 +168,7 @@ class ReviewMattersUI(unittest.TestCase):
         self.p.once("dialog", lambda d: d.accept())
         self.click("采用本项目材料")
         self.p.locator(".mi-opinion-status").filter(has_text="请重新检查材料").wait_for()
-        self.assertFalse(self.p.get_by_text("采用本项目材料").count())
+        self.assertFalse(self.p.get_by_role("button", name="采用本项目材料", exact=True).count())
         self.assertTrue(self.p.get_by_text("检查本项目更新").is_enabled())
 
     def test_slow_check_does_not_replace_another_project(self):
@@ -158,7 +183,7 @@ class ReviewMattersUI(unittest.TestCase):
             held[0].fulfill(json=dict(self.payload, topic_check=self.change))
         self.assertEqual(self.p.locator("#miDetailBody").get_attribute("data-topic"), "10644")
         self.assertEqual(self.p.locator(".mi-own-opinion").input_value(), "保留新项目输入")
-        self.assertFalse(self.p.get_by_text("采用本项目材料").count())
+        self.assertFalse(self.p.get_by_role("button", name="采用本项目材料", exact=True).count())
 
     def test_legacy_liaison_refresh_retains_original_contract(self):
         self.material_check(live.LIAISON, legacy=True)
