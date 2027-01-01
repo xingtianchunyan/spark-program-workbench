@@ -88,6 +88,9 @@ class MeetingRehearsal(unittest.TestCase):
         self.assertEqual(web, request("review-panel?contract=v1", headers=extension))
         self.assertEqual(request("committee-tasks/drafts?contract=v1")["drafts"], [])
         topic = str(panel["projects"][0]["topic_id"])
+        location = "meeting-items/focus?topic_id=" + topic + "&week=" + panel["week"]
+        self.assertEqual(request(location), request(location, headers=extension))
+        self.assertEqual(request(location)["topic_id"], topic)
         self.assertEqual(request("review-panel/detail?topic_id=" + topic, headers=extension)["focus"], focus)
         self.assertEqual(request("review-panel/detail?contract=v1&topic_id=" + topic, headers=extension),
                          request("committee-tasks/detail?contract=v1&topic_id=" + topic))
