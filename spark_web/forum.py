@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from . import ai_usage
+from . import ai_providers, ai_transport
 
 
 TALK_ORIGIN = "https://talk.nervos.org"
@@ -192,27 +192,17 @@ def _ai_endpoint() -> tuple[str, str, str]:
     from .legacy import ai_credentials
     provider, key, model = ai_credentials()
     if key:
-        endpoint = "api.moonshot.cn" if provider == "kimi" else "api.siliconflow.cn"
-        return f"https://{endpoint}/v1/chat/completions", key, model
-    raise RuntimeError("尚未在 .env 中配置 SPARK_AI_API_KEY 或 SPARK_KIMI_API_KEY")
+        return ai_providers.endpoint(provider, key), key, model
+    raise RuntimeError("请先在设置中配置 AI 服务")
 
 
 def ai_json(prompt: str) -> dict:
-    endpoint, key, model = _ai_endpoint()
-    try:
-        response = _request_json(endpoint, method="POST", payload={
-            "model": model,
-            "messages": [{"role": "system", "content": "Return one strict JSON object only."},
-                         {"role": "user", "content": prompt}],
-            "temperature": 0.1,
-        }, headers={"Authorization": f"Bearer {key}"}, timeout=120)
-    except Exception:
-        # A provider may echo the bearer token in its error body.
-        raise RuntimeError("AI 提取失败，请核对当前模型、密钥或服务状态") from None
-    ai_usage.record(response, "siliconflow" if "siliconflow" in endpoint else "kimi", model, prompt)
-    content = response.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-    if key in content:
-        raise RuntimeError("AI 返回内容异常，已停止提取")
+    from .legacy import ai_credentials
+    provider, key, model = ai_credentials()
+    content, error = ai_transport.generate(provider, key, prompt, model, timeout=120,
+                                           system="Return one strict JSON object only.")
+    if error:
+        raise RuntimeError(error)
     match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", content, re.S)
     if match:
         content = match.group(1)

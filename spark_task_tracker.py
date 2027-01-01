@@ -76,12 +76,18 @@ def _write_env_values(values, path=ENV_FILE):
 
 
 def get_ai_api_key(provider="siliconflow"):
-    env_key = _SECRET_ENV_KEYS.get(provider, _SECRET_ENV_KEYS["siliconflow"])
+    # The classic desktop form cannot bind a web-only endpoint. Never borrow
+    # the Silicon Flow credential from another provider's environment entry.
+    if provider not in _SECRET_ENV_KEYS:
+        return ""
+    env_key = _SECRET_ENV_KEYS[provider]
     return os.environ.get(env_key, _parse_env_file().get(env_key, "")).strip()
 
 
 def set_ai_api_key(value, provider="siliconflow"):
-    env_key = _SECRET_ENV_KEYS.get(provider, _SECRET_ENV_KEYS["siliconflow"])
+    if provider not in _SECRET_ENV_KEYS:
+        raise ValueError("请在网页工作台配置该 AI 服务商")
+    env_key = _SECRET_ENV_KEYS[provider]
     values = _parse_env_file()
     value = (value or "").strip()
     if value:
@@ -652,6 +658,8 @@ def _migrate_legacy_credentials(data):
                 data.pop(field, None)
                 changed = True
             continue
+        if provider not in _SECRET_ENV_KEYS:
+            continue
         if not get_ai_api_key(provider):
             try:
                 set_ai_api_key(legacy_value, provider)
@@ -806,74 +814,13 @@ def save_data(data):
 
 
 # ============================================================
-# AI API 调用（支持 Kimi / Silicon Flow）
+# 文本 AI 统一调用
 # ============================================================
 
 def call_ai_api(provider, api_key, prompt, model=None, timeout=90):
-    """调用 AI API 生成回复。支持 Kimi 和 Silicon Flow。"""
-    from spark_web import personal_ai
-    if provider not in ("siliconflow", "kimi"):
-        return None, "请选择有效的 AI 服务商"
-    if not api_key:
-        return None, "API Key 未设置"
-    # Existing configurations may already include a header. Also check the
-    # normalized token (without the prefix) when rejecting a provider echo.
-    try:
-        api_key = personal_ai.normalize_api_key(api_key)
-    except ValueError as exc:
-        return None, str(exc)
-    
-    if provider == "siliconflow":
-        base_url = "https://api.siliconflow.cn/v1/chat/completions"
-        default_model = "deepseek-ai/DeepSeek-V3"
-    else:  # kimi
-        base_url = "https://api.moonshot.cn/v1/chat/completions"
-        default_model = "moonshot-v1-8k"
-    
-    model = model or default_model
-    
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.5
-    }
-    
-    try:
-        req = urllib.request.Request(
-            base_url,
-            data=jsonlib.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json"
-            },
-            method="POST"
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = jsonlib.loads(resp.read().decode())
-        from spark_web.ai_usage import record
-        record(result, provider, model, prompt)
-        content = result.get("choices", [{}])[0].get("message", {}).get("content", "")
-        if not content:
-            return None, "API 返回了空内容"
-        if api_key in content:
-            return None, "AI 返回内容异常，已停止处理"
-        return content, None
-    except urllib.error.HTTPError as e:
-        # Provider error bodies can contain the API key. Never persist or display them.
-        if e.code == 401:
-            service = "Kimi" if provider == "kimi" else "Silicon Flow"
-            section = "我的 AI 服务" if personal_ai.credentials() else "共用 AI 服务"
-            return None, (f"{service} AI 认证失败 (401)。请到「更多 → 设置 → {section}」核对该服务商的密钥。"
-                          "无需重新登录工作台。")
-        return None, f"API 错误 ({e.code})，请检查当前密钥、模型与额度"
-    except (TimeoutError, socket.timeout):
-        return None, (f"请求超时（{timeout} 秒无响应）。AI 生成较慢，"
-                      f"可点击重试；若反复超时，请检查网络或在设置中更换模型/服务商")
-    except Exception as e:
-        if "timed out" in str(e).lower():
-            return None, (f"请求超时（{timeout} 秒无响应）。AI 生成较慢，"
-                          f"可点击重试；若反复超时，请检查网络或在设置中更换模型/服务商")
-        return None, "AI 请求失败，请检查当前服务商与网络连接"
+    """Preserve the original desktop and web return contract."""
+    from spark_web.ai_transport import generate
+    return generate(provider, api_key, prompt, model, timeout)
 
 
 # ============================================================
@@ -1785,6 +1732,9 @@ class SparkTaskTracker:
 
     def _save_ai_settings(self):
         provider = self.ai_provider_var.get()
+        if provider not in _SECRET_ENV_KEYS:
+            messagebox.showinfo("AI 设置", "请在网页工作台配置该服务，或先选择桌面支持的服务商")
+            return
         self.data["ai_provider"] = provider
         self.data["ai_model"] = self.ai_model_var.get()
         set_ai_api_key(self.ai_api_key_var.get().strip(), provider)
@@ -5592,13 +5542,15 @@ class SparkTaskTracker:
 
         def update_model_list():
             p = provider_var.get()
+            key = get_ai_api_key(p)
+            api_key_var.set(key)
+            api_status.config(text="✅ 已设置" if key else "❌ 未设置",
+                              fg=THEME["success"] if key else THEME["danger"])
             models = MODELS.get(p, [])
             model_combo['values'] = models
             current = model_var.get()
             if current not in models:
                 model_var.set(models[0] if models else "")
-
-        update_model_list()
 
         # ===== API Key =====
         api_frame = tk.LabelFrame(dlg, text="  API Key  ", bg=THEME["bg"], fg=THEME["accent"],
@@ -5627,8 +5579,13 @@ class SparkTaskTracker:
                   bd=0, relief=tk.FLAT, cursor="hand2", font=("Microsoft YaHei", 10),
                   command=toggle_api_key).pack(side=tk.LEFT, padx=5, pady=5)
 
+        update_model_list()
+
         def save_settings():
             provider = provider_var.get()
+            if provider not in _SECRET_ENV_KEYS:
+                messagebox.showinfo("AI 设置", "请在网页工作台配置该服务，或先选择桌面支持的服务商")
+                return
             self.data["ai_provider"] = provider
             self.data["ai_model"] = model_var.get()
             set_ai_api_key(api_key_var.get().strip(), provider)

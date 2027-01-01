@@ -17,13 +17,15 @@ HASH = re.compile("[a-f0-9]{64}")
 def _args(raw):
     if len(raw) > 512:
         raise ValueError
-    pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=9, errors="strict")
+    pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True, max_num_fields=10, errors="strict")
     args = dict(pairs)
     if (len(args) != len(pairs) or not all(args.values())
-            or set(args) - {"topic_id", "week", "subject", "limit", "after", "snapshot", "floor", "revision"}
+            or set(args) - {"topic_id", "week", "subject", "limit", "after", "snapshot", "floor", "revision", "reference_revision", "compare"}
+            or "compare" in args and (args["compare"] != "previous" or "week" not in args)
             or "topic_id" not in args or "subject" in args and "week" not in args
             or any(not NUMBER.fullmatch(args[k]) for k in ("topic_id", "limit", "after", "floor") if k in args)
-            or any(not HASH.fullmatch(args[k]) for k in ("revision", "snapshot") if k in args)
+            or any(not HASH.fullmatch(args[k]) for k in ("revision", "snapshot", "reference_revision") if k in args)
+            or "reference_revision" in args and "week" not in args
             or "after" in args and "snapshot" not in args
             or "floor" in args and ("limit" in args or "after" in args)
             or "revision" in args and "floor" not in args or int(args.get("limit", 20)) > 50):
@@ -221,8 +223,14 @@ def query(conn, raw, member):
         meta["week"] = args["week"]
         meta["adopted"], meta["personal"] = _basis(conn, topic, args, member, rows,
                                                    meta["source"] == "forum_intake" and not meta["stale"])
-        from . import review_evidence
+        from . import review_evidence, review_references
         meta["evidence"] = review_evidence.build(conn, topic, args, meta, rows)
+        meta.update(review_references.view(conn, topic, args, member, meta["evidence"], meta["personal"]["primary"]))
+        if "compare" in args:
+            from . import review_cross_week
+            current = meta["source"] == "forum_intake" and not meta["stale"]
+            meta["cross_week"] = review_cross_week.build(conn, topic, args["week"], member,
+                                                         meta["personal"], rows, current)
     snapshot = checksum([topic, member, meta, {n: p.get("revision") for n, p in rows.items()}])
     if args.get("snapshot", snapshot) != snapshot:
         raise Changed

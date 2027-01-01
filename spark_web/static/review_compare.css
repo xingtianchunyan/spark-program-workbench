@@ -1,0 +1,11 @@
+.mi-cross-week,.mi-version-diff[open]{border-top:1px solid var(--line);padding-top:6px}
+.mi-cross-week{overflow-wrap:anywhere}
+.mi-reader .mi-cross-week p,.mi-reader .mi-version-diff p{margin:4px 0;font-size:13px}
+.mi-reader .mi-version-diff summary{font-weight:550}
+.mi-diff-region{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0 12px}
+.mi-diff-region strong{font-size:12px}
+.mi-diff-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--reading-size);line-height:1.7;max-height:60cqh;overflow:auto}
+.mi-diff-text + strong{display:block;border-top:1px solid var(--line);margin-top:8px;padding-top:6px}
+.mi-diff-text del{color:var(--amber);background:#ffd06a1c;text-decoration:none}
+.mi-diff-text ins{color:var(--blue);background:var(--accent-bg);text-decoration:underline;text-underline-offset:3px}
+.mi-reader .mi-version-diff .mi-diff-masked{color:var(--amber)}

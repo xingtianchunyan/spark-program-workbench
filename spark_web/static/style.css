@@ -661,7 +661,10 @@ details.review-evidence-card>summary{cursor:pointer;color:var(--blue)}
 #personalAISettings .inline-check{color:var(--text);font-size:14px}
 #personalEnabled{accent-color:var(--green)}
 #effectiveAIStatus{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:var(--green)}
-#effectiveAIStatus.aiError{color:var(--red)}
+#effectiveAIStatus.aiError,#settingTestStatus.aiError,#personalTestStatus.aiError{color:var(--red)}
+.settings-panel button:disabled{opacity:.55;cursor:default}
+#settingTestStatus,#weeklyAIStatus,#draftAIScope{overflow-wrap:anywhere}
+#weeklyAIStatus{font-size:13px;min-width:0}
 
 /* Wallet-only committee delegation and private suggestions. */
 #aiAccess[hidden],#aiInbox[hidden],#aiDialog:not([open]){display:none}

@@ -116,11 +116,11 @@ class PersonalRouting(shared.SharedSettingsFixture):
         body = json.dumps({"error": {"message": key}}).encode()
         error = HTTPError("https://invalid.test", 401, "Unauthorized", {}, BytesIO(body))
         with personal_ai.request_scope(self.root, self.member):
-            with patch.object(forum, "_request_json", side_effect=RuntimeError(key)):
+            with patch("spark_web.ai_transport._open", side_effect=RuntimeError(key)):
                 with self.assertRaises(RuntimeError) as raised:
                     forum.ai_json("test")
                 self.assertNotIn(key, str(raised.exception))
-            with patch("urllib.request.urlopen", side_effect=error):
+            with patch("spark_web.ai_transport._open", side_effect=error):
                 _, message = legacy.tracker_module().call_ai_api("siliconflow", key, "test")
                 self.assertIn("401", message)
                 self.assertNotIn(key, message)

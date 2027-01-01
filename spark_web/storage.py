@@ -575,7 +575,7 @@ class Store:
 
     def save_meeting_opinion(self, topic_id: str, week: str, username: str, decision: str | None, note: str,
                              *, agenda_title: str = "", round_number=None, guard=None, review_scene="", budget="",
-                             budget_basis="", audit_vote=False) -> str:
+                             budget_basis="", audit_vote=False, references=None) -> str:
         from .business_records import record
         from .meeting_agenda import OPINION_GROUP
         note_only = decision is None
@@ -591,6 +591,7 @@ class Store:
                 raise ReviewConflict("评审轮次已变化，请刷新意见")
             if info and agenda_rounds.closed(conn,topic_id,week,info):
                 raise ReviewConflict("已发布，请先开启新一轮评审")
+            from . import review_references
             stamp = utcnow()
             if decision is None:
                 if review_scene or budget or budget_basis:
@@ -607,6 +608,9 @@ class Store:
                 decision = prior.get("decision", "")
             # Keep the current week's physical submission distinct from a carried vote.
             submitted = "" if prior.get("origin_week") else decision
+            opinion = dict(username=username, decision=decision, note=note, updated_at=stamp,
+                           **info.get("execution_ballots", {}).get(username, {}))
+            review_references.save(conn, topic_id, week, username, info, None, opinion, references)
             if info and decision and not note_only:
                 from . import review_thread
                 target = info.get("execution_targets", {}).get(username)

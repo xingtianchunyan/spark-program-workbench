@@ -15,6 +15,8 @@
   <link rel="stylesheet" href="/static/funds_view.css">
   <link rel="stylesheet" href="/static/workspace.css">
   <link rel="stylesheet" href="/static/review_reader.css">
+  <link rel="stylesheet" href="/static/review_compare.css">
+  <link rel="stylesheet" href="/static/review_references.css">
 </head>
 <body>
 <aside class="sidebar"><div class="brand"><span class="brand-dot"></span><div><strong>Spark Program</strong><small>Operations Workbench</small></div></div>
@@ -247,6 +249,7 @@
           <button id="weeklyAll">全选可起草</button>
           <button id="weeklyGenerate" class="primary" disabled>批量生成草稿（0）</button>
           <button id="weeklyReview">进入审阅队列 →</button>
+          <span id="weeklyAIStatus" class="muted" hidden></span>
         </div>
         <details class="week-guide">
           <summary>各阶段决议选项</summary>
@@ -390,24 +393,36 @@
   <p id="effectiveAIStatus" role="status"></p>
   <label class="inline-check"><input id="personalEnabled" class="check" type="checkbox" disabled> 使用个人配置</label>
   <p class="muted">只影响我发起的 AI 操作。启用后使用我的密钥，调用失败时不会自动改用共用密钥。取消勾选并保存可恢复使用共用配置，个人设置仍会保留。</p>
-  <label>个人服务商<select id="personalProvider" disabled><option value="siliconflow">Silicon Flow</option><option value="kimi">Kimi</option></select></label>
-  <label>个人模型<input id="personalModel" list="personalModels" autocomplete="off" disabled></label>
+  <label>个人服务商<select id="personalProvider" disabled></select></label>
+  <div id="personalEndpoint" hidden>
+    <label>个人 API 根地址<input id="personalBaseUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1" disabled></label>
+    <p class="muted">仅限可信的公网 HTTPS 服务。填写含版本路径的根地址，不附加接口名或密钥。起草时该服务将收到内部材料。</p>
+  </div>
+  <label>个人模型<input id="personalModel" list="personalModels" placeholder="选择建议或填写服务商提供的模型 ID" autocomplete="off" spellcheck="false" disabled></label>
   <datalist id="personalModels"></datalist>
   <label>个人 API Key<input id="personalKey" type="password" autocomplete="off" disabled></label>
   <div class="aiRow">
     <button id="savePersonalAI" type="button" class="primary" disabled>保存个人设置</button>
+    <button id="personalTest" type="button" disabled hidden>测试个人连接</button>
     <button id="clearPersonalAI" type="button" disabled>清除个人设置</button>
   </div>
+  <p id="personalTestStatus" role="status" class="muted" hidden></p>
 </section>
 <section class="panel settings-panel">
 <h2 id="aiSettingsTitle">共用 AI 服务</h2>
 <p class="muted" id="aiSettingsHint"></p>
-<label>服务商<select id="settingProvider" disabled><option value="siliconflow">Silicon Flow</option><option value="kimi">Kimi</option></select></label>
-<label>模型<input id="settingModel" list="sharedModels" disabled></label>
+<label>服务商<select id="settingProvider" disabled></select></label>
+<div id="settingEndpoint" hidden>
+  <label>共用 API 根地址<input id="settingBaseUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1" disabled></label>
+  <p class="muted">仅限可信的公网 HTTPS 服务。填写含版本路径的根地址，不附加接口名或密钥。该服务将收到共用配置处理的内部材料。</p>
+</div>
+<label>模型<input id="settingModel" list="sharedModels" autocomplete="off" spellcheck="false" placeholder="选择建议或填写服务商提供的模型 ID" disabled></label>
 <datalist id="sharedModels"></datalist>
 <div id="aiSettingsWrite" hidden>
   <label>API Key<input id="settingKey" type="password" autocomplete="off" disabled placeholder="留空保留该服务商已有的 Key"></label>
   <button id="saveSettings" class="primary" disabled>保存共用设置</button>
+  <button id="settingTest" type="button" disabled hidden>测试共用连接</button>
+  <p id="settingTestStatus" role="status" class="muted" hidden></p>
 </div>
 <h2>Nervos Talk 发布</h2><label>用户名<input id="settingTalkUsername" placeholder="你的 Nervos Talk 用户名，如 xingtianchunyan"></label><button id="saveForumSettings" class="primary">保存 Talk 绑定</button><p id="forumSettingsHint" class="muted"></p><h2>运行开关</h2><p class="muted">扫描论坛后，资料保存在工作台。<span data-notion-only>写入 Notion 需在同步页逐项核对并确认。</span></p><label class="inline-check"><input id="settingTeamMode" class="check" type="checkbox"> 团队模式（多用户登录与权限控制，保存后需重启本地服务生效）</label><button id="saveLocalSettings" class="primary">保存开关</button><p id="localSettingsHint" class="muted"></p><h2>本地服务</h2><div id="systemFacts" class="facts"></div><div id="dataExportPanel" hidden><h2>数据导出</h2><button id="exportAllData" type="button">导出全部数据</button><p id="exportAllDataStatus" class="muted" role="status">下载业务数据 ZIP，不含 API Key、账号凭据或登录会话。请妥善保管含委员讨论和附件的压缩包。</p>
 <label><input id="dailyBackup" type="checkbox"> 每日自动备份业务数据</label>
@@ -827,6 +842,8 @@
 <script src="/static/weekly_minutes.js"></script>
 <script src="/static/review_calendar.js"></script>
 <script src="/static/review_focus.js"></script>
+<script src="/static/review_compare.js"></script>
+<script src="/static/review_references.js"></script>
 <script src="/static/review_reader.js"></script>
 <script src="/static/live_meeting.js"></script>
 </body></html>

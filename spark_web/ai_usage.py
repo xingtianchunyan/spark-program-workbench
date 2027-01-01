@@ -31,3 +31,14 @@ def record(response, provider, model, prompt):
         "operation": _operation.get(), "provider": provider, "model": model,
         "prompt_chars": len(prompt), **counters,
     }), flush=True)
+
+
+def current_operation():
+    return _operation.get()
+
+
+def failure(operation, provider, scope, kind, elapsed_ms):
+    print("spark_ai_failure " + json.dumps({
+        "operation": operation, "provider": provider, "scope": scope,
+        "kind": kind, "elapsed_ms": elapsed_ms,
+    }), flush=True)

@@ -27,7 +27,7 @@ from . import access_codes, ai_usage, chain, backups, draft_situations, template
 from .forum import (ai_json, extract_completion, extract_new_project, extract_weekly_update,
                     fetch_topic, normalized_posts)
 from . import forum_refresh, legacy, meeting_agenda, meeting_drafts, committee_agenda, project_tracking, review_basis, review_import, review_publication, wallet_auth, weekly_report
-from . import minutes_authority, personal_ai
+from . import minutes_authority, personal_ai, ai_providers
 from . import weekly_coverage, committee_contract, committee_minutes_tasks, committee_task_evidence
 from .integration_policy import NotionConflict, NotionError, refresh_policy
 from . import business_records, panel_details, agenda_status, tracking_review, committee_tasks
@@ -195,7 +195,7 @@ def _update_personal_ai(session: dict, data: dict) -> dict:
         result = personal_ai.save(STORE.path.parent, member, data)
     except ValueError:
         STORE.audit(actor, "personal_ai_settings", "self", {"result": "invalid"})
-        raise ValueError("请检查个人 AI 设置。首次配置或切换服务商时须填写自己的 API Key") from None
+        raise ValueError("请检查个人 AI 服务商、模型和地址。首次配置或更换服务商、地址时须填写自己的 API Key") from None
     except Exception:
         STORE.audit(actor, "personal_ai_settings", "self", {"result": "failed"})
         raise RuntimeError("个人 AI 设置保存失败，请检查服务器的加密依赖、密钥与存储权限") from None
@@ -212,33 +212,54 @@ def _update_ai_settings(session: dict, data: dict) -> dict:
     model = data.get("model", "")
     key = data.get("api_key", "")
     fields = ["provider", "model"]
-    if (provider not in ("kimi", "siliconflow") or not isinstance(model, str)
-            or not isinstance(key, str) or len(key.splitlines()) > 1):
+    try:
+        if set(data) - {"provider", "model", "base_url", "api_key"} or not isinstance(provider, str):
+            raise ValueError
+        model, base_url = ai_providers.validate(provider, model, data.get("base_url", ""))
+        key = personal_ai.normalize_api_key(key) if key != "" else ""
+    except ValueError:
         STORE.audit(actor, "ai_settings", "shared", {"result": "invalid"})
-        raise ValueError("请检查 AI 服务商、模型和密钥格式")
-    key = personal_ai.normalize_api_key(key) if key else ""
+        raise ValueError("请检查 AI 服务商、模型、地址和密钥格式") from None
+    if base_url:
+        fields.append("base_url")
     if key:
         fields.append("api_key")
     try:
         with _SETTINGS_LOCK:
-            if key:
-                from .setup import write_env
-                old = load_env()
-                name = "SPARK_KIMI_API_KEY" if provider == "kimi" else "SPARK_AI_API_KEY"
-                write_env({**old, name: key})
-            try:
-                legacy.save_ai_preferences(provider, model.strip())
-            except Exception:
-                if key:
-                    write_env(old)
-                raise
-            result = legacy.ai_settings()
+            result = legacy.configure_shared_ai(provider, model, key, base_url)
+    except legacy.MissingSharedAIKey:
+        STORE.audit(actor, "ai_settings", "shared", {"result": "invalid"})
+        raise
     except Exception:
         # Never return a provider exception or record submitted values in the audit trail.
         STORE.audit(actor, "ai_settings", "shared", {"result": "failed", "fields": fields})
         raise RuntimeError("共用 AI 设置保存失败，请重新载入并核对配置") from None
     STORE.audit(actor, "ai_settings", "shared", {"result": "saved", "fields": fields})
     return result
+
+
+def _test_ai_connection(session: dict, data: dict) -> dict:
+    if not _can_manage_ai_settings(session):
+        raise PermissionError("仅限有 AI 设置权限的委员会成员测试连接")
+    if set(data) != {"scope"} or data["scope"] not in ("personal", "shared"):
+        raise ValueError("请选择已保存的个人或共用 AI 配置")
+    scope = data["scope"]
+    if scope == "personal":
+        if not _personal_ai_member(session):
+            raise PermissionError("当前会话不可使用个人配置")
+        credentials = personal_ai.credentials()
+        if not credentials:
+            raise ValueError("请先保存并启用本人的个人 AI 配置")
+    else:
+        credentials = legacy.shared_ai_credentials()
+    if not credentials[1]:
+        raise ValueError("请先保存对应服务商的 API Key")
+    try:
+        return ai_providers.probe(*credentials, scope)
+    except ValueError:
+        raise  # The provider layer exposes only safe diagnostics.
+    except Exception:
+        raise RuntimeError("AI 连接测试未完成，请检查服务商和已保存的配置") from None
 
 
 def _ensure_talk_user(forum_username: str, *, initial_role: str = "viewer") -> dict | None:
@@ -2597,6 +2618,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(401, {"error": "请先登录"})
                 return
             state = enrich_jobs_state(STORE.list_state())
+            state["ai_providers"] = ai_providers.catalog()
             state["session"] = {"username": session["username"], "role": session["role"],
                                 "csrf_token": session["csrf_token"]}
             state["config"] = {"version": BUILD_VERSION, "team_mode": TEAM_MODE, "notion_configured": bool(NOTION_TOKEN), "notion_enabled": NOTION_ENABLED,
@@ -2712,6 +2734,9 @@ class Handler(BaseHTTPRequestHandler):
             value["ballot_rules"] = meeting_agenda.ballot_rules()
             value["can_vote"] = _meeting_opinion_can_vote(session)
             value["can_manage_ai_settings"] = _can_manage_ai_settings(session)
+            value["ai_providers"] = ai_providers.catalog()
+            if not value["can_manage_ai_settings"]:
+                value.get("ai", {}).pop("base_url", None)
             member = _personal_ai_member(session)
             value["can_manage_personal_ai"] = bool(member)
             value["effective_ai"] = dict(value.get("ai") or {}, scope="shared")
@@ -3229,13 +3254,14 @@ class Handler(BaseHTTPRequestHandler):
             session = self.require_auth()
             self.require_csrf(session)
             request_context.enter_context(personal_ai.request_scope(STORE.path.parent, _personal_ai_member(session)))
+            request_context.enter_context(legacy.shared_ai_scope())
             if path == "/api/meeting-items/matters":
                 data = self.body_json(max_bytes=24000)
                 if not isinstance(data, dict):
                     raise ValueError("请检查事项参数")
-                if data.keys() & {"references", "reference_context", "reference_confirmations"}:
-                    raise ReviewConflict("当前版本不支持引用提交，请保留原文并刷新")
-                if data.get("action") in review_matters.review_questions.ACTIONS and not _committee_access(session):
+                from . import review_references
+                if (data.get("action") in review_matters.review_questions.ACTIONS
+                        or review_references.FIELDS.intersection(data)) and not _committee_access(session):
                     raise PermissionError("仅限委员会成员")
                 topic, week = meeting_agenda.opinion_key(str(data.get("topic_id", "")), str(data.get("week", "")))
                 review_matters.submit(STORE, topic, week, _meeting_opinion_identity(session),
@@ -3412,8 +3438,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.body_json()
                 if not isinstance(data, dict):
                     raise ValueError("请检查评审参数")
-                if data.keys() & {"references", "reference_context", "reference_confirmations"}:
-                    raise ReviewConflict("当前版本不支持引用提交，请保留原文并刷新")
+                from . import review_references
+                references = review_references.patch(data, _committee_access(session))
                 if "confirm_carried" in data and (data["confirm_carried"] is not True or "decision" not in data):
                     raise ValueError("请明确选择表态或仅更新留言")
                 topic_id, week = meeting_agenda.opinion_key(str(data.get("topic_id") or ""), str(data.get("week") or ""))
@@ -3429,6 +3455,9 @@ class Handler(BaseHTTPRequestHandler):
                     if rollover:
                         _sync_agenda(legacy.meeting_items_get(refresh_if_empty=False))
                 def guard_opinion(conn):
+                    if references is not None:
+                        review_references.primary(conn, topic_id, week, username,
+                                                  agenda_rounds.read(conn, topic_id, week), data)
                     if "meeting" in data:
                         if week != review_calendar.live_week(conn, _meeting_week(None)):
                             raise ReviewConflict("会议周次已变化，请刷新后重试")
@@ -3454,7 +3483,8 @@ class Handler(BaseHTTPRequestHandler):
                     topic_id, week, username, decision if "decision" in data else None, note,
                     agenda_title=_agenda_title(topic_id, week), round_number=data.get("number"),
                     guard=guard_opinion, review_scene=data.get("review_scene", ""),
-                    budget=data.get("budget", ""), budget_basis=data.get("budget_basis", ""), audit_vote=True)
+                    budget=data.get("budget", ""), budget_basis=data.get("budget_basis", ""),
+                    audit_vote=True, references=references)
                 self.json(200, _meeting_opinion_payload(topic_id, week, session))
                 return
             if path == "/api/refresh":
@@ -3891,11 +3921,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise RuntimeError(error)
                 self.json(200, {"content": content})
                 return
+            if path == "/api/ai/test-connection":
+                self.json(200, _test_ai_connection(session, self.body_json(max_bytes=512)))
+                return
             if path == "/api/settings/ai/personal":
                 self.json(200, _update_personal_ai(session, self.body_json(max_bytes=8192)))
                 return
             if path == "/api/settings/ai":
-                self.json(200, _update_ai_settings(session, self.body_json()))
+                self.json(200, _update_ai_settings(session, self.body_json(max_bytes=8192)))
                 return
             if path == "/api/settings/local":
                 if session["role"] == "viewer":
