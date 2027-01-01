@@ -59,10 +59,10 @@ def _amounts(text):
         yield Decimal(number.replace(",", "")), units.pop()
 
 
-def _check_paragraph(text, choice, budget, sources, ids):
+def _check_paragraph(text, choice, budget, sources, ids, clarification):
     """Numbers in a proposal or comment never authorize a committee payment."""
     normalized = _plain(text)
-    if _TRANSFER.search(normalized):
+    if _TRANSFER.search(decision_guard.transfer_text(normalized, clarification)):
         raise ValueError("草稿待核对，付款或交易声明须对应已核对的付款凭证")
     if choice in decision_guard._APPLICATION:
         expected = decision_guard._APPLICATION[choice]
@@ -236,6 +236,7 @@ def check_evidence(plan, content, sources):
             add("金额", _REVIEW, "金额或币种不明确，请查看纪要原文", ["D"])
         else:
             add("金额", _UNRELATED, "本轮未列明批准金额")
+        clarification = decision_guard.clarification_sources(resolution)
         paragraphs = {p["text"]: p["source_ids"] for p in mapping["paragraphs"]}
         outside = content
         for protected in (fixed, context.get("fixed_funding")):
@@ -249,7 +250,7 @@ def check_evidence(plan, content, sources):
             if not part:
                 continue
             ids = [k for k in paragraphs.get(part, []) if k in sources]
-            ambiguous_amount |= _check_paragraph(part, choice, budget, sources, ids)
+            ambiguous_amount |= _check_paragraph(part, choice, budget, sources, ids, clarification)
             if part in boilerplate or context.get("kind") == "report" and (
                     part.startswith("# ") or re.fullmatch(r"## \d+\..+", part)):
                 continue

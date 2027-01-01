@@ -83,7 +83,8 @@ class ReviewWindow(TestCase):
         self.assertIn('时段之外', plan['items'][0]['reason'])
         self.call(URL, req)
         self.f.sync()
-        self.assertTrue(self.r.item()['can_merge'])
+        self.assertEqual(self.call(URL)['periods'][1]['status'], 'finished')
+        self.assertFalse(self.r.item()['can_merge'])
         self.assertNotIn('continuation_week', self.r.row(B))
 
     def test_no_forced_reassignment_of_different_evidence(self):

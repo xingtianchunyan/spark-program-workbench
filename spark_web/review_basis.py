@@ -175,7 +175,7 @@ def generation_sources(plan, analysis=""):
             add_parts("N", "本轮决议备注", settlement.public_evidence(note) if closing else public_text(note))
             if options.get("review_scene"):
                 add_parts("R", "本次申请", options.get("request_summary"))
-                add_parts("V", "交付及核验记录", options.get("checklist"))
+                add_parts("V", "交付及核验记录", public_text(options.get("checklist") or ""))
                 add_parts("T", "后续要求", public_text(options.get("follow_up") or ""))
                 if options.get("payout_ckb"):
                     funds = ("立项 {grant_usd} USD / {grant_ckb} CKB，此前已付 {paid_ckb} CKB，"

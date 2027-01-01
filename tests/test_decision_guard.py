@@ -140,3 +140,51 @@ class DecisionGuardTests(unittest.TestCase):
             "resolution": {"decision": "提醒更新"}})
         with self.assertRaisesRegex(ValueError, "待核对"):
             decision_guard.validate_edit(doc, "Final notice")
+
+
+class ClarificationFundsTests(unittest.TestCase):
+    # Reduced public example from Corven (Talk 10807, floor 48).
+    row = dict(decision="待补充说明", review_scene="milestone",
+               note="请展示 Fiber 测试记录，说明基础设施追加费用并提供凭据。",
+               request_summary="Request for the $256 hosting and infrastructure balance.")
+
+    def test_public_questions_can_pass_generation_evidence_and_manual_edits(self):
+        context = {"fixed_decision": "More information is needed."}
+        basis = {"resolution": self.row, "draft_context": context}
+        plan = dict(draft_context=context, draft_basis=basis, signature="", opening="", ending="")
+        doc = dict(draft_content=context["fixed_decision"], basis=basis)
+        for text in ("Could you explain why you need the additional $256 for hosting?",
+                     "Please clarify why an additional 256 USD is needed.",
+                     "Please share receipts for the $256.", "请说明为什么还需要额外的 256 美元？",
+                     "Why is the additional $256 needed?", "3、为何仍需追加 256 美元？",
+                     "Could you show a completed payment in the Fiber panel?",
+                     "请在 Fiber 面板展示一笔已支付的测试交易。"):
+            with self.subTest(text=text):
+                decision_guard.validate_body(text, self.row)
+                edited = doc["draft_content"] + "\n\n" + text
+                decision_guard.validate_edit(doc, edited, human_edit=True)
+                review_basis.check_evidence(plan, edited, {})
+                self.assertTrue(context["evidence_review"]["needs_review"])
+
+    def test_inquiry_must_match_public_source_and_is_not_a_payment_authorization(self):
+        ask = "Please explain why you need an additional $256."
+        for row in (dict(self.row, request_summary="Request for 256 USDT."),
+                    dict(self.row, request_summary="内部备注：$256"),
+                    dict(self.row, request_summary="Unrelated $256M valuation."),
+                    dict(self.row, decision="通过评审", request_summary="Request for $256.")):
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "金额"):
+                decision_guard.validate_body(ask, row)
+        for text in ("Please explain why you need an additional $2560.",
+                     "Please explain why you need an additional 256 CKB.",
+                     "Please share receipts for the $256 and $400.",
+                     "Why was the payment of $256 approved?",
+                     "Could you provide receipts for the $256 we paid?",
+                     "We have completed the payment in the Fiber panel.",
+                     "Could you show a completed payment in the Fiber panel and confirm receipt of payment?",
+                     "Please show a completed payment in the Fiber panel. We will release your payment.",
+                     "请在 Fiber 面板展示一笔已支付的测试交易，我们已支付款项。"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "待核对"):
+                decision_guard.validate_body(text, self.row)
+        with self.assertRaisesRegex(ValueError, "支付"):
+            decision_guard.validate_body("Could you show a completed payment in the Fiber panel?",
+                                         dict(self.row, note="请说明支出。"))

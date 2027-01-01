@@ -105,7 +105,7 @@ class CarriedReview(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.enterContext(patch.object(server.legacy, "applicant_snapshot", return_value={}))
-        f.change("cancel")
+        f.change("reschedule", planned="2026-12-23T17:00")
         f.app.store.save_meeting_opinion("11041", calendar.A, tasks.C, "通过", "上周意见")
         f.when = calendar.WED
         f.sync()

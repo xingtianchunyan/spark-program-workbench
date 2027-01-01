@@ -198,8 +198,8 @@ def _documents(package, tracked, facts):
     yield _record("evidence", "chain", package["funds"])
 
 
-def _manifest(rows):
-    return checksum(sorted([kind, key, parent, topic, digest] for kind, key, parent, topic, _, digest in rows))
+def _manifest(entries):
+    return checksum(sorted(entries))
 
 
 def validate(conn, *, ledger=None):
@@ -213,9 +213,15 @@ def validate(conn, *, ledger=None):
     info = json.loads(details)
     ledger = fund_ledger.validate(conn) if ledger is None else ledger
     require(ledger and ledger[0]["id"] == info["ledger"], "历史归档与资金批次不匹配")
-    rows = conn.execute("SELECT kind,source_id,parent,topic,payload,digest FROM history_sources_v1").fetchall()
-    for row in rows:
-        require(checksum(json.loads(row[4])) == row[5], "历史记录校验失败")
+    # Keep only compact manifest entries, never all attachments and chain data at once.
+    rows = []
+    for kind, key, parent, topic, raw, digest in conn.execute(
+            "SELECT kind,source_id,parent,topic,payload,digest FROM history_sources_v1"):
+        # _record writes exactly the canonical UTF-8 JSON used by checksum().
+        # Hash its bytes directly, including duplicate keys or whitespace changes.
+        require(isinstance(raw, str) and hashlib.sha256(raw.encode("utf-8")).hexdigest() == digest,
+                "历史记录校验失败")
+        rows.append((kind, key, parent, topic, digest))
     require(Counter(r[0] for r in rows) == info["counts"] and _manifest(rows) == info["manifest"]
             and checksum(info) == target, "历史清单或来源归属已变化")
     return info
@@ -225,6 +231,8 @@ def validate_file(path):
     if not path.exists():
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
         if db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('audit_events',?)", (TABLE,)).fetchone():
             validate(db)
 
@@ -261,7 +269,8 @@ def import_batch(store, tracking, package, actor, *, rehearsal=False, expected=N
         conn.execute(DDL)
         conn.execute("CREATE INDEX history_topic_v1 ON history_sources_v1(topic,kind)")
         conn.executemany("INSERT INTO history_sources_v1 VALUES(?,?,?,?,?,?)", rows)
-        info = dict(batch=batch, manifest=_manifest(rows), ledger=ledger, counts=dict(Counter(r[0] for r in rows)),
+        manifest = _manifest((kind, key, parent, topic, digest) for kind, key, parent, topic, _, digest in rows)
+        info = dict(batch=batch, manifest=manifest, ledger=ledger, counts=dict(Counter(r[0] for r in rows)),
                     directory=package["directory"]["state"],
                     unassigned=sum(r["kind"] == "project_page" and not r["topic"] for r in records))
         require(not expected or expected == checksum(info), "业务资料与演练结果不符，请重新核对副本")
@@ -275,6 +284,10 @@ def lookup(conn, topic, kind):
     require(re.fullmatch(r"[1-9][0-9]*", topic) and kind in
             {"tracking", "project", "child", "row", "contact_task", "talk_author", "talk_hint",
              "board_talk_author", "board_talk_hint"})
+    # The payload digest alone cannot detect a page moved to another topic.
+    require(conn.in_transaction, "请在同一只读快照中核对历史归属")
+    if validate(conn) is None:
+        return
     for raw, digest in conn.execute(
             "SELECT payload,digest FROM history_sources_v1 WHERE topic=? AND kind=? ORDER BY source_id",
             (topic, kind)):

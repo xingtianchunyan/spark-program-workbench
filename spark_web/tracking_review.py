@@ -227,14 +227,19 @@ def _review(row, board, can_review):
                 board_status=board, history=history, last_reviewed_at=history[0]["at"] if history else None)
 
 
-def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=None):
+def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=None, include_funds=False):
     from . import legacy, timeline_history, tracking_funding, update_agreements
     meetings = legacy.decision_meetings(conn) if conn is not None else ()
     statuses = tracking._board_posts(board)[1] if board else {}
+    from .stage_consistency import Checks
+    checks = Checks(conn, meetings, statuses)
+    if include_funds:
+        from .funds_summary import Index
+        summary = Index(conn, meetings, snapshot.get("projects", []))
     projects = []
     for row in snapshot.get("projects") or []:
         view = {k: v for k, v in row.items() if k not in
-                {"date_review_log", "date_reviews", "date_evidence", "evidence_revision", "import_candidates",
+                {"funds_summary", "date_review_log", "date_reviews", "date_evidence", "evidence_revision", "import_candidates",
                  "historical", *tracking_funding.PRIVATE, *update_agreements.PRIVATE}}
         if row.get("evidence_complete") is False:
             view.pop("planned_estimate", None)
@@ -243,6 +248,7 @@ def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=Non
             facts = timeline_history.facts(str(row.get("topic_id")), row.get("current_status"))
             if facts:
                 view["historical"] = facts
+        view["stage_check"] = checks.check(str(row.get("topic_id")), row)
         view["review"] = _review(row, stage, can_review)
         if row.get("current_status") == "In-Progress" and row.get("topic_id"):
             view.update(update_agreements.presentation(row, stage, conn=conn, week=week,
@@ -254,6 +260,8 @@ def preview(snapshot: dict, board=None, *, can_review=False, conn=None, week=Non
                                                 can_review=can_review, projects=snapshot["projects"])
         if funding:
             view["funding"] = funding
+        if include_funds and (detail := summary.project(row, view["stage_check"], funding)):
+            view["funds_summary"] = detail
         projects.append(view)
     return {**snapshot, "projects": projects, "can_review": can_review,
             "last_reviewed_at": snapshot.get("last_reviewed_at"),

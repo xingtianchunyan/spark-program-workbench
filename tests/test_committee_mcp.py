@@ -213,6 +213,11 @@ class CommitteeTest(unittest.TestCase):
                 headers.pop("Origin")
                 value = (await rpc("tools/list")).json()["result"]["tools"]
                 self.assertEqual({r["name"] for r in value}, set(self.tools))
+                schemas = {r["name"]: r["inputSchema"] for r in value}
+                self.assertEqual(set(schemas["get_review_focus"]["properties"]),
+                                 {"topic_id", "week", "floor", "subject", "version"})
+                self.assertEqual(schemas["get_review_focus"]["required"], ["topic_id"])
+                self.assertEqual(set(schemas["get_project"]["properties"]), {"topic_id"})
                 for t in value:
                     self.assertNotIn("grant", t["inputSchema"]["properties"])
                     write = t["name"].startswith("prepare_")

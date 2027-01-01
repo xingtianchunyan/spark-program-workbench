@@ -25,6 +25,7 @@
     "offset": 0,
     "unassigned": null,
     "counts": null,
+    "allocation_totals": null,
     "observed_rounds": null,
     "total": 0,
     "items": [],
@@ -66,6 +67,7 @@
       "confirmed": 0,
       "attention": 4
     },
+    "allocation_totals": null,
     "observed_rounds": 1,
     "total": 3,
     "items": [

@@ -16,6 +16,10 @@
     const b=node(parent,'button',label,cls);b.type='button';b.onclick=fn;return b;
   }
   const range=e=>e.week.slice(5).replace('-','/')+' – '+e.end.slice(5).replace('-','/');
+  function deadline(line,e){
+    if(e.auto_finish_at)node(line,'span','自动结束时间 · '+localStamp(e.auto_finish_at),'muted');
+    if(e.auto_finished)node(line,'span','已按截止时间自动结束','muted');
+  }
   function form(title){
     if(dialog?.open)dialog.close();
     dialog=node(document.body,'dialog','','comment-dialog cycle-dialog');
@@ -72,9 +76,13 @@
     }
     if(action==='finish'){
       node(f,'p','共 '+e.total+' 项，已处理 '+e.settled+' 项，等待或无需回复 '+e.waiting+' 项。');
-      node(f,'p','保留 '+e.keep.length+' 项未决事项。已确认的决议和未发布的草稿继续留在原期，不会自动发帖。');
+      node(f,'p','保留 '+e.keep.length+' 项未决事项，转入下一期继续处理。已确认的决议和未发布的草稿继续留在原期，不会自动发帖。');
+      if(e.carry_titles?.length){
+        const pending=node(f,'ul','');
+        e.carry_titles.forEach(title=>node(pending,'li',title));
+      }
       body.work_version=e.work_version;
-    }else node(f,'p',action==='cancel'?'只取消这次会议，委员仍可继续提交本期意见。后续例会照常。确认后可预览并保存跨周补评时段。':'本次会议将改回统一设置，停止自动归并新记录。已有归并保留。');
+    }else node(f,'p',action==='cancel'?'只取消这次会议，委员仍可继续提交本期意见。可提前结束，否则下周三 00:00 自动结束。设置补评后，延至补评截止分钟结束。后续例会照常。':'本次会议将改回统一设置，停止自动归并新记录。已有归并保留。');
     buttons(f,()=>body,'确认'+(action==='cancel'?'取消会议':action==='restore'?'恢复':'结束本期'));
   }
   // Only display the server's original submissions. Never combine or total votes in the browser.
@@ -388,6 +396,7 @@
     if(minutesCycle.hidden)return;
     const line=node(minutesCycle,'div','','cycle-line');
     node(line,'b',states[e.status]);
+    deadline(line,e);
     node(line,'span',(e.status==='cancelled'?'原定 ':'')+e.planned.replace('T',' ')+' 北京时间','muted');
     if(!['finished','live'].includes(e.status)){
       if(e.status!=='cancelled')button(line,'临时取消会议',()=>edit(e,'cancel',true));
@@ -413,6 +422,7 @@
     rows.forEach(x=>picker.add(new Option((x.week===model.week?'本期 ':'原期 ')+range(x),x.week,false,e.week===x.week)));
     picker.onchange=()=>{week=picker.value;draw()};
     node(line,'b',states[e.status],e.status==='soon'?'cycle-soon':'');
+    deadline(line,e);
     const time=e.status==='finished'?e.finished_at:e.started_at;
     node(line,'span',time?new Date(time).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 北京时间':
       (e.status==='cancelled'?'原定 ':'')+e.planned.replace('T',' ')+' 北京时间','muted');

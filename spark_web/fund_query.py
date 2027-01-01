@@ -7,7 +7,7 @@ import json
 import re
 from urllib.parse import parse_qsl
 
-from . import fund_ledger, fund_review, payment_guard
+from . import fund_ledger, fund_review, history_reconciliation, payment_guard
 
 # Codes drive filters, labels give a safe default when the UI has no translation.
 LABELS = {
@@ -102,7 +102,7 @@ def _projects(conn, view):
         values = {key: data.get(key) for key in ("grant_ckb", "balance_ckb", "reserve_ckb", "fees_ckb")}
         for key in ("funding", "paid", "advances", "refund", "external_deposits", "unassigned"):
             flow = data.get(key)
-            values[key] = None if flow is None else {k: flow.get(k) for k in
+            values[key] = None if not isinstance(flow, dict) else {k: flow.get(k) for k in
                                                      ("count", "ckb", "usdi", "token_capacity_ckb")}
         row["observed"] = values
     for item in view["issues"]:
@@ -115,6 +115,56 @@ def _projects(conn, view):
         row.update(topic_id=topic, name=names[topic] or next((names[t] for t in row["topic_ids"] if names[t]), None))
         row["search"] = [s.casefold() for s in (*names, *names.values()) if s]
     return groups
+
+
+# The audited USDI type script defines six decimals. No conversion or capacity here.
+_ASSETS = {"ckb": 8, "usdi": 6}
+
+
+def _allocation_flow(flow):
+    if not isinstance(flow, dict) or type(flow.get("count")) is not int or flow["count"] < 0:
+        return None
+    units = {"count": flow["count"]}
+    for key, places in _ASSETS.items():
+        value = flow.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"(0|[1-9][0-9]{0,38})(?:\.[0-9]{1,8})?", value):
+            return None
+        whole, _, fraction = value.partition(".")
+        if len(fraction) > places:
+            return None
+        units[key] = int(whole + fraction.ljust(places, "0"))
+    if not units["count"] and (units["ckb"] or units["usdi"]):
+        return None
+    return units
+
+
+def _allocation_totals(rows, batch):
+    """Sum only complete pairs from the same filtered, grouped sample, before slicing."""
+    funding, refund = Counter(), Counter()
+    included = 0
+    for row in rows:
+        observed = row["observed"] or {}
+        incoming = _allocation_flow(observed.get("funding"))
+        returned = _allocation_flow(observed.get("refund"))
+        if incoming is None or returned is None:
+            continue
+        funding.update(incoming)
+        refund.update(returned)
+        included += 1
+    if not included:
+        return None
+
+    def amounts(values):
+        return {key: ("-" if values[key] < 0 else "") + history_reconciliation._decimal(abs(values[key]), places)
+                for key, places in _ASSETS.items()}
+
+    unknown = batch.get("unregistered_wallets")
+    coverage = dict(filtered_rounds=len(rows), included_rounds=included,
+                    batch_unregistered_wallets=unknown if type(unknown) is int and unknown >= 0 else None)
+    # Counter subtraction drops negative values, which are meaningful in a net position.
+    net = {key: funding[key] - refund[key] for key in _ASSETS}
+    return dict(funding=dict(count=funding["count"], **amounts(funding)),
+                refund=dict(count=refund["count"], **amounts(refund)), net=amounts(net), coverage=coverage)
 
 
 def _alert(item, project):
@@ -183,6 +233,7 @@ def query(conn, raw, *, alerts):
             matched.extend(by_group[None])
         result["counts"] = _counts(matched) if available else None
         result["observed_rounds"] = sum(row["observed"] is not None for row in rows) if available else None
+        result["allocation_totals"] = _allocation_totals(rows, batch) if available else None
     start = args["offset"]
     result.update(total=len(rows), items=rows[start:start+args["limit"]])
     end = start + len(result["items"])

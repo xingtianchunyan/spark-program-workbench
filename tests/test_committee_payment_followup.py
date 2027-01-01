@@ -161,7 +161,7 @@ class CachedContinuation(unittest.TestCase):
         f = calendar.Calendar()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.change("cancel")
+        f.change("reschedule", planned="2026-12-23T17:00")
         with f.app.store.transaction() as conn:
             review_calendar.put(conn, "panel_posts:11041", dict(
                 at=calendar.TUE, floor=23, body_hash="a", latest_hash="same", body="初始提案", update="原期材料"))
