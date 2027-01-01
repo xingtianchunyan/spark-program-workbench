@@ -21,6 +21,18 @@ _UNAVAILABLE = "个人 AI 配置无法读取，请检查加密密钥或重新配
 _DEFAULTS = {"kimi": "moonshot-v1-8k", "siliconflow": "deepseek-ai/DeepSeek-V3"}
 
 
+def normalize_api_key(value: str) -> str:
+    """Accept a bare key or a pasted Bearer header. Never join separate lines."""
+    message = "AI 密钥格式无效，请在设置中填写单行 API Key"
+    if not isinstance(value, str) or len(value) > 4096:
+        raise ValueError(message)
+    key = re.sub(r"^(?:Authorization:[ \t]*)?(?:Bearer[ \t]+)+", "",
+                 value.strip(" \t"), flags=re.I | re.ASCII)
+    if key.lower() == "bearer" or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", key):
+        raise ValueError(message)
+    return key
+
+
 @dataclass(frozen=True)
 class _Profile:
     enabled: bool
@@ -101,14 +113,15 @@ def save(directory: Path, member: str, data: dict) -> dict:
         provider, enabled = data.get("provider"), data.get("enabled")
         model, key = data.get("model", ""), data.get("api_key", "")
         if (not isinstance(provider, str) or provider not in _DEFAULTS or type(enabled) is not bool
-                or not isinstance(model, str) or len(model) > 256 or not model.isprintable()
-                or not isinstance(key, str) or len(key) > 4096 or not re.fullmatch(r"[!-~]*", key)):
+                or not isinstance(model, str) or len(model) > 256 or not model.isprintable()):
             raise ValueError("请检查个人 AI 服务商、模型、密钥和开关")
-        if not key:
+        if key == "":
             prior = _read(directory, member)
             if not prior or provider != prior.provider:
                 raise ValueError("首次配置或切换服务商时，请填写对应的个人 API Key")
             key = prior.api_key
+        else:
+            key = normalize_api_key(key)
         profile = _Profile(enabled, provider, model.strip() or _DEFAULTS[provider], key)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         payload = json.dumps(dict(member=member, **vars(profile))).encode()

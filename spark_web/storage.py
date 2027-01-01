@@ -597,7 +597,7 @@ class Store:
                     raise ValueError("仅修改留言时请勿同时更改评审事项或金额")
             else:
                 from .execution_context import vote
-                vote(conn, topic_id, week, info, username, decision, review_scene, budget, budget_basis)
+                vote(conn, topic_id, week, info, username, decision, review_scene, budget, budget_basis, note=note)
                 if not review_scene and username in info.get("execution_ballots", {}):
                     info["execution_ballots"].pop(username)
                     info.get("execution_targets", {}).pop(username, None)

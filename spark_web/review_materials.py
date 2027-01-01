@@ -69,6 +69,15 @@ def status(conn, topic, week, *, bucket=None):
                 if (reference.get(key) and panel.get(field) and reference[key] != panel[field]
                         and floor not in changed):
                     changed.append(floor)
+        # A newer panel timestamp does not prove that its two-post cache
+        # includes all applicant requests in the last complete capture.
+        if (compared and reference.get("bucket") == "in_progress" and evidence
+                and evidence["latest"] > max(compared, latest)):
+            extra = [int(n) for n in evidence["materials"] if int(n) > max(compared, latest)
+                     and review_impact.requires_review(reference, evidence.get("impact", {}), [n])]
+            if extra:
+                changed = sorted(set(changed + extra))
+                latest, observed = evidence["latest"], source["observed_at"]
     elif evidence is not None:
         latest = evidence["latest"]
         known = reference.get("execution_materials") or reference.get("applicant_materials")
@@ -96,6 +105,8 @@ def status(conn, topic, week, *, bucket=None):
         reason = failure["reason"]
     elif changed:
         reason = "申请人材料有变化，请更新本项目并复核第 " + "、".join(map(str, changed)) + " 楼"
+        if basis and reference.get("bucket") == "in_progress" and max(changed) > basis:
+            reason = f"评审依据为第 {basis} 楼，" + reason
     elif unbound and (observed or source or panel or info.get("change") == "每周重新评审"):
         reason = "本期材料待同步，请先更新本项目材料"
     return dict(observed_at=observed, latest_floor=latest, basis_floor=basis, changed_floors=changed,

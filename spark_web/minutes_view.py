@@ -133,6 +133,11 @@ def _status(row, record, duplicate):
             return "待核对", "已有多数表态，请核对意见并确认正式决议"
         if record.get("saved_opinion_fingerprint", "") != row["opinion_fingerprint"]:
             return "待核对", "委员意见已变化，请重新确认决议"
+    if (row["decision"] == "提醒更新" and evidence.get("suggested_scene") in ("final", "milestone")
+            and evidence.get("request_floor") and evidence.get("has_evidence") and not evidence.get("waiting")):
+        row["reminder_conflict"] = True
+        return "待核对", (f"第 {evidence['request_floor']} 楼有验收申请，与催更不符。"
+                       "请编辑并核对评审事项，或先用历史意见拟补件稿。")
     action, _, reason = meeting_drafts._template_choice(row)
     if action != "generate":
         return ("无需回复" if action == "skip" else "待核对"), reason
@@ -239,6 +244,14 @@ def _row(week, topic, number, record, source, current, duplicate):
         row.update({k: record[k] for k in ("followup_floor", "followup_reason", "followup_deferred")})
     raw = json.dumps([row, record.get("agenda_revision")], sort_keys=True)
     row["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+    if (number == current and topic and phase == "in_progress" and not row.get("continuation_week")
+            and not row.get("reconcile_required") and not row.get("reopen_required")
+            and row["decision"] in ("", "提醒更新", "待补充说明", "待定论")
+            and (row.get("reminder_conflict") or row["status"] in
+                 ("可起草", "待表决", "待定论 · 需回复", "待核对", "历史记录"))
+            and any(i.get("note") and not i.get("origin_week") for r in record.get("past_rounds", ())
+                    for i in r.get("items", ()))):
+        row["history_available"] = True
     return row
 
 

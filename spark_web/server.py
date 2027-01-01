@@ -216,7 +216,7 @@ def _update_ai_settings(session: dict, data: dict) -> dict:
             or not isinstance(key, str) or len(key.splitlines()) > 1):
         STORE.audit(actor, "ai_settings", "shared", {"result": "invalid"})
         raise ValueError("请检查 AI 服务商、模型和密钥格式")
-    key = key.strip()
+    key = personal_ai.normalize_api_key(key) if key else ""
     if key:
         fields.append("api_key")
     try:
@@ -581,6 +581,14 @@ def _draft_opinions(payload: dict) -> tuple[dict | None, str, dict | None]:
     else:
         week = str(payload.get("opinion_week") or _meeting_week(None))
     meeting_agenda.opinion_key(topic_id, week)
+    # Direct meeting drafts must respect the same mismatch as the weekly table.
+    if meeting and any(r.get("decision") == "提醒更新" and business_records.meeting_topic(r) == topic_id
+                       for r in meeting.get("resolutions", ())):
+        _, rows, _ = _weekly_rows({"week": week})
+        for row in rows.values():
+            if (row["topic_id"] == topic_id and row.get("reminder_conflict")
+                    and row["meeting_id"] == meeting_id):
+                raise ReviewConflict(row["reason"])
     context = STORE.agenda_context(topic_id,week)
     prior = context.get("prior_publication")
     from_opinions = not meeting_id and (payload.get("opinion_batch") or payload.get("opinion_fingerprint")
@@ -3250,6 +3258,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/meeting-calendar":
                 self.json(200, _calendar(session, self.body_json(max_bytes=4096)))
+                return
+            if path == "/api/weekly-minutes/history-draft":
+                from . import history_drafts
+                minutes_authority.require_recorder(_can_confirm_week(session))
+                self.json(200, history_drafts.handle(
+                    STORE, session["username"], self.body_json(max_bytes=96000),
+                    weekly_rows=_weekly_rows, checked_row=_checked_week_row,
+                    manual_source=_manual_source, call_ai=_call_ai))
                 return
             if path == "/api/weekly-minutes/edit":
                 self.json(200, _edit_week_row(session, self.body_json(max_bytes=256000)))
