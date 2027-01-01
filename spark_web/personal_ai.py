@@ -12,13 +12,13 @@ import re
 import tempfile
 import threading
 
+from . import ai_providers
 from .config import setting
 
 
 _LOCK = threading.RLock()
 _CURRENT = ContextVar("spark_personal_ai", default=None)
 _UNAVAILABLE = "个人 AI 配置无法读取，请检查加密密钥或重新配置。此次操作未改用共用 AI。"
-_DEFAULTS = {"kimi": "moonshot-v1-8k", "siliconflow": "deepseek-ai/DeepSeek-V3"}
 
 
 def normalize_api_key(value: str) -> str:
@@ -39,9 +39,13 @@ class _Profile:
     provider: str
     model: str
     api_key: str = field(repr=False)
+    base_url: str = field(default="", repr=False)  # Existing encrypted profiles predate custom providers.
 
     def public(self):
-        return dict(enabled=self.enabled, provider=self.provider, model=self.model, has_key=bool(self.api_key))
+        public = dict(enabled=self.enabled, provider=self.provider, model=self.model, has_key=bool(self.api_key))
+        if self.base_url:
+            public["base_url"] = self.base_url
+        return public
 
 
 def _path(directory: Path, member: str) -> Path:
@@ -108,21 +112,21 @@ def save(directory: Path, member: str, data: dict) -> dict:
         if isinstance(data, dict) and set(data) == {"clear"} and data["clear"] is True:
             path.unlink(missing_ok=True)
             return settings(directory, member)
-        if not isinstance(data, dict) or set(data) - {"provider", "model", "enabled", "api_key"}:
+        if not isinstance(data, dict) or set(data) - {"provider", "model", "enabled", "api_key", "base_url"}:
             raise ValueError("只能修改本人的 AI 设置")
         provider, enabled = data.get("provider"), data.get("enabled")
         model, key = data.get("model", ""), data.get("api_key", "")
-        if (not isinstance(provider, str) or provider not in _DEFAULTS or type(enabled) is not bool
-                or not isinstance(model, str) or len(model) > 256 or not model.isprintable()):
+        if not isinstance(provider, str) or type(enabled) is not bool:
             raise ValueError("请检查个人 AI 服务商、模型、密钥和开关")
+        model, base_url = ai_providers.validate(provider, model, data.get("base_url", ""))
         if key == "":
             prior = _read(directory, member)
-            if not prior or provider != prior.provider:
-                raise ValueError("首次配置或切换服务商时，请填写对应的个人 API Key")
+            if not prior or provider != prior.provider or base_url != prior.base_url or not prior.api_key:
+                raise ValueError("首次配置或切换服务商、地址时，请填写对应的个人 API Key")
             key = prior.api_key
         else:
             key = normalize_api_key(key)
-        profile = _Profile(enabled, provider, model.strip() or _DEFAULTS[provider], key)
+        profile = _Profile(enabled, provider, model, key, base_url)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         payload = json.dumps(dict(member=member, **vars(profile))).encode()
         _write(path, _cipher(path.parent, create=True).encrypt(payload))
@@ -135,13 +139,14 @@ def request_scope(directory: Path, member: str | None):
     def resolve():
         try:
             profile = _read(directory, member) if member else None
+            if not profile or not profile.enabled:
+                return None
+            if not profile.api_key:
+                raise ValueError
+            model, base_url = ai_providers.validate(profile.provider, profile.model, profile.base_url)
+            return profile.provider, ai_providers.bind_key(profile.provider, profile.api_key, base_url), model
         except Exception:
             raise RuntimeError(_UNAVAILABLE) from None
-        if not profile or not profile.enabled:
-            return None
-        if not profile.api_key or profile.provider not in _DEFAULTS:
-            raise RuntimeError(_UNAVAILABLE)
-        return profile.provider, profile.api_key, profile.model
 
     token = _CURRENT.set(cache(resolve) if member else None)
     try:

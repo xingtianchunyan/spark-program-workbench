@@ -10,12 +10,13 @@ import threading
 import urllib.parse
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from .config import CACHE_PATH, DATA_DIR, DATA_PATH, ENV_PATH, ROOT, load_env
 from .forum import TALK_TOPIC_PATH, TALK_TOPIC_PREFIX, clean_html, fetch_topic, fetch_topic_posts
-from . import personal_ai, committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
+from . import ai_providers, personal_ai, committee_writing, draft_situations, draft_templates, drafting_characters, meeting_drafts, pre_review, project_tracking
 from . import approval_notice, liaison_corpus, first_payment, meeting_agenda, role_reply_templates, weekly_report
 from . import execution_replies, template_catalog, settlement, reply_brief, clarification, resubmission, pending_timeout
 from .execution_decisions import FUNDING, INTERIM, check_execution, valid_funding
@@ -284,8 +285,7 @@ def save_tone(value: str) -> dict:
 
 
 def save_ai_preferences(provider: str, model: str) -> dict:
-    if provider not in {"kimi", "siliconflow"}:
-        raise ValueError("不支持的 AI 服务商")
+    ai_providers.key_name(provider)
     with _LOCK:
         # Do not persist display defaults or normalize unrelated project fields.
         data = read_task_data(DATA_PATH)
@@ -293,6 +293,36 @@ def save_ai_preferences(provider: str, model: str) -> dict:
         data["ai_model"] = str(model)
         _atomic_json(DATA_PATH, data)
     return {"ok": True}
+
+
+class MissingSharedAIKey(ValueError):
+    pass
+
+
+def configure_shared_ai(provider: str, model: str, key: str, base_url: str) -> dict:
+    """Write the endpoint and its key together, under the existing .env writer lock."""
+    from .setup import write_env
+
+    with _LOCK:
+        old = load_env()
+        name = ai_providers.key_name(provider)
+        if not key:
+            selected = load_data().get("ai_provider")
+            saved, address = _shared_key(provider, old)
+            if not saved or address != base_url or (base_url and provider != selected):
+                raise MissingSharedAIKey("首次配置或更换自定义地址、协议时，请填写对应的共用 API Key")
+        else:
+            updated = {**old, name: key}
+            if base_url:
+                updated[name.removesuffix("_API_KEY") + "_BASE_URL"] = base_url
+            write_env(updated)
+        try:
+            save_ai_preferences(provider, model)
+        except Exception:
+            if key:
+                write_env(old)
+            raise
+    return {"provider": provider, "model": model, "has_key": True, **({"base_url": base_url} if base_url else {})}
 
 
 def load_cache() -> dict:
@@ -470,8 +500,18 @@ def write_knowledge(relative: str, content: str) -> dict:
 
 def ai_settings() -> dict:
     """Public metadata for the shared defaults, even inside a personal request."""
-    provider, key, model = shared_ai_credentials()
-    return {"provider": provider, "model": model, "has_key": bool(key)}
+    try:
+        provider, key, model = shared_ai_credentials()
+    except DataFileError:
+        raise
+    except ValueError:
+        # A business-only backup has no .env. Let the operator restore settings
+        # without activating a different provider or exposing a partial route.
+        return dict(provider="", model="", has_key=False, unavailable=True)
+    result = {"provider": provider, "model": model, "has_key": bool(key)}
+    if getattr(key, "base_url", ""):
+        result["base_url"] = key.base_url
+    return result
 
 
 def public_state(quick_links: dict[str, str]) -> dict:
@@ -802,14 +842,19 @@ def ai_draft_plan(payload: dict, *, forum_weekly: dict | None = None,
     tracker = tracker_module()
     own = personal_ai.credentials()
     if own:
-        provider, _, model = own
-        # A stale client may still send the shared provider and its model.
-        if payload.get("provider") == provider and payload.get("model"):
-            model = str(payload["model"])
+        provider, key, model = own
+        base_url = getattr(key, "base_url", "")
     else:
         settings = ai_settings()
-        provider = str(payload.get("provider") or settings["provider"])
-        model = str(payload.get("model") or settings["model"])
+        provider, model = settings["provider"], settings["model"]
+        base_url = settings.get("base_url", "")
+    # Older clients sent a shared provider even for members with private settings.
+    # Never let those hints select another account or supply an endpoint.
+    if not own and payload.get("provider") and payload["provider"] != provider:
+        raise ValueError("共用 AI 服务商已更改，请重新载入起草页面")
+    if payload.get("model") and (not own or payload.get("provider") == provider):
+        model = payload["model"]
+    model, _ = ai_providers.validate(provider, model, base_url)
     template_name = str(payload.get("template") or "")
     automatic = template_name == role_reply_templates.AUTO_TEMPLATE
     templates = merged_templates()
@@ -2070,25 +2115,51 @@ def ai_credentials() -> tuple[str, str, str]:
     return personal_ai.credentials() or shared_ai_credentials()
 
 
+_SHARED_AI = ContextVar("spark_shared_ai", default=None)
+
+
+def _shared_snapshot():
+    with _LOCK:
+        data = load_data()
+        return data.get("ai_provider"), data.get("ai_model"), load_env()
+
+
+@contextmanager
+def shared_ai_scope():
+    """Resolve once for the entire POST, from planning through generation."""
+    token = _SHARED_AI.set(cache(_shared_snapshot))
+    try:
+        yield
+    finally:
+        _SHARED_AI.reset(token)
+
+
+def _shared_key(provider: str, env: dict) -> tuple[str, str]:
+    name = ai_providers.key_name(provider)
+    if ai_providers.is_custom(provider):
+        address = name.removesuffix("_API_KEY") + "_BASE_URL"
+        # Never combine one origin's key with another origin's URL.
+        source = env if name in env or address in env else os.environ
+        return source.get(name, "").strip(), source.get(address, "").strip()
+    return (env.get(name) or os.environ.get(name) or "").strip(), ""
+
+
 def shared_ai_credentials(provider: str | None = None) -> tuple[str, str, str]:
     """Use one live source for drafts, translation, extraction and unattended jobs."""
-    data = load_data()
-    env = load_env()
+    selected, model, env = (_SHARED_AI.get() or _shared_snapshot)()
 
     def value(name: str) -> str:
         return (env.get(name) or os.environ.get(name) or "").strip()
 
-    selected = (data.get("ai_provider") or "").strip()
+    selected = (selected or "").strip()
     if not selected:
         selected = "kimi" if value("SPARK_KIMI_API_KEY") and not value("SPARK_AI_API_KEY") else "siliconflow"
     provider = provider or selected
-    if provider not in {"kimi", "siliconflow"}:
-        raise ValueError("请选择有效的 AI 服务商")
-    kimi = provider == "kimi"
-    prefix = "SPARK_KIMI" if kimi else "SPARK_AI"
-    model = (data.get("ai_model") or "").strip() if provider == selected else ""
-    model = model or value(prefix + "_MODEL") or ("moonshot-v1-8k" if kimi else "deepseek-ai/DeepSeek-V3")
-    return provider, value(prefix + "_API_KEY"), model
+    key, base_url = _shared_key(provider, env)
+    prefix = ai_providers.key_name(provider).removesuffix("_API_KEY")
+    model = (model or "").strip() if provider == selected else ""
+    model, base_url = ai_providers.validate(provider, model or value(prefix + "_MODEL"), base_url)
+    return provider, ai_providers.bind_key(provider, key, base_url) if key else "", model
 
 
 def generate_tone_knowledge() -> str:
@@ -2098,7 +2169,7 @@ def generate_tone_knowledge() -> str:
         raise ValueError("暂无会议纪要，无法生成知识库")
     provider, key, model = ai_credentials()
     if not key:
-        raise ValueError("未配置 API Key，请先在设置中配置 SPARK_AI_API_KEY / SPARK_KIMI_API_KEY")
+        raise ValueError("未配置 API Key，请在设置中填写当前 AI 服务商的密钥")
     tracker = tracker_module()
     call_ai = getattr(tracker, "call_ai_api", None) if tracker else None
     if not call_ai:

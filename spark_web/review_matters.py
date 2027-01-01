@@ -325,7 +325,9 @@ def _discover(store, topic, week, actor, data, fetch, clock):
 
 
 def submit(store, topic, week, actor, liaison, data, *, voter, fetch, clock):
+    from . import review_references
     action = data.get("action")
+    change = review_references.patch(data, actor in meeting_agenda.VOTING_MEMBERS or liaison)
     note_only = action == "vote" and "decision" not in data
     if note_only and payment_advice.FIELDS.intersection(data):
         raise ValueError("仅修改留言时请勿同时更改建议金额")
@@ -333,12 +335,14 @@ def submit(store, topic, week, actor, liaison, data, *, voter, fetch, clock):
                   merge={"id", "target"})
     if not note_only:
         fields["vote"].add("decision")
+    if change is not None:
+        fields["vote"].update(change)
     fields.update({name: {"floor"} for name in review_questions.ACTIONS})
     if payment_advice.FIELDS.intersection(data):
         fields["vote"].update(payment_advice.FIELDS)
     if (not isinstance(action, str) or action not in fields
             or set(data) != {"topic_id", "week", "action", "version"} | fields[action]
-            or any(not isinstance(v, str) for k, v in data.items() if k != "floor")):
+            or any(not isinstance(v, str) for k, v in data.items() if k != "floor" and k not in review_references.FIELDS)):
         raise ValueError("请核对事项、楼层和版本")
     voter = voter and actor in meeting_agenda.VOTING_MEMBERS
     if action in review_questions.ACTIONS:
@@ -408,6 +412,8 @@ def submit(store, topic, week, actor, liaison, data, *, voter, fetch, clock):
                             updated_at=now, digest=digest, version=data["version"])
             if note_only and decision:
                 revision["decision_at"] = prior.get("decision_at", prior["updated_at"])
+            info = agenda_rounds.read(conn, topic, week)
+            review_references.save(conn, topic, week, actor, info, key, revision, change)
             saved["revisions"].append(revision)
             if decision and not note_only:
                 from . import review_thread
