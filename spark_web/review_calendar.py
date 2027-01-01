@@ -44,7 +44,8 @@ def live_week(conn, fallback):
 
 def _cutoff(week, row):
     """An exclusive Beijing deadline. Only cancelled meetings are timed."""
-    if row.get("status") != "cancelled":
+    # Pilot cancellations created before automatic deadlines must stay manual.
+    if row.get("status") != "cancelled" or row.get("auto_close") is not True:
         return None
     if row.get("window"):
         end = datetime.fromisoformat(row["window"]["end"]) + timedelta(minutes=1)
@@ -83,14 +84,12 @@ def assert_open(conn, week, now=None, *, topic=None):
 
 
 def _due(conn, now):
-    # Old untagged cancellations are eligible only during the adjacent week.
-    # A newly scheduled one can be recovered even after a longer outage.
+    # Only explicitly scheduled closures are recoverable after a restart.
     stamp = _now(now)
-    previous = earlier(meeting_agenda.week_start(now))
     live = live_week(conn, "")
     for key, raw in conn.execute("SELECT key,value FROM meta WHERE key GLOB 'committee_event:*' ORDER BY key"):
         week, row = key[len(EVENT):], json.loads(raw)
-        if week == live or (week < previous and not row.get("auto_close")):
+        if week == live:
             continue
         end = _cutoff(week, row)
         if end and stamp >= end:
