@@ -1,6 +1,6 @@
 """Local HTTP and shared-room tests. Four distinct sessions, public Talk recordings."""
 import unittest
-import review_read_replay as replay
+import test_lifecycle_replay as replay
 import test_live_meeting as live
 from spark_web import review_focus
 
@@ -10,7 +10,7 @@ HOST, A, B, C = replay.HOST, replay.A, replay.B, replay.C
 
 class SharedFocus(unittest.TestCase):
     def setUp(self):
-        run = replay.ReadReplay()
+        run = replay.LifecycleReplay()
         self.addCleanup(run.doCleanups)
         run.setUp()
         self.f, self.m = run.f, run.m

@@ -410,18 +410,17 @@ class MatterReplay(unittest.TestCase):
         fresh, prior = self.f.call(HOST, CALENDAR)["periods"][:2]
         self.assertEqual((fresh["week"], fresh["status"]), (NEXT, "scheduled"))
         self.assertEqual((prior["week"], prior["status"]), (cell.WEEK, "cancelled"))
-        self.assertFalse(prior.get("auto_finish_at"))
+        self.assertEqual(prior["auto_finish_at"], "2027-01-01T00:00:00+08:00")
         self.assertEqual(prior["keep"], [cell.TOPIC])
         self.assertTrue(self.view(B)["matters"]["can_vote"])
         self.assertFalse(self.view(B, NEXT)["matters"]["can_vote"])
         return prior
 
-    def check_handoff(self):
+    def check_handoff(self, automatic):
         for _ in range(2):
             self.refresh_week()
             fresh, prior = self.f.call(HOST, CALENDAR)["periods"][:2]
-            self.assertEqual(prior["status"], "finished")
-            self.assertFalse(prior.get("auto_finished"))
+            self.assertEqual((prior["status"], prior["auto_finished"]), ("finished", automatic))
             self.assertEqual(fresh["keep"], [cell.TOPIC])
             for who in self.f.sessions:
                 current = self.view(who, NEXT)
@@ -457,26 +456,14 @@ class MatterReplay(unittest.TestCase):
         self.no_formal_decision()
         self.no_formal_decision(NEXT)
 
-    def test_supplement_deadline_waits_for_manual_handoff_without_copying_vote(self):
+    def test_supplement_deadline_carries_unfinished_subject_not_its_vote(self):
         self.open_overlap()
         self.f.when = "2026-12-31T15:59:59+00:00"
         self.ballot(B, subject(self.view(B), "milestone"), "通过评审", "模拟补评末分钟")
         self.f.when = "2026-12-31T16:00:00+00:00"
-        # A pilot supplement expiring is not a request to finish this period.
-        # The later seat cannot replace material for a still-merged subject.
-        with patch.object(server, "fetch_topic", return_value=self.f.topic) as fetch:
-            batch = self.f.call(HOST, "/api/meeting-items/refresh", {})
-            fetch.assert_not_called()
-        self.assertEqual(batch["checks"][cell.TOPIC]["outcome"], "failed")
-        self.assertIn(cell.WEEK, batch["checks"][cell.TOPIC]["message"])
-        preview = self.f.call(HOST, CALENDAR)["periods"][1]
-        self.assertEqual((preview["week"], preview["status"]), (cell.WEEK, "cancelled"))
-        self.assertEqual(subject(self.view(B), "milestone")["votes"], {"通过评审": 1})
-        finish = dict(action="finish", week=cell.WEEK, revision=preview["revision"],
-                      work_version=preview["work_version"])
-        self.f.call(A, CALENDAR, finish, 403)
-        self.f.call(HOST, CALENDAR, finish)
-        self.check_handoff()
+        self.assertEqual(server._close_due_reviews(), [cell.WEEK])
+        self.assertEqual(server._close_due_reviews(), [])
+        self.check_handoff(True)
 
     def test_early_finish_requires_new_preview_after_supplement(self):
         before = self.open_overlap()
@@ -488,4 +475,4 @@ class MatterReplay(unittest.TestCase):
         self.assertEqual(preview["keep"], [cell.TOPIC])
         self.assertNotEqual(preview["work_version"], before["work_version"])
         self.f.call(HOST, CALENDAR, dict(finish, revision=preview["revision"], work_version=preview["work_version"]))
-        self.check_handoff()
+        self.check_handoff(False)

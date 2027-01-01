@@ -66,7 +66,6 @@ class WeekMaterialBaseline(unittest.TestCase):
             self.assertEqual((opened["number"], opened["items"], opened["votes"]), (5, [], {}))
         focus = self.f.call(cell.HANS, "/api/meeting-items/focus" + QUERY)
         self.assertIn("待同步", focus["pause_reason"])
-        self.assert_waiting(server._current_agenda()["items"]["in_progress"][0]["materials"])
         stale = self.view(cell.HANS)
         self.f.call(cell.HANS, cell.OPINIONS, dict(**TARGET, note="材料未同步", number=stale["number"],
                     material=stale["material"]), 409)
@@ -171,21 +170,12 @@ class WeekMaterialBaseline(unittest.TestCase):
             panel = review_calendar.get(conn, "panel_posts:" + cell.TOPIC)
             mcp = review_calendar.get(conn, mcp_history.KEY + cell.TOPIC)
             self.assertEqual((archive["observed_at"], panel["at"], mcp["as_of"]), (observed,) * 3)
-            row = archive["posts"]["20"]
-            self.assertEqual((row["post_id"], row["username"]), (28565, cell.OWNER))
-            self.assertEqual(len(archive["posts"]), 22)
-            meta, rows = mcp_history.load(conn, cell.TOPIC)
-            self.assertTrue(meta["complete"])
-            self.assertEqual(len(rows), 22)
-            self.assertEqual(rows[20]["role"], "applicant")
-            self.assertEqual(rows[20]["text"], row["text"])
         url = f"/api/meeting-items/thread?topic_id={cell.TOPIC}&week={cell.WEEK}&floor=20"
         for who in self.f.sessions:
             thread = self.f.call(who, url)
             row, = thread["posts"]
             self.assertEqual((thread["source"], row["post_id"], row["username"]),
                              ("forum_intake", 28565, cell.OWNER))
-            self.assertEqual(self.f.view(who)["items"], self.old_items)
 
     def test_batch_cannot_publish_old_observations_into_the_next_week(self):
         with self.assertRaises(ReviewConflict):

@@ -49,6 +49,8 @@ class ReviewPilot(unittest.TestCase):
             value = dict(status="cancelled", cancelled_at="2026-12-28T03:00:00+00:00",
                          window=dict(start="2026-12-30T00:00", end="2026-12-31T23:59"))
             calendar.put(conn, calendar.EVENT + day, value)
+            self.assertFalse(calendar.event(conn, day)["auto_finish_at"])
+            self.assertNotIn(day, dict(calendar._due(conn, "2027-01-02T08:00:00+00:00")))
             calendar.assert_open(conn, day, "2027-01-02T08:00:00+00:00", topic=cell.TOPIC)
             self.assertEqual(calendar.get(conn, calendar.EVENT + day), value)
             calendar.finish(conn, day, "2027-01-02T08:01:00+00:00", keep=[cell.TOPIC])

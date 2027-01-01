@@ -2,23 +2,16 @@
 import json
 import unittest
 
-import test_matters_replay as replay
+import test_lifecycle_replay as replay
 from test_matters_replay import A, B, C, HOST, TRANFR, subject, tranfr_posts, cell
 
 
 class Correction(unittest.TestCase):
     def setUp(self):
-        self.m = replay.MatterReplay()
-        self.addCleanup(self.m.doCleanups)
-        self.m.setUp()
-        self.f = self.m.f
-        self.f.when = "2026-12-29T07:00:00+00:00"
-        # Preserve four independent one-time-code logins, and give the three
-        # bound voters the same team role as a production wallet-only login.
-        with self.f.store.transaction() as db:
-            self.assertEqual(db.execute(
-                "UPDATE users SET role='operator' WHERE forum_username IN (?,?,?)", (A, B, C)).rowcount, 3)
-
+        run = replay.LifecycleReplay()
+        self.addCleanup(run.doCleanups)
+        run.setUp()
+        self.m, self.f = run.m, run.f
         self.posts = tranfr_posts()
         # Include the applicant's actual question from talk.nervos.org/t/10644/22
         if "Does this match what you had in mind?" not in self.posts[21]["cooked"]:

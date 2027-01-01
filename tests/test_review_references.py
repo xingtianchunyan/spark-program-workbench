@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import review_read_replay as replay
+import test_lifecycle_replay as replay
 from spark_web import backups, forum_intake, review_references, review_thread, storage
 
 
@@ -27,7 +27,7 @@ def link(page, *refs):
 
 class ReviewReferences(unittest.TestCase):
     def setUp(self):
-        run = replay.ReadReplay()
+        run = replay.LifecycleReplay()
         self.addCleanup(run.doCleanups)
         run.setUp()
         self.f, self.m = run.f, run.m

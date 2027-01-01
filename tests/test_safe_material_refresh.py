@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import test_cellcat_replay as cell
 import test_matters_replay as replay
-from spark_web import forum_intake, forum_refresh, legacy, server
+from spark_web import forum_intake, forum_refresh, legacy, reference_text, server, storage
 
 
 CHECK = "/api/meeting-items/check-topic"
@@ -44,7 +44,35 @@ class SafeMaterialRefresh(unittest.TestCase):
         self.assertEqual((check["outcome"], check["changed_floors"]), ("review", [23]))
         self.assertTrue(check["message"])
         self.assertTrue(check["version"])
+        preview = check["preview"]
+        self.assertFalse(preview["adopted"] or preview["can_reference"])
+        self.assertEqual((preview["topic_id"], preview["week"], preview["check_version"]),
+                         (cell.TOPIC, cell.WEEK, check["version"]))
+        post, = preview["posts"]
+        self.assertEqual((post["floor"], post["post_id"], post["role"]), (23, 28799, "applicant"))
+        self.assertIn("结项验收", post["text"])
+        self.assertNotIn("cooked", post)
         return dict(**cell.SUBJECT, version=check["version"])
+
+    def test_candidate_only_visible_in_check_and_cannot_be_cited(self):
+        self.before_change()
+        post = self.f.topic["post_stream"]["posts"][-1]
+        post["cooked"] = "<p>test@example.com</p>" + post["cooked"] + "x" * 6000
+        def snapshot():
+            with self.f.store.read_snapshot() as conn:
+                return list(conn.iterdump())
+        before = snapshot()
+        for who in self.f.sessions:
+            candidate = self.f.call(who, CHECK, cell.SUBJECT)["topic_check"]["preview"]
+            row, = candidate["posts"]
+            self.assertTrue(row["partial"])
+            self.assertEqual(len(row["text"]), 4096)
+            self.assertNotIn("test@example.com", str(candidate))
+            with self.f.store.read_snapshot() as conn, self.assertRaises(storage.ReviewConflict):
+                reference_text._resolve(conn, cell.TOPIC, dict(floor=23, post_id=row["post_id"],
+                                        revision=row["revision"], start=0, end=3), {})
+        self.assertEqual(snapshot(), before)
+        self.unchanged()
 
     def test_nonmember_and_missing_csrf_never_read_talk(self):
         with self.f.store.transaction() as conn:
@@ -121,6 +149,7 @@ class SafeMaterialRefresh(unittest.TestCase):
         for who in (cell.YIXIU, cell.HOST):
             check = self.f.call(who, CHECK, cell.SUBJECT)["topic_check"]
             self.assertEqual((check["outcome"], check["changed_floors"]), ("updated", []))
+            self.assertNotIn("preview", check)
         with self.f.store.read_snapshot() as conn:
             saved = forum_intake.read(conn, cell.TOPIC)
             self.assertEqual(saved["highest"], 22)
@@ -156,6 +185,10 @@ class SafeMaterialRefresh(unittest.TestCase):
             checks = batch["checks"]
             self.assertEqual(checks[cell.TOPIC]["outcome"], "review")
             self.assertEqual(checks[cell.TOPIC]["changed_floors"], [23])
+            row, = checks[cell.TOPIC]["preview"]["posts"]
+            self.assertEqual(row["floor"], 23)
+            self.assertLessEqual(len(row["text"]), 512)
+            self.assertNotIn("preview", checks[replay.TRANFR])
             self.assertEqual(checks[replay.TRANFR]["outcome"], "failed")
             self.assertNotIn("private upstream error", str(checks))
             self.assertTrue(all(call.kwargs == {"ingest": False} for call in self.f.fetch.call_args_list))

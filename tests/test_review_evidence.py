@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import review_read_replay as replay
+import test_lifecycle_replay as replay
 from spark_web import (agenda_rounds, forum_intake, grant_history, mcp_history, review_calendar,
                        review_evidence, review_thread, storage)
 from tools import source_archive, source_talk
@@ -143,8 +143,18 @@ class Evidence(unittest.TestCase):
             payment = self.read(topic, "30/payment", subject="30/payment")
             self.assertNotIn(14, floors(payment, "prior_requirement"))
             self.assertEqual(floors(payment, "effective_change"), [])
+            self.assertEqual(payment["clause_candidates"], [])
             self.assertTrue(all(i["subject"] == "30/payment" for i in payment["items"]))
-            if root or os.getenv("SPARK_TRANFR_TOPIC" if topic == "10644" else "SPARK_SAIL_TOPIC"):
+            if root:
+                anchors = result["clause_candidates"]
+                self.assertEqual([r["floor"] for r in anchors], [14, 14] if topic == "10644" else [24, 27])
+                self.assertEqual(len({r["clause_id"] for r in anchors}), 2)
+                self.assertTrue(all(r["status"] == "待核实" and "text" not in r for r in anchors))
+                with self.store.read_snapshot() as db:
+                    _, rows = review_thread._read(db, topic)
+                ranges = [rows[r["floor"]]["text"][r["start"]:r["end"]] for r in anchors]
+                self.assertEqual(ranges, ["frontend", "SDK"] if topic == "10644"
+                                 else ["批准你的延期申请", "希望能邀请你补充面向非技术社区成员的文档"])
                 self.assertEqual(floors(result, "original_grant"), [9] if topic == "10644" else [2])
                 self.assertEqual(floors(result, "prior_requirement"), [14] if topic == "10644" else [27])
                 self.assertEqual(floors(result, "effective_change"), [] if topic == "10644" else [24])
@@ -154,9 +164,10 @@ class Evidence(unittest.TestCase):
             self.capture(topic, posts, LATER)
             self.adopt(topic, 30, 2)
             self.assertEqual(floors(self.read(topic, "30/final"), "prior_requirement"), [])
+            self.assertFalse(self.read(topic, "30/final")["clause_candidates"])
 
     def test_http_four_members_keep_selection_and_do_not_mutate(self):
-        run = replay.ReadReplay()
+        run = replay.LifecycleReplay()
         self.addCleanup(run.doCleanups)
         run.setUp()
         run.m.load_tranfr()
