@@ -30,7 +30,7 @@
     "outcomes": [
       "deferred"
     ],
-    "description": "交代本轮立项评审的待定结果及正在核对的范围。",
+    "description": "回应本次立项申请中仍影响判断的问题。",
     "sources": [
       {
         "topic_id": 10212,
@@ -54,11 +54,11 @@
       }
     ],
     "sections": {
-      "decision": "交代本轮立项评审的待定结果及正在核对的范围。",
-      "reasons": "说明已有进步与缺项，写出可复核的使用路径或材料。",
-      "next_steps": "只请补已有决议确认的内容，并写核对方法。"
+      "decision": "回应本次立项申请中仍影响判断的问题。",
+      "reasons": "首轮可肯定一项具体价值。复审时说明本次修订解决了什么。",
+      "next_steps": "只问仍未明确的事项，说明需要什么和为什么。"
     },
-    "example": "The proposal is still under review. To assess [deliverable], could you share [material] and show how the committee can verify [user result]?",
+    "example": "[On revision: Your changes address our question about …] To assess [open issue], could you show [specific evidence]?",
     "language": "en",
     "committee": true,
     "kind": "reply"
@@ -70,7 +70,7 @@
     "outcomes": [
       "approved"
     ],
-    "description": "在开头说明立项结果、美元金额、单价和 CKB 总额。只调整金额时无需另列范围。",
+    "description": "说明确认的交付范围与条件。立项通知由工作台组装。",
     "sources": [
       {
         "topic_id": 10045,
@@ -99,11 +99,11 @@
       }
     ],
     "sections": {
-      "decision": "在开头说明立项结果、美元金额、单价和 CKB 总额。只调整金额时无需另列范围。",
-      "reasons": "只写委员会明确确认的条件。不采用有分歧的范围建议。仅调整金额时只请申请人确认资助金额。",
-      "next_steps": "依次写资金与钱包、每周在本帖文字更新、提案锁定。固定 CKB 总量，发放安排以本次核对为准。"
+      "decision": "说明确认的交付范围与条件。立项通知由工作台组装。",
+      "reasons": "只调整金额时保留原范围，不自行删减交付。",
+      "next_steps": "只请申请人确认已有决定要求确认的事项。金额、钱包、周更和提案基线由正式通知统一填写。"
     },
-    "example": "We are pleased to inform you that the Spark Program Committee has [conditionally] approved the [project] proposal for [amount] USD (100% paid in CKB at [price] USD/CKB, approximately [total] CKB).\n\n[If only the budget changes, ask the applicant to confirm the revised amount. Otherwise state only confirmed conditions, if any.]\n\n1. Funding & Wallet Address\n   The grant is [amount] USD, payable entirely in CKB. The agreed [total] CKB will remain fixed regardless of exchange rate fluctuations. [Request the wallet address if needed. Include the confirmed payment schedule.]\n\n2. Weekly Sync\n   Please post a written progress update in this thread every week. [Ask for a regular time if not already agreed.]\n\n3. Proposal Content Lock\n   The agreed proposal is the baseline for delivery and acceptance. Please document any agreed changes in this thread.",
+    "example": "[If the scope changed: The agreed deliverables are …] [List any confirmed conditions and outstanding confirmations.]",
     "language": "en",
     "committee": true,
     "kind": "reply"
@@ -153,7 +153,7 @@
       "rejected",
       "follow_up"
     ],
-    "description": "说明本轮验收覆盖的里程碑和结果。",
+    "description": "说明本轮已核实的交付及验收范围。",
     "sources": [
       {
         "topic_id": 10098,
@@ -172,11 +172,11 @@
       }
     ],
     "sections": {
-      "decision": "说明本轮验收覆盖的里程碑和结果。",
-      "reasons": "对照约定交付和实际核验，写清卡在哪一步，区分申请人自述与已复现。",
-      "next_steps": "列出要补的材料或复现路径，按本次决定安排下一步。"
+      "decision": "说明本轮已核实的交付及验收范围。",
+      "reasons": "按实际操作写到哪一步、卡在哪里、怎样影响验收。不能把申请人自述当成复测结果。",
+      "next_steps": "只提已确认的请求。已核实的事项不再索要材料。"
     },
-    "example": "For [milestone], we were able to check [verified item]. [Remaining item] still needs [evidence]. Please share [agreed verification material].",
+    "example": "[When tested: We were able to …] [If blocked: At …, we saw …, which prevented us from checking …] [If requested: Could you share …?]",
     "language": "en",
     "committee": true,
     "kind": "reply"
@@ -190,7 +190,7 @@
       "deferred",
       "rejected"
     ],
-    "description": "把本轮结论落到某期拨款申请，写明批准、暂缓或明确拒绝。",
+    "description": "只写本期拨款的实际决定。批准、暂缓和本期不批准三选一。",
     "sources": [
       {
         "topic_id": 10131,
@@ -204,11 +204,11 @@
       }
     ],
     "sections": {
-      "decision": "把本轮结论落到某期拨款申请，写明批准、暂缓或明确拒绝。",
-      "reasons": "从已核对的验收或支出材料说明原因，区分验收结果和付款执行。",
-      "next_steps": "按记录写明复核所需材料。实际付款和交易号须另有凭据。"
+      "decision": "只写本期拨款的实际决定。批准、暂缓和本期不批准三选一。",
+      "reasons": "批准时核对期次和金额。暂缓时写明前提和复核动作。不批准时限定本期理由。",
+      "next_steps": "批准不等于实付，不附查收、转账或报销承诺。"
     },
-    "example": "The committee is holding [installment] for review. [Confirmed reason.] Please provide [agreed evidence] so we can reassess this funding request.",
+    "example": "[For this installment, state only the recorded outcome.] [If deferred: We need to review … before deciding on this request.]",
     "language": "en",
     "committee": true,
     "kind": "reply"
@@ -259,7 +259,7 @@
       "rejected",
       "confirmed"
     ],
-    "description": "写出申请改动的对象、本轮是否同意，以及受影响的原约定。",
+    "description": "回应变更申请，区分原约定和实际决定。",
     "sources": [
       {
         "topic_id": 10212,
@@ -278,11 +278,11 @@
       }
     ],
     "sections": {
-      "decision": "写出申请改动的对象、本轮是否同意，以及受影响的原约定。",
-      "reasons": "区分原基线、新范围、触发条件和仍未核实的差异。",
-      "next_steps": "请确认修订后的可执行事项。以本次已有记录为准。"
+      "decision": "回应变更申请，区分原约定和实际决定。",
+      "reasons": "批准时列出确认的新约定。暂缓或拒绝时说明范围和具体依据。",
+      "next_steps": "仍待决定时只确认收到申请，有明确要求才请对方确认。"
     },
-    "example": "We reviewed your request to adjust [scope]. The committee agreed to [confirmed change], with [conditions]. Please confirm the updated [document or plan].",
+    "example": "Thank you for explaining your request to change [item]. [State any confirmed decision and its effect on the original agreement.]",
     "language": "en",
     "committee": true,
     "kind": "reply"
@@ -296,7 +296,7 @@
       "confirmed",
       "unknown"
     ],
-    "description": "先回应最近一次已知的进展或已核实的更新间隔。",
+    "description": "回应本次具体进展或直接回答申请人的问题。",
     "sources": [
       {
         "topic_id": 10045,
@@ -320,11 +320,11 @@
       }
     ],
     "sections": {
-      "decision": "先回应最近一次已知的进展或已核实的更新间隔。",
-      "reasons": "预计成果和已经提交的交付分开讲。逾期情况写清已确认的日期。",
-      "next_steps": "请分享最新进展、阻碍或可核验入口。期限、升级提醒和后果须已确认。"
+      "decision": "回应本次具体进展或直接回答申请人的问题。",
+      "reasons": "仅需鼓励时一句话即可。计划中的下一步不能写成已完成的工作。",
+      "next_steps": "仅在本轮明确要求跟进时，针对上次提到的下一步询问进度。"
     },
-    "example": "We saw [confirmed progress] in the last update. Could you share the current status of [remaining milestone] and note any blockers?",
+    "example": "Great to see [specific progress]. [Only if follow-up was requested: How is … going?]",
     "language": "en",
     "committee": true,
     "kind": "reply"
@@ -337,7 +337,7 @@
       "deferred",
       "follow_up"
     ],
-    "description": "说明现在处于结项评审及当前还有哪些事项待核。",
+    "description": "回应结项材料或解释此前的建议。",
     "sources": [
       {
         "topic_id": 10045,
@@ -356,11 +356,11 @@
       }
     ],
     "sections": {
-      "decision": "说明现在处于结项评审及当前还有哪些事项待核。",
-      "reasons": "对照结项要求，写清哪份材料或哪段用户操作尚不足。",
-      "next_steps": "指定已沟通的补充方式和证据，避免先宣布结项或尾款。"
+      "decision": "回应结项材料或解释此前的建议。",
+      "reasons": "对照原定验收目标，说明已经收到什么、实际尝试了什么、哪一步尚未核实。",
+      "next_steps": "只提已确认的最小补件请求。不提前宣布结项或尾款。"
     },
-    "example": "For final review, [item] still needs [specific evidence]. Please show [agreed proof] so the committee can complete that part of verification.",
+    "example": "Thank you for [material received]. [If verification is blocked: At …, we could not …] [If requested: Could you show …?]",
     "language": "en",
     "committee": true,
     "kind": "reply"
@@ -373,7 +373,7 @@
       "completed",
       "approved"
     ],
-    "description": "说明项目通过结项，并点出已确认交付。",
+    "description": "说明全部或部分验收的实际范围。",
     "sources": [
       {
         "topic_id": 10212,
@@ -387,11 +387,11 @@
       }
     ],
     "sections": {
-      "decision": "说明项目通过结项，并点出已确认交付。",
-      "reasons": "简要对照核心交付清单与核验结果。",
-      "next_steps": "尾款、归档、后续合作分别按已确定的记录说明。"
+      "decision": "说明全部或部分验收的实际范围。",
+      "reasons": "感谢具体交付。部分验收时写清哪些目标仍未达成。",
+      "next_steps": "只有实付凭据完整才请查收。未安排另发报告时不作预告。"
     },
-    "example": "The committee has completed its final review. [Verified deliverables] meet [agreed criteria]. The confirmed follow-up is [arrangement].",
+    "example": "The committee has completed its final review. [State the accepted scope and any limitations.] Thank you for [specific contribution].",
     "language": "en",
     "committee": true,
     "kind": "reply"
@@ -404,7 +404,7 @@
       "completed",
       "approved"
     ],
-    "description": "按项目概述、结项评价、交付结果和核验事实排列。",
+    "description": "用中文正文与双语标题记录结项依据和本项目复盘。",
     "sources": [
       {
         "topic_id": 10045,
@@ -423,9 +423,9 @@
       }
     ],
     "sections": {
-      "format": "按项目概述、结项评价、交付结果和核验事实排列。\n\n按承诺逐项区分符合、部分符合和待核；补充有依据的生态价值和项目复盘。\n\n写明已确认的资金、维护与后续安排。"
+      "format": "从原目标写到实际验收结果。按时间交代核验、补件和最终决定。区分自述与复验。资金段由程序填入。复盘只写本项目暴露的问题及改进方法。"
     },
-    "example": "# [项目]结项报告\n\n## 结项评价\n[已确认的评审结论]\n\n## 交付与核验\n[核查结果]\n\n## 后续安排\n[明确记录]",
+    "example": "# [项目] 项目结项报告\n\n## 1. 结项评价 / Final Evaluation\n[原目标、验收日期和范围]\n\n## 2. 评审过程 / Review Process\n[可复核的过程和结果]\n\n## 3. 资金发放详情 / Funding Details\n[程序填入，正文省略本节]\n\n## 4. 委员会复盘 / Spark Committee Reflection\n[具体问题和改进]\n\n## 5. 总结 / Conclusion\n[实际价值和边界]\n\n## 交付物链接\n[仅列有依据的链接]",
     "language": "zh",
     "committee": false,
     "kind": "report"
@@ -437,7 +437,7 @@
     "outcomes": [
       "closed"
     ],
-    "description": "写明决议涉及项目、资助、某期申请或论坛主题中的哪些对象。",
+    "description": "长篇处理说明，按时间解释具体终止范围和依据。",
     "sources": [
       {
         "topic_id": 10131,
@@ -446,9 +446,9 @@
       }
     ],
     "sections": {
-      "format": "写明决议涉及项目、资助、某期申请或论坛主题中的哪些对象。\n\n以实际时间线归纳提出问题、补证与复审结果。\n\n按决议分别交代已拨与待拨处理，其他安排仅在有依据时写。"
+      "format": "分别说明项目、某期资助和论坛讨论是否终止。按实际记录交代核验与复审过程，最后列出已确认的资金处理和后续。简短通知另用关停场景。"
     },
-    "example": "# [项目]处理通知\n\n## 本次决定\n[实际关停范围]\n\n## 判断依据\n[已核对的事实]\n\n## 后续安排\n[经确认的事项]",
+    "example": "# [项目]处理通知\n\n## 本次决定\n[终止的具体对象和范围]\n\n## 判断依据\n[已核对的事实与时间线]\n\n## 后续安排\n[核定的资金处理和行动]",
     "language": "zh",
     "committee": false,
     "kind": "report"
