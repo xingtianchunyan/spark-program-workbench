@@ -26,12 +26,14 @@ DETACHED = (
     "decision_audit", "backup_recovery", "mcp_timeline", "committee_contract",
     "committee_payment_followup", "meeting_demo", "review_publication",
     "meeting_integrity", "minutes_authority", "personal_ai", "committee_tasks_frontend",
-    "live_meeting", "review_queue_identity",
+    "personal_ai_routing", "ai_connections", "ai_providers_ui", "ai_settings_permissions", "ai_transport",
+    "live_meeting", "review_queue_identity", "review_compare_ui", "review_references_ui", "review_reader_ui",
     "cellcat_replay", "ballot_provenance", "week_material_baseline", "safe_material_refresh",
     "matters_replay", "matter_note_integration", "history_drafts", "review_topic_refresh", "review_matters_ui", "payment_advice",
     "question_marks", "request_context", "review_cutover", "opinion_budget",
     "opinion_editor_ui", "opinion_draft_safety_ui", "review_pilot",
     "review_focus", "review_thread", "review_evidence",
+    "reference_text", "review_references", "review_cross_week",
 )
 
 
@@ -45,12 +47,13 @@ ARCHIVE_FIXTURES = frozenset({
 })
 
 
-_REPLAY = {"history_drafts", "personal_ai",
+_REPLAY = {"ai_transport", "ai_connections", "ai_providers_ui", "history_drafts", "personal_ai",
     "cellcat_replay", "ballot_provenance", "week_material_baseline", "safe_material_refresh",
     "matters_replay", "matter_note_integration", "review_topic_refresh", "review_matters_ui", "payment_advice",
     "question_marks", "request_context", "review_cutover", "opinion_budget",
     "opinion_editor_ui", "opinion_draft_safety_ui", "review_pilot",
     "review_focus", "review_thread", "review_evidence",
+    "reference_text", "review_references", "review_cross_week",
 }
 
 
@@ -60,7 +63,7 @@ def _windows(public_sources, folder):
     archive = source_archive.Archive(public_sources / "talk", offline=True)
     env = {}
     for name, topic, floor in (("CELLCAT", 11308, 23), ("TRANFR", 10644, 30),
-                               ("SAIL", 10562, 34), ("PAYMOD", 11421, 7)):
+                               ("SAIL", 10562, 34), ("PAYMOD", 11421, 7), ("SEEDSONG", 10997, 21)):
         data = source_talk.collect(archive.fetch, topic)
         posts = [p for p in data["post_stream"]["posts"] if p["post_number"] <= floor]
         if data["issues"] or not posts or posts[-1]["post_number"] != floor:
