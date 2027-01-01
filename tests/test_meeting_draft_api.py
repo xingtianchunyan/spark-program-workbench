@@ -697,17 +697,20 @@ class MeetingDraftApiTests(unittest.TestCase):
         self.assertEqual(row["draft_situation"], single["draft_context"]["draft_situation"])
         self.assertEqual(batch["prompt"], single["prompt"])
 
-    def test_cellcat_first_payment_matches_the_reference_in_single_and_batch(self):
+    def test_cellcat_first_payment_keeps_the_facts_once_in_single_and_batch(self):
         wallet = ("ckb1qrg6n7rh4mfltcruh8zjkcdtjmgx7fg2u6yre3ls5fprmvyhdlyzzqvmyhr4"
                   "mge5cz0rfgtqfqyygvku2mkfcnsqw0g8f")
         tx_hash = "0xc2d2b4129cf5bf5ac0195b51ee9cb53dc0f85b66aad6d5c02bf8395ac59447d3"
-        body = (
+        # Public reply 11308/16 used "multi-signature wallet" twice.
+        wallet_line = ("The funding has been transferred to the project’s multi-signature wallet, "
+                       f"multi-signature wallet address : `{wallet}` .")
+        original = (
             "The first installment (20%, 129,032 CKB) has been disbursed.\n\n"
-            "The funding has been transferred to the project’s multi-signature wallet, "
-            f"multi-signature wallet address : `{wallet}` .\n\n"
+            f"{wallet_line}\n\n"
             f"Transaction hash [{tx_hash}](https://explorer.nervos.org/en/transaction/{tx_hash}).\n\n"
             "Please confirm receipt of the funds and we look forward to your first update."
         )
+        body = original.replace(wallet_line, f"Project multi-signature wallet: `{wallet}`.")
         expected = ("Hi [@cool007zqw](https://talk.nervos.org/u/cool007zqw),\n\n" + body
                     + "\n\nBest,\\\nxingtian\\\nOn behalf of the Spark Program Committee")
         topic = {"id": 11308, "title": "CellCat", "tags": ["In-Progress"]}
@@ -717,10 +720,12 @@ class MeetingDraftApiTests(unittest.TestCase):
              patch.object(server.legacy, "parse_post_from_topic", return_value=post):
             status, single = self.call("/api/ai/draft", {
                 "topic_id": "11308", "template": role_reply_templates.AUTO_TEMPLATE,
-                "supplement": expected, "opinion_week": week})
+                "supplement": original, "opinion_week": week})
             self.assertEqual(status, 200, single)
             self.assertEqual(single["content"], expected)
-            self.store.save_meeting_opinion("11308", week, "xingtianchunyan", "", body)
+            self.assertEqual(single["content"].count("multi-signature wallet"), 1)
+            self.assertEqual(single["content"].count(wallet), 1)
+            self.store.save_meeting_opinion("11308", week, "xingtianchunyan", "", original)
             status, preview = self.call("/api/ai/opinion-drafts/plan", {"week": week})
             self.assertEqual(status, 200, preview)
             row = preview["items"][0]

@@ -200,5 +200,11 @@ class AIConnections(existing.PersonalFixture):
         with personal_ai.request_scope(self.root, "hanssen"):
             self.assertEqual(legacy.ai_credentials(), ("kimi", "old-key", "custom-id"))
         self.assertEqual(self.save(CUSTOM)[0], 200)
-        with self.assertRaisesRegex(ValueError, "共用 AI 服务商已更改"):
-            legacy.ai_draft_plan({"provider": "kimi", "model": "another-id"})
+        # Provider checks apply only once we know this is a model-backed reply.
+        topic = dict(id=10997, title="Seedsong", tags=["In-Progress"])
+        post = dict(title="Seedsong", content=seedsong(), author="Officeyutong")
+        with patch.object(legacy, "fetch_topic", return_value=topic), \
+             patch.object(legacy, "parse_post_from_topic", return_value=post), \
+             self.assertRaisesRegex(ValueError, "共用 AI 服务商已更改"):
+            legacy.ai_draft_plan(dict(provider="kimi", model="another-id", standalone=True,
+                                      topic_id="10997", template="周报互动-轻柔提醒", knowledge_mode="off"))

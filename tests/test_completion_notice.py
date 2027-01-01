@@ -41,7 +41,7 @@ The final installment of 558,107 CKB (80% of the total grant) has been disbursed
 
 Transaction hash: [{TX}]({URL}).
 
-Please confirm receipt. The completion report will be published separately.
+Please confirm receipt.
 
 Best,
 xingtian

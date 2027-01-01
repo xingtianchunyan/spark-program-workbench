@@ -162,6 +162,7 @@ class ExecutionWorkflow(unittest.TestCase):
         self.assertEqual(len(self.store.review_drafts()), 1)
 
         # An explicit request can later add a separate report for this exact decision.
+        self.api.data["core_templates"] = {"结项报告模板": {"fields": {"format": "报告语言：英文"}}}
         report_payload = dict(payload, template="结项报告模板")
         del report_payload["minutes_selection"]
         with patch.object(server, "_call_ai", return_value=("Recovery demo verified.\n[[basis:V1]]", None)) as model:

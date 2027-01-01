@@ -45,11 +45,38 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(items["空白"]["can_select"])
         self.assertFalse(items["空白"]["can_batch_select"])
         for name in role_reply_templates.library():
-            self.assertEqual(items[name]["template_group"], "personal")
+            expected = "archive" if name == "角色 · xingtianchunyan · 执行 · 已打款与查收" else "personal"
+            self.assertEqual(items[name]["template_group"], expected, name)
         for name, item in items.items():
             if item["template_group"] == "archive":
                 self.assertFalse(item["can_select"] or item["can_batch_select"] or item["can_edit"])
         self.assertEqual(items["关停 · 酌情拨款"]["core_key"], "关闭 · 简短通知")
+
+    def test_only_unmodified_liaison_payment_picker_is_archived(self):
+        name = "角色 · xingtianchunyan · 执行 · 已打款与查收"
+        builtin = role_reply_templates.library()[name]
+        legacy.save_data({"templates": {}})
+        before = legacy.DATA_PATH.read_bytes()
+        items = legacy.merged_templates()
+        entry = items[name]
+        self.assertEqual((entry["template_group"], entry["core_key"]), ("archive", "打款通知"))
+        self.assertIn("实际拨款通知", entry["hints"])
+        self.assertEqual(entry["role_template"], builtin["role_template"])
+        self.assertEqual(entry["source_text"], builtin["source_text"])
+        self.assertFalse(entry["can_edit"] or entry["can_select"] or entry["can_batch_select"])
+        self.assertTrue(items["角色 · zz_tovarishch · 执行 · 付款确认"]["can_select"])
+        self.assertTrue(items["打款通知"]["can_select"])
+        with self.assertRaisesRegex(ValueError, "归档"):
+            edit(name, format="No replacement")
+        self.assertEqual(legacy.DATA_PATH.read_bytes(), before)
+
+        for custom in ("Saved text", {"desc": "Saved description", "template": "Saved text"}):
+            legacy.save_data({"templates": {name: custom}})
+            entry = legacy.merged_templates()[name]
+            self.assertEqual(entry["template_group"], "personal")
+            self.assertTrue(entry["can_edit"] and entry["can_select"] and entry["can_batch_select"])
+            self.assertEqual(entry["source_text"], "Saved text")
+            self.assertEqual(legacy.load_data()["templates"][name], custom)
 
     def test_archives_locked_fields_and_reserved_names_are_not_writable(self):
         with self.assertRaisesRegex(ValueError, "归档"):
@@ -171,6 +198,19 @@ class SharedDraftTests(unittest.TestCase):
             for marker in ("SHARED_FORMAT", "SHARED_REASON", "SHARED_STEPS"):
                 self.assertEqual(prompt.count(marker), 1)
             self.assertTrue(plan["proposal_rejection"] or plan["proposal_pending"])
+
+    def test_formal_application_keeps_body_instructions_not_an_older_letter(self):
+        for decision, name in (("拒绝", "立项 · 拒绝"), ("待定", "立项 · 待补材料")):
+            structure = legacy.merged_templates()[name]["structure"]
+            structure["sections"].update(
+                reasons="REASON_GUIDE", next_steps="Please resubmit your proposal.",
+                format="OLD_FORM_LETTER\ncc @old")
+            saved = {"template": "OLD_FORM_LETTER", "structure": structure}
+            legacy.load_data()["templates"] = {name: deepcopy(saved)}
+            prompt = legacy.ai_draft_plan(self.application(decision, name))["stages"][0]["prompt"]
+            self.assertEqual(prompt.count("REASON_GUIDE"), 1)
+            self.assertNotRegex(prompt, "OLD_FORM_LETTER|cc @old|Please resubmit your proposal")
+            self.assertEqual(legacy.load_data()["templates"][name], saved)
 
     def test_replaced_legacy_example_does_not_reappear_in_prompt(self):
         legacy.load_data()["templates"] = {"周报互动-压力提醒": "OLD_EXAMPLE"}

@@ -111,6 +111,25 @@ class OpeningTests(unittest.TestCase):
 
 
 class EffectiveTemplateTests(unittest.TestCase):
+    def test_application_guide_only_uses_public_body_fields(self):
+        sections = {
+            "decision": "UNRELATED_DECISION",
+            "format": "Dear [applicant],\nOLD_FULL_LETTER",
+            "reasons": "先回应本轮修订。\n内部备注：DO_NOT_SEND",
+            "closing": "cc @old",
+        }
+        for pending in (True, False):
+            default = drafts.PROPOSAL_PENDING_BODY if pending else drafts.PROPOSAL_REJECTION_BODY
+            for invitation in ("Please resubmit your proposal.", "欢迎再次申请", "cc @old"):
+                sections["next_steps"] = invitation
+                guide = drafts.application_body_guide({"sections": sections}, pending=pending)
+                self.assertEqual(guide, default + "\n先回应本轮修订。")
+                self.assertEqual(sections["next_steps"], invitation)
+            sections.update(reasons=default, next_steps="保留建议的前提。")
+            self.assertEqual(drafts.application_body_guide({"sections": sections}, pending=pending),
+                             default + "\n保留建议的前提。")
+            sections["reasons"] = "先回应本轮修订。\n内部备注：DO_NOT_SEND"
+
     def test_each_role_template_keeps_its_example_in_effective_format(self):
         for name, template in role_reply_templates.library().items():
             with self.subTest(template=name):

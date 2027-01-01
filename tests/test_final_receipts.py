@@ -79,6 +79,7 @@ class FinalReceiptAPI(unittest.TestCase):
         server.legacy.fetch_topic.side_effect=lambda _:dict(id=101, title="Tranfr",tags=["In-Progress"],
             post_stream=dict(posts=[dict(username="alice",post_number=1,cooked="Recovery")]))
         self.f.meeting.update(date="2026-12-17",resolutions=[deepcopy(BASE)])
+        self.f.data["core_templates"] = {"结项报告模板": {"fields": {"format": "报告语言：英文"}}}
 
     def generate(self, *, separate_report=True):
         status,data=self.f.call("/api/business-records")

@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import test_meeting_draft_api as fixture
-from spark_web import first_payment as payment, legacy
+from spark_web import first_payment as payment, legacy, payment_edits, review_basis
 
 
 WALLET = ("ckb1qrg6n7rh4mfltcruh8zjkcdtjmgx7fg2u6yre3ls5fprmvyhdlyzzqvmyhr4"
@@ -38,6 +38,70 @@ class SinglePayment(unittest.TestCase):
             self.assertTrue(payment.single_record(note, "101")["first"])
         other = FULL.replace("首次打款", "第二笔已打款")
         self.assertEqual(payment.later_facts([other])["installment"], "second")
+
+    def test_chinese_later_notice_retains_evidence_and_is_still_checked(self):
+        # 11041/16 uses a linked Hi greeting, a Chinese statement and a short receipt request.
+        opening = "Hi [@Timilehin_Olowu](https://talk.nervos.org/u/Timilehin_Olowu)"
+        self.assertEqual(payment.greeting("@Timilehin_Olowu", "zh"), opening)
+        self.assertEqual(payment.greeting("@Timilehin_Olowu"), opening + ",")
+        with self.assertRaises(payment.FirstPaymentError):
+            payment.greeting("name](https://example.org)", "zh")
+        note = f"第二笔已打款 232,280 CKB，40%。交易哈希 {TX}\n{WALLET}\n下次更新日期：2027-01-06"
+        facts = payment.later_facts([note], required=True)
+        marked = payment.later_body(facts, language="zh")
+        self.assertEqual(marked.count("[[basis:PAY]]"), 4)
+        body = review_basis.clean_basis_markers(marked)
+        self.assertIn("第二笔资助（232,280 CKB，40%）已发放。", body)
+        self.assertIn(f"交易哈希：[{TX}]({LINK})。", body)
+        self.assertIn("请及时查收。", body)
+        self.assertEqual(payment.later_facts([body], required=True), facts)
+        self.assertTrue(payment_edits._matches(facts, payment_edits.fields(body)))
+        for old, new in (("已发放", "尚未发放"), ("第二笔", "第三笔"), ("232,280", "232,281"),
+                         ("40%", "50%"), (LINK, LINK[:-1] + "f"), (WALLET, "")):
+            with self.subTest(field=old):
+                self.assertFalse(payment_edits._matches(facts, payment_edits.fields(body.replace(old, new))))
+        self.assertEqual(payment.later_body(facts), payment.later_body(facts, language="en"))
+        self.assertIn("The second installment (232,280 CKB, 40%)", payment.later_body(facts))
+
+    def test_chinese_later_notice_does_not_infer_missing_fields(self):
+        for label in ("第二笔", "第九笔", "中期款", "尾款"):
+            with self.subTest(label=label):
+                facts = payment.later_facts([f"{label}已拨付 111 USDT。{LINK}"], required=True)
+                body = review_basis.clean_basis_markers(payment.later_body(facts, language="zh"))
+                self.assertIn(label, body)
+                self.assertNotRegex(body, r"%|收款地址|下次更新|CKB")
+                self.assertEqual(payment.later_facts([body], required=True), facts)
+                self.assertTrue(payment_edits._matches(facts, payment_edits.fields(body)))
+        with self.assertRaises(payment.FirstPaymentError):
+            payment.later_body(dict(facts, first=True), language="zh")
+
+    def test_zk_lock_final_payment_requires_an_unqualified_record(self):
+        # Public payment lines from https://talk.nervos.org/t/10448/30.
+        tx = "0x4bbe71affee4b0c32fd2afc99cc0266d9bbbeef0358e2a07d255de3732befef2"
+        line = "最后一期款项：80%，867,472 CKB 已拨付完毕。请查收您的账户。"
+        note = line + "\n交易哈希：" + tx
+        facts = payment.later_facts([note], required=True)
+        self.assertEqual((facts["installment"], facts["percent"], facts["amount"], facts["tx_hash"]),
+                         ("final", "80", "867,472", tx))
+        self.assertIn("The final installment (867,472 CKB, 80%)", payment.later_body(facts))
+        for wording in ("尚未拨付", "并非已拨付", "计划拨付", "是否已拨付", "已拨付？", "无法确认已拨付",
+                        "如已拨付", "已拨付吗", "不能确认已拨付", "不代表已拨付"):
+            with self.subTest(wording=wording), self.assertRaises(payment.FirstPaymentError):
+                payment.later_facts([note.replace("已拨付", wording)], required=True)
+        with self.assertRaisesRegex(payment.FirstPaymentError, "冲突"):
+            payment.later_facts([note, "尾款尚未拨付。"])
+        self.assertEqual(payment.later_facts([note, "第二笔是否已支付？"]), facts)
+        for incomplete in (line, note.replace("867,472 CKB", ""), note.replace("最后一期款项", "")):
+            with self.assertRaises(payment.FirstPaymentError):
+                payment.later_facts([incomplete], required=True)
+
+    def test_automatic_payment_choice_respects_the_same_uncertainty_as_manual(self):
+        for flag in ("尚未确认", "计划", "是否"):
+            self.assertIsNone(payment.facts([flag + FULL.replace("首次打款", "首次已打款")]))
+            self.assertIsNone(payment.later_facts([flag + FULL.replace("首次打款", "第二笔已打款")]))
+        # 10008/44 names the committee in the signature, not a future payment plan.
+        posted = "第二笔预算(266,312 CKB，40%) 已经发放：\n" + LINK + "\n请确认到账。\n代表星火计划委员会"
+        self.assertEqual(payment.later_facts([posted], required=True)["amount"], "266,312")
 
     def test_conflicts_fail_without_a_confirmation_offer(self):
         for note, field in [

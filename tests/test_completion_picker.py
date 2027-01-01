@@ -32,6 +32,8 @@ class CompletionPickerAPI(unittest.TestCase):
         return result["sources"]
 
     def create(self, kind="short"):
+        if kind == "report":  # This and the replacement test replay the pre-existing English profile.
+            self.api.data["core_templates"] = {"结项报告模板": {"fields": {"format": "报告语言：英文"}}}
         source, = self.sources()
         self.assertNotIn("blocked", source)
         payload = {k: source[k] for k in ("meeting_id", "resolution_index", "resolution_fingerprint", "opinion_fingerprint")}

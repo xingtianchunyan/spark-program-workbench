@@ -166,6 +166,7 @@ class TemplateCompatibilityApiTests(unittest.TestCase):
         store = self.api.store
         short = store.review_document(result["draft_id"])
         self.assertEqual(len(store.review_drafts()), 1)
+        self.api.data["core_templates"] = {"结项报告模板": {"fields": {"format": "报告语言：英文"}}}
         status, separate = self.api.call("/api/ai/draft", dict(payload, template="结项报告模板"))
         self.assertEqual(status, 200, separate)
         report = store.review_document(separate["draft_id"])
