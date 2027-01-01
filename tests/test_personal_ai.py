@@ -177,7 +177,7 @@ class PersonalAI(PersonalFixture):
                 if own:
                     self.assertEqual(self.update(dict(self.mine, api_key=" bEaReR  " + token), role=role)[0], 200)
                 err = HTTPError("https://invalid.test", 401, token, {}, BytesIO(post.encode()))
-                with patch("urllib.request.urlopen", side_effect=err) as send, redirect_stderr(StringIO()) as logs:
+                with patch("spark_web.ai_transport._open", side_effect=err) as send, redirect_stderr(StringIO()) as logs:
                     status, result = self.app.call({"text": post}, path=TRANSLATE, role=role)
                 self.assertEqual(status, 500)
                 send.assert_called_once()
@@ -196,7 +196,7 @@ class PersonalAI(PersonalFixture):
         before = self.snapshot()
         plan = dict(provider="kimi", model="fixture", template_name="进展 · 首次更新提醒",
                     is_pre_review=False, draft_context={}, stages=[{"prompt": source_posts()[-1]["cooked"]}])
-        with patch("urllib.request.urlopen", side_effect=HTTPError("test", 401, key, {}, BytesIO())) as send:
+        with patch("spark_web.ai_transport._open", side_effect=HTTPError("test", 401, key, {}, BytesIO())) as send:
             with self.assertRaisesRegex(RuntimeError, "Kimi.*401.*共用 AI 服务") as rejected:
                 server._render_draft(plan)
         send.assert_called_once()
@@ -205,7 +205,7 @@ class PersonalAI(PersonalFixture):
         self.assertEqual(before, self.snapshot())
         for response, success in (("ok", True), (key, False)):
             body = json.dumps({"choices": [{"message": {"content": response}}]}).encode()
-            with patch("urllib.request.urlopen", return_value=BytesIO(body)):
+            with patch("spark_web.ai_transport._open", return_value=BytesIO(body)):
                 content, error = legacy.tracker_module().call_ai_api("kimi", "Bearer " + key, "test")
             self.assertEqual(content, "ok" if success else None)
             self.assertEqual(bool(error), not success)
@@ -213,7 +213,7 @@ class PersonalAI(PersonalFixture):
 
     def test_invalid_headers_rejected_before_storage_or_network(self):
         before = self.snapshot()
-        with patch("urllib.request.urlopen") as send:
+        with patch("spark_web.ai_transport._open") as send:
             for key in ("Bearer ", "Bearer  Bearer", "bad key", "one\nsecond", "Authorization:"):
                 self.assertEqual(self.save(dict(self.payload, api_key=key))[0], 400)
                 self.assertEqual(self.update(dict(self.mine, api_key=key))[0], 400)

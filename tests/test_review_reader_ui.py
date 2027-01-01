@@ -903,6 +903,34 @@ class ReviewReaderUI(unittest.TestCase):
         self.assertTrue(self.reader.locator(".mi-opinion-receipt").is_visible())
         self.assertEqual(self.ui.posts[0]["id"], "30/payment")
 
+    def test_live_meeting_keeps_the_main_ballot_open_and_payment_read_only(self):
+        # During a meeting the matters endpoint locks all rows, including the
+        # main row whose ballot is submitted through the opinions endpoint.
+        for item in self.view["matters"]["items"]:
+            item["read_only"] = True
+        self.expand()
+        primary = self.reader.locator('[data-subject="primary"] span')
+        payment = self.reader.locator('[data-subject="30/payment"] span')
+        self.assertEqual(primary.inner_text(), "待表态")
+        self.assertEqual(payment.inner_text(), "只读")
+        self.ui.ballot("通过并结项").click()
+        self.ui.save.click()
+        self.reader.locator(".mi-opinion-receipt:visible").wait_for()
+        self.assertEqual(primary.inner_text(), "已表态")
+        self.assertEqual(payment.inner_text(), "只读")
+        self.assertEqual(len(self.ui.posts), 1)
+
+    def test_closed_project_or_period_still_marks_the_main_opinion_read_only(self):
+        self.expand()
+        for flag in ("period_closed", "closed"):
+            with self.subTest(flag=flag):
+                self.view.update(period_closed=False, closed=False)
+                self.view[flag] = True
+                self.reload()
+                self.assertEqual(self.subject.locator("span").inner_text(), "只读")
+                self.assertFalse(self.ui.save.is_enabled())
+        self.assertFalse(self.ui.posts)
+
     def test_personal_next_action_skips_waiting_and_questions_without_auto_submission(self):
         items = self.view["matters"]["items"]
         items.append(dict(items[2], kind="question", label="申请人问题", id="12/question"))

@@ -166,10 +166,10 @@ class ReadThread(unittest.TestCase):
         for member in (HOST, A, B, C):
             page = self.f.call(member, BASE)
             self.assertIn("evidence", page)
-            self.assertNotIn("reference_context", page)
-            self.f.call(member, BASE + "&reference_revision=" + "a" * 64, code=400)
+            self.assertEqual(page["reference_capabilities"]["schema"], "spark.review.references.v1")
+            self.f.call(member, BASE + "&reference_revision=" + "a" * 64, code=404)
             for path in (replay.cell.OPINIONS, "/api/meeting-items/matters"):
                 for field in ("references", "reference_context", "reference_confirmations"):
                     self.f.call(member, path, dict(topic_id="11308", week="2026-12-23",
-                                note="不可丢弃引用", **{field: []}), code=409)
+                                note="不可丢弃引用", **{field: []}), code=400)
         self.assertEqual(prior, self.snapshot())
