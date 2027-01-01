@@ -354,13 +354,11 @@ def prompt_context(basis: dict) -> str:
                          .get(options.get("closure_scope"), "未指明关闭范围，不自行推断。"))
     scoped = [f"- {match['source']} · {'、'.join(MATTERS[key] for key in match['ids'])}：{match['text']}"
               for match in basis.get("matched_clauses", [])[:8]]
-    return "## 三项起草依据\n" + "\n".join(lines) + (
-        "\n项目阶段仅说明当前背景。结论落到本次诉求；涉及多项时逐项采用已经确认的决定。"
-        "申请人的公开跟帖用于核对其诉求，不作为委员会结论。"
-        "本次款项或验收暂缓时，正文写明哪笔款项或哪项交付待复核。"
-        "只有本轮明确决定改变项目状态时才描述新的阶段，勿根据 Pending 模板或案例推定标签变更。"
-        "不明的阶段、诉求或结论保持待核实，勿把任何模板范例当作事实或决议。"
-    ) + ("\n按事项核对原句，结论仍以其来源为准：\n" + "\n".join(scoped) if scoped else "")
+    lines.append("逐项按已确认的结论回复。暂缓时写清待核对象。阶段只是背景，不推定变更。"
+                 "申请与范例不能代替决定，未确认内容保持待核。")
+    if scoped:
+        lines.extend(["按事项核对原句，结论仍以其来源为准：", *scoped])
+    return "## 三项起草依据\n" + "\n".join(lines)
 
 
 def review_topic_bucket(tags: list[str] | None) -> str:

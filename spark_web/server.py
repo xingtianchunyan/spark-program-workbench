@@ -380,41 +380,46 @@ def _topic_text_cached(topic_id: str) -> dict:
     return value
 
 
-def _render_draft(plan):
-    provider = plan["provider"]
-    own = personal_ai.credentials()
-    if own:
-        if own[0] != provider:
-            raise ValueError("个人 AI 服务商已更改，请重新载入起草页面")
-        api_key = own[1]
-    else:
-        _, api_key, _ = legacy.shared_ai_credentials(provider)
-    long_running = "超时" in plan["template_name"] or "[zz]" in plan["template_name"]
-    timeout = 300 if long_running else 120
+def _draft_prompt(plan, sources):
+    """Build exactly one prompt for both authenticated preview and generation."""
+    context = plan["draft_context"]
+    if not plan["stages"]:
+        return ""
+    prompt = plan["stages"][0]["prompt"]
+    if not context.get("approval") and not context.get("clarification_body"):
+        controlled = context.get("proposal_outcome")
+        prompt = review_basis.annotate_prompt(prompt, {k: v for k, v in sources.items()
+                                                      if not (controlled and k == "D")})
+    if plan.get("check_supplement"):
+        plan["check_supplement"](prompt)
+    return prompt
 
+
+def _render_draft(plan):
     sources = review_basis.generation_sources(plan)
     approval = plan["draft_context"].get("approval")
-    if plan.get("interim_text"):
-        prompt = ("按已确认的超时关停决定生成申请关闭通知，未调用模型。"
-                  if plan["template_name"] == "立项 · 因超时关停" else "按阶段性回复模板确认收到材料，未调用模型。")
-        content = plan["interim_text"]
-    elif approval and not plan["stages"]:
-        prompt = "按已核对的范围和金额分段生成立项通知，未调用模型。"
-        content = ""
-    elif plan["draft_context"].get("fixed_decision") and not plan["stages"]:
-        prompt = "按本轮已确认的执行决议生成通知，未调用模型。"
-        content = ""
-    elif plan.get("fixed_body"):
-        prompt = f"按「{plan['template_name']}」固定模板填入本次付款记录。"
-        content = plan["fixed_body"]
+    if not plan["stages"]:
+        content = plan.get("interim_text") or plan.get("fixed_body") or ""
+        if plan.get("interim_text"):
+            prompt = ("按已确认的超时关停决定生成申请关闭通知，未调用模型。"
+                      if plan["template_name"] == "立项 · 因超时关停" else "按阶段性回复模板确认收到材料，未调用模型。")
+        elif approval:
+            prompt = "按已核对的范围和金额分段生成立项通知，未调用模型。"
+        elif plan.get("fixed_body"):
+            prompt = f"按「{plan['template_name']}」固定模板填入本次付款记录。"
+        else:
+            prompt = "按本轮已确认的执行决议生成通知，未调用模型。"
     else:
-        prompt = plan["stages"][0]["prompt"]
-        if not approval and not plan["draft_context"].get("clarification_body"):
-            controlled = plan["draft_context"].get("proposal_outcome")
-            prompt = review_basis.annotate_prompt(prompt, {k: v for k, v in sources.items()
-                                                          if not (controlled and k == "D")})
-        if plan.get("check_supplement"):
-            plan["check_supplement"](prompt)
+        prompt = _draft_prompt(plan, sources)
+        provider = plan["provider"]
+        own = personal_ai.credentials()
+        if own:
+            if own[0] != provider:
+                raise ValueError("个人 AI 服务商已更改，请重新载入起草页面")
+            api_key = own[1]
+        else:
+            _, api_key, _ = legacy.shared_ai_credentials(provider)
+        timeout = 300 if "超时" in plan["template_name"] or "[zz]" in plan["template_name"] else 120
         plan["_draft_stage"] = "provider"
         content, error = _call_ai("reply_draft", provider, api_key, prompt, plan["model"], timeout=timeout)
         if error:
@@ -3836,6 +3841,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/draft":
                 data = self.body_json()
+                preview = data.get("preview_only", False)
+                if not isinstance(preview, bool):
+                    raise ValueError("preview_only 必须是布尔值")
+                if preview and session["role"] == "viewer":
+                    raise PermissionError("只读用户不能预览起草请求")
                 manual_destination = _manual_destination(data)
                 standalone = meeting_drafts.standalone_request(data)
                 data.pop("minutes_batch", None)
@@ -3910,6 +3920,19 @@ class Handler(BaseHTTPRequestHandler):
                                 "resolution_index": plan.get("resolution_index"), **extra}
 
                     _check_legacy_invitation(plan, week)
+                    if preview:
+                        context = plan["draft_context"]
+                        self.json(200, {
+                            "preview_only": True, "topic_id": topic_id, "template": plan["template_name"],
+                            "core_template": context.get("core_template", ""), "language": context["language"],
+                            "meeting_id": plan["draft_basis"].get("meeting_id", ""),
+                            "resolution_index": plan["resolution_index"], "generation": context["generation"],
+                            "warnings": list(dict.fromkeys((plan.get("writing") or {}).get("warnings", []) +
+                                                           context.get("quality_warnings", []) +
+                                                           context.get("reply_brief", {}).get("warnings", []))),
+                            "prompt": _draft_prompt(plan, review_basis.generation_sources(plan)),
+                        })
+                        return
                     prompt, content = _render_draft(plan)
                     plan["_draft_stage"] = "recheck"
                     _check_legacy_invitation(plan, week)

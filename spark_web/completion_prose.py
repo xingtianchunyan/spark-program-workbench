@@ -29,11 +29,13 @@ def equivalents(fixed: str) -> tuple[str, ...]:
 # A historical note may contain a *requirement* even though the timing
 # selector didn't exist. Recognise a small set of complete instructions, not
 # a keyword anywhere in an opinion, checklist, or quoted example.
-_ITEM = r"(?:修正|补正|更正|修改|更新)(?:报告中)?(?P<item>H[1-9][0-9]{0,2})的?(?:验收结论|验收记录|结论|记录)?"
-_SPENDING = r"(?:补充|补齐|列出|提供)(?:项目)?(?:资金|经费)使用明细"
+_ITEM = (r"(?:修正|补正|更正|修改|更新)(?:报告中)?(?P<item>H[1-9][0-9]{0,2})的?"
+         r"(?:验收结论|验收记录|结论|记录|(?P<limits>测试(?:环境|条件)(?:和|与|及)局限(?:性)?))?")
+_SPENDING = (r"(?:(?:补充|补齐|列出|提供)(?:项目)?(?:资金|经费)使用明细|"
+             r"(?:列明|列出|补充)(?:资助|经费|资金)用途和每项金额)")
 _TASKS = re.compile(
     rf"(?:委员会)?(?P<required>要求|请|须|需|必须)?(?:申请人)?(?:在?结项后)?"
-    rf"(?:(?:{_ITEM}|(?:修正|补正|更正|修改)(?:结项)?报告)(?:并且?(?={_SPENDING}))?)?"
+    rf"(?:(?:{_ITEM}|(?:修正|补正|更正|修改)(?:结项)?报告)(?:[，,]?并且?(?={_SPENDING}))?)?"
     rf"(?P<spending>{_SPENDING})?")
 _SENTENCE = re.compile(r"[。；;\n]|(?<=[.!?])\s+")
 _PRIOR = r"(?:交齐|补|修正|提交|更正|修改|纠正|完善)"
@@ -66,6 +68,39 @@ def _tasks(text, *, explicit):
         task = _TASKS.fullmatch(clause)
         if task and (explicit or task["required"]) and (task["item"] or task["spending"] or "报告" in clause):
             yield task
+
+
+
+# A passed final review may still require verification before the transfer.
+# Accept a single, public instruction. Never infer a prerequisite from a test
+# result, a note about a previous payment, or a proposed condition.
+_RELEASE_TIMING = re.compile(
+    r"后(?:再|方可|才可|才能|才|将|启动|开始|尽快){0,3}(?:发放|支付|拨付|打款|放款|启动尾款)"
+    r"|(?:尾款|付款|拨款)(?:发放|支付)?前|(?:支付|发放|拨付)尾款前"
+    r"|\b(?:before (?:the )?final payment|(?:payment|funds?) (?:only )?(?:once|after|when))\b", re.I)
+_RELEASE_INSTRUCTION = re.compile(
+    r"请(?:先)?(?:将|把)?(?:提交|上传|补齐|补充|同步|更新|提供|[\w ]{1,60}(?:同步|更新|上传))"
+    r"[\w ]{1,80}[，,](?:经)?委员会(?:核实|确认|核验)后(?:再|方可|才能|才)(?:发放|支付|拨付)"
+    r"(?:尾款|剩余(?:资助|款项|资金))[。.]?"
+    r"|Please (?:upload|provide|submit|update|sync) [\w ]{1,120} before (?:the )?final payment[.]?", re.I)
+
+
+def release_condition(row, *, zh):
+    if row.get("decision") != "通过并结项":
+        return ""
+    conditions = {line.strip() for field in ("follow_up", "checklist")
+                  for line in public_text(row.get(field) or "").splitlines() if _RELEASE_TIMING.search(line)}
+    if not conditions:
+        return ""
+    line = next(iter(conditions))
+    if (len(conditions) != 1 or not _RELEASE_INSTRUCTION.fullmatch(line)
+            or re.search(r"不|未|无须|无需|是否|建议|例如|假设|如果|可能|付款|打款|退款|批准|已付|转账|关闭|终止"
+                         r"|美元|USD|0x[0-9a-f]{8,}|\d\s*CKB|\b(?:if|not|never|no|whether|paid|approved)\b",
+                         line, re.I)):
+        raise ValueError("请核对尾款发放条件，单独填写已确认的公开请求和发放前提。")
+    if zh != line.startswith("请"):
+        raise ValueError("请使用与结项通知相同的语言填写尾款发放条件。")
+    return line
 
 
 def correction_required(row):
@@ -130,8 +165,15 @@ def short_content(row, sources, *, zh):
             if not key:
                 continue
             if item := task["item"]:
-                tasks.setdefault(f"修正 {item} 的验收结论" if zh else f"revise the assessment of {item}", key)
-            if task["spending"]:
+                if task["limits"]:
+                    tasks.setdefault(f"修正 {item} 的测试条件和局限说明" if zh else
+                                     f"clarify the testing conditions and limitations for {item}", key)
+                else:
+                    tasks.setdefault(f"修正 {item} 的验收结论" if zh else f"revise the assessment of {item}", key)
+            if task["spending"] and "每项金额" in task["spending"]:
+                tasks.setdefault("列明资助用途和每项金额" if zh else
+                                 "list each use of the grant and the amount spent", key)
+            elif task["spending"]:
                 tasks.setdefault("补充资金使用明细" if zh else "include a breakdown of how the funds were used", key)
     if not tasks:
         return ""

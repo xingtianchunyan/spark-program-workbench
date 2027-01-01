@@ -689,7 +689,9 @@ class Store:
                     choice["first_notice"] = True
                 context = basis.get("draft_context") or {}
                 signer = context.get("signer") or {}
-                if context.get("kind") != "report" and signer.get("account"):
+                closing = (context.get("materials") or {}).get("closing")
+                if signer.get("account") and (context.get("kind") != "report" or
+                                              closing and value["draft_content"].rstrip().endswith(closing)):
                     choice["signer"] = {field: signer.get(field) for field in ("account", "name")}
                 if basis.get("notice_format") in ("short", "report") and settlement.applicable(basis.get("resolution")):
                     meeting_id, index = basis.get("meeting_id"), basis.get("resolution_index")

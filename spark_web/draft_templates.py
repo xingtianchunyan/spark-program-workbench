@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from . import execution_replies
+from .committee_writing import public_text
 from .forum import clean_html
 
 
@@ -86,12 +87,31 @@ PROPOSAL_PENDING_RULE = (
     f"首轮：{PROPOSAL_PENDING_FIRST}\n续轮：{PROPOSAL_PENDING_AGAIN}"
 )
 PROPOSAL_PENDING_BODY = (
-    "只写决定句之后的正文。可用一句话点出值得肯定、已经核实的具体进展。"
-    "把重复或重叠的委员意见合成一份编号清单，逐项保留影响资助决定的独立问题。"
-    "每项把实际问题、要补的材料或验证方式写在一起。已有共识的具体范围优先于委员扩展问题。"
-    "其余问题只有影响本轮判断才保留。下一步只有确有独立要求才单列，避免重复清单。"
-    "通常控制在 150 个英文词左右。省略章节标题、二次致谢、决定复述、落款和未确认的复审承诺。"
+    "修订后先回应已解决的具体问题，只问本轮仍影响判断的事项。"
+    "一个问题直接问，多项去重后再编号。每项说明为什么需要补充、要提供什么或如何核验。"
+    "不重复已交材料，不承诺未确认的复审安排。"
 )
+PROPOSAL_REJECTION_BODY = (
+    "有修订时先说明已解决的问题，再解释仍影响决定的具体差距和后果。"
+    "合并重复意见，保留独立理由、技术细节和限定条件。"
+)
+_LETTER_OR_POLICY = re.compile(
+    r"抄送|重提|重投|(?:再|再次|重新)(?:申报|提交|申请)|复审|转介|"
+    r"\b(?:cc|re-?submit\w*|re-?appl\w*|re-?submission\w*|apply again|submit again|"
+    r"on behalf of|review again|reopen)\b|^(?:hi|hello|dear|best)\b|^你好|^此致|谨代表", re.I | re.M)
+
+
+def application_body_guide(structure: dict, *, pending: bool) -> str:
+    """Reuse body guidance, never old letters, verdicts or invitations as authority."""
+    lines = [PROPOSAL_PENDING_BODY if pending else PROPOSAL_REJECTION_BODY]
+    sections = structure["sections"]
+    for key in ("reasons", "next_steps"):
+        text = public_text(sections.get(key, ""))
+        if text and not _LETTER_OR_POLICY.search(text):
+            lines.append(text)
+    return "\n".join(dict.fromkeys(lines))
+
+
 _PUBLIC_PENDING = re.compile(
     r"\b(?:your|the|this) proposal(?:['’]s status)?\s+"
     r"(?:has been assigned (?:a )?status of|still assigned (?:a )?status of|has been (?:classified|rated|marked) as|"
@@ -152,17 +172,17 @@ def proposal_rejection_lines(title: str) -> dict:
 BUILTIN_REPLIES = {
     **execution_replies.TEMPLATES,
     "Pending (打回待完善)": (
-        "写明本轮待核的对象。只有本次明确决定进入或保留 Pending 时才说明项目标签。立项待定可用 “This is not a rejection” 澄清。",
-        "把有依据的修改项写成「具体问题 + 建议」，有多个实际问题时可用 Main Revision Recommendations。",
-        "仅在确有约定时请对方修订、重提或补充验证材料。复审时间须已有承诺。"),
+        "只交代本轮仍待确认的对象。仅有明确立项决定时才写项目状态。",
+        "回应已有改进，逐项说明尚缺的材料与核验方式。",
+        "有明确安排才请对方修订或说明评审时间。"),
     "Approved (通过通知)": (
         "先写获批的对象（立项、预算或某期拨款）、项目名称及已批准的金额、币种。正式立项可用 “The Spark Program Committee has approved [proposal]”；有条件时接上已确认的条件。",
         "仅在决议记载时用一句话说明项目价值。拨款比例、分期金额、换算或时间只用本轮确认的数据。",
         "首段列出批准的 USD 金额、起草时 USD/CKB 单价及 CKB 总额。如仅调整金额，省去范围段，只请申请人确认调整后的金额。接着依次写资金与钱包、每周文字更新和提案锁定（Proposal Content Lock）。更新只在本帖以文字进行，已确认时间则不再询问。对额外安排，省略未约定整项。"),
     "Rejection (拒绝通知)": (
         "写明拒绝的具体申请或本轮事项；只有确有决定时才说维持旧结论。",
-        "逐项说明已确认的独立理由，合并重复内容；仅认可对方实际做过的工作。",
-        "重提、转向及后续联系只在本轮明确支持时写；否则在理由后结束。"),
+        PROPOSAL_REJECTION_BODY,
+        "没有已授权的下一步，就在理由后结束。"),
     "打款通知": (
         "仅确认已执行的付款，写清当期、实际金额及币种；比例须有本次付款记录。",
         "用本次交易哈希构建浏览器链接；如已提供收款多签地址则原样列出。",
@@ -172,17 +192,17 @@ BUILTIN_REPLIES = {
         "按实际记录列明比例、金额、币种和验收条件。付款状态单独核对。",
         "只在本轮已明确时写待补材料、发放条件或下一步。"),
     "预算、范围或工期变更": (
-        "写明本轮请求调整的事项及处理结果。",
-        "分别写旧约定和本次确认的新金额、日期或交付范围。",
-        "按记录写明执行条件和是否需要申请人确认。"),
+        "回应本次变更申请，未有决定时只确认收到。",
+        "区分原约定、申请值和实际批准的金额、日期或范围。",
+        "有明确要求才请申请人确认变更。"),
     "周报互动-鼓励": (
         "从本周一项已提交的实际进展开始，具体指出值得肯定之处。",
         "有记录的更新频率、完成项或进入下一阶段前的对齐问题才写；计划成果单独说明。",
         "如有沟通依据，可提出一项具体问题或提供对应帮助；没有事项时以简短认可收尾。"),
     "周报互动-轻柔提醒": (
-        "只有已核实更新间隔时才提此前多久没有更新；否则直接温和问候并询问进展。",
-        "给对方说明阻碍和当前状态的空间，避免推测健康状况或项目停滞。",
-        "邀请简短回复，可以询问需要什么支持；省略期限、处罚及未经授权的承诺。"),
+        "从上次明确提到的下一步问起，没有可核对的更新就直接问近况。",
+        "可问是否遇到困难，不猜测延误原因和健康状况。",
+        "邀请简短回复，不设期限或处罚。"),
     "周报互动-压力提醒": (
         "仅在已有联系及未获回复的记录时说明先前催过。请对方明确回复当前进度。",
         "有依据时提示资金责任；如对方提出阻碍或需要调整，再说明可讨论的已知范围。",
@@ -192,13 +212,13 @@ BUILTIN_REPLIES = {
         "联系次数、最后更新与所适用的政策仅按已核对材料写；只在本轮明确援引 §3.3 时附政策链接 https://talk.nervos.org/t/spark-program-mini-grant-initiative/8752#h-33-12。",
         "明确已定的截止日（或天数）、应提供的正式更新和已定的逾期后果。缺失时省略对应事项，示例中的两周、关停或停止拨款不得自动写入。"),
     "里程碑评审": (
-        "说明本次评审的期次与结果，按事实分开已核验交付和待核事项。",
-        "有依据时肯定前期进展；对照交付基线和已知复现路径逐项提问。进入下一阶段仅在已有决定时说明。",
-        "列已经要求的补证及核对入口；有具体支持安排时才附。"),
+        "区分申请人自述和实际核验。按本轮记录说明评审结果。",
+        "写清实际操作、卡点及其影响。保留每个请求中的动作、环境、前提和凭据。",
+        "只提已确认的补证要求与支持安排。验收和拨款分别核对。"),
     "提醒结项": (
-        "提醒准备结项；计划结项日仅在已核实时写。",
-        "按本项目要求列出锁定基线对应的最终交付、结项报告、演示或可核验链接，以及确有偏离时的说明。可用 “Please prepare the following for project closure review” 引出清单。",
-        "提交方式及提前多少天仅在已有约定时写；省略未知日期与未要求的材料。"),
+        "提醒准备结项。收到结项申请后只回应仍需核实的事项。",
+        "对照约定交付列出尚缺材料及核验方式，不重复索取已交报告。",
+        "只提已约定的时间和提交方式，不宣布验收或付款。"),
     "[zz] 通过通知": (
         "先写本次批准的对象和范围，已确认的金额带原币种。",
         "用一句具体价值或验收事实解释时须有记录。仅在已确认预算、报价和换算口径时才列 USD 与 CKB 换算。",
@@ -233,13 +253,30 @@ BUILTIN_REPLIES = {
         "只保留明确要求的下一步；没有安排就结束正文。"),
 }
 
+# xingtianchunyan's public reports at 10338/33, 10562/34 and 10448/32.
+# The funding block is deliberately absent from the writer's outline.
+ZH_REPORT_HEADINGS = (
+    "结项评价 / Final Evaluation", "评审过程 / Review Process", "资金发放详情 / Funding Details",
+    "委员会复盘 / Spark Committee Reflection", "总结 / Conclusion", "交付物链接",
+)
+ZH_REPORT_FORMAT = (
+    "用中文写正文，以下四个二级标题逐一独立成行，段间空行。第 3 节由工作台填入，无需生成。\n"
+    f"## 1. {ZH_REPORT_HEADINGS[0]}\n按最后确认的范围说明实际交付、证据和限制。\n"
+    f"## 2. {ZH_REPORT_HEADINGS[1]}\n按已知顺序写关键修改、提交与复核，区分申请人自述和实测。\n"
+    f"## 4. {ZH_REPORT_HEADINGS[3]}\n只写这个项目能说明的一点经验，不套用其他项目。\n"
+    f"## 5. {ZH_REPORT_HEADINGS[4]}\n简述实际价值与仍存在的限制。\n"
+    f"有已核实的交付物地址时才追加「## {ZH_REPORT_HEADINGS[5]}」。"
+    "材料不足的事实不要推断，不自行编造日期、链接或承诺。"
+)
+
+
 REPORT_FORMATS = {
     "结项报告模板": (
         "沿用英文结构 # Spark Program | [项目] Completion Report。二级标题独立成行，正文另起一段。"
         "按顺序组织 ## 1. Project Overview、## 2. Deliverables Checklist、## 3. Verification & Testing、"
         "## 4. Issues & Solutions、## 5. Budget Utilization、## 6. Next Steps / Future Plans、"
         "## 7. Committee Assessment。按双方最后确认的交付范围逐项标注已完成、部分完成、未完成或待核实。"
-        "区分可复验结果和申请人自述。支出与预算分别注明金额、币种及来源。"
+        "区分可复验结果和申请人自述。正式结项时第 5 节由工作台填入。没有正式结项决定时只整理材料，不声明已通过验收或已付款。"
         "顶格或首次类型且有材料时加入 ## 8. Spark Committee Insights，聚焦该项目真实经历。"
         "其它可选章节无材料时省略，沿用实际确认的后续计划。"),
     "关停通知": (

@@ -43,10 +43,10 @@ _SENTENCE = re.compile(r'(?<=[。！？；;])(?!["”」])|(?<=[!?])\s+|(?<!\d\.
 # a second assertion in the same sentence must still pass all checks.
 _NEGATIVE = re.compile(
     r"\b(?:not|cannot|[a-z]+n['’]t) (?:yet |been |already |so far )*"
-    r"(?:approv(?:e|ed)|authori[sz](?:e|ed)|pa(?:y|id)|disburs(?:e|ed)|releas(?:e|ed)|sen[dt]|transfer(?:red)?)\b"
+    r"(?:approv(?:e|ed)|authori[sz](?:e|ed)|pa(?:y|id)|reimburs(?:e|ed)|disburs(?:e|ed)|releas(?:e|ed)|sen[dt]|transfer(?:red)?)\b"
     r"|\bno (?:\w+ ){0,3}(?:payment|funds?|funding|disbursement|balance) "
     r"(?:has |have |been |was |is |yet )+(?:approved|authori[sz]ed|paid|released|sent|transferred)\b"
-    r"|(?:尚未|还未|没有|并未|暂未|暂时无法|尚无法|暂时?不(?:予|会)?|未)(?:被|获|获得|正式|予以)*(?:获批|批准|同意|支付|打款|拨付|发放|转账)")
+    r"|(?:尚未|还未|没有|并未|暂未|暂时无法|尚无法|暂时?不(?:予|会)?|未)(?:被|获|获得|正式|予以)*(?:获批|批准|同意|支付|打款|拨付|发放|转账|报销)")
 _QUOTE = re.compile(
     r"(?:\b(?:you|the applicant|your report) (?:said|wrote|reported|stated|claimed|states?|says?)"
     r"|(?:你|您|申请人|报告)(?:在.{0,12}中)?(?:提到|写道|称|表示))\s*[:,]?\s*[\"“「]([^\"”」\n]+)[\"”」]")
@@ -69,6 +69,14 @@ _TRANSFER = re.compile(
     r"|(?:已经?|将|决定|承诺|保证|我们会|委员会会)(?:于.{1,8}|向[你您]|在.{1,8}后|直接|立即|全额|尽快|正式|予以|安排){0,2}"
     r"(?:拨款|支付|付款|打款|发放|转账|拨付|到账)"
     r"|(?:支付|汇款|打款|转账|发放)(?:已经?)?(?:完成|成功)")
+# A promise to cover expenses is a financial action even without a figure
+# or the nouns "payment" and "grant". Keep ordinary expense questions valid.
+_REIMBURSE = re.compile(
+    r"\b(?:we|(?:the )?committee) (?:(?:will|shall|have|has|can|agree[d]? to|decided to|[a-z]+ly) ){0,4}"
+    r"(?:reimburs(?:e|ed)|cover(?:ed)? (?:\w+ ){0,4}(?:expenses?|costs?|fees?|charges?))\b"
+    r"|\b(?:will|shall|has|have|is|are|was|were) (?:be |been |already )*reimbursed\b"
+    r"|(?:我们|委员会|已经|将|同意|可以|承诺)(?:会|将|已|为你|向[你您]|予以|全额|负责|尽快|承担了){0,3}"
+    r"(?:报销|承担.{0,10}(?:费用|开支|成本))")
 _INQUIRY = re.compile(
     r"\b(?:why|explain|clarify|justify|document|itemi[sz]e)\b|\bhow (?:will|would|was|is|did|do)\b"
     r"|\b(?:provide|share|supply|submit|send|attach|show|give)\b.{0,65}\b(?:breakdown|receipts?|invoices?|expenses?|costs?)\b"
@@ -125,6 +133,8 @@ def check(text, sources):
             values = [(m, v) for m, v in amounts(part) if v[1] != "%"]
         except ValueError:
             conflict("金额或币种互相矛盾")
+        if _REIMBURSE.search(part):
+            conflict("本轮暂缓拨款，正文不能承诺报销或承担费用")
         if _OBJECT.search(sentence) or values:
             if _APPROVAL.search(part):
                 conflict("本轮暂缓拨款，正文不能宣布批准")

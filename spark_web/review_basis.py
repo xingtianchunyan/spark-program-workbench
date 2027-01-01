@@ -9,7 +9,7 @@ from .committee_writing import public_text
 from .draft_evidence import check_evidence, refresh_evidence_status
 from .execution_decisions import FUNDING
 from .draft_templates import (
-    PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN, PROPOSAL_PENDING_LEGACY,
+    ZH_REPORT_HEADINGS, PROPOSAL_PENDING_AGAIN, PROPOSAL_PENDING_FIRST, PROPOSAL_PENDING_UNCERTAIN, PROPOSAL_PENDING_LEGACY,
     PROPOSAL_REJECTION_DECISION, PROPOSAL_REJECTION_FIRST, format_reply, reply_display_title, reply_project_name,
 )
 from .meeting_agenda import OPINION_GROUP
@@ -25,6 +25,8 @@ _REPORT_HEADINGS = ("Project Overview", "Deliverables Checklist", "Verification 
                     "Issues & Solutions", "Budget Utilization", "Next Steps / Future Plans",
                     "Committee Assessment", "Spark Committee Insights")
 _REPORT_NAMES = {h.casefold(): h for h in _REPORT_HEADINGS}
+_ZH_REPORT_NAMES = {h.casefold(): h for h in ZH_REPORT_HEADINGS}
+_ZH_REPORT_NAMES.update({h.split(" / ")[0]: h for h in ZH_REPORT_HEADINGS})
 _PENDING_HEADINGS = re.compile(
     r"^[ \t]*(?:#{1,6} +)?(?:\*\*)?(?:Committee Decision|Reason\s*/\s*Review|"
     r"Main Revision Recommendations|Next Steps?)[ \t]*:?(?:\*\*)?:?[ \t]*(?:\n|$)", re.I | re.M,
@@ -226,6 +228,7 @@ def annotate_prompt(prompt, sources):
                    "工作台已提供正式决定时不复述决定，不公开内部内容。")
     index = "\n".join(
         f"- {key} {item['label']}" if re.fullmatch(r"C\d+", key) or key in fixed
+        or (item["text"] in prompt and not edit_fidelity.SEGMENT.fullmatch(key))
         else f"- {key} {item['label']} · {' '.join(item['text'].split())[:100]}"
         for key, item in sources.items())
     return (
@@ -237,8 +240,9 @@ def annotate_prompt(prompt, sources):
     )
 
 
-def _completion_prose(content):
+def _completion_prose(content, *, zh=False):
     """Drop only the model's title and system-owned budget before checking claims."""
+    names = _ZH_REPORT_NAMES if zh else _REPORT_NAMES
     kept = []
     budget = False
     for line in content.splitlines():
@@ -252,9 +256,9 @@ def _completion_prose(content):
         if heading or number or "**" in title or "__" in title:
             value = title.replace("[[review]]", "").strip("*_ :：")
             value = re.sub(r"^\d+[.)、]?\s*", "", value).strip("*_ :：")
-            name = _REPORT_NAMES.get(value.casefold())
+            name = names.get(value.casefold())
             if name:
-                budget = name == "Budget Utilization"
+                budget = name in ("Budget Utilization", ZH_REPORT_HEADINGS[2])
                 if not budget:
                     # Leave any conflict marker on retained sections for the usual guard.
                     kept.extend(("", "## " + name + (" [[review]]" if "[[review]]" in raw else ""), ""))
@@ -264,36 +268,52 @@ def _completion_prose(content):
                 raise ValueError("草稿待核对，结项报告章节与公开模板不一致")
         if not budget and (kept or line.strip()):
             kept.append(line)
-    return "\n".join(kept).strip("\n")
+    prose = "\n".join(kept).strip("\n")
+    if re.search(r"【\s*】|[【\[][^】\]\n]{0,100}(?:待补充|待填写|待填入|待提供|请填入|请补充|\bTBD\b|"
+                 r"\bTODO\b|to be (?:provided|completed))[^】\]\n]{0,100}[】\]]", prose, re.I):
+        raise ValueError("草稿待核对，结项报告仍有占位符。请在本轮纪要补充交付、核验过程和复盘依据。")
+    return prose
 
 
 def _completion_report(title, body, context):
     """Assemble the checked sections around trusted funding and decision paragraphs."""
+    zh = context.get("language") == "zh"
+    headings = ZH_REPORT_HEADINGS if zh else _REPORT_HEADINGS
+    funding = headings[2] if zh else "Budget Utilization"
+    assessment = headings[0] if zh else "Committee Assessment"
     sections = {}
-    current = "Committee Assessment"
+    current = None if zh else assessment
     for line in body.splitlines():
         if line.startswith("## "):
             current = line[3:]
-            if current not in _REPORT_HEADINGS:
+            if current not in headings or (zh and current in sections):
                 raise ValueError("草稿待核对，结项报告章节与公开模板不一致")
-        elif current != "Budget Utilization":
+        elif current is None and line.strip():
+            raise ValueError("草稿待核对，中文结项报告需从结项评价开始")
+        elif current and current != funding:
             sections.setdefault(current, []).append(line)
-    if not any("".join(lines).strip() for lines in sections.values()):
+    sections = {k: "\n".join(v).strip() for k, v in sections.items()}
+    if not any(sections.values()):
         raise ValueError("草稿待核对，未生成结项报告正文")
+    if zh:
+        missing = [h for h in headings[:-1] if h != funding and not sections.get(h)]
+        if missing:
+            raise ValueError("草稿待核对，中文结项报告缺少正文：" + "、".join(missing))
     options = context["draft_situation"]["reply_options"]
-    context["fixed_funding"] = execution_replies.settlement_balance(options, context.get("settlement_receipt"))
+    context["fixed_funding"] = execution_replies.settlement_balance(options, context.get("settlement_receipt"), zh=zh)
     name = reply_project_name(" ".join(title.split()))
-    blocks = [f"# Spark Program | {name} Completion Report"]
+    blocks = [f"# {name} 项目结项报告" if zh else f"# Spark Program | {name} Completion Report"]
     number = 0
-    for heading in _REPORT_HEADINGS:
-        prose = "\n".join(sections.get(heading, [])).strip()
-        if heading == "Budget Utilization":
+    for heading in headings:
+        prose = sections.get(heading, "")
+        if heading == funding:
             prose = context["fixed_funding"]
-        elif heading == "Committee Assessment":
+        elif heading == assessment:
             prose = "\n\n".join(filter(None, (context["fixed_decision"], prose)))
         if prose:
             number += 1
-            blocks.extend((f"## {number}. {heading}", prose))
+            prefix = "" if zh and heading == headings[-1] else f"{number}. "
+            blocks.extend((f"## {prefix}{heading}", prose))
     return "\n\n".join(blocks)
 
 
@@ -329,7 +349,7 @@ def finish_draft(plan, content, sources):
     closing = settlement.applicable(resolution)
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     if closing and context.get("kind") == "report":
-        content = _completion_prose(content)
+        content = _completion_prose(content, zh=context.get("language") == "zh")
     content = _postfix_paired_sources(content)
     writing = plan.get("writing")
     check_prose = reply_quality.applies(context, writing) and not closing
@@ -506,7 +526,15 @@ def finish_draft(plan, content, sources):
         raise ValueError("草稿待核对，缺少本次决定的公开理由或核验材料")
     last = writing and writing["position"] == "last"
     if closing and context.get("kind") == "report":
+        if context.get("language") == "zh":
+            # Never inherit a signature or CC list from model text.
+            clean_body = re.sub(r"(?i)\nBest,\s*xingtian\s*On behalf of (?:the )?Spark Program Committee\s*\Z",
+                                "", clean_body)
+            if re.search(r"(?im)^\s*(?:Best[,，]|此致|祝好|On behalf of |(?:cc|抄送)\s*[:：@])", clean_body):
+                raise ValueError("草稿待核对，结项报告正文含额外署名或抄送。")
         formatted = _completion_report(resolution.get("project") or plan["post"]["title"], clean_body, context)
+        if plan.get("signature"):
+            formatted += "\n\n" + plan["signature"]
     else:
         formatted = clean_basis_markers(format_reply(clean_body, opening, ending, plan["signature"],
                                                     fixed_decision=fixed_decision, decision_last=last))
@@ -554,8 +582,10 @@ def finish_draft(plan, content, sources):
                 decision_sources.append("G")
             # The editor matches one paragraph at a time. Keep the whole notice
             # protected as a single block in the context and published ledger.
-            paragraphs[:0] = [{"text": part, "source_ids": decision_sources}
-                              for part in _PARAGRAPH_BREAK.split(fixed_decision) if part.strip()]
+            paragraphs[:0] = [{"text": part, "source_ids": decision_sources + [
+                key for key, source in sources.items()
+                if key.startswith(("T", "V")) and part.strip() == source["text"]]}
+                for part in _PARAGRAPH_BREAK.split(fixed_decision) if part.strip()]
     used = {key for item in paragraphs for key in item["source_ids"]}
     basis = plan.get("draft_basis")
     if basis is not None:

@@ -50,6 +50,42 @@ def supplement_guard(text):
     return check
 
 
+# A linked execution draft can take wording preferences, never extra facts.
+# Only emit constant labels, not free-form text from the single-post form.
+_STYLE = {
+    "更亲切": ("亲切", "友好", "友善", "温暖", "温和", "柔和", "friendly", "friendlier", "warmer"),
+    "更简洁": ("简短", "简洁", "简练", "精简", "短", "简明", "concise", "shorter", "brief"),
+    "更正式": ("正式", "严谨", "formal"),
+    "更自然": ("自然", "口语化", "口语", "轻松", "conversational", "natural"),
+    "更直接": ("直接", "直白", "明确", "direct"),
+    "更委婉": ("委婉", "礼貌", "客气", "polite", "gentle"),
+}
+_WORDING = re.compile(
+    r"(?:请|希望|尽量|尝试|把|让|将|用|使用|保持|改成|写得|写的|变得|一点|一些|些|点|再|更|更加|稍微|"
+    r"语气|语调|表达|措辞|语言|文字|行文|正文|回复|文风|风格|个|的|地|要|得|和|且|并|、|偏|一|"
+    r"\b(?:please|make|it|the|tone|sound|more|a|bit|and|keep|use|reply|style|slightly)\b|[\s:：])+",
+    re.I)
+
+
+def wording_preferences(text):
+    """Allow complete style clauses only. Never guess intent from a substring."""
+    labels, ignored = [], False
+    for clause in re.split(r"[。.!！?？;；,，\n]+", text.casefold()):
+        if not clause.strip():
+            continue
+        found = []
+        for label, forms in _STYLE.items():
+            for form in forms:
+                if form in clause:
+                    found.append(label)
+                    clause = clause.replace(form, " ")
+        if not found or _WORDING.sub("", clause).strip():
+            ignored = True
+            continue
+        labels.extend(found)
+    return "、".join(dict.fromkeys(labels)), ignored
+
+
 def quality(note):
     paragraphs = [line for line in note.splitlines() if line.strip()]
     sentences = [s for s in re.split(r"[。！？!?]|\.(?:\s|$)", note) if len(s.strip()) >= 8]
@@ -111,19 +147,20 @@ def prepare(snapshot, outcome, payload, signer, profile, wording, recorded=False
     return {**snapshot, "items": rows}, info
 
 
-def instructions(info, *, fixed=False):
+def instructions(info, *, fixed=False, progress=False):
     where = "理由之后、收尾之前" if info["position"] == "last" else "感谢之后、理由之前"
     placement = ("工作台插入正式决定，正文不另写决定。" if fixed else "决议位置：" + where + "。决议仅一次。")
+    if progress:
+        placement = "这是日常沟通。只回应本次事项，省去评审结论、泛泛感谢和例行追问。"
     courtesy = "原稿有针对项目的感谢或自然收尾时，分别用独立段落 [[thanks]] 和 [[closing]] 开头。没有则省略。"
     if info.get("role") == "xingtianchunyan" and info["mode"] != "edit":
         courtesy = ("对本次具体提交或已核实的工作，可在独立首段用 [[thanks]] 简短回应，下一段直接写实质内容。"
                     "不照搬标题，不增加泛泛感谢。确有依据的自然收尾才用 [[closing]]，不另加请处理上述所有问题等笼统要求。")
-    return "\n".join([
-        MODES[info["mode"]], "正文底稿：" + (info["base"] or "无，综合相容材料"),
-        placement + "正式会议决议优先。只采用已记录且相容的判断。"
-        "保留其他委员独立理由，不编造事实、建议、条件或承诺。只去情绪，不改变判断强度、时间范围、否定、可能性或证据状态。"
-        "不得泄露内部讨论、身份、票数或未公开信息。矛盾或公开性存疑时另起一行写 [[review]]，不公开争议内容。",
-        courtesy,
+    return "\n".join(filter(None, [
+        MODES[info["mode"]], "正文底稿：" + info["base"] if info["base"] else "",
+        placement + "省去称呼和署名。以正式决议为准，保留相容的独立理由、强度、时间、否定和证据状态。"
+        "不泄露内部材料、身份或票数。矛盾或公开性存疑时另起一行写 [[review]]，不公开争议内容。",
+        courtesy if not progress or info["mode"] == "edit" else "",
         "把重复或重叠的委员意见合成清晰的问题清单，区分本次所需材料与未授权的新要求。" if info["outcome"] == "待定" and info["mode"] != "edit" else "",
         "有依据的贡献上游或联系团队等建议可以保留，不能暗示本案继续审核。" if info["outcome"] == "拒绝" else "",
-    ])
+    ]))

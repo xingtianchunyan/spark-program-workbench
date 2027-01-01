@@ -10,6 +10,7 @@ from . import draft_templates, drafting_characters, execution_replies, first_pay
 # first-class lookup key for saved drafts, even when absent from the picker.
 APPROVAL = "立项 · 通过"
 PAYMENT = "打款通知"
+_LIAISON_PAYMENT = "角色 · xingtianchunyan · 执行 · 已打款与查收"
 CONFIRMATION = "结项 · 确认完成"
 REPORT = "结项报告模板"
 GROUPS = {
@@ -39,7 +40,9 @@ _HINTS = {
     "里程碑评审": "评审通过、暂缓、待补材料共用说明。拨款决定按纪要另行填入，无需写入正文。",
     PAYMENT: "首款与后续付款共用确认收款短句。保留交易信息和原有的进度提醒，仅填写一句英文查收请求。",
     CONFIRMATION: "完整验收时祝贺项目完成。部分通过时按已验收部分结项，未获批准的余款不再发放。仅在尾款已付时附上交易哈希并请申请人确认收款。正式报告另行起草。",
-    REPORT: "仅调整报告正文的撰写要求，保留既有英文章节。标题、资金明细和结论由工作台填入。",
+    REPORT: ("联络员 xingtianchunyan 的默认结项报告采用中文正文、双语标题，其他账号沿用英文。"
+             "在撰写要求首行填写「报告语言：英文」或「报告语言：中文」可统一指定，影响所有使用者。"
+             "标题、资金明细和结论由工作台填入。"),
     "关闭 · 简短通知": "关停、关停并部分拨款或不再拨款共用公开说明。是否拨款和终止范围由决议决定。",
 }
 _HEADINGS = "Funding & Wallet Address\nWeekly Sync\nProposal Content Lock"
@@ -99,6 +102,9 @@ def catalog(items, data):
         key = FAMILY.get(name, "")
         if retired_review(name, item):
             group = "archive"
+        elif name == _LIAISON_PAYMENT and item.get("role_template") and name not in (data.get("templates") or {}):
+            # Keep the role key and its sources for matching and saved drafts.
+            group, key = "archive", PAYMENT
         elif item.get("role_template"):
             group = "personal"
         elif name in GROUPS:
@@ -121,6 +127,8 @@ def catalog(items, data):
                              if key else "保留历史草稿及旧决议的模板引用。")
             if retired_review(name, item):
                 item["hints"] = "预审决议模板已归档，仅供查看。新提案通过上会项目进行委员会立项评审。"
+            elif name == _LIAISON_PAYMENT:
+                item["hints"] = "手动起草请选「实际拨款通知」。自动匹配和历史草稿继续使用原模板名。"
         if group != "core":
             continue
         fields = _EDITABLE.get(key, _FIELDS)
@@ -216,14 +224,34 @@ def family(item, basis, payment):
             "closure": "关闭 · 简短通知"}.get(matter, "")
 
 
-def resolve(items, name, key):
+def _report_profile(structure, changes, author):
+    """The existing report editor exposes a shared writing guide, no language selector."""
+    first, _, rest = changes.get("format", "").strip().partition("\n")
+    explicit = re.fullmatch(r"报告语言\s*[:：]\s*(中文|英文)", first.strip())
+    builtin = structure["sections"].get("format") == draft_templates.REPORT_FORMATS[REPORT]
+    if explicit:
+        language = "zh" if explicit[1] == "中文" else "en"
+        changes = {**changes, "format": rest.strip()}
+    elif builtin and author == "xingtianchunyan" and not changes.get("format"):
+        language = "zh"
+    else:
+        # Respect old saved formats and the selected author's existing role template.
+        return structure, changes
+    outline = draft_templates.ZH_REPORT_FORMAT if language == "zh" else draft_templates.REPORT_FORMATS[REPORT]
+    sections = {**structure["sections"], "format": outline}
+    return {**structure, "opening": language, "sections": sections}, changes
+
+
+def resolve(items, name, key, *, author="", settlement_report=False):
     """Use the selected scenario and only layer explicit family-wide edits on it."""
     item = items[name]
     structure = item.get("route_structure", item["structure"])
     changes = items.get(key, {}).get("shared_fields", {})
+    _validate_text(key, changes)
+    if settlement_report and key == REPORT and structure["kind"] == "report":
+        structure, changes = _report_profile(structure, changes, author)
     if not changes:
         return structure, {}
-    _validate_text(key, changes)
     structure = deepcopy(structure)
     if "opening" in changes and structure["kind"] == "reply":
         structure["opening"] = structure["ending_language"] = changes["opening"]

@@ -28,11 +28,11 @@ TEMPLATES = {
         "请在本帖简短更新，不推断项目已经停滞，不自行设定期限。"),
     "里程碑 · 待补材料": (
         "本次审核仍待说明，项目继续执行。",
-        "按已确认的评审意见列出需要澄清的问题与核验缺口。",
+        "先说实际操作到哪一步、哪里卡住，再问本轮需要的证据和核验方式。",
         "说明需要提供的材料与核验方式，不先行判定通过或失败。"),
     "结项 · 部分验收": (
         "确认委员会按已完成部分准予结项，说明本次批准的最终款项。",
-        "简述已核定的补正要求，验收细节另见公开报告。补正不影响已作出的结项与拨款决定。",
+        "只写已核定的补正要求。补正不影响已作出的结项与拨款决定。",
         "未完成的部分不再要求继续交付，未获批准的余额不再拨付。"),
     "关停 · 酌情拨款": (
         "说明未通过验收，项目关停，委员会酌情批准一次最终拨款。",
@@ -57,27 +57,27 @@ TEMPLATES = {
     "拨款 · 暂缓": (
         "本期拨款暂缓，仍可复核。",
         "说明暂缓的实际原因，指出仍待核对的证据。",
-        "写出已确认的复核条件，不承诺一定批准。"),
+        "写出已确认的复核前提，不承诺批准、付款或报销。"),
     "拨款 · 本期不批准": (
         "仅传达本次资金申请未获批准。",
         "说明与本期申请直接相关的理由，不扩大到项目整体。",
         "有明确安排才说明后续步骤，不自行邀请重新申请。"),
     "结项 · 待补材料": (
         "结项审核尚缺材料，不宣布已经结项。",
-        "对照验收依据，写明当前无法核实的最终交付。",
+        "回应已经尝试的步骤，只问仍无法核实的最终交付及所需证据。",
         "列出所需补件及提交方式，不自行安排尾款或承诺完成日期。"),
     "结项 · 确认完成": (
         "简短确认项目获准结项。",
-        "仅说明批准结项和已确认的尾款安排，验收细节另见公开报告。",
+        "仅说明批准结项和已确认的尾款安排，不预告另发报告。",
         "不得推定已支付尾款。"),
     "关闭 · 简短通知": (
-        "仅通知本次确认的关闭范围。",
-        "简述有依据的终止原因，不补写未经证实的过错。",
-        "后续安排须有明确决定，不自行要求退款、锁帖或停止开发。"),
+        "明确停止的是本期资助、项目还是论坛讨论，分别限定范围。",
+        "简述本轮确认的事实和理由，不推测过错。",
+        "退款、锁帖、停止开发等后续安排须各有明确决定。"),
     "进展 · 日常回应": (
         "回应申请人本次更新或问题。",
-        "结合本轮明确记录的具体进展、困难或疑问简短回应。",
-        "只提出已确认的问题或建议，不催更，不宣布验收或资金结论。"),
+        "有直接问题先回答。仅需鼓励时，点出一项已核实的具体进展即可。",
+        "只追问本轮明确要核对的事项，不催更，不宣布验收或资金结论。"),
 }
 
 
@@ -150,34 +150,41 @@ def completion_notice(project, amount, tx_hash="", *, partial=False, zh=False, p
     if tx_hash:
         link = f"[{tx_hash}](https://explorer.nervos.org/en/transaction/{tx_hash})"
         paragraphs.extend([f"交易哈希：{link}。" if zh else f"Transaction hash: {link}.",
-                           "请确认收款。结项报告将另行发布。" if zh else
-                           "Please confirm receipt. The completion report will be published separately."])
+                           "请确认收款。" if zh else "Please confirm receipt."])
     return "\n\n".join(paragraphs)
 
 
-def settlement_balance(options, receipt=None):
-    """Public figures are from the same frozen record as the short confirmation."""
-    lines = [
-        f"The original grant of {_number(options['grant_usd'])} USD was fixed at {_number(options['grant_ckb'])} CKB.",
-        f"Disbursements before this review totaled {_number(options['paid_ckb'])} CKB.",
-    ]
+def settlement_balance(options, receipt=None, *, zh=False):
+    """Both layouts draw their financial paragraph from the same frozen record."""
+    usd, ckb, paid, reserved = (_number(options[key]) for key in
+                                ("grant_usd", "grant_ckb", "paid_ckb", "reserved_ckb"))
+    lines = ([f"立项资助总额为 {usd} USD，锁定为 {ckb} CKB。", f"本轮评审前已发放 {paid} CKB。"] if zh else
+             [f"The original grant of {usd} USD was fixed at {ckb} CKB.",
+              f"Disbursements before this review totaled {paid} CKB."])
     if Decimal(options["reserved_ckb"]):
-        lines.append(f"A previously approved amount of {_number(options['reserved_ckb'])} CKB remains outstanding.")
+        lines.append(f"此前已批准的 {reserved} CKB 仍待支付。" if zh else
+                     f"A previously approved amount of {reserved} CKB remains outstanding.")
     if receipt:
-        amount = _paid_amount(options, receipt, False)
+        amount = _paid_amount(options, receipt, zh)
         url = "https://explorer.nervos.org/en/transaction/" + receipt["tx_hash"]
-        lines.append(f"The final payment of {amount} has been disbursed. [View transaction]({url})")
+        lines.append(f"尾款 {amount} 已发放。[查看交易]({url})" if zh else
+                     f"The final payment of {amount} has been disbursed. [View transaction]({url})")
     elif Decimal(options["payout_ckb"]):
-        lines.append(f"The committee approved a final payment of {_number(options['payout_ckb'])} CKB in this review.")
+        payout = _number(options["payout_ckb"])
+        lines.append(f"本轮批准尾款 {payout} CKB。" if zh else
+                     f"The committee approved a final payment of {payout} CKB in this review.")
     else:
-        lines.append("The entire grant was already covered by earlier approvals.")
+        lines.append("此前批准的款项已覆盖全部资助额。" if zh else
+                     "The entire grant was already covered by earlier approvals.")
     if options.get("settlement_basis"):
         from .execution_funds import _balances, _ckb, _totals, _units
         total = _totals(options)[1]
-        accepted = sum(_balances(options)) + _units(options["payout_ckb"], "本次批准")
-        lines.append(f"Cumulative funding approved is {_number(_ckb(accepted))} CKB. "
-                     f"The remaining {_number(_ckb(total - accepted))} CKB will not be disbursed.")
-    return " ".join(lines)
+        units = sum(_balances(options)) + _units(options["payout_ckb"], "本次批准")
+        accepted, balance = _number(_ckb(units)), _number(_ckb(total - units))
+        lines.append(f"累计批准 {accepted} CKB。剩余 {balance} CKB 不再发放。" if zh else
+                     f"Cumulative funding approved is {accepted} CKB. "
+                     f"The remaining {balance} CKB will not be disbursed.")
+    return ("" if zh else " ").join(lines)
 
 
 def _review_decision(row, options, zh, receipt=None, project=""):
@@ -211,6 +218,9 @@ def _review_decision(row, options, zh, receipt=None, project=""):
     else:
         return ""
     correction = completion_prose.correction_required(row)
+    condition = completion_prose.release_condition(row, zh=zh)
+    if condition and (receipt or not Decimal(options["payout_ckb"])):
+        raise ValueError("尾款发放条件与实付记录或可付余额不符，请复核后再起草。")
     if options.get("notice_format") == "report" and decision in COMPLETIONS:
         # The report's Budget Utilization section includes the full financial breakdown.
         if decision == "部分通过并结项":
@@ -220,7 +230,7 @@ def _review_decision(row, options, zh, receipt=None, project=""):
                                   "The unapproved balance will not be awarded.")
             return (outcome + "未完成部分无需继续交付，未获批准的余额不再拨付。" if zh else
                     outcome + " No further development is required. The unapproved balance will not be awarded.")
-        return outcome
+        return "\n\n".join(filter(None, (outcome, condition)))
     amount = ""
     if action in ("all", "approve") and Decimal(options["payout_ckb"]):
         amount = _number(options["payout_ckb"]) + " CKB"
@@ -233,10 +243,11 @@ def _review_decision(row, options, zh, receipt=None, project=""):
         pending = Decimal(options.get("reserved_ckb") or "0")
         if receipt:
             amount = _paid_amount(options, receipt, zh, short=True)
-        return completion_notice(project, amount, receipt["tx_hash"] if receipt else "",
-                                 partial=decision == "部分通过并结项", zh=zh,
-                                 correction=correction,
-                                 pending=_number(pending) + " CKB" if pending else "")
+        notice = completion_notice(project, amount, receipt["tx_hash"] if receipt else "",
+                                   partial=decision == "部分通过并结项", zh=zh,
+                                   correction=correction,
+                                   pending=_number(pending) + " CKB" if pending else "")
+        return "\n\n".join(filter(None, (notice, condition)))
     sentences = [outcome]
     if amount:
         if decision in CLOSURES:
@@ -300,7 +311,7 @@ def fixed_decision(resolution, options, language, receipt=None, *, project=""):
     return ("" if zh else " ").join(sentences)
 
 
-def reply_instructions(situation, fixed):
+def reply_instructions(situation, fixed, *, language="en"):
     options = situation["reply_options"]
     parts = []
     if fixed:
@@ -321,8 +332,8 @@ def reply_instructions(situation, fixed):
         elif decision in CLOSURES:
             parts.append("仅说明关停依据，不视为部分通过或结项，不推定退款、锁帖或重新申请。")
         elif decision in COMPLETIONS and options.get("notice_format") == "report":
-            parts.append("使用英文撰写正式公开结项报告。工作台插入标题、Budget Utilization 和正式决议。"
-                         "只输出有材料支撑的其他章节。未核验事项不可标记为已验证。")
+            parts.append(("中文正文配中英双语章节标题。" if language == "zh" else "使用英文撰写正式公开结项报告。")
+                         + "工作台插入标题、资金明细和正式决议。只写其余章节，区分申请人自述和已核验结果。")
             if decision == "部分通过并结项":
                 parts.append("清晰区分已验收和未完成的范围。已准予结项，无需继续交付未完成部分。")
                 parts.append("只在决议明确要求时写结项后的报告补正，不能把建议当要求，不能把补正写成结项或支付的前置条件。")

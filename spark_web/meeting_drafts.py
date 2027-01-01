@@ -506,12 +506,14 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     kind = preferred.get("structure", {}).get("kind", default_kind) if preferred and not batch else default_kind
     applicant = (latest_applicant_reply(topic, history)
                  if kind == "reply" and not resolution and not supplement else None)
-    scoped_opinions, scoped_resolution = opinions, resolution
-    if (resolution or opinions or {}).get("decision") in ("通过", "有条件通过"):
-        if opinions:
-            scoped_opinions = {**opinions, "items": _voting_notes(opinions, "通过")}
-        if resolution:
-            scoped_resolution = {**resolution, "note": committee_writing.public_text(str(resolution.get("note") or ""))}
+    # Keep the original resolution intact for fingerprint and authority checks.
+    # Only public clauses can select a subject or establish a payment record.
+    public_opinions = committee_writing.public_opinions(opinions)
+    scoped_opinions, scoped_resolution = public_opinions, resolution
+    if opinions and (resolution or opinions).get("decision") in ("通过", "有条件通过"):
+        scoped_opinions = {**opinions, "items": _voting_notes(opinions, "通过")}
+    if resolution:
+        scoped_resolution = {**resolution, "note": committee_writing.public_text(str(resolution.get("note") or ""))}
     basis = draft_situations.build(
         topic_tags(topic), resolution=scoped_resolution, opinions=scoped_opinions, kind=kind, supplement=supplement,
         matter=matter, outcome=outcome, applicant_reply=applicant, initial_review=initial_review)
@@ -567,8 +569,8 @@ def resolve_draft_inputs(templates: dict, topic: dict, history: dict, *, request
     payment_template = (requested in {first_payment.NAME, first_payment.GENERAL_NAME}
                         or (preferred or {}).get("role_template", {}).get("matter") == "payment")
     if kind == "reply" and decision not in ("完成", "关闭") and (not requested or automatic or payment_template):
-        notes = [str((resolution or {}).get("note") or ""), "" if manual_payment else supplement,
-                 *(row["note"] for row in (opinions or {}).get("items", []))]
+        notes = [(scoped_resolution or {}).get("note", ""), "" if manual_payment else supplement,
+                 *(row["note"] for row in (public_opinions or {}).get("items", []))]
         payment = first_payment.facts(notes, required=requested == first_payment.NAME and not batch,
                                       manual=manual_payment)
         if requested != first_payment.NAME:
