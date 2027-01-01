@@ -123,12 +123,13 @@ window.SparkReader=(()=>{
        (value.materials?.version&&adopted?.version!==value.materials.version))
       throw Object.assign(Error('材料与当前事项不一致'),{status:409});
   }
-  function readThread(root,query,target,value,kept,again){
+  function readThread(root,query,target,value,kept,again,refreshEditor){
     const find=s=>root.querySelector(s);
     const basis=find('.mi-reader-basis'), material=find('.mi-reader-material');
     const currentSession=captureReadSession(), signal=new AbortController();
     let meta,after,browse=0,showing=target.floor,blocked=true,selected=target.floor,home=0,pinned=null,paging=false;
     const posts=new Map();
+    let compare,references,previous=true;
     const active=()=>!signal.signal.aborted&&root.isConnected&&miDetailBody.dataset.topic===query.topic_id;
     function fail(error){
       if(!root.isConnected)return;
@@ -160,19 +161,32 @@ window.SparkReader=(()=>{
       return false;
     }
     async function get(params){
-      const snapshot=meta?.snapshot;
+      // A historical reference record has its own snapshot. Verify it against
+      // this reader's member-bound snapshot before exposing any of the text.
+      const historical=Boolean(params.reference_revision);
+      const snapshot=historical?null:meta?.snapshot;
       const args=new URLSearchParams({...query,...params});
+      if(previous)args.set('compare','previous');
       if(snapshot)args.set('snapshot',snapshot);
       let response;
       try{
         response=await api('/api/meeting-items/thread?'+args,{signal:signal.signal});
       }catch(error){
+        if(!meta&&previous&&error.status===400&&active()&&currentSession()){
+          previous=false;
+          return get(params);
+        }
         if(snapshot&&error.status===409)error.expired=true;
         if(error instanceof TypeError)error.offline=true;
         throw error;
       }
       if(!active()||!currentSession())throw Object.assign(Error(),{sessionChanged:true});
       checkPage(response,query,target,value,snapshot);
+      if(historical){
+        await get({limit:1});
+        if(response.reference_context!==meta.reference_context||response.reference_record?.id!==params.reference_revision)
+          throw Object.assign(Error(),{status:409});
+      }
       return response;
     }
     function collect(rows){
@@ -198,13 +212,25 @@ window.SparkReader=(()=>{
     function links(parent,numbers){
       for(const n of numbers||[])if(valid(n))jump(parent,Number(n));
     }
+    function edits(parent,numbers){
+      for(const n of numbers)if(valid(n)){
+        const b=button(parent,'#'+n,()=>{
+          find('.mi-read-changes').open=false;
+          visit(Number(n),null,{compare:'week'});
+        },'mi-read-link');
+        b.title='对照第 '+n+' 楼与我本周上次表态时的原文';
+      }
+    }
     function excerpt(parent,post,length){
       const text=postText(post),body=add(parent,'div','mi-reader-text');
+      references?.source(body,post);
       if(text.length<=length)literal(body,text);
       else{
+        body.toggleAttribute('data-shortened',true);
         body.textContent=text.slice(0,length)+'…';
         const toggle=button(parent,'展开全文',()=>{
           const expand=toggle.getAttribute('aria-expanded')!=='true';
+          body.toggleAttribute('data-shortened',!expand);
           body.replaceChildren(expand?'':text.slice(0,length)+'…');
           if(expand)literal(body,text);
           toggle.setAttribute('aria-expanded',String(expand));
@@ -343,12 +369,16 @@ window.SparkReader=(()=>{
       }else adopted.append('暂不可核实。');
       if(!p.available)add(box,'p','',p.reason||'没有可核实的本人表态依据。');
       else{
-        add(box,'p','','我上次表态后（'+stamp(p.at)+'）'+(changed?'':'未发现楼层变化。'));
+        add(box,'p','','我上次表态后（本周 · '+stamp(p.at)+'）'+(changed?'':'未发现楼层变化。'));
         for(const [key,label] of [['added','新增'],['edited','编辑'],['unavailable','无法核对']]){
-          if(p[key].length)links(add(box,'p','',label),p[key]);
+          if(!p[key].length)continue;
+          const line=add(box,'p','',label);
+          if(key==='edited')edits(line,p[key]);
+          else links(line,p[key]);
         }
       }
       add(box,'p','muted','采集于 '+stamp(meta.observed_at)+'。');
+      compare=window.SparkCompare?.mount({box,meta,query,selected,posts,get,visit,active,survives});
     }
     function article(post,position){
       showing=post.floor;
@@ -380,7 +410,10 @@ window.SparkReader=(()=>{
           versions.onchange=()=>visit(post.floor,versions.value);
         }
       }
+      const comparison=add(box,'div','mi-reader-compare');
+      compare?.article?.(post,comparison,position?.compare);
       const body=add(box,'div','mi-reader-text');
+      references?.source(body,post,line);
       const text=postText(post),needle=find('.mi-reader-search').value.trim();
       function go(index,length){
         body.replaceChildren();literal(body,text,index,length);
@@ -409,7 +442,15 @@ window.SparkReader=(()=>{
         else if(key)go(Number(key),16);
       };
       const index=needle?text.toLowerCase().indexOf(needle.toLowerCase()):-1;
-      if(position!=null)go(position,16);
+      if(position?.compare){
+        if(position.compare==='week'&&comparison.childElementCount)
+          material.scrollTop+=comparison.getBoundingClientRect().top-material.getBoundingClientRect().top-find('.mi-read-bar').offsetHeight-12;
+      }else if(position&&typeof position==='object'&&!post.restricted&&post.text){
+        const raw=Array.from(post.text);
+        const offset=n=>n?postText({text:raw.slice(0,n).join('')}).length:0;
+        const start=offset(position.start);
+        go(start,offset(position.end)-start);
+      }else if(position!=null)go(position,16);
       else if(index>=0)go(index,needle.length);
       find('.mi-reader-home').disabled=showing===target.floor&&(!post.current_revision||post.current_revision===post.revision);
       if(!find('.mi-reader-home').disabled)
@@ -465,8 +506,17 @@ window.SparkReader=(()=>{
           material.scrollTop+=row.getBoundingClientRect().top-material.getBoundingClientRect().top-find('.mi-read-bar').offsetHeight-8;
         },'mi-read-link');
       }
+      const mine=meta.personal.available&&!meta.stale?meta.personal.edited:[];
+      if(mine.length){
+        notice.hidden=false;
+        const part=add(notice,'span','','对照我本周表态后改过的楼层');
+        edits(part,mine.slice(-6));
+        if(mine.length>6)part.append('（共 '+mine.length+' 楼，展开上方记录看全部）');
+      }
       // An applicant may answer by editing an older post, usually the first one.
-      const voice=posts.get(last)||said()[0]||rows.filter(p=>role(p)==='委员').pop(),edited=voice?rows.filter(p=>!p.restricted&&p.floor<voice.floor&&Date.parse(p.updated_at)>Date.parse(voice.created_at)):[];
+      const voice=posts.get(last)||said()[0]||rows.filter(p=>role(p)==='委员').pop();
+      const edited=voice?rows.filter(p=>!p.restricted&&!mine.includes(p.floor)&&p.floor<voice.floor&&
+        Date.parse(p.updated_at)>Date.parse(voice.created_at)):[];
       if(edited.length){
         notice.hidden=false;
         const part=add(notice,'span','','委员 #'+voice.floor+' 发言以后编辑过');
@@ -624,6 +674,9 @@ window.SparkReader=(()=>{
         if(kept?.pinned&&matches(kept.pinned,posts.get(kept.pinned.floor)))pinned=posts.get(kept.pinned.floor);
         if(kept?.pinned&&!pinned)toast('固定对照的 #'+kept.pinned.floor+' 已有变化，请重新选择。');
         paging=after!=null&&posts.size<500;
+        references=window.SparkReferences?.mount({root,meta,query,target,value,posts,get,visit,
+          active:()=>active()&&currentSession(),survives,signal:signal.signal,refreshEditor,postText,
+          resolve:id=>targetFor(value,id)?.resolved});
         renderBasis();material.replaceChildren();
         const bar=add(material,'div','mi-read-bar');
         const back=button(bar,'回到本次 #'+selected,()=>{search.value='';visit(selected)},'mi-reader-home');
@@ -659,7 +712,7 @@ window.SparkReader=(()=>{
           talk(box,query.topic_id,selected,'打开原楼 ↗');
         }
         add(material,'div','mi-reader-context');renderContext();
-        blocked=false;
+        blocked=false;refreshEditor();
         // Show the target first. Bound the background scan even for very long topics.
         if(paging)more()
         if(sameTarget){
@@ -673,7 +726,8 @@ window.SparkReader=(()=>{
       }catch(error){if(active())fail(error)}
     }
     load();
-    return {stop:()=>signal.abort(),fail,place,blocked:()=>blocked||!currentSession()};
+    return {stop:()=>signal.abort(),fail,place,blocked:()=>blocked||!currentSession(),
+      patch:()=>references?.patch(),discard:()=>references?.discard()};
   }
 
   let active;
@@ -692,7 +746,7 @@ window.SparkReader=(()=>{
     const part={milestone:'review',final:'review',scope:'change',extension:'change'}[target.kind]||target.kind;
     const state=value.execution?.review_items?.find(r=>Number(r.floor)===target.floor)?.matters?.[part];
     const canVote=target.primary?value.can_vote:value.matters.can_vote;
-    const readonly=target.item?.read_only||value.closed||value.period_closed;
+    const readonly=(!target.primary&&target.item?.read_only)||value.closed||value.period_closed;
     const waiting=!target.primary&&(state==='waiting'||state==='handled');
     const required=canVote&&!readonly&&!waiting&&target.kind!=='question'&&
       (review||!own?.decision&&!(target.primary&&optional));
@@ -702,7 +756,7 @@ window.SparkReader=(()=>{
       target.kind==='question'||!canVote?'可留言':'可选';
     return {id,label:target.label,status,required,review};
   }
-  function bind(pane,section,topic,week,openMatter){
+  function bind(pane,section,topic,week,openMatter,refreshEditor){
     if(!valid(topic)||isGuest()||state.session?.committee_member===false||pane.dataset.fromReview==='true')return;
     const opener=button(miDetailHeader.querySelector('.actions'),'展开评审',expand,'mi-expand-review');
     opener.disabled=true;
@@ -782,7 +836,7 @@ window.SparkReader=(()=>{
             inline.prepend(button(inline,draft.textContent,()=>{
               // Restoring the already selected item does not fire a subject change.
               draft.click();
-              if(!draft.isConnected)resetEditor();
+              if(!draft.isConnected)display();
             },'mi-read-link'));
           }else{
             button(inline,'查看未沿用的草稿',()=>{
@@ -822,7 +876,7 @@ window.SparkReader=(()=>{
         todo.scrollLeft+=Math.min(0,x)+Math.max(0,x+selected.offsetWidth-todo.clientWidth);
       }
       resetEditor();
-      const read=at=>{reader=readThread(root,{topic_id:topic,week,subject},target,value,at,read)};
+      const read=at=>{reader=readThread(root,{topic_id:topic,week,subject},target,value,at,read,refreshEditor)};
       if(target)read(kept);
       else{
         root.querySelector('.mi-reader-material').replaceChildren();
@@ -871,6 +925,7 @@ window.SparkReader=(()=>{
         restore();
         opener.focus({preventScroll:true});
       }
+      refreshEditor();
     }
     function escape(e){
       // Esc in a field belongs to the field. It must not take the reading place away.
@@ -952,7 +1007,28 @@ window.SparkReader=(()=>{
       closeButton.focus({preventScroll:true});
     }
     active={button:opener,close:collapse,openNext};
-    return {lock,choose,next,resetEditor,update,receiptFor,status,failed:error=>reader?.fail(error)};
+    function draftKey(id,record=value){
+      const target=record&&targetFor(record,id);
+      if(target)return window.SparkReferences?.key(record,topic,week,id,target.resolved);
+    }
+    // A quotation supports an opinion. It never holds back a vote or a note that
+    // is written where the source is not on screen: detail page, floating window
+    // or meeting. The draft stays for the next time the reader is open.
+    const opened=id=>Boolean(root&&subject===id&&reader&&!reader.blocked());
+    const drafted=(id,record)=>Boolean(window.SparkReferences?.pending(draftKey(id,record)));
+    const pending=id=>opened(id)&&drafted(id);
+    function referencePatch(id){
+      if(!root||subject!==id||!drafted(id))return;
+      return opened(id)?reader.patch()??null:null;
+    }
+    const referencesLeft=id=>(!root||subject!==id)&&drafted(id)?
+      '有引用尚未提交。这里只提交表态和留言，引用请展开评审后随留言补交。':'';
+    function discardReferences(id){
+      if(opened(id))reader.discard();
+      else window.SparkReferences?.drop(draftKey(id));
+    }
+    return {lock,choose,next,resetEditor:display,update,receiptFor,status,failed:error=>reader?.fail(error),
+      drafted,pending,referencePatch,referencesLeft,discardReferences};
   }
   return {bind,close,detach,openNext};
 })();

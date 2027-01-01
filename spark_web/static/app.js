@@ -382,13 +382,14 @@ function render(){
 }
 $('#logout').onclick=async()=>{
   if($('.view.active')?.id==='view-review'&&!mayLeaveReview())return;
-  if((SparkEdits.hasUnsaved()||OpinionDrafts.any())&&!confirm('仍有未保存的输入，退出登录会丢失这些内容。确认退出？'))return;
+  if((SparkEdits.hasUnsaved()||OpinionDrafts.any()||window.SparkReferences?.any())&&!confirm('仍有未保存的输入，退出登录会丢失这些内容。确认退出？'))return;
   const button=$('#logout');
   clearAIKeyInputs();
   button.disabled=true;
   try{
     await api('/api/logout',{method:'POST',body:'{}'});
     OpinionDrafts.clear();
+    window.SparkReferences?.clear();
     leavingWorkbench=true;location.replace('/');
   }catch(error){
     button.disabled=false;
@@ -1860,18 +1861,37 @@ function copyTemplateText(){
 /* ============================== AI 起草 ============================== */
 const AI_MODELS={"kimi":["moonshot-v1-8k","moonshot-v1-32k","moonshot-v1-128k","moonshot-v1-auto"],"siliconflow":["deepseek-ai/DeepSeek-V4-Flash","deepseek-ai/DeepSeek-V3","deepseek-ai/DeepSeek-R1","Qwen/Qwen3.6-27B","Qwen/Qwen3-235B-A22B","Qwen/QwQ-32B","Pro/moonshotai/Kimi-K2.6","Pro/Qwen/Qwen3-235B-A22B","zai-org/GLM-5.2","Pro/MiniMaxAI/MiniMax-M2.5"]};
 const DRAFT_BUCKET_LABELS={in_progress:'In-Progress',pending:'Pending',submitted:'Submitted',pre_review:'Pre-review'};
+// New servers supply a single catalog for settings and drafting. Keep the
+// previous two presets only for older workbench responses.
+function hasAIProviders(){return Array.isArray(state?.ai_providers)&&state.ai_providers.length>0}
+function aiProviders(){
+  return hasAIProviders()?state.ai_providers:[
+    {id:'siliconflow',label:'Silicon Flow',models:AI_MODELS.siliconflow},
+    {id:'kimi',label:'Kimi',models:AI_MODELS.kimi}
+  ];
+}
+function aiProvider(id){return aiProviders().find(item=>item.id===id)}
 function effectiveAI(){return state.effective_ai||state.ai||{}}
+function aiLabel(ai){
+  const scope=ai.scope==='personal'?'个人':'共用';
+  const provider=ai.unavailable?'配置不可用':aiProvider(ai.provider)?.label||ai.provider||'未配置';
+  return scope+'配置 · '+provider+(ai.base_url?' · '+ai.base_url:'');
+}
+function aiSummary(ai){
+  const key=ai.has_key?'密钥已配置':ai.has_key===false?'尚未配置密钥':'';
+  return [aiLabel(ai),ai.model,key].filter(Boolean).join(' · ');
+}
 function renderDraftModel(){
   const model=$('#draftModel'),ai=effectiveAI();
-  const identity=JSON.stringify([state.session?.forum_username,ai.scope,ai.provider,ai.model]);
+  const identity=JSON.stringify([state.session?.forum_username,ai.scope,ai.provider,ai.base_url,ai.model]);
   const selected=model.dataset.aiDefault===identity?model.value:ai.model;
   model.dataset.aiDefault=identity;
-  $('#draftAIScope').textContent=state.can_manage_personal_ai?(ai.scope==='personal'?' · 个人':' · 共用'):'';
+  $('#draftAIScope').textContent=state.can_manage_personal_ai||hasAIProviders()?' · '+aiLabel(ai):'';
   if(ai.unavailable){
-    model.replaceChildren(new Option('请在设置中恢复个人 AI',''));
+    model.replaceChildren(new Option('请在设置中恢复'+(ai.scope==='personal'?'个人':'共用')+' AI',''));
     return;
   }
-  const names=new Set(AI_MODELS[ai.provider]||AI_MODELS.siliconflow);
+  const names=new Set(aiProvider(ai.provider)?.models||[]);
   if(ai.model)names.add(ai.model);
   model.replaceChildren(...[...names].map(name=>new Option(name,name)));
   if(names.has(selected))model.value=selected;
@@ -2128,8 +2148,11 @@ async function loadMeetingDraftPlan(){
 }
 $('#openAgenda').onclick=()=>switchView('meeting-items');
 function draftGenerationOptions(){
+  // A partial or older workbench snapshot may not include AI metadata. Let
+  // the server resolve the saved route instead of guessing a provider.
+  const provider=effectiveAI().provider;
   return {character:$('#draftCharacter').value,knowledge_mode:$('#draftKnowledge').value,
-    provider:effectiveAI().provider||'siliconflow',model:$('#draftModel').value,use_weekly_report:$('#draftUseWeekly').checked};
+    ...(provider?{provider,model:$('#draftModel').value}:{}),use_weekly_report:$('#draftUseWeekly').checked};
 }
 function meetingDraftPayload(row,options=draftGenerationOptions(),plan=meetingDraftPlan){
   const common={...options,template:row.template,topic_url:row.main_post_url};
@@ -2458,7 +2481,7 @@ function confirmFirstPayment(data){
 async function requestReplyDraft(payload,isCurrent=()=>true){
   const send=async terms=>await api('/api/ai/draft',{method:'POST',body:JSON.stringify({
     ...payload,approval_preview:true,...(terms?{approval_terms:terms}:{})
-  })});
+  })},false);
   try{return await send()}
   catch(error){
     if(!isCurrent()||error.status!==409||!error.approvalConfirmation)throw error;
@@ -3965,7 +3988,7 @@ const OpinionDrafts=(()=>{
     badge.className='mi-draft-marker';
     badge.dataset.draftTopic=String(topic);badge.dataset.draftWeek=week;
     if(round)badge.dataset.draftRound=String(round);
-    updateMarker(badge,[...entries()]);
+    updateMarker(badge,[...entries(),...(window.SparkReferences?.entries()||[])]);
     parent.append(badge);
   }
   function updateMarker(badge,drafts){
@@ -3976,13 +3999,13 @@ const OpinionDrafts=(()=>{
     badge.hidden=!related.length;
   }
   function syncMarkers(){
-    const drafts=[...entries()];
+    const drafts=[...entries(),...(window.SparkReferences?.entries()||[])];
     for(const badge of document.querySelectorAll('[data-draft-topic]')){
       updateMarker(badge,drafts);
     }
   }
   const stored=()=>![...local.values()].some(Boolean);
-  return {key,get,set,remove,inactive,stored,mark,any:()=>!entries().next().done,
+  return {key,get,set,remove,inactive,stored,mark,syncMarkers,any:()=>!entries().next().done,
     clear(){for(const {id} of entries())remove(id)}};
 })();
 
@@ -4169,7 +4192,7 @@ function submitError(error,dialog){
   return error.message;
 }
 // Other matters have independent revisions. Never replay a draft vote on a new revision.
-function matterEditor(form,choice,item,own,id,target,topic,week,number,choose,funds){
+function matterEditor(form,choice,item,own,id,target,topic,week,number,choose,funds,hasPendingReferences){
   const doc=form.ownerDocument,field=doc.createElement('label'),note=doc.createElement('textarea');
   const decision=choice&&!own?.needs_review&&!own?.origin_week?own?.decision||'':'';
   const advice=choice&&item.kind==='payment'&&item.suggestion_scales?
@@ -4207,12 +4230,15 @@ function matterEditor(form,choice,item,own,id,target,topic,week,number,choose,fu
     '只恢复留言，请核对当前记录后再修改表态或金额。';
   form.append(warning);
   const read=()=>({decision:choice?.value||'',note:note.value,...advice?.read()});
-  function payload(){
+  function payload(hasReferences){
     const current=read();
     const request={action:'vote',id:item.id,version:item.version,note:current.note};
     // Omission is a note patch. An explicit empty decision or amount revokes it.
     if(sameChoice(current)){
-      if(own&&current.note.trim()===(own.note||'').trim()){
+      if(hasReferences&&!current.note.trim()&&own?.decision&&!own.note){
+        form.querySelector('[role=alert]').textContent='请写一句留言再更新引用，原表态和建议金额会保留。';return;
+      }
+      if(!hasReferences&&own&&current.note.trim()===(own.note||'').trim()){
         form.querySelector('[role=alert]').textContent='已保存，没有新的修改';return;
       }
       if(current.note.trim())return request;
@@ -4232,9 +4258,10 @@ function matterEditor(form,choice,item,own,id,target,topic,week,number,choose,fu
       {...current,base:{version:item.version},target}:null;
     compose(Boolean(draft),OpinionDrafts.set(id,draft),Boolean(choice));
     const drop=form.querySelector('.live-cancel');
-    if(drop)drop.hidden=!draft;
+    const unsaved=draft||hasPendingReferences();
+    if(drop)drop.hidden=!unsaved;
     const leave=form.querySelector('.mi-keep-close');
-    if(leave)leave.textContent=draft?'暂存并关闭':'关闭';
+    if(leave)leave.textContent=unsaved?'暂存并关闭':'关闭';
   }
   function retain(){
     if(choice)choice.value=decision;
@@ -4335,12 +4362,13 @@ function renderMeetingOpinions(pane,topicId,week){
     '<div class="actions"><button type="button" class="mi-keep-opinion mi-keep-local">已核对，保留我的修改</button>'+
     '<button type="button" class="mi-restore-opinion mi-use-latest">载入已保存意见</button></div></div>'+
     '<p class="mi-opinion-notice wm-hint" role="status" hidden></p>'+
+    '<p class="mi-refs-left wm-hint" role="status" hidden></p>'+
     '<p class="mi-tally muted" hidden></p>'+
     '<ul class="mi-opinion-list" aria-label="委员意见"></ul>';
   pane.append(section);
   const editor=section.querySelector('.mi-own-opinion'),reload=section.querySelector('.mi-reload-opinions');
   let openMatter;
-  const reader=globalThis.SparkReader?.bind(pane,section,topicId,week,(item,host)=>openMatter?.(item,host));
+  const reader=globalThis.SparkReader?.bind(pane,section,topicId,week,(item,host)=>openMatter?.(item,host),controls);
   const save=section.querySelector('.mi-save-opinion'),status=section.querySelector('.mi-opinion-status');
   const discard=section.querySelector('.mi-discard-opinion');
   const restore=section.querySelector('.mi-restore-opinion'),keep=section.querySelector('.mi-keep-opinion');
@@ -4373,12 +4401,15 @@ function renderMeetingOpinions(pane,topicId,week){
   const sameBallot=()=>!requiresVote&&(!canVote||sameVote(saved,{
     decision:ownDecision,budget:proposed(),basis:proposed()?partial?.basis()||'':''
   }));
+  function showDiscard(){
+    discard.hidden=(!meetingOpinionEdits.has(key)&&!reader?.drafted('primary'))||stale()||Boolean(conflict);
+  }
   function setStatus(message='',nearActions=false){
     // The sidebar checks this exact text before navigating away, even during a request.
     SparkEdits.sync();
     const dirty=meetingOpinionEdits.has(key);
     compose?.(dirty,stored,canVote,context.closed||context.period_closed||unknown,requiresVote);
-    discard.hidden=!dirty||stale()||Boolean(conflict);
+    showDiscard();
     status.textContent=dirty?'尚未提交':message;
     if(miDetailWindow)syncDetachedOpinionStatus();
     notice.textContent=(dirty&&message)||conflict;
@@ -4386,9 +4417,12 @@ function renderMeetingOpinions(pane,topicId,week){
     notice.hidden=!notice.textContent;
   }
   discard.onclick=restore.onclick=()=>{
-    if(busy||!loaded||conflict||!meetingOpinionEdits.has(key)||
-        !section.ownerDocument.defaultView.confirm('放弃本页未提交的修改，载入已保存的意见和表态？'))return;
+    const refs=reader?.drafted('primary');
+    if(busy||!loaded||conflict||(!meetingOpinionEdits.has(key)&&!refs)||
+        !section.ownerDocument.defaultView.confirm(refs?'丢弃本事项未提交的意见和引用，载入已保存的记录？':
+          '放弃本页未提交的修改，载入已保存的意见和表态？'))return;
     stageLocal(null);
+    reader?.discardReferences('primary');
     show(context);
     setStatus('已载入本轮记录');
     controls();
@@ -4519,7 +4553,14 @@ function renderMeetingOpinions(pane,topicId,week){
       else if(sameBallot())save.textContent=editor.value.trim()?'保留原票，更新留言':
         saved.note?'核对并清空留言':'已表态';
     }
-    if(prior&&!prior.origin_week&&!prior.needs_review&&!blocked&&sameBallot()&&editor.value.trim()===saved.note.trim()){
+    const left=section.querySelector('.mi-refs-left');
+    left.textContent=reader?.referencesLeft('primary')||'';left.hidden=!left.textContent;
+    showDiscard();
+    if(reader?.pending('primary')&&prior&&sameBallot()&&editor.value.trim()===saved.note.trim()){
+      save.textContent=editor.value.trim()?'更新引用':'写一句留言后更新引用';
+    }else if(reader?.pending('primary')&&!prior&&!ownDecision&&!editor.value.trim()){
+      save.textContent='请表态或写一句留言';
+    }else if(prior&&!prior.origin_week&&!prior.needs_review&&!blocked&&sameBallot()&&editor.value.trim()===saved.note.trim()){
       save.disabled=true;
       save.textContent='已提交，无新修改';
     }
@@ -4732,9 +4773,10 @@ function renderMeetingOpinions(pane,topicId,week){
     const ownReview=item=>item?.items?.find(r=>r.username===value.username&&!r.original_kind);
     function markDraft(item,row){
       row.querySelector('.mi-draft-marker')?.remove();
-      if(!OpinionDrafts.get(draftKey(item)))return;
+      const refs=reader?.drafted(item.id,value);
+      if(!refs&&!OpinionDrafts.get(draftKey(item)))return;
       const marker=doc.createElement('span');marker.className='mi-draft-marker';
-      marker.textContent='有草稿';row.querySelector('strong').after(marker);
+      marker.textContent=refs?'引用待补交':'有草稿';row.querySelector('strong').after(marker);
     }
     const action=(parent,text,handler)=>{
       const button=doc.createElement('button');button.type='button';button.textContent=text;
@@ -4868,15 +4910,19 @@ function renderMeetingOpinions(pane,topicId,week){
       }else{
         const choice=data.can_vote?choose('本项表态',item.choices.map(c=>[c,c]),true):null;
         if(item.kind==='payment')showFunds(form,item,value.execution,topicId);
-        writing=matterEditor(form,choice,item,ownReview(item),draftKey(item),label(item),topicId,week,value.number,choose,value.execution);
+        writing=matterEditor(form,choice,item,ownReview(item),draftKey(item),label(item),topicId,week,value.number,
+          choose,value.execution,()=>!host&&reader?.drafted(item.id));
         payload=writing.payload;
       }
       form.insertAdjacentHTML('beforeend','<p role="alert"></p><div class="actions">'+
         '<button type="button" class="live-cancel">取消</button><button class="primary" type="submit">'+
         (type==='merge'?'确认归并':type==='propose'?'添加事项':'提交本项意见')+'</button></div>');
+      if(type==='vote'&&!host)form.querySelector('[role=alert]').textContent=reader?.referencesLeft(item.id)||'';
       form.querySelector('.live-cancel').onclick=()=>{
-        if(host&&!doc.defaultView.confirm('丢弃本事项未提交的草稿？'))return;
+        const refs=writing&&reader?.drafted(item.id);
+        if((host||refs)&&!doc.defaultView.confirm(refs?'丢弃本事项未提交的意见和引用？':'丢弃本事项未提交的草稿？'))return;
         writing?.discard();
+        if(writing)reader?.discardReferences(item.id);
         if(host)reader.resetEditor();else dialog.close();
       };
       if(writing)form.querySelector('.live-cancel').textContent='丢弃草稿';
@@ -4890,8 +4936,11 @@ function renderMeetingOpinions(pane,topicId,week){
       form.onsubmit=event=>{
         event.preventDefault();
         if(!form.isConnected||form.querySelector('[type=submit]').disabled)return;
-        const request=payload();
+        const refs=type==='vote'?reader?.referencePatch(item.id):undefined;
+        if(refs===null)return;
+        const request=payload(Boolean(refs));
         if(!request)return;
+        if(refs)Object.assign(request,refs);
         if(type==='vote'&&!request.decision&&!request.note.trim()){
           form.querySelector('[role=alert]').textContent='请选择表态或填写留言。';return;
         }
@@ -4942,6 +4991,7 @@ function renderMeetingOpinions(pane,topicId,week){
         }
         const voted=request.action==='vote'&&data.items.find(item=>item.id===request.id);
         const submitted=voted&&result.matters?.items?.find(item=>item.id===request.id);
+        if(submitted&&request.references)window.SparkReferences?.saved(request.references);
         if(ownReview(submitted))OpinionDrafts.set(draftKey(voted),null);
         dialog?.close?.();show(result,revision);
         if(submitted){
@@ -4950,7 +5000,7 @@ function renderMeetingOpinions(pane,topicId,week){
           if(receipt)opinionReceipt(receipt,label(voted),ownReview(voted),ownReview(submitted));
           reader?.next(receipt?.querySelector('.mi-opinion-receipt'));
         }
-        setStatus(voted?label(voted)+' 的意见已提交':{propose:'已补充事项，请单独评审',merge:'已归并，原票未转投',discover:'已核对申请人楼层',
+        setStatus(voted?label(voted)+' 的意见已提交。'+(reader?.referencesLeft(voted.id)||''):{propose:'已补充事项，请单独评审',merge:'已归并，原票未转投',discover:'已核对申请人楼层',
           dismiss_question:'已标记问题误报，可撤销',restore_question:'已恢复问题提醒'}[request.action]);
         refreshRecords('meeting-items');
       }catch(error){
@@ -5201,8 +5251,11 @@ function renderMeetingOpinions(pane,topicId,week){
     if(requiresVote&&!decision)return setStatus('请核对材料并重新表态。');
     if(!decision&&!note.trim()){setStatus('请选择表态或填写意见');return}
     const unchanged=sameBallot();
-    const same=note.trim()===saved.note.trim(),confirming=prior?.origin_week&&canVote&&same;
-    if(unchanged&&prior&&same&&!confirming)return setStatus('已保存，没有新的修改');
+    const refs=reader?.referencePatch('primary');
+    if(refs===null)return;
+    const same=note.trim()===saved.note.trim(),confirming=prior?.origin_week&&canVote&&same&&!refs;
+    if(unchanged&&prior&&same&&!confirming&&!refs)return setStatus('已保存，没有新的修改');
+    if(refs&&unchanged&&prior&&same&&!note.trim())return setStatus('请写一句留言再更新引用，原表态会保留。');
     if(unchanged&&!note.trim()&&!confirmEmptyNote(section.ownerDocument))return;
     const noteOnly=unchanged&&!confirming&&Boolean(note.trim());
     const extra=noteOnly?{}:{decision};
@@ -5223,7 +5276,7 @@ function renderMeetingOpinions(pane,topicId,week){
     try{
       const revision=agreementSlot?.dataset.revision;
       const value=await api('/api/meeting-items/opinions',{method:'POST',body:JSON.stringify({
-        topic_id:topicId,week,note,number:context.number,material:editBase.material,...extra,
+        topic_id:topicId,week,note,number:context.number,material:editBase.material,...extra,...refs,
         ...globalThis.SparkMeeting?.opinionGuard?.(topicId,week,context.number,context.items.find(i=>i.username===context.username))
       })});
       if(!sameSessionIdentity(session,state?.session)||value.username!==context.username||
@@ -5231,6 +5284,7 @@ function renderMeetingOpinions(pane,topicId,week){
         conflict='提交结果请回原项目和轮次核对。';setStatus();return;
       }
       const before=prior;
+      if(refs)window.SparkReferences?.saved(refs.references);
       if(meetingOpinionEdits.get(key)===submitted)committed(submitted,value.items?.find(row=>row.username===value.username));
       globalThis.SparkMeeting?.busyChanged();
       if(section.isConnected){
@@ -5254,6 +5308,7 @@ function renderMeetingOpinions(pane,topicId,week){
       if(!section.isConnected&&sameSessionIdentity(session,state?.session)){
         toast('项目 #'+topicId+' 的意见尚未确认提交。请回到该项目刷新核对，草稿已保留。',true);
       }
+      if(error.sessionChanged||[401,403,409].includes(error.status))reader?.failed(error);
       if(error.status===409){
         conflict=error.message+(error.message.includes('刷新意见')?'':' 请先点「刷新意见」核对后再提交。');
         setStatus();
@@ -5856,90 +5911,171 @@ function clearAIKeyInputs(){
   $('#personalKey').value='';
 }
 window.addEventListener('pagehide',clearAIKeyInputs);
-function setAIModelChoices(personal){
-  const prefix=personal?'#personal':'#setting';
-  const provider=$(prefix+'Provider').value;
-  const models=AI_MODELS[provider]||AI_MODELS.siliconflow;
-  const saved=personal?state.personal_ai:state.ai;
-  const sameProvider=saved?.provider===provider;
-  $(prefix+'Key').value='';
-  $(personal?'#personalModels':'#sharedModels').replaceChildren(...models.map(name=>new Option(name,name)));
-  const preferred=sameProvider?saved.model:state.ai?.provider===provider?state.ai.model:'';
-  $(prefix+'Model').value=preferred||models[0];
-  if(personal){
-    $('#personalKey').placeholder=sameProvider&&saved.has_key?'已保存，留空保留个人 Key':'请输入自己的 API Key';
-  }
+function aiSettingsForm(personal){
+  const field=name=>$((personal?'#personal':'#setting')+name);
+  return {
+    personal,scope:personal?'personal':'shared',label:personal?'个人':'共用',
+    allowed:(personal?state?.can_manage_personal_ai:state?.can_manage_ai_settings)===true,
+    saved:(personal?state?.personal_ai:state?.ai)||{},
+    provider:field('Provider'),model:field('Model'),key:field('Key'),
+    endpoint:field('Endpoint'),url:field('BaseUrl'),
+    test:field('Test'),status:field('TestStatus'),
+    save:$(personal?'#savePersonalAI':'#saveSettings')
+  };
 }
-$('#settingProvider').onchange=()=>setAIModelChoices(false);
-$('#personalProvider').onchange=()=>setAIModelChoices(true);
+function sameAIEndpoint(form){
+  return form.saved.provider===form.provider.value&&(form.saved.base_url||'')===form.url.value.trim();
+}
+function savedAISelected(form){
+  return sameAIEndpoint(form)&&form.saved.model===form.model.value.trim()&&!form.key.value&&
+    (!form.personal||form.saved.enabled===$('#personalEnabled').checked);
+}
+function updateAIConnection(form){
+  const {personal,allowed,saved,key,test,status}=form;
+  const reusable=saved.has_key&&sameAIEndpoint(form);
+  key.placeholder=personal?(reusable?'已保存，留空保留个人 Key':'请输入自己的 API Key'):
+    (!reusable&&!form.endpoint.hidden?'更换地址或协议须填写对应的共用 Key':'留空保留该服务商已有的 Key');
+  test.hidden=status.hidden=!allowed||!hasAIProviders();
+  const ready=saved.has_key&&!saved.unavailable&&(!personal||saved.enabled)&&savedAISelected(form);
+  test.disabled=test.hidden||!ready||!!test.dataset.busy||form.save.disabled;
+  status.classList.remove('aiError');
+  status.textContent=test.hidden?'':!ready?(personal?'请先启用并保存个人配置，再测试连接。':'请先保存共用配置，再测试连接。'):
+    test.dataset.busy?'正在测试连接…':'仅用已保存配置发送固定短句，不含项目材料，可能产生费用。';
+}
+function setAIModelChoices(form){
+  const {personal,saved,provider,key,endpoint,url,model}=form;
+  const item=aiProvider(provider.value),models=item?.models||[];
+  const same=saved.provider===provider.value;
+  key.value='';
+  endpoint.hidden=!form.allowed||!item?.custom;
+  url.value=item?.custom&&same?saved.base_url||'':'';
+  url.disabled=endpoint.hidden;
+  $(personal?'#personalModels':'#sharedModels').replaceChildren(...models.map(name=>new Option(name,name)));
+  const preferred=same?saved.model:!item?.custom&&state.ai?.provider===provider.value?state.ai.model:'';
+  model.value=preferred||models[0]||'';
+  updateAIConnection(form);
+}
 function renderAISettingsAccess(){
-  const allowed=state.can_manage_ai_settings===true,team=state.config.team_mode;
+  const team=state.config.team_mode,allowed=state.can_manage_ai_settings===true;
   $('#aiSettingsTitle').textContent=team?'共用 AI 服务':'AI 服务';
   $('#saveSettings').textContent=team?'保存共用设置':'保存 AI 设置';
   $('#aiSettingsWrite').hidden=!allowed;
-  for(const id of ['#settingProvider','#settingModel','#settingKey','#saveSettings'])$(id).disabled=!allowed;
-  $('#settingProvider').value=state.ai?.provider||'siliconflow';
-  setAIModelChoices(false);
   $('#aiSettingsHint').textContent=allowed
     ?(team?'联络员和三位表决委员都可修改。保存后影响使用共用配置的成员和后台自动任务。':'')
     :'当前账号无权修改共用 AI 设置。';
-
   const own=state.can_manage_personal_ai===true,personal=own?state.personal_ai:null;
   $('#personalAISettings').hidden=!own;
-  for(const item of $$('#personalAISettings input, #personalAISettings select, #personalAISettings button'))item.disabled=!own;
+  $('#personalEnabled').disabled=!own;
   $('#personalEnabled').checked=!!personal?.enabled;
-  $('#personalProvider').value=personal?.provider||state.ai?.provider||'siliconflow';
-  $('#personalModel').value='';
-  $('#personalKey').value='';
+  $('#clearPersonalAI').disabled=!personal?.has_key&&!personal?.unavailable;
+  for(const form of [aiSettingsForm(false),aiSettingsForm(true)]){
+    for(const field of [form.provider,form.model,form.key,form.save])field.disabled=!form.allowed;
+    const catalog=aiProviders();
+    form.provider.replaceChildren(...catalog.map(item=>new Option(item.label,item.id)));
+    const preferred=form.saved.provider||state.ai?.provider||'siliconflow';
+    form.provider.value=aiProvider(preferred)?preferred:catalog[0].id;
+    setAIModelChoices(form);
+  }
   $('#effectiveAIStatus').textContent='';
   if(isGuest()){
     $('#draftModel').replaceChildren();
     delete $('#draftModel').dataset.aiDefault;
     $('#draftAIScope').textContent='';
+    $('#weeklyAIStatus').textContent='';
   }
   if(!own)return;
-  setAIModelChoices(true);
-  $('#clearPersonalAI').disabled=!personal?.has_key&&!personal?.unavailable;
   const ai=effectiveAI(),status=$('#effectiveAIStatus');
   status.classList.toggle('aiError',!!ai.unavailable);
-  status.textContent=ai.unavailable?'个人配置无法读取，AI 调用已暂停。请重新填写并保存，或清除个人设置以使用共用配置。':
-    ['当前使用'+(ai.scope==='personal'?'个人配置':'共用配置'),ai.provider==='kimi'?'Kimi':'Silicon Flow',
-      ai.model,ai.has_key?'密钥已配置':'尚未配置密钥'].join(' · ');
+  status.textContent=ai.unavailable&&ai.scope==='personal'?
+    '个人配置无法读取，AI 调用已暂停。请重新填写并保存，或清除个人设置以使用共用配置。':
+    '当前使用'+aiSummary(ai);
 }
-async function savePersonalAI(clear){
-  if(!state?.can_manage_personal_ai)return;
-  if(clear&&!confirm('确定清除我的个人模型和密钥并恢复使用共用配置？'))return;
-  const data=clear?{clear:true}:{
-    provider:$('#personalProvider').value,model:$('#personalModel').value.trim(),
-    enabled:$('#personalEnabled').checked,api_key:$('#personalKey').value.trim()
-  };
-  $('#personalKey').value='';
-  $('#savePersonalAI').disabled=$('#clearPersonalAI').disabled=true;
+async function testAIConnection(form){
+  const {test,status,scope,label,saved}=form;
+  if(!form.allowed||test.disabled||!savedAISelected(form))return;
+  if(!confirm('测试已保存的'+aiLabel({...saved,scope})+' · '+saved.model+
+      '？仅发送固定短句，不含项目材料，可能产生费用。'))return;
+  const current=captureReadSession();
+  test.dataset.busy='1';
+  updateAIConnection(form);
+  let result,failed=false;
   try{
-    await api('/api/settings/ai/personal',{method:'POST',body:JSON.stringify(data)});
-    await load();
-    toast(clear?'个人 AI 设置已清除':'个人 AI 设置已保存');
-  }catch(e){toast(e.message,true)}
+    const reply=await api('/api/ai/test-connection',{method:'POST',body:JSON.stringify({scope})},false);
+    if(!reply.ok||reply.provider!==saved.provider||reply.model!==saved.model||reply.scope!==scope)
+      throw new Error('测试结果与当前配置不符，请刷新后核对。');
+    result=label+'连接成功 · '+reply.model+' · '+reply.elapsed_ms+' 毫秒';
+  }catch(error){failed=true;result=error.message}
   finally{
-    $('#savePersonalAI').disabled=!state?.can_manage_personal_ai;
-    $('#clearPersonalAI').disabled=!state?.can_manage_personal_ai||(!state.personal_ai?.has_key&&!state.personal_ai?.unavailable);
+    delete test.dataset.busy;
+    updateAIConnection(aiSettingsForm(form.personal));
+    if(current()&&savedAISelected(form)){
+      status.classList.toggle('aiError',failed);
+      status.textContent=result;
+    }
   }
 }
-$('#savePersonalAI').onclick=()=>savePersonalAI(false);
-$('#clearPersonalAI').onclick=()=>savePersonalAI(true);
-$("#saveSettings").onclick=async()=>{
-  if(!state?.can_manage_ai_settings)return;
-  const button=$('#saveSettings');
-  const data={provider:$('#settingProvider').value,model:$('#settingModel').value,api_key:$('#settingKey').value};
-  $('#settingKey').value='';
-  button.disabled=true;
+function aiSavePayload(form){
+  const {personal,saved,label}=form;
+  const provider=form.provider.value,model=form.model.value.trim(),api_key=form.key.value.trim();
+  const item=aiProvider(provider),data={provider,model,api_key};
+  if(personal){
+    data.enabled=$('#personalEnabled').checked;
+    if(!data.enabled&&saved.enabled&&saved.has_key){
+      if((api_key||!sameAIEndpoint(form)||model!==saved.model)&&
+          !confirm('停用后将恢复共用配置。本次输入不会保存，仍保留之前的个人设置。继续停用？'))return;
+      return {provider:saved.provider,model:saved.model,enabled:false,api_key:'',
+        ...(saved.base_url?{base_url:saved.base_url}:{})};
+    }
+  }
+  if(!item||!model)throw new Error('请先选择服务商并填写模型 ID。');
+  if(item.custom){
+    data.base_url=form.url.value.trim();
+    let url;
+    try{url=new URL(data.base_url)}catch{}
+    if(!url||url.protocol!=='https:'||url.port||url.username||url.password||/[?#]/.test(data.base_url))
+      throw new Error('请填写可信的公网 HTTPS 根地址，不含凭证、查询参数或片段。');
+  }
+  if(!api_key&&(personal||item.custom)&&(!sameAIEndpoint(form)||!saved.has_key))
+    throw new Error('首次配置或更换服务商、协议、地址时须填写对应的'+label+' API Key。');
+  if(item.custom&&!confirm('确认将'+label+' AI 服务设为 '+item.label+' · '+data.base_url+
+      '？该服务会收到密钥及 AI 处理的内部材料。'+(personal?'':'此设置影响使用共用配置的成员和后台任务。')))return;
+  return data;
+}
+async function saveAISettings(form,clear=false){
+  const {personal,save,key}=form;
+  if(!form.allowed||save.disabled)return;
+  if(clear&&!confirm('确定清除我的个人模型和密钥并恢复使用共用配置？'))return;
+  let data;
+  try{data=clear?{clear:true}:aiSavePayload(form)}
+  catch(error){toast(error.message,true);return}
+  if(!data)return;
+  key.value='';
+  save.disabled=true;
+  if(personal)$('#clearPersonalAI').disabled=true;
+  updateAIConnection(form);
   try{
-    await api('/api/settings/ai',{method:'POST',body:JSON.stringify(data)});
+    await api(personal?'/api/settings/ai/personal':'/api/settings/ai',{method:'POST',body:JSON.stringify(data)});
     await load();
-    toast('AI 设置已保存');
+    toast(clear?'个人 AI 设置已清除':personal?'个人 AI 设置已保存':'AI 设置已保存');
   }catch(e){toast(e.message,true)}
-  finally{button.disabled=!state?.can_manage_ai_settings}
-};
+  finally{
+    const fresh=aiSettingsForm(personal);
+    save.disabled=!fresh.allowed;
+    if(personal)$('#clearPersonalAI').disabled=!fresh.allowed||(!fresh.saved.has_key&&!fresh.saved.unavailable);
+    updateAIConnection(fresh);
+  }
+}
+for(const personal of [false,true]){
+  const form=aiSettingsForm(personal);
+  const update=()=>updateAIConnection(aiSettingsForm(personal));
+  form.provider.onchange=()=>setAIModelChoices(aiSettingsForm(personal));
+  form.url.oninput=()=>{form.key.value='';update()};
+  form.model.oninput=form.key.oninput=update;
+  if(personal)$('#personalEnabled').onchange=update;
+  form.test.onclick=()=>testAIConnection(aiSettingsForm(personal));
+  form.save.onclick=()=>saveAISettings(aiSettingsForm(personal));
+}
+$('#clearPersonalAI').onclick=()=>saveAISettings(aiSettingsForm(true),true);
 $("#saveLocalSettings").onclick=async()=>{try{const v=await api('/api/settings/local',{method:'POST',body:JSON.stringify({team_mode:$("#settingTeamMode").checked})});await load();$("#localSettingsHint").textContent=v.restart_required?'团队模式已保存，重启本地服务后生效':'设置已保存';toast('开关已保存'+(v.restart_required?'（团队模式需重启服务生效）':''))}catch(e){toast(e.message,true)}};
 $("#saveForumSettings").onclick=async()=>{try{if(state.config?.team_mode)throw new Error('团队模式请联系管理员绑定论坛账号');const username=$("#settingTalkUsername").value.trim();if(!username)throw new Error('请填写 Talk 用户名');await api('/api/settings/forum',{method:'POST',body:JSON.stringify({talk_username:username})});await load();toast('Talk 用户名已保存')}catch(e){toast(e.message,true)}};
 document.addEventListener('click',async e=>{
@@ -7786,7 +7922,7 @@ const SparkEdits=window.SparkEdits=(()=>{
 })();
 let leavingWorkbench=false;
 window.addEventListener('beforeunload',event=>{
-  if(!leavingWorkbench&&(SparkEdits.hasUnsaved()||OpinionDrafts.any())){event.preventDefault();event.returnValue=''}
+  if(!leavingWorkbench&&(SparkEdits.hasUnsaved()||OpinionDrafts.any()||window.SparkReferences?.any())){event.preventDefault();event.returnValue=''}
 });
 
 document.addEventListener('keydown',e=>{

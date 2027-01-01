@@ -191,6 +191,9 @@
     window.SparkCalendar?.minutesSchedule?.();
     const list=$('#meetingList');list.replaceChildren();
     $('#weeklyPanel').hidden=!week;
+    const aiStatus=$('#weeklyAIStatus');
+    aiStatus.hidden=!week||!canDraftMinutes()||!hasAIProviders();
+    aiStatus.textContent=aiStatus.hidden?'':'起草使用'+aiSummary(effectiveAI());
     const tools=$('#weeklyPanel .week-tools');
     if(exportButton.parentElement!==tools)copyButton.after(exportButton);
     if(!week){
@@ -397,6 +400,10 @@
       toast('另有起草任务进行中，请稍后再试。');return;
     }
     const week=currentWeek(),options=draftGenerationOptions();
+    // A temporary model chosen in the single-post editor must not override
+    // the saved configuration for the weekly batch.
+    delete options.provider;
+    delete options.model;
     const rows=week.rows.filter(row=>eligible(row)&&selected.get(row.key)===row.revision);
     if(!rows.length)return;
     busy=meetingDraftBusy=true;window.SparkEdits?.sync();renderMeetingDraftPlan();
