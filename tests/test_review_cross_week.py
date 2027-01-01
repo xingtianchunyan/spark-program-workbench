@@ -144,3 +144,47 @@ class IndependentHistory(unittest.TestCase):
             state["subjects"]["23/milestone"].pop("origin_week")
             review_calendar.put(conn, review_matters._key(matters.NEXT, TOPIC), state)
         self.assertFalse(m.f.call(B, url + "&subject=23/milestone")["cross_week"]["available"])
+
+
+class PilotCarryReferences(unittest.TestCase):
+    def test_quoting_a_new_floor_does_not_confirm_an_inherited_vote(self):
+        from test_review_references import link, select
+
+        replay = PreviousWeek()
+        self.addCleanup(replay.doCleanups)
+        replay.setUp()
+        replay.observe(FIRST, 22)
+        for voter in prior.VOTERS:
+            replay.p.submit(voter, "模拟评审", week=FIRST, decision="拒绝")
+        original = replay.p.view(week=FIRST)["items"]
+        replay.observe(NEXT, 23)
+        member = prior.cell.ZZ
+        path = URL + "&week=" + NEXT + "&compare=previous&floor=23"
+        page = replay.f.call(member, path)
+        self.assertTrue(page["cross_week"]["available"])
+        replay.p.submit(member, "只补一句并引用", **link(page, select(page)))
+        replay.p.pending(prior.VOTERS)
+        self.assertTrue(replay.p.view(member)["carried_confirmation_required"])
+        self.assertFalse(replay.p.resolutions())
+        opened = replay.f.call(member, path)
+        row, = opened["reference_reviews"]
+        self.assertEqual(row["username"], member)
+        self.assertEqual(row["references"][0]["floor"], 23)
+
+        # A legacy form that resubmits the preselected choice may neither
+        # confirm the carried vote nor erase its linked passage.
+        replay.p.submit(member, "旧页携带原选项并清除引用", decision="拒绝", code=409, **link(opened))
+        self.assertEqual(replay.f.call(member, path)["reference_reviews"], [row])
+        replay.p.pending(prior.VOTERS)
+        replay.p.submit(member, "本人主动复核", decision="拒绝", confirm_carried=True)
+        self.assertEqual(replay.p.view(week=FIRST)["items"], original)
+        updated, = replay.f.call(member, path)["reference_reviews"]
+        self.assertNotEqual(row["id"], updated["id"])
+        # A fresh opinion revision gets its own relationship ID but keeps
+        # the same source coordinates, text, visibility and version.
+        earlier, = row["references"]
+        latest, = updated["references"]
+        self.assertNotEqual(earlier.pop("relationship_id"), latest.pop("relationship_id"))
+        self.assertEqual(earlier, latest)
+        replay.p.pending([who for who in prior.VOTERS if who != member])
+        self.assertFalse(replay.p.resolutions())

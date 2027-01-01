@@ -380,8 +380,38 @@ class DraftSafetyUI(unittest.TestCase):
         self.p.locator(".mi-opinion-receipt").filter(has_text="→ 通过").wait_for()
         self.assertEqual(self.ui.posts.pop()["decision"], "通过")
 
+    def test_carried_note_only_and_explicit_reconfirmation_use_distinct_requests(self):
+        self.ui.view.update(carried_confirmation_required=True)
+        self.carried()
+        self.ui.note.fill("本期仅更新留言")
+        self.ui.save.click()
+        self.p.locator(".mi-opinion-receipt").wait_for()
+        note, = self.ui.posts
+        self.assertEqual(note["note"], "本期仅更新留言")
+        self.assertFalse({"decision", "confirm_carried", "budget", "review_scene"} & note.keys())
+        self.assertEqual(self.ui.save.inner_text(), "本周继续「待定」")
+        with self.p.expect_request("**/api/meeting-items/opinions") as req:
+            self.ui.save.click()
+        body = req.value.post_data_json
+        self.assertEqual(body["decision"], "待定")
+        self.assertIs(body["confirm_carried"], True)
+
+    def test_only_confirmed_withdrawal_supersedes_a_carried_vote(self):
+        self.ui.view.update(carried_confirmation_required=True)
+        self.carried()
+        self.ui.ballot("待定").click()
+        self.ui.save.click()
+        warning = self.p.locator(".mi-withdraw-dialog")
+        warning.wait_for()
+        self.assertFalse(self.ui.posts)
+        warning.get_by_text("撤票并留言", exact=True).click()
+        self.p.locator(".mi-opinion-receipt").wait_for()
+        body, = self.ui.posts
+        self.assertEqual(body["decision"], "")
+        self.assertIs(body["confirm_carried"], True)
+
     def test_a_changed_inherited_vote_cannot_be_reconfirmed_by_a_note(self):
-        self.ui.view.update(warning="预审材料已有变化")
+        self.ui.view.update(warning="预审材料已有变化", carried_confirmation_required=True)
         self.carried()
         self.assertIn("重新表态", self.p.locator(".mi-current-vote").inner_text())
         self.assertIn("需重新表态", self.p.locator(".mi-editor-meta").first.inner_text())
@@ -393,6 +423,7 @@ class DraftSafetyUI(unittest.TestCase):
         self.ui.save.click()
         self.p.locator(".mi-opinion-receipt").wait_for()
         self.assertEqual(self.ui.posts[0]["decision"], "待定")
+        self.assertIs(self.ui.posts[0]["confirm_carried"], True)
 
     def test_live_meeting_requires_an_explicit_vote_even_without_a_material_warning(self):
         self.p.evaluate("()=>{SparkMeeting.joinedHere=()=>true}")

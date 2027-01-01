@@ -83,7 +83,7 @@ class BallotProvenance(unittest.TestCase):
         self.sync(NEXT, 23)
         self.pending(VOTERS)
         for i, voter in enumerate(VOTERS):
-            self.submit(voter, "本人已复核", decision="拒绝")
+            self.submit(voter, "本人已复核", decision="拒绝", confirm_carried=True)
             self.pending(VOTERS[i+1:])
         self.assertEqual(self.view(week=FIRST)["items"], prior)
         self.assertFalse(self.f.store.query("SELECT * FROM sync_jobs"))
@@ -95,9 +95,9 @@ class BallotProvenance(unittest.TestCase):
         self.assertEqual(self.resolutions(), [])
         self.sync(NEXT, 22)
         self.assertEqual(self.resolutions(), [])
-        self.submit(cell.ZZ, "材料不全", decision="拒绝")
+        self.submit(cell.ZZ, "材料不全", decision="拒绝", confirm_carried=True)
         self.assertEqual(self.resolutions(), [])
-        self.submit(cell.HANS, "目标不清晰", decision="拒绝")
+        self.submit(cell.HANS, "目标不清晰", decision="拒绝", confirm_carried=True)
         self.assertEqual(self.resolutions(), ["拒绝"])
         self.assertEqual(self.view(week=FIRST)["items"], prior)
 
@@ -132,7 +132,7 @@ class BallotProvenance(unittest.TestCase):
 
     def test_explicit_withdrawal_is_not_a_note_or_reconfirmation(self):
         self.carried(23)
-        withdrawn = self.submit(cell.ZZ, "暂不表态", decision="")
+        withdrawn = self.submit(cell.ZZ, "暂不表态", decision="", confirm_carried=True)
         own, = [r for r in withdrawn["items"] if r["username"] == cell.ZZ]
         self.assertFalse(own.get("origin_week"))
         self.assertEqual(own["decision"], "")
