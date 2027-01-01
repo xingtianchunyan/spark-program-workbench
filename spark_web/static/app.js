@@ -4348,6 +4348,8 @@ function renderMeetingOpinions(pane,topicId,week){
   const stale=()=>moved()||editBase.material!==saved.material||Boolean(editBase.requiresVote)!==Boolean(saved.requiresVote);
   const sameVote=(a,b)=>a.decision===b.decision&&a.budget===b.budget&&a.basis===b.basis;
   const matchesSaved=edit=>edit.note.trim()===saved.note.trim()&&sameVote(edit,saved);
+  let checkPending=false;
+  const needsMaterials=value=>value.suspended||value.materials?.pending===true||checkPending;
   // The server keeps the effective vote, inherited or not, on a note-only update.
   const sameBallot=()=>!requiresVote&&(!canVote||sameVote(saved,{
     decision:ownDecision,budget:proposed(),basis:proposed()?partial?.basis()||'':''
@@ -4459,7 +4461,7 @@ function renderMeetingOpinions(pane,topicId,week){
     reload.disabled=busy;editor.disabled=busy||!loaded||context.closed;
     editor.readOnly=Boolean(context.period_closed||unknown);
     sceneControls?.(editor.disabled);
-    const blocked=Boolean(conflict)||stale()||context.materials?.pending===true||context.suspended||editor.readOnly;
+    const blocked=Boolean(conflict)||stale()||needsMaterials(context)||editor.readOnly;
     restart.disabled=busy||!loaded||blocked;
     comparison.hidden=!stale()||Boolean(conflict);
     keep.hidden=editBase.scene!==saved.scene;
@@ -4586,9 +4588,9 @@ function renderMeetingOpinions(pane,topicId,week){
           sameSessionIdentity(session,state.session)&&!globalThis.SparkMeeting?.locked();
         // Pending materials block submission. A draft that is already safe in
         // this tab must not also block the check that unlocks the editor.
-        const keepDraft=legacy||value.suspended||value.materials?.pending;
+        const keepDraft=()=>legacy||needsMaterials(value)||Boolean(conflict);
         const editing=()=>!OpinionDrafts.stored()||globalThis.SparkVoice?.busy()||
-          (meetingOpinionEdits.has(key)?!keepDraft||!stored:editor.value!==saved.note)||
+          (meetingOpinionEdits.has(key)?!keepDraft()||!stored:editor.value!==saved.note)||
           section.querySelector('.sv-polish:disabled,.sv-result:not([hidden])')||
           section.ownerDocument.querySelector('.mi-matter-dialog[open]');
         const action=(label,adopt)=>{
@@ -4633,6 +4635,11 @@ function renderMeetingOpinions(pane,topicId,week){
         }
       }
       box.append(line);
+    }
+    if(value.execution?.reminder_conflict){
+      const hint=doc.createElement('p');hint.className='wm-hint';
+      hint.textContent=value.execution.reminder_conflict;
+      box.append(hint);
     }
     if(value.period_closed||value.suspended){
       const hint=doc.createElement('p');hint.className='wm-hint';
@@ -4948,6 +4955,11 @@ function renderMeetingOpinions(pane,topicId,week){
     const quick=['pending','in_progress'].includes(value.bucket);
     section.querySelector('h3').textContent=quick?'委员会快速评审':'委员会会前意见';
     showHistory(value);
+    // Reloading opinions alone does not adopt a preview. Keep only the hold
+    // for this editor and basis, never the preview text or its approval token.
+    checkPending=value.topic_check?value.topic_check.outcome==='review':
+      checkPending&&value.username===context.username&&value.number===context.number&&
+      value.materials?.basis_floor===context.materials?.basis_floor&&value.materials?.version===context.materials?.version;
     context=value;restart.hidden=value.period_closed||!value.can_restart||globalThis.SparkMeeting?.locked();
     const weekLine=section.querySelector('.mi-opinion-week');
     weekLine.replaceChildren();
@@ -5012,7 +5024,7 @@ function renderMeetingOpinions(pane,topicId,week){
     jump.lastChild.hidden=!others;
     jump.lastChild.textContent='其他事项 · '+others+(globalThis.SparkMeeting?.locked()?'（会后评审）':'');
     const current=section.querySelector('.mi-current-vote');
-    const pendingMaterials=value.suspended||value.materials?.pending;
+    const pendingMaterials=needsMaterials(value);
     const mustReview=requiresVote||own?.needs_review;
     current.textContent=unknown?'暂不支持此评审场景，请刷新后核对。':
       pendingMaterials&&!value.period_closed&&!value.closed?
