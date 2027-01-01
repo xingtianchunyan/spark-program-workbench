@@ -26,7 +26,7 @@ CASES = [
     ("Dawn · 日常跟进", "progress", "提醒更新", "", "进度更新：已完成原型设计。", "请更新原型进度和下一步计划。"),
 ]
 GET = frozenset("""
-    workbench business-records live-meeting meeting-items meeting-items/opinions
+    workbench business-records live-meeting meeting-items meeting-items/opinions meeting-items/focus
     meeting-items/pre-review weekly-minutes/brief forum-weekly drafts drafts/item
     review-phrases execution-settings templates
 """.split())
