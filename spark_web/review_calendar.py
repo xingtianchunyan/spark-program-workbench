@@ -42,6 +42,27 @@ def live_week(conn, fallback):
     return row[0] if row else fallback
 
 
+def _cutoff(week, row):
+    """An exclusive Beijing deadline. Only cancelled meetings are timed."""
+    if row.get("status") != "cancelled":
+        return None
+    if row.get("window"):
+        end = datetime.fromisoformat(row["window"]["end"]) + timedelta(minutes=1)
+    else:
+        # A postponed meeting can itself be cancelled after the original
+        # Wednesday. Never record a closure predating that cancellation.
+        start = max(week, meeting_agenda.week_start(row["cancelled_at"])) if row.get("cancelled_at") else week
+        end = datetime.fromisoformat(start) + timedelta(days=7)
+    return end.replace(tzinfo=ZONE)
+
+
+def _now(stamp):
+    value = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        raise ValueError("评审时间缺少时区")
+    return value.astimezone(ZONE)
+
+
 def closed_for(row, topic=None):
     """Ending live discussion can explicitly defer selected agenda topics.
 
@@ -54,17 +75,57 @@ def closed_for(row, topic=None):
 
 
 def assert_open(conn, week, now=None, *, topic=None):
-    """Use the pilot's explicit close. A cancelled meeting can still collect votes."""
-    if closed_for(get(conn, EVENT + week), topic):
+    """A timer is not a write barrier. Check again under the writer's lock."""
+    row = get(conn, EVENT + week)
+    end = _cutoff(week, row)
+    if closed_for(row, topic) or (now and end and _now(now) >= end):
         raise ReviewConflict("本期评审已结束，请保留输入，到新一期核对未完成事项")
+
+
+def _due(conn, now):
+    # Old untagged cancellations are eligible only during the adjacent week.
+    # A newly scheduled one can be recovered even after a longer outage.
+    stamp = _now(now)
+    previous = earlier(meeting_agenda.week_start(now))
+    live = live_week(conn, "")
+    for key, raw in conn.execute("SELECT key,value FROM meta WHERE key GLOB 'committee_event:*' ORDER BY key"):
+        week, row = key[len(EVENT):], json.loads(raw)
+        if week == live or (week < previous and not row.get("auto_close")):
+            continue
+        end = _cutoff(week, row)
+        if end and stamp >= end:
+            yield week, end
+
+
+def close_due(store, now, read):
+    """Commit once per period, including after a restart without a web client.
+
+    Computing the preview and writing the event share the same snapshot.
+    There is no meeting confirmation, publication, payment or vote write here.
+    """
+    with store.read_snapshot() as conn:
+        if not next(_due(conn, now), None):
+            return []
+    closed = []
+    with store.transaction() as conn:
+        for week, end in list(_due(conn, now)):
+            work = check_work(conn, week, read(connection=conn))
+            finish(conn, week, end.isoformat(), work["keep"], automatic=True)
+            store.audit_in(conn, "scheduler", "meeting_calendar_auto_finish", week,
+                           dict(week=week, deadline=end.isoformat(), processed_at=now,
+                                keep=work["keep"], work_version=work["work_version"]))
+            closed.append(week)
+    return closed
 
 
 def event(conn, week, rule=None):
     rule = rule or get(conn, RULE) or DEFAULTS
     data = get(conn, EVENT + week)
     when = data.get("override") or data.get("scheduled") or planned(week, rule)
+    cutoff = _cutoff(week, data)
     return dict(week=week, end=str(date.fromisoformat(week)+timedelta(days=6)),
                 planned=when, status=data.get("status", "scheduled"),
+                auto_finish_at=cutoff.isoformat() if cutoff else "", auto_finished=bool(data.get("auto_finished")),
                 changed=bool(data.get("override")), started_at=data.get("started_at", ""),
                 finished_at=data.get("finished_at", ""), window=data.get("window"), revision=checksum([week, rule, data]))
 
@@ -139,7 +200,7 @@ def _suspended(conn, week):
             if review_materials.suspended(conn, topic, week)}
 
 
-def finish(conn, week, at, keep):
+def finish(conn, week, at, keep, *, automatic=False):
     from . import review_matters
     data = get(conn, EVENT+week)
     if data.get("status") == "finished":
@@ -151,7 +212,8 @@ def finish(conn, week, at, keep):
     pending = retained | review_matters.unfinished(conn, week) | suspended
     if data.get("started_at") and not data.get("cancelled_at"):
         data["deferred_topics"] = sorted(retained)
-    data.update(status="finished", finished_at=at, keep=sorted(pending), suspended=sorted(suspended))
+    data.update(status="finished", finished_at=at, keep=sorted(pending), suspended=sorted(suspended),
+                auto_finished=automatic)
     review_matters.freeze(conn, week, data)
     put(conn, EVENT+week, data)
 
@@ -191,7 +253,7 @@ def change(conn, week, data, at, *, keep=()):
         row.update(override=override, status="scheduled")
     elif action == "cancel":
         row.setdefault("scheduled", selected["planned"])
-        row.update(status="cancelled", cancelled_at=at)
+        row.update(status="cancelled", cancelled_at=at, auto_close=True)
     elif action == "restore":
         for key in ("status", "scheduled", "override", "cancelled_at", "window", "window_actor", "auto_close"):
             row.pop(key, None)
