@@ -17,7 +17,7 @@ def project(events, items, active, marks):
     for event in events:
         floor = event["floor"]
         item = active.get(floor)
-        if (not item or item["status"] != "open" or item["kind"] != "question"
+        if (not item or item.get("change_type") == "clarify" or item["status"] != "open" or item["kind"] != "question"
                 or item["matters"] != {"question": "open"} or not event.get("applicant")
                 or event.get("flags") != ["question"] or not event.get("digest")):
             continue
@@ -31,7 +31,7 @@ def project(events, items, active, marks):
 def controls(conn, topic, week, execution, subjects, floors):
     """Only expose current, evidenced automatic questions. Preserve manual subjects."""
     candidates = {int(r["floor"]): r for r in execution.get("review_items", ())
-                  if (r.get("status") == "open" and r.get("kind") == "question"
+                  if (r.get("status") == "open" and r.get("kind") == "question" and r.get("change_type") != "clarify"
                       and r.get("matters") == {"question": "open"})
                   or (r.get("status") == "reference" and r.get("resolution") == DISMISSED)}
     if not candidates:
