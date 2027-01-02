@@ -385,7 +385,7 @@ window.SparkReferences=(()=>{
       if(!active()||!s?.rangeCount||s.isCollapsed)return hide();
       const range=chosen=s.getRangeAt(0).cloneRange();
       const within=node=>(node.nodeType===1?node:node.parentElement)?.closest('.mi-reader-text');
-      const body=within(range.startContainer),post=sources.get(body);
+      const body=within(range.startContainer),source=sources.get(body),post=source?.post;
       if(!post)return sources.has(within(range.endContainer))?refuse():hide();
       if(!body.contains(range.endContainer)){
         // A triple click, or a drag that ends below the text, runs past its end.
@@ -396,10 +396,10 @@ window.SparkReferences=(()=>{
       }
       const before=range.cloneRange();
       before.selectNodeContents(body);before.setEnd(range.startContainer,range.startOffset);
-      const start=before.toString().length,shown=postText(post);
+      const from=before.toString().length,start=source.at+from,shown=postText(post);
       let text=range.toString();
       // The mark at the end of a shortened post is not part of it.
-      if(body.hasAttribute('data-shortened')&&text.endsWith('…')&&start+text.length===body.textContent.length)
+      if(body.hasAttribute('data-shortened')&&text.endsWith('…')&&from+text.length===body.textContent.length)
         text=text.slice(0,-1);
       const end=start+text.length;
       if(!text.trim()||!shown.startsWith(text,start))return hide();
@@ -436,9 +436,10 @@ window.SparkReferences=(()=>{
       dialog.onclose=event=>event.currentTarget.remove();
       dialog.showModal();area.focus();area.setSelectionRange(0,0);area.scrollTop=0;
     }
-    function source(body,post,line){
+    // A part of a post is shown from its own start.
+    function source(body,post,line,at=0){
       if(post.restricted||post.partial||!post.text||!post.username||!hash(post.revision)||!post.post_id)return;
-      sources.set(body,post);
+      sources.set(body,{post,at});
       if(line)action(line,'mi-read-link mi-ref-select','选段',()=>keyboard(post));
     }
     function patch(){
