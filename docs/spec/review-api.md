@@ -76,6 +76,18 @@
 
 **展示跨周结果前**，还要核对 `cross_week.subject` 与 `personal.subject` 相同、材料没有过期、结束周匹配查询周且晚于起始周。两端版本均是整帖的 64 位小写十六进制标识，三组楼层都应为正整数数组。顶层 `available` 只说明有正文可读。校验失败时显示不可比。仅首次对照请求出现 400 且阅读器和原会话仍有效时，才会去掉比较参数重读。见[组件校验](../../spark_web/static/review_compare.js)和[阅读器请求](../../spark_web/static/review_reader.js)。
 
+### 后续发言与原申请的关系
+
+原生评审接口的 `execution.review_items[]` 按楼层返回。新增的关联字段均可缺省，楼号为字符串，旧快照缺少字段时仍须核对原文。固定版委员会接口、扩展与 MCP 沿用各自的字段白名单。
+
+| 读到的字段 | 如何核对 |
+| --- | --- |
+| `change_type=supplement` 或 `replace` | `origin_floor` 指向上一次依据。前者是关联补件，后者是请款更正。沿原楼逐次回查，不把最近一楼当作整项交付 |
+| `replaced_by.payment` 或 `replaced_by.review` | 对应事项已转到给定楼层。同楼其余事项看各自的 `matters` 状态。这里的 `handled` 只表示旧事项不再办理，不能据此判断已批准或已付款 |
+| `change_type=clarify` 或原楼的 `pending_change` | 前者是待澄清的发言，后者指向该楼。不能拿其中数字计算新请款。原文明确后重新采集和核对 |
+
+计票读 `matters.items[].votes`。保留 `items[].needs_review` 的原话，依 `read_only` 和 `hint` 判断能否提交。新旧页面提交失效事项都返回 409。存在请款变更限制时，新拨款需明确指向可处理的请款楼层。空楼号或借用讨论楼不能通过。见[多楼回放](../../tests/test_request_changes.py)和[四身份回放](../../tests/test_review_amendments.py)。
+
 ### 会议内对照阅读的原文线索
 
 委员打开一个事项时，先核对已确认的要求和变更，再看委员发言、立项公告和首帖。直接复用 `thread` 返回的本事项、归档正文和依据。无需另外登记、填写提示或调用 AI。
