@@ -61,12 +61,21 @@ def delivery(text):
 
 
 def overview(events):
-    return {str(e["floor"]): dict(
+    impact = {str(e["floor"]): dict(
         delivery=e.get("delivery_digest"),
-        report=(e.get("report_kind") == "report" and not e.get("flags")
+        report=(e.get("report_kind") == "report" and not e.get("flags") and not e.get("amendment")
                 and not e.get("explicit_material") and (not e.get("supplement") or e.get("routine_heading", False))),
         payment="payment" in e.get("flags", ()))
         for e in events if e.get("applicant") and not e.get("courtesy")}
+
+    for event in events:
+        row = impact.get(str(event["floor"]))
+        if row and event.get("amendment"):
+            row["payment_change"] = sorted(set(event["amendment"]["targets"]) |
+                                           ({event["reply_to"]} if event.get("reply_to") else set()))
+        if row and event.get("supplement_for") and not event.get("amendment"):
+            row["supplement_for"] = str(event["supplement_for"])
+    return impact
 
 
 def requires_review(info, impact, changed):

@@ -6,7 +6,7 @@ import json
 import re
 from . import (agenda_rounds, agenda_scan, execution_context, execution_scenes,
                forum_intake, forum_refresh, meeting_agenda, review_calendar as cal,
-               review_materials, review_questions, payment_advice)
+               review_materials, review_questions, payment_advice, review_amendments)
 from .storage import ReviewConflict, checksum
 
 PREFIX = "review_matters:"
@@ -112,7 +112,16 @@ def _history(conn, topic, key, saved):
     return history
 
 
-def _digest(conn, topic, week, row, floors):
+def _hold(row, held):
+    kind = row["kind"]
+    return held.get((str(row["floor"]), "review" if kind in ("milestone", "final") else kind))
+
+
+def _digest(conn, topic, week, row, floors, *, held=None):
+    if held is None:
+        held = review_amendments.restrictions(conn, topic, week)
+    if _hold(row, held):
+        return None
     key = str(row["floor"])
     raw = floors.get(key)
     if not raw or row["kind"] not in ("milestone", "final"):
@@ -198,6 +207,7 @@ def _current(conn, week, topic, now, info, execution):
 def view(conn, topic, week, info, execution, actor, liaison, now, *, voter):
     state = _read(conn, week, topic)
     floors = _evidence(conn, topic, info)
+    held = review_amendments.restrictions(conn, topic, week, execution)
     writable = _current(conn, week, topic, now, info, execution)
     voter = voter and actor in meeting_agenda.VOTING_MEMBERS
     rows = _issued(state, execution, info)
@@ -211,7 +221,7 @@ def view(conn, topic, week, info, execution, actor, liaison, now, *, voter):
         if saved.get("merged_into"):
             saved = {}
         digest = (state["closed_digests"].get(key) if "closed_digests" in state
-                  else _digest(conn, topic, week, row, floors))
+                  else _digest(conn, topic, week, row, floors, held=held))
         opinions = _reviewers(saved, digest)
         merged = _merged(state, key)
         linked = [other for other, sibling in rows.items() if other != key
@@ -226,6 +236,8 @@ def view(conn, topic, week, info, execution, actor, liaison, now, *, voter):
                    merge_targets=[] if primary else linked, merged_reviews=merged,
                    hint="已记录对应回复，仅供查阅" if handled else "" if digest else "原材料暂不可核实，请检查楼层",
                    items=opinions)
+        if not primary and "closed_digests" not in state and _hold(row, held):
+            row["hint"] = _hold(row, held)
         if (not primary and not row["hint"] and row["kind"] in ("milestone", "final")
                 and f"{row['floor']}/payment" in rows
                 and any(r["decision"] and r["needs_review"] for r in opinions)):
@@ -436,7 +448,7 @@ def include_period(period, items, matters):
         for row in subject["items"] + subject["merged_reviews"] + subject["history"]:
             if not row.get("origin_week"):
                 participants.add(row["username"])
-                if row.get("needs_review") and row.get("decision"):
+                if row.get("needs_review") and row.get("decision") and not subject.get("read_only"):
                     pending.add(row["username"])
     period.update(period_reviewers=len(participants), pending_reviewers=sorted(pending))
 
@@ -455,12 +467,15 @@ def pending_members(conn, topic, week, info, execution, *, progress=None, by_sub
     if not state["subjects"] and not execution.get("review_items"):
         return pending
     floors = _evidence(conn, topic, info)
+    held = review_amendments.restrictions(conn, topic, week, execution)
     for key, row in _issued(state, execution, info).items():
         if row.get("primary") or row["kind"] == "question":
             continue
         if _request_status(key, execution) in ("handled", "waiting"):
             continue
-        digest = _digest(conn, topic, week, row, floors)
+        if _hold(row, held):
+            continue
+        digest = _digest(conn, topic, week, row, floors, held=held)
         saved = state["subjects"].get(key, {})
         voted = {r["username"] for r in _reviewers(saved, digest) if r["decision"] and not r["needs_review"]}
         missing = meeting_agenda.VOTING_MEMBERS - voted
