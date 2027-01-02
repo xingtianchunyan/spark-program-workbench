@@ -1,0 +1,862 @@
+{
+  "builds": {
+    "main": "98c41ffc1a994e43cf1e88b23f2d5f2f93e2d0ff",
+    "railway-pilot": "2fd261a969d71920e612d79c9a32db2355ea71b5",
+    "review-extension": "dd2854eeb7fce81c4bae4b70ceda3625268dd4c8"
+  },
+  "checks": {
+    "T01": {
+      "title": "CellCat 第 23 楼纠错，原意见可见，不转投",
+      "paths": [
+        "tests/test_cellcat_replay.py",
+        "tests/test_history_drafts.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "历史意见起草另验，勿把读到的旧意见重新计票。",
+          "source": "sec-9"
+        }
+      }
+    },
+    "T02": {
+      "title": "两人基于旧材料，一人基于新材料",
+      "paths": [
+        "tests/test_cellcat_replay.py",
+        "tests/test_week_material_baseline.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "三份可见，两人待复核，一票有效",
+          "source": "sec-9"
+        }
+      }
+    },
+    "T03": {
+      "title": "单纯致谢不重启评审",
+      "paths": [
+        "tests/test_cellcat_replay.py",
+        "tests/test_matters_replay.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "保留真实原楼",
+          "source": "sec-7"
+        }
+      }
+    },
+    "T04": {
+      "title": "同楼编辑未加楼，按影响范围复核",
+      "paths": [
+        "tests/test_delivery_impact.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "另测金额用途与分句",
+          "source": "period"
+        }
+      }
+    },
+    "T05": {
+      "title": "同楼验收和拨款互不消除",
+      "paths": [
+        "tests/test_matters_replay.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "先验收、先拨款两种顺序均需覆盖",
+          "source": "sec-13-6"
+        }
+      }
+    },
+    "T06": {
+      "title": "取消会议后继续异步评审",
+      "paths": [
+        "tests/test_review_deadlines.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "取消与结束分开",
+          "source": "period"
+        }
+      }
+    },
+    "T07": {
+      "title": "补评跨周，新旧两期并存",
+      "paths": [
+        "tests/test_review_deadlines.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "区分材料周和评审归属",
+          "source": "sec-9"
+        }
+      }
+    },
+    "T08": {
+      "title": "提前结束前预览，变化后重核，保留未决项",
+      "paths": [
+        "tests/test_review_deadlines.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "检查日程及待办版本",
+          "source": "sec-9"
+        }
+      }
+    },
+    "T09": {
+      "title": "到期重启补执行，重复调度只结束一次",
+      "paths": [
+        "tests/test_review_deadlines.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "旧取消无自动标记时仍计算截止。相邻周可自动结束，更早记录跳过调度补结，过期仍拒写。",
+          "source": "period",
+          "next": "实测进程重启与长时间休眠唤醒后的补执行和去重。"
+        },
+        "railway-pilot": {
+          "status": "recorded",
+          "result": "历史取消记录缺少自动结期标记时保留手动结期。",
+          "source": "period"
+        }
+      }
+    },
+    "T10": {
+      "title": "旧标签页、版本变化及换账号不能覆盖意见",
+      "paths": [
+        "tests/test_ballot_provenance.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "旧标签页或身份变化后不能沿用原意见版本。",
+          "source": "carry"
+        }
+      }
+    },
+    "T11": {
+      "title": "主持人跟随和本人独立浏览不抢占",
+      "paths": [
+        "tests/test_review_focus.py"
+      ],
+      "initial": {
+        "review-extension": {
+          "status": "partial",
+          "result": "消息桥仅模拟，未覆盖原生多窗口。",
+          "source": "sec-10",
+          "next": "实机切换主持与跟随，独立阅读位置不被抢占。"
+        }
+      }
+    },
+    "T12": {
+      "title": "双域名、多窗、浮窗重连，保护未提交输入",
+      "paths": [
+        "tests/test_review_window.py",
+        "tests/test_talk_follow.py"
+      ],
+      "initial": {
+        "review-extension": {
+          "status": "partial",
+          "result": "已覆盖隔离联调。",
+          "source": "sec-10",
+          "next": "实机验证 MV3 后台重连、双域授权及多窗未提交输入。"
+        }
+      }
+    },
+    "T13": {
+      "title": "升级、主档案关联、恢复，保留原始记录",
+      "paths": [
+        "tests/test_backup_recovery.py",
+        "tests/test_upgrade_guard.py",
+        "tools/check_upgrade.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "未归属项单列，完整迁移另验 T44",
+          "source": "sec-10"
+        }
+      }
+    },
+    "T14": {
+      "title": "按帖子 ID 查漏，区分跳号与缺件",
+      "paths": [
+        "tests/test_forum_intake.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "单项目采集失败要可定位",
+          "source": "sec-11-5"
+        }
+      }
+    },
+    "T15": {
+      "title": "对照跟踪、看板及正式终态",
+      "paths": [
+        "tests/test_stage_consistency.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "保留来源冲突",
+          "source": "sec-11-5"
+        }
+      }
+    },
+    "T16": {
+      "title": "同一资助轮不重复汇总，金额分口径",
+      "paths": [
+        "tests/test_funds_summary.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "未核实金额不能当零",
+          "source": "sec-11-5"
+        }
+      }
+    },
+    "T17": {
+      "title": "校验源副本、全量离线对账与恢复",
+      "paths": [
+        "tests/test_history_coverage.py",
+        "tools/check_history_coverage.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "历史明细仍有单边付款依据。",
+          "source": "sec-11-5",
+          "next": "逐笔对账并重跑私有报告，核对源副本摘要。"
+        }
+      }
+    },
+    "T18": {
+      "title": "原件、修订、损坏、重试、离线恢复",
+      "paths": [
+        "tests/test_source_archive.py",
+        "tools/check_public_sources.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "原件与私有报告隔离",
+          "source": "sec-12-5"
+        }
+      }
+    },
+    "T19": {
+      "title": "全论坛发现、分页终点、与旧清单差集",
+      "paths": [
+        "tests/test_source_talk.py",
+        "tools/check_public_sources.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "332 个候选，331 个可读",
+          "source": "sec-12-5"
+        }
+      }
+    },
+    "T20": {
+      "title": "按材料类别核验正文版本及附件",
+      "paths": [
+        "tests/test_source_facts.py",
+        "tools/check_public_sources.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "可取得与语义确认分开",
+          "source": "sec-12-5"
+        }
+      }
+    },
+    "T21": {
+      "title": "钱包流水独立重建，按资产和上界核验",
+      "paths": [
+        "tests/test_source_chain.py",
+        "tests/test_source_payments.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "回流、找零不算实付",
+          "source": "sec-12-5"
+        }
+      }
+    },
+    "T22": {
+      "title": "公开来源与历史副本双向逐项对照",
+      "paths": [
+        "tests/test_source_compare.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "保留遗漏、候选和冲突",
+          "source": "sec-12-5"
+        }
+      }
+    },
+    "T23": {
+      "title": "私有报告可重跑，分母和未覆盖项可追溯",
+      "paths": [
+        "tests/test_source_compare.py",
+        "tools/check_public_sources.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "私有报告可重跑，资料和阶段差异待核实。",
+          "source": "sec-12-5",
+          "next": "逐项保留核实与处置记录，重跑应一致。"
+        }
+      }
+    },
+    "T24": {
+      "title": "四身份、升级、恢复和重复执行",
+      "paths": [
+        "tests/test_backup_recovery.py",
+        "tests/test_standalone_core.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "限当批数据与测试动作",
+          "source": "sec-12-5"
+        }
+      }
+    },
+    "T25": {
+      "title": "主项已齐、独立请款零票仍有待办",
+      "paths": [
+        "tests/test_committee_tasks.py",
+        "tests/test_matters_replay.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "按主项和独立事项分别判断，个人定位见 D-07。",
+          "source": "sec-13-6"
+        }
+      }
+    },
+    "T26": {
+      "title": "委员只读整帖，校验分页、身份和材料",
+      "paths": [
+        "tests/test_review_thread.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "首帖降级与引用另验",
+          "source": "sec-13-6"
+        }
+      }
+    },
+    "T27": {
+      "title": "区分周报中的问题、请求及日常更新",
+      "paths": [
+        "tests/test_question_marks.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "保留人工纠错",
+          "source": "sec-13-6"
+        }
+      }
+    },
+    "T28": {
+      "title": "建议金额按独立拨款事项保存",
+      "paths": [
+        "tests/test_review_suggestions.py",
+        "tests/test_payment_advice.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "未填不表示全额，建议不触发付款",
+          "source": "sec-13-6"
+        }
+      }
+    },
+    "T29": {
+      "title": "同一批样例对齐角色、楼层、字段与缺件",
+      "paths": [
+        "tests/test_pr2_contract.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "有接口样例。",
+          "source": "sec-14-8",
+          "next": "两个界面对照同一批样例，核实角色、字段、楼层和缺件。"
+        }
+      }
+    },
+    "T30": {
+      "title": "原位展开、定位、阅读、跳楼并返回",
+      "paths": [
+        "tests/test_review_reader_ui.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "已有页面，尚缺完整操作证据。",
+          "source": "sec-14-2",
+          "next": "原位展开、跳楼、返回后核对筛选、焦点和输入。"
+        }
+      }
+    },
+    "T31": {
+      "title": "区分原始约定、正式要求、变更与候选",
+      "paths": [
+        "tests/test_review_evidence.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "可参照 T41 的依据读取。",
+          "source": "sec-15-8-3",
+          "next": "页面逐项回到原楼，候选不得标作正式要求。"
+        }
+      }
+    },
+    "T32": {
+      "title": "原位编辑、独立意见、撤回与冲突保稿",
+      "paths": [
+        "tests/test_ballot_provenance.py",
+        "tests/test_matter_note_integration.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "独立留言有分项验证。主项沿用票按 D-06 分端核对。",
+          "source": "carry",
+          "next": "在会议详情和阅读器用四身份验证编辑、留言、撤回、冲突保稿。"
+        }
+      }
+    },
+    "T33": {
+      "title": "引用随本人意见保存、更新、删除",
+      "paths": [
+        "tests/test_review_references.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "T42 有接口验证。",
+          "source": "references",
+          "next": "阅读器新增、更新、显式清空后读回，跨人和跨事项拒写。"
+        }
+      }
+    },
+    "T34": {
+      "title": "扩大场景、窄屏、跟随、无扩展及退回",
+      "paths": [
+        "tests/test_review_reader_ui.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "分项验证未覆盖完整联调矩阵。",
+          "source": "sec-14-9",
+          "next": "按 §14.9 联测窄屏、扩大场景、跟随、无扩展及退回。"
+        }
+      }
+    },
+    "T35": {
+      "title": "同额项目互换钱包须报警，批准、入金、实付与退款分列",
+      "paths": [
+        "tests/test_treasury_attribution.py",
+        "tools/treasury_review.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "不能按同名同额自动归属",
+          "source": "sec-15-8-1"
+        }
+      }
+    },
+    "T36": {
+      "title": "用途分级、凭证重试，防重复记账",
+      "paths": [
+        "tests/test_receipt_retry.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "备注不升格为实付证据",
+          "source": "sec-15-8-1"
+        }
+      }
+    },
+    "T37": {
+      "title": "归档原件、日常资料与业务记录分开管理",
+      "paths": [
+        "tests/test_evidence_store.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "统一来源键，不随包分发原件",
+          "source": "sec-15-8-2"
+        }
+      }
+    },
+    "T38": {
+      "title": "按轮次、事项、要求和版本关联多来源",
+      "paths": [
+        "tests/test_evidence_links.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "错楼或缺版本留候选",
+          "source": "sec-15-8-2"
+        }
+      }
+    },
+    "T39": {
+      "title": "新旧并行核对，差异逐项处置",
+      "paths": [
+        "tests/test_evidence_business.py",
+        "tools/check_evidence_parallel.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "两路均缺的历史版本仍待核",
+          "source": "sec-15-8-2"
+        }
+      }
+    },
+    "T40": {
+      "title": "定义游标、四个时间与可恢复边界",
+      "paths": [
+        "tests/test_increment_journal.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "增量处理实测见 T43",
+          "source": "sec-15-8-3"
+        }
+      }
+    },
+    "T41": {
+      "title": "按事项读取原约定、有效变更与正式要求",
+      "paths": [
+        "tests/test_review_evidence.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "供 T31 使用，线索单列",
+          "source": "sec-15-8-3"
+        }
+      }
+    },
+    "T42": {
+      "title": "同一版本选段绑定本人意见修订",
+      "paths": [
+        "tests/test_review_references.py",
+        "tests/test_reference_text.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "供 T33 使用，改帖后重新核对",
+          "source": "sec-15-8-3"
+        }
+      }
+    },
+    "T43": {
+      "title": "增量恢复、重放，逐业务对照全量结果",
+      "paths": [
+        "tests/test_increment_outcomes.py",
+        "tests/test_increment_sources.py",
+        "tools/check_increment.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "隔离技术对照通过，64 个对外输出中 28 个待核，另有 56 个历史版本缺依据。",
+          "source": "sec-15-8-4",
+          "next": "逐条处置差异或明确保留边界。"
+        }
+      }
+    },
+    "T44": {
+      "title": "完整历史迁移、升级模拟、中断恢复与退回",
+      "paths": [
+        "tests/test_backup_recovery.py",
+        "tests/test_upgrade_guard.py",
+        "tools/check_upgrade.py",
+        "tools/check_lifecycle.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "unknown",
+          "result": "迁移、升级、中断恢复与退回缺少同批完整记录，T43 的增量核对不能替代。",
+          "source": "sec-15-3",
+          "next": "在新鲜副本做迁移、升级、中断恢复、退回，核对业务表、审计、附件及重复执行并留签认依据。"
+        }
+      }
+    },
+    "T45": {
+      "title": "独立事项只补留言保留原票和建议金额",
+      "paths": [
+        "tests/test_matter_note_integration.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "主项跨周确认另验",
+          "source": "sec-17-9"
+        }
+      }
+    },
+    "T46": {
+      "title": "按构建核对接口、引用和冲突处理",
+      "paths": [
+        "tests/test_pr2_contract.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "旧 `pilot` 预期不适用于 #189",
+          "source": "references"
+        }
+      }
+    },
+    "T47": {
+      "title": "正式依据的定位、登记、更正与替代",
+      "paths": [
+        "tests/test_review_clauses.py",
+        "tests/test_review_evidence.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "只有只读候选和隔离演练。",
+          "source": "sec-18-8",
+          "next": "经委员会确认权限后验并发更正、审计及计票隔离。"
+        }
+      }
+    },
+    "T48": {
+      "title": "申请误报、退出与撤销的影响",
+      "paths": [
+        "tests/test_request_rehearsal.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "仅内存影响演练。",
+          "source": "sec-18-8",
+          "next": "经委员会确认权限与主项规则后验四身份退出和撤销。"
+        }
+      }
+    },
+    "T49": {
+      "title": "首帖归档与读取降级",
+      "paths": [
+        "tests/test_review_opening.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "首帖可读不表示整帖完整",
+          "source": "sec-18-8"
+        }
+      }
+    },
+    "T50": {
+      "title": "待采用楼层只读预览",
+      "paths": [
+        "tests/test_safe_material_refresh.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "不可引用或计票，安全查新仍可能同步",
+          "source": "sec-18-8"
+        }
+      }
+    },
+    "T51": {
+      "title": "阅读器取格式副本、回退与原文引用",
+      "paths": [
+        "tests/test_review_format.py",
+        "tests/test_review_format_http.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "开发端有可选格式接口，未见阅读器请求结构化副本。偏移按原文计算。",
+          "source": "sec-18-8",
+          "next": "核对调用、缺副本降级和原文选段。"
+        },
+        "railway-pilot": {
+          "status": "partial",
+          "result": "未见该分支阅读器请求格式副本。",
+          "source": "sec-18-8",
+          "next": "单独核实请求与降级。"
+        }
+      }
+    },
+    "T52": {
+      "title": "同人同事项跨周独立比较",
+      "paths": [
+        "tests/test_review_cross_week.py",
+        "spark_web/static/review_compare.js"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "0/0/19 指新增 0、编辑 0、19 个楼层无法核对。另验三项为空、不可比和无面板。组件模拟与实际点击分开。",
+          "source": "compare-week"
+        }
+      }
+    },
+    "D-01": {
+      "title": "公开回复入队与规则暂停",
+      "paths": [
+        "tests/test_spark_public_replies.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "历史公开回放 44 条入队、6 条暂停。只统计规则结果，发帖质量另核。",
+          "source": "draft-replay-20270102"
+        }
+      }
+    },
+    "D-02": {
+      "title": "生成前检查与候选替换",
+      "paths": [
+        "tests/test_draft_generation.py",
+        "tests/test_draft_destination.py",
+        "tests/test_completion_picker.py",
+        "tests/test_payment_edits.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "recorded",
+          "result": "可在服务端预览，网页无生成前检查按钮。编辑器能先生成候选，队列再生成会更新原 ID。",
+          "source": "draft-api"
+        },
+        "railway-pilot": {
+          "status": "unknown",
+          "result": "该基线未引入 #191 的生成前检查。",
+          "source": "builds",
+          "next": "切换前在目标提交验证参数及无写入行为。"
+        }
+      }
+    },
+    "D-03": {
+      "title": "草稿语义保真：方向反转要求须被明确检出",
+      "paths": [
+        "tests/test_spark_public_replies.py",
+        "tests/test_review_basis.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "blocked",
+          "result": "三条刻意写反的模拟回复仍能保存和读回，未新增针对反向含义的警告。发帖前逐条比对原意见。",
+          "source": "semantic-check",
+          "next": "同源正例仍可入队，反例逐条业务拒绝或明确指出反向要求。排除鉴权、冲突和服务故障。"
+        }
+      }
+    },
+    "D-04": {
+      "title": "输入重建保真与自然段漏项/限定条件缺失拦截",
+      "paths": [
+        "tests/test_clarification_coverage.py",
+        "tests/test_deferred_funds.py",
+        "tests/test_review_basis.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "连续编号缺项可拦截，自然段仍可能漏写。重建意见还可能弱化 Tranfr 的前端要求或丢失 MeterNet 的比例。",
+          "source": "writing-evidence",
+          "next": "分别比对原意见、组装输入、候选与保存结果，验证动作、比例和限定条件。"
+        }
+      }
+    },
+    "D-05": {
+      "title": "核稿时可追溯的来源与模型输入",
+      "paths": [
+        "tests/test_draft_generation.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "实际调用模型时生成响应可见写作输入，固定通知可能只返回说明。事后依据已存来源核稿，不能靠重算还原当时全文。",
+          "source": "draft-api",
+          "next": "核对旧稿的实际依据与页面提示。若另议全文留存，先明确访问、删除和旧稿兼容边界。"
+        }
+      }
+    },
+    "D-06": {
+      "title": "沿用票的主动确认与仅留言",
+      "paths": [
+        "tests/test_ballot_provenance.py",
+        "tests/test_matter_note_integration.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "blocked",
+          "result": "会议详情的“本周继续”漏传 confirm_carried，原批次返回 409，旧票不变。",
+          "source": "carry",
+          "next": "从实际按钮核对请求、本人及他人读回和纪要。阅读器、独立事项另验。"
+        },
+        "railway-pilot": {
+          "status": "recorded",
+          "result": "会议详情网页已有显式确认标记，历史按钮回放成功。",
+          "source": "carry"
+        },
+        "review-extension": {
+          "status": "partial",
+          "result": "旧侧栏可能随留言带回预选值。",
+          "source": "carry",
+          "next": "区分留言、确认、改投和撤票。实测后台重连与保存后读回。"
+        }
+      }
+    },
+    "D-07": {
+      "title": "首页本人缺项提示与阅读器首次定位",
+      "paths": [
+        "tests/test_committee_tasks.py",
+        "tests/test_review_thread.py",
+        "spark_web/static/review_reader.js",
+        "tests/test_review_focus.py"
+      ],
+      "initial": {
+        "main": {
+          "status": "partial",
+          "result": "首页按项目提醒，个人缺项要另读明细。阅读器初次可选中首个必填独立项，未检查它是否唯一。",
+          "source": "inbox",
+          "next": "源码限主项可选或无需复核的日常跟进，语音或未提交时不自动选。实测三人缺项、切换账号、多项并存和人工选择。"
+        }
+      }
+    }
+  }
+}
