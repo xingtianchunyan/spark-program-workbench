@@ -7,7 +7,7 @@ import hashlib
 import re
 
 from . import first_payment, funding_notices, lifecycle, project_tracking, report_periods, review_requests
-from . import request_language as language
+from . import request_language as language, review_amendments
 from .forum import clean_html
 from .meeting_agenda import BEIJING
 
@@ -88,7 +88,8 @@ _PAY = re.compile(r"请款|拨款|拨付|发放|放款|打款|资金|付款|支�
                   r"\b(?:release|pay|transfer)\s+(?:(?:the|next|remaining|final|another)\s+){0,2}"
                   r"(?:\d+(?:[,，]\d{3})*(?:\.\d+)?\s*(?:[%％]|CKB\b|USD[IT]?\b)|(?:\$|CKB|USD[IT]?)\s*\d)", re.I)
 _PAY_REFERENCE = re.compile(r"(?:不|未|无需|暂缓|计划|准备|下周|将|已经?|此前|之前|上次|上周)(?:再|会)?请款|"
-                            r"请款(?:已|记录|历史|流程|地址)|(?:请勿|请不要|请先别|暂缓|上次已申请|此前已申请).{0,18}"
+                            r"请款(?:金额)?(?:不变|保持原|不改|已|记录|历史|流程|地址)|(?:不需要|没有|并未|不要|不会).{0,8}(?:更正|调整|修改|变更).{0,8}请款|"
+                            r"(?:请勿|请不要|请先别|暂缓|上次已申请|此前已申请).{0,18}"
                             r"(?:拨付|发放|支付|拨款|放款|打款|付款|款项|资金|请款)|"
                             r"已(?:经)?(?:收到|到账|收款|支付|拨付|发放|打款)")
 _PREVIOUS_RECEIPT = re.compile(r"[(（](?:首款|上次|此前|之前|上一笔|第一笔|前一笔)[^()（）]{0,48}[)）]")
@@ -306,6 +307,13 @@ def _first_transfer_date(text, posted):
     return dates.pop() if len(dates) == 1 else ""
 
 
+def _amendment(event, text):
+    change = review_amendments.identify(_without_examples(text))
+    if not change:
+        return event
+    return dict(event, amendment=change[0], courtesy=False, summary=change[1])
+
+
 def observe(posts, author, project, *, incomplete=False):
     """Keep compact facts from *all* floors so replies beyond the last five survive."""
     from . import review_impact
@@ -345,10 +353,19 @@ def observe(posts, author, project, *, incomplete=False):
                 event["routine_heading"] = all(
                     not _EVIDENCE.search(re.sub(r"\bweekly (?:progress )?report\b|每周报告|周报告", "", line, flags=re.I))
                     and "://" not in line for line in material)
-            event.update(flags=flags, intent_version=4, updated=post.get("updated_at") or post.get("created_at") or "",
+            event.update(flags=flags, intent_version=5, updated=post.get("updated_at") or post.get("created_at") or "",
                          courtesy=not flags and not progress and is_courtesy(text, post=post),
                          summary=excerpt or " ".join(text.split())[:230], supplement=supplement,
                          explicit_material=explicit)
+            event = _amendment(event, text)
+            if explicit and not flags:
+                targets = review_amendments.pointers(text)
+                if reply := event.get("reply_to"):
+                    targets = sorted(set(targets) | {reply})
+                if len(targets) == 1 and targets[0] < floor:
+                    event["supplement_for"] = targets[0]
+                elif targets:
+                    event["conflicting_targets"] = True
             if flags == ["question"]:
                 event.update(_context(text))
             if "payment" in flags:
@@ -596,7 +613,33 @@ def _reassess(conn, topic, source):
     """Project older evidence at read time. Never rewrite history or infer from a snippet alone."""
     events = source.get("events", [])
     legacy = any(e.get("intent_version") in (1, 2) for e in events)
-    if source.get("incomplete") or not (legacy or any(
+    if source.get("incomplete"):
+        return source
+    v4 = any(e.get("intent_version") == 4 for e in events)
+    if v4:
+        # Only a complete matching body may justify a new association.
+        from . import forum_intake
+        archive = forum_intake.read(conn, topic)
+        posts = archive.get("posts", {})
+        materials = archive.get("review", {}).get("materials", {})
+
+        def upgrade(event):
+            if not event.get("applicant") or event.get("intent_version") != 4:
+                return event
+            key = str(event["floor"])
+            digest = event.get("digest")
+            text = event.get("summary", "")
+            if text and request_digest(text) == digest:
+                return _amendment(event, text)
+            post = posts.get(key, {})
+            text = post.get("text")
+            if text and not post.get("restricted") and materials.get(key) == digest == request_digest(text):
+                return _amendment(event, text)
+            return event
+
+        events = [upgrade(e) for e in events]
+        source = dict(source, events=events)
+    if not (legacy or v4 or any(
             e.get("intent_version") == 3 and e.get("flags") in (["question"], ["payment"]) for e in events)):
         return source
     thread = _read(conn, "mcp_thread:" + str(topic))
@@ -626,6 +669,8 @@ def _reassess(conn, topic, source):
                 or e["updated"] != (p.get("updated_at") or p.get("at"))):
             return e
         version = e.get("intent_version")
+        if version == 4 and request_digest(text) == e.get("digest"):
+            return _amendment(e, text)
         if version == 3 and (e.get("flags") == ["question"] or (
                 e.get("flags") == ["payment"] and _PAST_REQUEST.search(text))):
             # Demand the full original, no existing review against this floor,

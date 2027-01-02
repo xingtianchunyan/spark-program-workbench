@@ -7,6 +7,7 @@ view, especially after a post becomes hidden or is removed.
 from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
+import re
 
 from .forum import clean_html
 from .storage import checksum
@@ -182,9 +183,18 @@ def capture(store, post, topic, stamp, *, connection=None):
             shape.update(gaps=gaps(rows), visible_count=len(rows))
         result = dict(topic_id=key, **shape, first_scan=not before,
                       added=[], edited=[], restricted=[])
+        previous_review = before.get("review") or {}
         for n, item in rows.items():
             prior = old.get(n)
             if item == prior:
+                # Re-reading the exact same applicant revision must not invalidate
+                # existing ballots just because the delivery comparison changed.
+                digest = previous_review.get("delivery", {}).get(n)
+                if (n in evidence["materials"] and digest != evidence["delivery"][n]
+                        and isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest)
+                        and digest == previous_review.get("impact", {}).get(n, {}).get("delivery")
+                        and evidence["materials"][n] == previous_review.get("materials", {}).get(n)):
+                    evidence["delivery"][n] = evidence["impact"][n]["delivery"] = digest
                 continue
             if prior:
                 if prior["post_id"] != item["post_id"]:

@@ -530,6 +530,9 @@ def validate_snapshot(conn, topic, row, *, week="", meetings=None):
         return
     if published:
         raise ValueError("已发布的拨款决议不可重复审批或改动金额")
+    from . import review_amendments
+    approved = {str(r.get("request_floor")) for _, r in prior if r.get("funding_action") in _APPROVING}
+    review_amendments.check_approval(conn, topic, week, str(row.get("request_floor") or ""), approved)
     for _, before in prior:
         if before.get("decision") in _TERMINAL:
             raise ValueError("项目已有结项或关停决议，请核对原纪要")

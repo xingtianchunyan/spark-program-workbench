@@ -143,6 +143,17 @@ def vote(conn, topic, week, info, username, decision, scene, budget, budget_basi
         raise ReviewConflict("本轮已有旧版表态，请由主持人确认评审事项后重新表决")
     if scene != current["scene"]:
         raise ReviewConflict("评审事项已变化，请刷新后再提交")
+    if budget or decision in (*execution_scenes.SETTLEMENT, "关停并部分拨款"):
+        from . import review_amendments
+        held = review_amendments.restrictions(conn, topic, week, current)
+        floor = current.get("request_floor")
+        if reason := held.get((floor, "payment")):
+            # A combined delivery may stay on its original floor. A new
+            # approval must still explicitly bind to the revised payment.
+            rows = {int(r["floor"]): r for r in current.get("review_items", ())}
+            target, = review_amendments.successors([int(floor)], rows)
+            if ((str(target), "payment") in held or rows.get(target, {}).get("matters", {}).get("payment") != "open"):
+                raise ReviewConflict(reason + "，请按最新请款核对拨款意见")
     if scene == "progress" and decision == "提醒更新":
         if conflict := current.get("reminder_conflict"):
             raise ReviewConflict(conflict + "。未提交，原表态保留。")

@@ -127,7 +127,7 @@ window.SparkReader=(()=>{
     const find=s=>root.querySelector(s);
     const basis=find('.mi-reader-basis'), material=find('.mi-reader-material');
     const currentSession=captureReadSession(), signal=new AbortController();
-    let meta,after,browse=0,showing=target.floor,blocked=true,selected=target.floor,home=0,pinned=null,paging=false;
+    let meta,execution,after,browse=0,showing=target.floor,blocked=true,selected=target.floor,home=0,pinned=null,paging=false;
     const posts=new Map();
     let compare,references,previous=true;
     const active=()=>!signal.signal.aborted&&root.isConnected&&miDetailBody.dataset.topic===query.topic_id;
@@ -146,8 +146,21 @@ window.SparkReader=(()=>{
       add(basis,'p','muted','未能核对本事项的依据。');
     }
     const identity=p=>p&&{floor:p.floor,post_id:p.post_id,revision:p.revision};
+    // A scroll position only means something while the same rows are open.
+    // Identify a section by its offset and archived revision, not its (possibly repeated) heading.
+    const opened=new Map(kept?.opened),folds=new Map();
+    function fold(parent,key,style='',initial=false){
+      const row=add(parent,'details',style);
+      row.open=opened.get(key)??initial;
+      folds.set(key,row);
+      return row;
+    }
+    function remember(){
+      for(const [key,row] of folds)opened.set(key,row.open);
+      return opened;
+    }
     const place=()=>blocked?null:{pinned:identity(pinned),target:identity(posts.get(selected)),showing,home,
-      basis:basis.scrollTop,material:material.scrollTop};
+      opened:remember(),basis:basis.scrollTop,material:material.scrollTop};
     // A follow-up read failed. True means the text on screen is still good.
     function survives(error,restoring,then){
       if(!currentSession())error={sessionChanged:true};
@@ -224,21 +237,30 @@ window.SparkReader=(()=>{
     function excerpt(parent,post,length){
       const text=postText(post),body=add(parent,'div','mi-reader-text');
       references?.source(body,post);
-      if(text.length<=length)literal(body,text);
+      const chars=text.length>length?Array.from(text):null;
+      if(!chars||chars.length<=length)literal(body,text);
       else{
-        body.toggleAttribute('data-shortened',true);
-        body.textContent=text.slice(0,length)+'…';
-        const toggle=button(parent,'展开全文',()=>{
+        const closed='展开全文，余下 '+(chars.length-length)+' 字';
+        const start=chars.slice(0,length).join('')+'…';
+        const key=basis.contains(parent)&&JSON.stringify(['text',length,identity(post)]);
+        const toggle=button(parent,closed,()=>{
           const expand=toggle.getAttribute('aria-expanded')!=='true';
+          if(key)opened.set(key,expand);
+          show(expand);
+        },'mi-read-link');
+        function show(expand){
           body.toggleAttribute('data-shortened',!expand);
-          body.replaceChildren(expand?'':text.slice(0,length)+'…');
+          body.replaceChildren(expand?'':start);
           if(expand)literal(body,text);
           toggle.setAttribute('aria-expanded',String(expand));
-          toggle.textContent=expand?'收起全文':'展开全文';
-        },'mi-read-link');
-        toggle.setAttribute('aria-expanded','false');
+          toggle.textContent=expand?'收起全文':closed;
+        }
+        show(Boolean(key&&opened.get(key)));
       }
     }
+    // A condition can stand anywhere in a post. Cut only a very long one.
+    const chinese=text=>/[\u4e00-\u9fff]/.test(text.slice(0,200));
+    const whole=(parent,post)=>excerpt(parent,post,chinese(postText(post))?1200:2400);
     function source(parent,ref){
       const block=add(parent,'section','mi-reader-source');
       const post=ref.topic_id===query.topic_id&&posts.get(ref.floor);
@@ -250,16 +272,36 @@ window.SparkReader=(()=>{
       if(verified)add(block,'p','muted',[ref.status,ref.reason].filter(Boolean).join(' · '));
       if(verified){
         add(block,'p','mi-read-byline',byline(post)+' · '+stamp(post.created_at));
-        excerpt(block,post,420);
+        whole(block,post);
       }else add(block,'p','mi-read-warning',ref.topic_id!==query.topic_id?
         '关联主题，请回原楼核对。':'无法匹配完整原文和版本，请回原楼核对。');
     }
     // A candidate is a forum statement, never a formal requirement by inference.
-    function said(){
-      const cited=new Set(meta.evidence.items.filter(r=>r.subject===query.subject&&r.topic_id===query.topic_id&&
-        r.kind!=='lead'&&matches(r,posts.get(r.floor))).map(r=>r.floor));
+    function said(cited=citedFloors()){
       return [...posts.values()].filter(p=>role(p)==='委员'&&p.floor<selected&&!cited.has(p.floor))
         .sort((a,b)=>b.floor-a.floor);
+    }
+    function citedFloors(){
+      return new Set(meta.evidence.items.filter(r=>r.subject===query.subject&&r.topic_id===query.topic_id&&
+        r.kind!=='lead'&&matches(r,posts.get(r.floor))).map(r=>r.floor));
+    }
+    // A collapsed preview always starts at the beginning. Even a greeting
+    // can contain an exception, deadline or change to a previous decision.
+    const ROW=window.SparkReviewCues?.ROW||180;
+    function brief(text){
+      const line=text.replace(/\s+/g,' ');
+      const prefix=Array.from(line.slice(0,ROW*2)).slice(0,ROW).join('');
+      return prefix.length<line.length?prefix+'…':line;
+    }
+    function statement(parent,post,open){
+      const row=open?add(parent,'section','mi-reader-source'):fold(parent,JSON.stringify(identity(post)),'mi-reader-source');
+      const line=add(row,open?'div':'summary',open?'mi-read-byline':'');
+      if(open){jump(line,post.floor);add(line,'span','',byline(post)+' · '+stamp(post.created_at))}
+      else{
+        line.textContent='#'+post.floor+' '+byline(post)+' · '+stamp(post.created_at).split(' ')[0]+' · '+brief(postText(post));
+        jump(row,post.floor);
+      }
+      whole(row,post);
     }
     function none(){
       if(after!=null||!meta.complete||meta.restricted)return '尚未核实本项上次的正式要求。';
@@ -268,19 +310,89 @@ window.SparkReader=(()=>{
     }
     // An applicant usually answers a request by editing the first post, so it is then part of the submission.
     const proposal=['pending','pre_review','submitted'].includes(target.kind),answered=proposal&&target.floor>1;
-    function original(parent,length){
+    // One part of the first post, complete and with its place in the original.
+    function part(parent,{label,index,text},open){
+      const cue=open!==undefined;
+      const row=fold(parent,JSON.stringify(['part',cue,index,identity(posts.get(1))]),'mi-reader-source',open);
+      if(cue)row.classList.add('mi-cue-section');
+      add(row,'summary','',label);
+      button(row,'在原文中定位',()=>visit(1,null,index),'mi-read-link');
+      const body=add(row,'div','mi-reader-text');
+      references?.source(body,posts.get(1),null,index);
+      literal(body,text);
+    }
+    const edited=grant=>grant&&Date.parse(posts.get(1)?.updated_at)>Date.parse(grant.created_at)?
+      '首帖在立项后编辑过，'+stamp(posts.get(1).updated_at)+'。':'';
+    const terms='金额和范围请核对立项公告及已确认的变更。';
+    // The first post can still ask for another sum than the one that was approved.
+    function approved(grants){
+      if(!execution||meta.stale||!globalThis.PartialSettlement)return;
+      // Only show registered amounts beside their own verified announcement. Never use a proposal budget.
+      const {grant_usd,grant_ckb,grant_source,paid_ckb,warning}=execution;
+      const ref=grants.find(r=>r.topic_id===query.topic_id&&valid(r.floor)&&
+        grant_source==='https://talk.nervos.org/t/'+query.topic_id+'/'+r.floor&&
+        matches(r,posts.get(r.floor))&&role(posts.get(r.floor))==='委员');
+      if(!ref)return;
+      if(ref.status!=='已核实'){
+        const line=add(basis,'p','mi-read-warning',(ref.reason||'立项金额待核对')+'。见');
+        jump(line,ref.floor);
+        return;
+      }
+      const {normalizeAmount,formatAmount}=globalThis.PartialSettlement;
+      const sum=[[grant_usd,'USD'],[grant_ckb,'CKB']].filter(a=>normalizeAmount(...a))
+        .map(a=>formatAmount(...a)).join(' / ');
+      if(!sum)return;
+      // This is the review snapshot, not a live balance. Historical payments can be a lower bound.
+      const paid=!warning&&normalizeAmount(paid_ckb,'CKB')?'已付 '+formatAmount(paid_ckb,'CKB'):'已付金额待核对';
+      const line=add(basis,'div','muted','登记的立项总额 '+sum+'，'+paid+'。见');
+      jump(line,ref.floor);
+      if(warning){
+        const info=fold(line,'funds');
+        add(info,'summary','mi-read-warning','查看资金登记提醒');
+        add(info,'p','',warning);
+      }
+    }
+    function promised(recent,grant){
+      const first=posts.get(1),report=posts.get(selected);
+      if(proposal||target.kind==='question'||selected===1||meta.stale||
+         ![first,report].every(p=>p?.text&&!p.partial&&role(p)==='申请人'))return;
+      const adopted=meta.evidence.items.some(r=>r.subject===query.subject&&r.topic_id===query.topic_id&&
+        r.source_type==='talk'&&r.kind==='current_submission'&&r.floor===selected&&r.status==='已核实'&&matches(r,report));
+      if(!adopted)return;
+      const found=window.SparkReviewCues?.stage(postText(first),postText(report));
+      if(!found)return;
+      add(basis,'h3','','首帖中的 '+found.name);
+      const line=add(basis,'p','muted','申请人原文。'+terms);
+      // A later statement may have changed this part. Name it, because it can stand below the fold.
+      if(recent.length){line.append(' 另见委员发言');links(line,recent)}
+      if(edited(grant))add(line,'span','mi-read-warning',' '+edited(grant));
+      if(found.parts.length>1)line.append(' 同一阶段有多处原文。');
+      for(const [i,p] of found.parts.entries()){
+        const label=found.parts.length>1?p.label+'（第 '+(i+1)+' 处）':p.label;
+        part(basis,{...p,label},i===0&&p.text.length<=1200);
+      }
+    }
+    function original(parent,length,grant){
       const first=posts.get(1);
       if(!first)return;
       add(parent,'h3','','原申请');
       const line=add(parent,'div','mi-read-byline');
       jump(line,1);line.append(byline(first));
       talk(line,query.topic_id,1,'原帖 ↗');
-      add(parent,'p','muted',first.restricted?'首帖不可见。':'当前收录的首帖，可能经过编辑。');
+      add(parent,'p','muted',first.restricted?'首帖不可见。':(edited(grant)||'当前收录的首帖，可能经过编辑。')+
+        (proposal?'':terms));
       if(showing!==1)excerpt(parent,first,length);
-      if(proposal&&!first.restricted){
+      if(!first.restricted){
         const text=postText(first),marks=landmarks(text);
-        if(marks.length)add(parent,'h3','','在首帖中定位');
-        for(const {label,index} of marks){
+        // Once a project runs, the applicant's own headings open next to the submission, each part complete.
+        const parts=!proposal&&!first.partial&&marks.length>2&&
+          marks.every(m=>text.slice(m.index).replace(/^#+\s*/,'').startsWith(m.label));
+        if(marks.length)add(parent,'h3','',parts?'首帖各节':'在首帖中定位');
+        for(const [i,{label,index}] of marks.entries()){
+          if(parts){
+            part(parent,{label,index,text:text.slice(index,marks[i+1]?.index).trimEnd()});
+            continue;
+          }
           const b=button(parent,'',()=>visit(1,null,index),'mi-read-row');
           add(b,'strong','',label);
           if(text.startsWith(label,index))continue;
@@ -288,11 +400,39 @@ window.SparkReader=(()=>{
         }
       }
     }
+    // Both layouts use the same destinations. A local scroll leaves the
+    // open article, selected matter and unsent opinion untouched.
+    const menus=[basis.parentElement,find('.mi-read-tabs')].map(parent=>{
+      const menu=add(parent,'select','mi-basis-jump');
+      menu.setAttribute('aria-label','定位评审依据');
+      menu.hidden=true;
+      if(parent===basis.parentElement)parent.insertBefore(menu,basis);
+      signal.signal.addEventListener('abort',()=>menu.remove(),{once:true});
+      return menu;
+    });
+    function indexBasis(){
+      const heads=[...basis.querySelectorAll(':scope > h3')];
+      for(const menu of menus){
+        menu.hidden=heads.length<2;
+        menu.replaceChildren(new Option('跳到…',''),new Option('回到开头','top'));
+        heads.forEach((h,i)=>menu.add(new Option(h.firstChild.textContent,String(i))));
+        menu.onchange=()=>{
+          const key=menu.value;
+          menu.value='';
+          if(key==='top'){basis.scrollTop=0;return}
+          const h=heads[key];
+          if(!h)return;
+          h.tabIndex=-1;
+          h.focus({preventScroll:true});
+          basis.scrollTop+=h.getBoundingClientRect().top-basis.getBoundingClientRect().top-6;
+        };
+      }
+    }
     function renderBasis(){
-      basis.replaceChildren();
+      remember();folds.clear();basis.replaceChildren();
       const refs=meta.evidence.items.filter(ref=>ref.subject===query.subject&&ref.source_type==='talk');
       const group=k=>refs.filter(r=>r.kind===k);
-      const asked=said();
+      const cited=citedFloors(),asked=said(cited);
       const detail=target.primary||['final','milestone'].includes(target.kind);
       const grant=group('original_grant').find(r=>r.topic_id===query.topic_id&&matches(r,posts.get(r.floor)));
       const tab=find('.mi-read-tabs [data-tab="basis"]');
@@ -304,32 +444,47 @@ window.SparkReader=(()=>{
         button(line,'取消',()=>{pinned=null;renderBasis()},'mi-read-link');
         excerpt(basis,pinned,900);
       }
-      function candidates(){
-        if(!asked.length)return;
-        add(basis,'h3','','委员在本次提交前的发言');
-        const hint=add(basis,'p','muted','仅作线索，尚未核实哪条是正式要求。'+(detail?'':'其他事项的要求不自动适用于本项。'));
-        if(asked.length>1){
-          hint.append(' 最近两楼');
-          links(hint,asked.slice(0,2).map(p=>p.floor));
-        }
-        for(const [i,post] of asked.entries()){
-          const old=i>1;
-          const row=add(basis,old?'details':'section','mi-reader-source'),line=add(row,old?'summary':'div',old?'':'mi-read-byline');
-          const info=byline(post)+' · '+stamp(post.created_at),text=postText(post);
-          if(old)line.textContent='#'+post.floor+' '+info+' · '+text.replace(/\s+/g,' ').slice(0,64);
-          else if(asked.length>1)line.append('#'+post.floor+' '+info);
-          else{jump(line,post.floor);line.append(info)}
-          if(old)jump(row,post.floor);
-          excerpt(row,post,/[\u4e00-\u9fff]/.test(text.slice(0,200))?420:1100);
-        }
-      }
+      if(!proposal)approved(group('original_grant'));
       const hasBasis=group('prior_requirement').length||group('effective_change').length;
-      if(!hasBasis&&!proposal)candidates();
+      // A later request on this thread may be about a different matter.
+      const superseded=(value.matters?.items||[]).some(i=>i.kind!=='question'&&Number(i.floor)>selected);
+      const newer=!valid(selected)?[]:[...posts.values()].filter(p=>role(p)==='委员'&&p.floor>selected&&!cited.has(p.floor))
+        .sort((a,b)=>b.floor-a.floor);
+      // What members said before the approval is settled by it.
+      const since=asked.filter(p=>p.floor>(grant?.floor||0)),before=asked.slice(since.length);
+      // Open the newest statements until there is enough to read. A payment notice and a short post fit one line.
+      const spoken=[...(superseded?[]:newer),...since].filter(p=>p.partial||!window.SparkReviewCues?.notice(postText(p))),open=new Set();
+      let room=hasBasis?1:1200;
+      for(const p of spoken){
+        const text=postText(p);
+        if(room<=0)break;
+        if(text.length<=ROW)continue;
+        open.add(p);room-=text.length*(chinese(text)?2:1);
+      }
+      if(!open.size&&spoken.length)open.add(spoken[0]);
+      function statements(list,title,hint){
+        if(!list.length)return;
+        add(basis,'h3','',title);
+        const line=hint&&add(basis,'p','muted',hint);
+        if(line&&list.length>1){line.append(' 最近两楼');links(line,list.slice(0,2).map(p=>p.floor))}
+        for(const p of list)statement(basis,p,open.has(p));
+      }
       if(proposal&&!(answered&&asked.length))original(basis,280);
       for(const kind of ['prior_requirement','effective_change','original_grant']){
+        // Verified requirements and amendments come before what members said.
+        if(kind==='original_grant'){
+          const title=target.kind==='question'?'提问之后的委员发言':'本次提交后的委员发言';
+          if(superseded&&newer.length){
+            const box=fold(basis,'later');
+            add(box,'summary','',title+' · '+newer.length+' 楼，其后另有事项，请核对针对哪一项');
+            for(const p of newer)statement(box,p);
+          }else statements(newer,title,'请核对发言是否针对本项。');
+          promised(spoken.slice(0,3).map(p=>p.floor),posts.get(grant?.floor));
+          statements(since,'委员在本次提交前的发言','仅作线索，尚未核实哪条是正式要求。'+(detail?'':'其他事项的要求不自动适用于本项。'));
+        }
         const records=group(kind);
         if(!records.length){
-          if(!proposal&&kind!=='effective_change'&&!(asked.length&&kind==='prior_requirement'))add(basis,'p','muted',
+          if(!proposal&&kind!=='effective_change'&&!(kind==='prior_requirement'&&(asked.length||newer.length)))add(basis,'p','muted',
             kind==='prior_requirement'?none():'尚未核实本项的立项约定。');
           continue;
         }
@@ -337,20 +492,21 @@ window.SparkReader=(()=>{
         for(const ref of records)source(basis,ref);
         if(kind==='original_grant'){
           const line=add(basis,'p','mi-read-warning','立项公告只说明当时的约定，请核对后续变更。');
-          const later=grant?asked.filter(p=>p.floor>grant.floor):[];
+          const later=grant?[...newer,...asked].filter(p=>p.floor>grant.floor):[];
           if(later.length){line.append(' 此后委员发言');links(line,later.map(p=>p.floor))}
         }
       }
-      if(hasBasis||proposal)candidates();
-      if(!proposal)original(basis,280);
+      if(!proposal)original(basis,280,posts.get(grant?.floor));
+      statements(before,'立项前的委员发言');
       const leads=group('lead').filter(r=>r.topic_id!==query.topic_id||r.floor!==1);
       if(leads.length){
-        const details=add(basis,'details');
+        const details=fold(basis,'leads');
         add(details,'summary','','待核线索 · '+leads.length+' 条');
         for(const ref of leads)source(details,ref);
       }
       const missing=(meta.evidence.missing||[]).map(k=>kinds.get(k)).filter(Boolean);
       if(missing.length)add(basis,'p','muted','尚未核实的关联包括'+missing.join('、')+'。可查阅楼层目录，不能据此判断没有相关记录。');
+      indexBasis();
     }
     function changes(parent){
       const {adopted:a,personal:p}=meta;
@@ -410,6 +566,10 @@ window.SparkReader=(()=>{
           versions.onchange=()=>visit(post.floor,versions.value);
         }
       }
+      // The return button can wrap the sticky bar. Measure it before scrolling.
+      find('.mi-reader-home').disabled=showing===target.floor&&(!post.current_revision||post.current_revision===post.revision);
+      if(!find('.mi-reader-home').disabled)
+        add(line,'span','mi-read-warning','正在查阅，仍评 '+target.label);
       const comparison=add(box,'div','mi-reader-compare');
       compare?.article?.(post,comparison,position?.compare);
       const body=add(box,'div','mi-reader-text');
@@ -452,9 +612,6 @@ window.SparkReader=(()=>{
         go(start,offset(position.end)-start);
       }else if(position!=null)go(position,16);
       else if(index>=0)go(index,needle.length);
-      find('.mi-reader-home').disabled=showing===target.floor&&(!post.current_revision||post.current_revision===post.revision);
-      if(!find('.mi-reader-home').disabled)
-        add(line,'span','mi-read-warning','正在查阅，仍评 '+target.label);
     }
     function renderContext(){
       const context=find('.mi-reader-context');
@@ -482,7 +639,9 @@ window.SparkReader=(()=>{
           const row=add(context,'div','mi-read-related');row.dataset.context=p.floor;
           jump(row,p.floor,'#'+p.floor+' '+byline(p));
           if(p.partial)row.append(' · 部分正文');
-          excerpt(row,p,168);
+          // The newest floor is often a reminder. The answer itself stands in the posts around it.
+          if(role(p)==='申请人')whole(row,p);
+          else excerpt(row,p,168);
         }
       }
       const near=rows.filter(p=>p.floor>start&&p.floor!==target.floor&&!related.some(r=>r.floor===p.floor));
@@ -659,6 +818,7 @@ window.SparkReader=(()=>{
            Boolean(current.item?.read_only)!==Boolean(target.item?.read_only)||
            (target.primary?fresh.material!==value.material:current.item.version!==target.item.version))
           throw Object.assign(Error(),{status:409});
+        execution=fresh.execution;
         after=meta.next_after;collect(meta.posts);
         selected=Number(meta.evidence.target_floor)||target.floor;
         const priority=new Set([selected,kept?.pinned?.floor,...meta.evidence.items.filter(r=>r.topic_id===query.topic_id&&
@@ -670,6 +830,7 @@ window.SparkReader=(()=>{
         }
         if(!active())return;
         const sameTarget=kept?.target?.floor===selected&&matches(kept.target,posts.get(selected));
+        if(!sameTarget)opened.clear();
         if(kept?.again&&!sameTarget)throw Object.assign(Error(),{status:409});
         if(kept?.pinned&&matches(kept.pinned,posts.get(kept.pinned.floor)))pinned=posts.get(kept.pinned.floor);
         if(kept?.pinned&&!pinned)toast('固定对照的 #'+kept.pinned.floor+' 已有变化，请重新选择。');
@@ -858,7 +1019,7 @@ window.SparkReader=(()=>{
     function display(){
       // The same matter in the same round keeps its reading position, for example after a submission.
       const target=targetFor(value,subject);
-      const same=JSON.stringify([value.username,subject,target?.resolved,target?.floor,value.number]);
+      const same=JSON.stringify([topic,week,value.username,subject,target?.resolved,target?.floor,value.number]);
       const kept=same===last?reader?.place():null;
       last=same;
       reader?.stop();
@@ -976,7 +1137,7 @@ window.SparkReader=(()=>{
       root.showReadTab=tab=>{
         root.dataset.tab=tab;
         if(tab!=='write')root.dataset.read=tab;
-        for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
+        for(const b of tabs.querySelectorAll('button[data-tab]'))b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
       };
       for(const [key,name] of [['basis','依据'],['material','材料'],['write','我的意见']]){
         button(tabs,name,()=>root.showReadTab(key)).dataset.tab=key;
