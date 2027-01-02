@@ -81,6 +81,27 @@ class ReferenceUI(unittest.TestCase):
         self.assertNotIn("decision", post)
         self.assertFalse(self.p.evaluate("SparkReferences.any()"))
 
+    def test_a_part_of_the_first_post_and_a_long_statement_keep_their_place_in_the_original(self):
+        r = self.r
+        plan = "录屏样本 😀\n\n\n\n1. 背景\n\n手抄收据\n\n2. 交付\n\n请核对录屏样本。\n\n3. 预算\n\n800 USD" + "。" * 500
+        comment = "核对记录 😀\n" + "感谢更新。" * 50 + "\n\n\n\n请提供核对记录。"
+        r.rows[0]["text"] = plan
+        r.rows.append(reader.post(33, comment, "committee"))
+        r.rows[-1]["revision"] = f"{33:064x}"
+        r.expand()
+        part = r.basis.locator("details").filter(has=self.p.locator("summary", has_text="2. 交付"))
+        part.locator("summary").click()
+        self.quote("录屏样本", root=part.locator(".mi-reader-text"))
+        self.quote("请提供核对记录", root=r.basis.locator(".mi-reader-text", has_text="请提供核对记录"))
+        self.ui.note.fill("查看演示")
+        self.ui.save.click()
+        r.reader.locator(".mi-opinion-receipt:visible").wait_for()
+        saved, = self.ui.posts
+        self.assertEqual(saved["note"], "查看演示")
+        self.assertEqual([(i["floor"], i["start"], i["end"]) for i in saved["references"]],
+                         [(1, plan.rindex("录屏样本"), plan.rindex("录屏样本") + 4),
+                          (33, comment.rindex("请提供"), len(comment) - 1)])
+
     def test_left_source_and_main_draft_do_not_follow_the_payment_on_the_same_floor(self):
         r = self.r
         r.expand()
